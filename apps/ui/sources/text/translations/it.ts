@@ -2005,6 +2005,10 @@ export const it: TranslationStructure = {
 
       exitA11y: 'Esci dalla modalità selezione',
 
+      hideComposer: 'Nascondi il compositore',
+
+      showComposer: 'Mostra il compositore',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

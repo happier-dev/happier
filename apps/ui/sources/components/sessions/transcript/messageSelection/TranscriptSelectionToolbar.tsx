@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useFindComposerSlotSeat } from '@/components/ui/find/FindComposerSlot';
 
 import type { TranscriptBulkCopyFormat, TranscriptSelectableMessageText } from './_types';
 import { formatSelectedMessagesForClipboard } from './formatSelectedMessagesForClipboard';
@@ -48,6 +49,8 @@ export function TranscriptSelectionToolbar(props: Readonly<{
     const transcriptSource = useOptionalSessionTranscriptSource();
     const writeClipboard = useClipboardWrite(transcriptSource?.serverId, { enabled: state.selectedIds.size > 0 });
     const actions = useTranscriptSelectionActions();
+    // Collapsed, the composer leaves its slot without unmounting (its draft and focus survive), as an open Find does.
+    useFindComposerSlotSeat(null, state.composerCollapsed);
     const [busyAction, setBusyAction] = React.useState<'copy' | 'send' | 'additional' | null>(null);
     const [copySucceeded, setCopySucceeded] = React.useState(false);
     const copyFeedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -181,7 +184,7 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 : { width: '100%' }}
         >
             <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript}
-                // Above the composer on a wide pane (ruling 06); a phone's bar takes the tab bar's slot (owner 12-01 P2).
+                // Just above the composer at every width (ruling 06, owner 12-02); collapsed, a phone's bar takes the tab bar's slot.
                 placement="seated"
                 visible={state.isSelectionMode}
                 testID="transcript-selection-toolbar"
@@ -198,6 +201,13 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 status={status}
                 statusTestID={copySucceeded ? 'transcript-selection-copy-feedback' : 'transcript-selection-unavailable'}
                 actions={barActions}
+                // A phone's "Hide composer" (owner 12-02): folds the composer and tab bar, the bar takes the tab bar's slot.
+                collapse={{
+                    collapsed: state.composerCollapsed,
+                    label: t(state.composerCollapsed ? 'transcript.selection.showComposer' : 'transcript.selection.hideComposer'),
+                    testID: 'transcript-selection-composer-toggle',
+                    onPress: () => actions.setComposerCollapsed(!state.composerCollapsed),
+                }}
                 dismiss={{
                     testID: 'transcript-selection-cancel',
                     label: t('transcript.selection.exitA11y'),

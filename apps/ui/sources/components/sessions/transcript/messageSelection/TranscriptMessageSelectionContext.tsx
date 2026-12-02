@@ -5,6 +5,8 @@ export type TranscriptMessageSelectionSnapshot = Readonly<{
     selectedIds: ReadonlySet<string>;
     selectionVersion: number;
     count: number;
+    /** A phone's "Hide composer": the composer and tab bar fold away and the bar takes the tab bar's slot. Ends with selection. */
+    composerCollapsed: boolean;
 }>;
 
 export type TranscriptMessageSelectionActions = Readonly<{
@@ -14,6 +16,7 @@ export type TranscriptMessageSelectionActions = Readonly<{
     selectAll: (allEligibleIds: ReadonlyArray<string>) => void;
     deselectAll: () => void;
     isSelected: (messageId: string) => boolean;
+    setComposerCollapsed: (collapsed: boolean) => void;
 }>;
 
 type TranscriptMessageSelectionStore = TranscriptMessageSelectionActions & Readonly<{
@@ -30,6 +33,7 @@ type MutableSelectionState = {
     isSelectionMode: boolean;
     selectedIds: ReadonlySet<string>;
     selectionVersion: number;
+    composerCollapsed: boolean;
     snapshot: TranscriptMessageSelectionSnapshot;
 };
 
@@ -55,6 +59,7 @@ const INERT_SELECTION_SNAPSHOT: TranscriptMessageSelectionSnapshot = Object.free
     selectedIds: new Set<string>(),
     selectionVersion: 0,
     count: 0,
+    composerCollapsed: false,
 });
 
 function subscribeInertSelection(): () => void {
@@ -80,18 +85,20 @@ const INERT_SELECTION_ACTIONS: TranscriptMessageSelectionActions = Object.freeze
     selectAll: noopSelectionAction,
     deselectAll: noopSelectionAction,
     isSelected: () => false,
+    setComposerCollapsed: noopSelectionAction,
 });
 
 function normalizeIds(ids: ReadonlyArray<string>): string[] {
     return ids.map((id) => id.trim()).filter((id) => id.length > 0);
 }
 
-function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds' | 'selectionVersion'>): TranscriptMessageSelectionSnapshot {
+function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds' | 'selectionVersion' | 'composerCollapsed'>): TranscriptMessageSelectionSnapshot {
     return {
         isSelectionMode: state.isSelectionMode,
         selectedIds: state.selectedIds,
         selectionVersion: state.selectionVersion,
         count: state.selectedIds.size,
+        composerCollapsed: state.composerCollapsed,
     };
 }
 
@@ -103,7 +110,8 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
         isSelectionMode: false,
         selectedIds: new Set(),
         selectionVersion: 0,
-        snapshot: createSnapshot({ isSelectionMode: false, selectedIds: new Set(), selectionVersion: 0 }),
+        composerCollapsed: false,
+        snapshot: createSnapshot({ isSelectionMode: false, selectedIds: new Set(), selectionVersion: 0, composerCollapsed: false }),
     };
 
     const emit = () => {
@@ -120,6 +128,8 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
         state.isSelectionMode = nextIsSelectionMode;
         state.selectedIds = next.selectedIds;
         state.selectionVersion += 1;
+        // Leaving selection gives the composer back.
+        if (!nextIsSelectionMode) state.composerCollapsed = false;
         emit();
     };
 
@@ -180,6 +190,12 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             commit({ isSelectionMode: false, selectedIds: new Set() });
         },
         isSelected: (messageId: string) => state.selectedIds.has(messageId),
+        setComposerCollapsed: (collapsed: boolean) => {
+            const next = collapsed && state.isSelectionMode;
+            if (next === state.composerCollapsed) return;
+            state.composerCollapsed = next;
+            emit();
+        },
     };
 
     return store;

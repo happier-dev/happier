@@ -154,6 +154,7 @@ import { useDiscussionParticipantManagement } from './useDiscussionParticipantMa
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
+import { FindComposerSlotHost, FindComposerSlotProvider } from '@/components/ui/find/FindComposerSlot';
 import { DiscussionProposalDocRead, LOADING_PROPOSAL_DOC, type ReportProposalDocRead } from '@/components/discussions/DiscussionProposalDocRead';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@/components/discussions/DiscussionMessageAttachments';
@@ -417,17 +418,21 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
     }, []);
     const composerBottomGap = useSessionViewContentBottomSpacing(width ?? windowWidth);
     const externalComment = props.composer?.externalComment;
+    // The composer sits in the screen's composer slot, as a Session's does: a phone's collapsed selection bar (and an
+    // open Find) folds it away there without unmounting it (owner 12-02).
     return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
+        <FindComposerSlotProvider>
         {props.beforeSurface}
         <View style={styles.root} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
             <PaneHeaderScrollScope>
                 {externalComment ? null : props.header}
                 <AgentContentView bottomInsetPx={externalComment ? 0 : composerBottomGap} content={externalComment ? null : props.content} input={<>
                     {externalComment ? null : props.banners}
-                    {props.composer ? <DiscussionDraftComposer key="editor" {...props.composer} /> : null}
+                    {props.composer ? <FindComposerSlotHost composer={<DiscussionDraftComposer key="editor" {...props.composer} />} /> : null}
                 </>} />
             </PaneHeaderScrollScope>
         </View>
+        </FindComposerSlotProvider>
     </TranscriptMessageSelectionBoundary>;
 }
 

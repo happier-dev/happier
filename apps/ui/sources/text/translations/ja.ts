@@ -2173,6 +2173,10 @@ export const ja: TranslationStructure = {
 
       exitA11y: '選択モードを終了',
 
+      hideComposer: '入力欄を隠す',
+
+      showComposer: '入力欄を表示',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

@@ -50,6 +50,34 @@ async function click(element: HTMLElement | undefined): Promise<void> {
 }
 
 describe('HappierSelectionActionBar', () => {
+  it('offers one collapse chevron after the verbs and before ✕, announcing whether what it folds is shown', async () => {
+    const onCollapse = vi.fn();
+    const bar = (collapsed: boolean) => <HappierSelectionActionBar visible label="2 selected" count={2} shape="capsule"
+      actions={actions(() => {})} colors={COLORS} reducedMotion
+      host={{ ...host, renderGlyph: (name) => <span data-glyph={name} /> }}
+      collapse={{ collapsed, label: collapsed ? 'Show composer' : 'Hide composer', onPress: onCollapse, testID: 'toggle' }}
+      dismiss={{ label: 'Clear', onPress: () => {} }} />;
+    const mounted = mountThroughReactNativeWeb(bar(false));
+    try {
+      const toggle = buttonNamed(mounted.container, 'Hide composer')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle.querySelector('[data-glyph]')?.getAttribute('data-glyph')).toBe('collapse');
+      // Last before ✕, outside the scrolling verb strip.
+      const buttons = Array.from(mounted.container.querySelectorAll<HTMLElement>('[role="button"]'));
+      expect(buttons.indexOf(toggle)).toBe(buttons.indexOf(buttonNamed(mounted.container, 'Clear')!) - 1);
+      expect(mounted.container.querySelector('[data-testid$=":verbs"]')?.contains(toggle) ?? false).toBe(false);
+      await click(toggle);
+      expect(onCollapse).toHaveBeenCalledTimes(1);
+
+      await mounted.render(bar(true));
+      const shown = buttonNamed(mounted.container, 'Show composer')!;
+      expect(shown.getAttribute('aria-expanded')).toBe('false');
+      expect(shown.querySelector('[data-glyph]')?.getAttribute('data-glyph')).toBe('restore');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('uses the desktop glyph slot for both rendered verbs and width folding', () => {
     const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="2 selected" count={2}
       actions={actions(() => {})} colors={COLORS} host={host} reducedMotion />);

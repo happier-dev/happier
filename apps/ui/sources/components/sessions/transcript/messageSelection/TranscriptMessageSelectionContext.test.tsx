@@ -49,8 +49,11 @@ function SelectionProbe() {
             selectedA={rowA.isSelected}
             selectedB={rowB.isSelected}
             version={state.selectionVersion}
+            collapsed={state.composerCollapsed}
         >
             <ProbeButton testID="enter-a" onPress={() => actions.enter('a')} />
+            <ProbeButton testID="collapse" onPress={() => actions.setComposerCollapsed(true)} />
+            <ProbeButton testID="expand" onPress={() => actions.setComposerCollapsed(false)} />
             <ProbeButton testID="toggle-a" onPress={() => actions.toggle('a')} />
             <ProbeButton testID="toggle-b" onPress={() => actions.toggle('b')} />
             <ProbeButton testID="select-all" onPress={() => actions.selectAll(['a', 'b'])} />
@@ -76,6 +79,27 @@ async function pressByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, t
 }
 
 describe('TranscriptMessageSelectionProvider', () => {
+    it('holds a phone\'s composer collapse only while selecting and gives the composer back when selection ends', async () => {
+        const screen = await renderScreen(<SelectionHarness eligibleMessageIds={['a', 'b']} />);
+
+        // Nothing to collapse outside selection.
+        await pressByTestId(screen, 'collapse');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: false, collapsed: false });
+
+        await pressByTestId(screen, 'enter-a');
+        await pressByTestId(screen, 'collapse');
+        // Collapsing changes no row's selection.
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, collapsed: true, version: 1 });
+        await pressByTestId(screen, 'expand');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, collapsed: false });
+
+        await pressByTestId(screen, 'collapse');
+        await pressByTestId(screen, 'exit');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: false, collapsed: false });
+        await pressByTestId(screen, 'enter-a');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, collapsed: false });
+    });
+
     it('returns an inert optional selection state outside a provider', async () => {
         const screen = await renderScreen(<OptionalSelectionProbe />);
 

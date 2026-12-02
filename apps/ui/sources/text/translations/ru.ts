@@ -2020,6 +2020,10 @@ export const ru: TranslationStructure = {
 
       exitA11y: 'Выйти из режима выбора',
 
+      hideComposer: 'Скрыть поле ввода',
+
+      showComposer: 'Показать поле ввода',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

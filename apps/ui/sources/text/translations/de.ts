@@ -1800,6 +1800,10 @@ export const de: TranslationStructure = {
 
         exitA11y: 'Auswahlmodus beenden',
 
+        hideComposer: 'Eingabe ausblenden',
+
+        showComposer: 'Eingabe einblenden',
+
         rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
         selectedCount: ({ count }: { count: number }) => count === 1 ? '1 Nachricht ausgewählt' : `${count} Nachrichten ausgewählt`,

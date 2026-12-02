@@ -927,6 +927,7 @@ export {
   HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX,
   resolveHappierSelectionActionBarLayout,
   type HappierSelectionActionBarAction,
+  type HappierSelectionActionBarGlyph,
   type HappierSelectionActionBarHost,
   type HappierSelectionActionBarLayout,
   type HappierSelectionActionBarOverflowItem,

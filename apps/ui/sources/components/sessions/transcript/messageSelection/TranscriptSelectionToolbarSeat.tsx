@@ -5,12 +5,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useReportSessionCockpitTranscriptBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 /**
- * Where the selection bar sits beside a wide transcript: floating just above the composer stack, taking no height
- * (owner 06), so starting a selection never pushes the transcript or the composer. It does cover the transcript's
- * end, so it reports what it covers (its height and the gap to the composer) to the transcript clearance band: the
- * last message scrolls clear of it (owner 12-01 P2). On a phone the bar takes the tab bar's slot instead, leaving
- * this seat empty, so it covers and reports nothing. Only the bar takes pointer input; the empty band around it
- * passes presses through to the transcript.
+ * Where the selection bar sits beside the transcript at every width: floating just above the composer stack, taking
+ * no height (owner 06, 12-02), so starting a selection moves neither the transcript nor the composer. It covers the
+ * transcript's end, so it reports what it covers (its height and the gap to the composer) to the transcript clearance
+ * band, which the list keeps as end room: a short scroll brings the last message clear of it and no row moves. A
+ * phone's collapsed bar takes the tab bar's slot instead, leaving this seat empty, so it covers and reports nothing.
+ * Only the bar takes pointer input; the empty band around it passes presses through to the transcript.
  */
 export function TranscriptSelectionToolbarSeat(
   props: Readonly<{ children: React.ReactNode }>,

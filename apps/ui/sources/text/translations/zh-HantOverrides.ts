@@ -2198,6 +2198,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
         exitA11y: '退出選取模式',
 
+        hideComposer: '隱藏輸入框',
+
+        showComposer: '顯示輸入框',
+
         rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
         selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

@@ -345,7 +345,8 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
     OverflowMenu: presentationHost?.selectionBarHost?.OverflowMenu ?? PluginSelectionBarOverflowMenu,
     ActionHint: presentationHost?.selectionBarHost?.ActionHint,
     // The plugin Menu draws its own trigger, so the count is never a chip here and has no chevron to draw.
-    renderGlyph: (glyph: 'dismiss' | 'more' | 'expand', color: string, size: number) => glyph === 'expand' ? null : presentationHost
+    // A plugin List's bar has no collapse control; only the count chip's chevron is absent here.
+    renderGlyph: (glyph: 'dismiss' | 'more' | 'expand' | 'collapse' | 'restore', color: string, size: number) => glyph !== 'dismiss' && glyph !== 'more' ? null : presentationHost
       ? presentationHost.renderIcon({ name: glyph === 'dismiss' ? 'close' : 'more', size, color })
       : <HappierText style={{ color, fontSize: size, lineHeight: size + 4 }}>{glyph === 'dismiss' ? '✕' : '⋯'}</HappierText>,
   }), [presentationHost]);

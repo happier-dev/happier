@@ -2004,6 +2004,10 @@ export const zhHans: TranslationStructure = {
 
       exitA11y: '退出选择模式',
 
+      hideComposer: '隐藏输入框',
+
+      showComposer: '显示输入框',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

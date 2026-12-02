@@ -74,6 +74,8 @@ export type HappierSelectionActionBarOverflowItem = Readonly<{
  * What the embedding runtime supplies, so the bar keeps each runtime's own typography (core's font
  * scale, a plugin's environment text), glyph set, anchored menu and help text without the bar owning a second one.
  */
+export type HappierSelectionActionBarGlyph = 'dismiss' | 'more' | 'expand' | 'collapse' | 'restore';
+
 export type HappierSelectionActionBarHost = Readonly<{
   VerbStrip?: ComponentType<import('../layout/Layout.js').HappierScrollAreaProps & Readonly<{ scrolling: boolean }>>;
   Text: ComponentType<Readonly<{
@@ -85,8 +87,11 @@ export type HappierSelectionActionBarHost = Readonly<{
     /** Tabular figures, so a changing count does not jitter. `fontVariant` is host-private, not portable style. */
     tabularNumbers?: boolean;
   }>>;
-  /** `expand`: the count chip's small chevron; a runtime without one returns null. */
-  renderGlyph: (glyph: 'dismiss' | 'more' | 'expand', color: string, size: number) => ReactNode;
+  /**
+   * `expand`: the count chip's small chevron; a runtime without one returns null. `collapse` / `restore`: the bar's
+   * hide and show chevrons (down and up) for what it stands above.
+   */
+  renderGlyph: (glyph: HappierSelectionActionBarGlyph, color: string, size: number) => ReactNode;
   OverflowMenu: ComponentType<Readonly<{
     items: readonly HappierSelectionActionBarOverflowItem[];
     onSelect: (id: string) => void;
@@ -132,6 +137,12 @@ export type HappierSelectionActionBarProps = Readonly<{
     testID?: string;
     shortcutCommandId?: string;
   }>;
+  /**
+   * A bar that can fold away what it stands above (a phone transcript's composer and tab bar): one chevron after ⋯ and
+   * before ✕, outside the verb strip. `collapsed` turns it from hide (down) to show (up); it announces as expanded
+   * while what it hides is shown.
+   */
+  collapse?: Readonly<{ collapsed: boolean; label: string; onPress: () => unknown; testID?: string }>;
   /** Accessible name of the ⋯ that holds overflow-placed actions. */
   moreLabel?: string;
   /**
@@ -224,6 +235,7 @@ type Presented = Readonly<{
   status?: string | null;
   statusTestID?: string;
   actions: readonly HappierSelectionActionBarAction[];
+  collapse: HappierSelectionActionBarProps['collapse'];
   dismiss: HappierSelectionActionBarProps['dismiss'];
 }>;
 
@@ -260,6 +272,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       status: props.status,
       statusTestID: props.statusTestID,
       actions: props.actions,
+      collapse: props.collapse,
       dismiss: props.dismiss,
     };
   }
@@ -349,6 +362,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
 
   if (!presented) return null;
   const dismiss = presented.dismiss;
+  const collapse = presented.collapse;
   const { foreground, primary } = props.colors;
   const Text = props.host.Text;
   const VerbStrip = props.host.VerbStrip ?? HappierScrollArea;
@@ -398,6 +412,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     ? <Text numberOfLines={1} style={{ ...actionTextStyle, color: foreground }}>{dismiss.label}</Text>
     : props.host.renderGlyph('dismiss', foreground, geometry.glyph)) : null;
   const rowStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, paddingHorizontal: geometry.inset };
+  const collapseFace = collapse ? props.host.renderGlyph(collapse.collapsed ? 'restore' : 'collapse', foreground, geometry.glyph) : null;
 
   // A measuring copy of the bar with every listed action inline, laid out at its natural width: never focusable,
   // never announced, never drawn. Its status is left out, since a status shrinks beside the verbs.
@@ -408,6 +423,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
         {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}>{actionFace(action, labels)}</View>)}
         {menuOnly ? <View style={glyphBox}>{props.host.renderGlyph('more', foreground, geometry.glyph)}</View> : null}
+        {collapse ? <View style={glyphBox}>{collapseFace}</View> : null}
         {dismiss ? <View style={dismissBoxStyle}>{dismissFace}</View> : null}
       </View>
     </View>
@@ -554,6 +570,19 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               ), isOpen)}
             />
           ) : null}
+          {collapse ? hinted(collapse.label, undefined, 'collapse', (
+          <HappierPressable
+            testID={collapse.testID}
+            accessibilityLabel={collapse.label}
+            expanded={!collapse.collapsed}
+            hitReach={ACTION_HIT_REACH}
+            onPress={collapse.onPress}
+            style={({ pressed, focused }) => ({ ...glyphBox, ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+              ...happierFocusRingStyle({ visible: focused, color: foreground, placement: 'inset' }), opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
+          >
+            {collapseFace}
+          </HappierPressable>
+          )) : null}
           {dismiss ? hinted(dismiss.presentation === 'label' ? '' : dismiss.label, dismiss.shortcutCommandId, 'dismiss', (
           <HappierPressable
             testID={dismiss.testID}

@@ -2026,6 +2026,10 @@ export const ca: TranslationStructure = {
 
         exitA11y: 'Surt del mode de selecció',
 
+        hideComposer: "Amaga l'editor",
+
+        showComposer: "Mostra l'editor",
+
         rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
         selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

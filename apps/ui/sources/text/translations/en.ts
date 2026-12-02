@@ -1611,6 +1611,10 @@ const enTranscript = {
 
     exitA11y: 'Exit selection mode',
 
+    hideComposer: 'Hide composer',
+
+    showComposer: 'Show composer',
+
     rowA11y: ({ role, preview }: { role: string; preview: string }) =>
       `${role}: ${preview}`,
 

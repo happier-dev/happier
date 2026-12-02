@@ -2192,6 +2192,10 @@ export const es: TranslationStructure = {
 
       exitA11y: 'Salir del modo de selección',
 
+      hideComposer: 'Ocultar el editor',
+
+      showComposer: 'Mostrar el editor',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

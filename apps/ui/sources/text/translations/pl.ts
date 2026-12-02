@@ -2019,6 +2019,10 @@ export const pl: TranslationStructure = {
 
       exitA11y: 'Wyłącz tryb zaznaczania',
 
+      hideComposer: 'Ukryj pole wiadomości',
+
+      showComposer: 'Pokaż pole wiadomości',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,

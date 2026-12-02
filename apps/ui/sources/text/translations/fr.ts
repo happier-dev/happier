@@ -2019,6 +2019,10 @@ export const fr: TranslationStructure = {
 
       exitA11y: 'Quitter le mode sélection',
 
+      hideComposer: 'Masquer la saisie',
+
+      showComposer: 'Afficher la saisie',
+
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
       selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message sélectionné' : `${count} messages sélectionnés`,

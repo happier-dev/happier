@@ -16,6 +16,7 @@ import { t } from '@/text';
 import { useSelectionBarPlacement } from './useSelectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
+import { useDeviceType } from '@/utils/platform/responsive';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface';
@@ -45,7 +46,7 @@ const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
     Text: CoreSelectionBarText,
     OverflowMenu: CoreSelectionBarOverflowMenu,
     ActionHint: CoreSelectionBarActionHint,
-    renderGlyph: (glyph, color, size) => <Icon name={glyph === 'dismiss' ? 'x' : glyph === 'more' ? 'dots-three' : 'caret-down'} size={size} color={color} />,
+    renderGlyph: (glyph, color, size) => <Icon name={glyph === 'dismiss' ? 'x' : glyph === 'more' ? 'dots-three' : glyph === 'restore' ? 'caret-up' : 'caret-down'} size={size} color={color} />,
 };
 
 // A sheet preview scrolls within the sheet; it never claims the Session band's horizontal axis.
@@ -63,8 +64,9 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
      * last content while it shows. Its parent is the page's own frame, not its scroll content. On a phone it is the
      * one bottom chrome while it shows: the tab bar yields, and the bar takes its slot and capsule.
      * `inline`: a surface that seats the bar itself at every width (a dialog's footer, code selection's own phone seat).
-     * `seated`: a surface that seats the bar itself on a wide layout (the transcript above its composer); on a phone it
-     * takes the tab bar's slot while it shows, as a pinned bar does and a plugin List's footer does (owner 12-01 P2).
+     * `seated`: a surface that seats the bar itself (the transcript, just above its composer), a pill on a wide layout
+     * and the phone capsule on a phone, where it offers `collapse`: collapsed, it takes the tab bar's slot as a pinned
+     * bar does, and its surface folds the composer away (owner 12-02, superseding 12-01 P2).
      */
     placement?: 'inline' | 'pinned' | 'seated';
     listType: SelectionBarListType;
@@ -80,7 +82,14 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
 export function SelectionActionBar({ placement = 'pinned', listType, ...props }: SelectionActionBarProps): React.ReactElement | null {
     const { theme } = useUnistyles();
     // The shell decides once that a page bar holds the phone's bottom; the tab bar folds while it does.
-    const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement !== 'inline' && props.visible);
+    const phone = useDeviceType() === 'phone';
+    const seatedOnPhone = placement === 'seated' && phone;
+    const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement === 'seated'
+        ? props.visible && seatedOnPhone && props.collapse?.collapsed === true
+        : placement !== 'inline' && props.visible);
+    // The collapse chevron is a phone control: on a wide layout nothing below the bar folds away.
+    const collapse = seatedOnPhone ? props.collapse : undefined;
+    const shape = claimsPhoneBottom || seatedOnPhone ? 'capsule' : 'pill';
     const bottom = useSelectionActionBarPinnedBottom(claimsPhoneBottom);
     const reducedMotion = useReducedMotionPreference();
     // Floating glass in the page's ink, like the tab bar and menus; only the primary verb wears the inverted pair.
@@ -93,19 +102,21 @@ export function SelectionActionBar({ placement = 'pinned', listType, ...props }:
         theme.colors.state.danger.foreground, theme.colors.state.danger.textForeground]);
     const renderPreview = React.useCallback((actions: readonly HappierSelectionActionBarAction[]) => (
         <HappierSelectionActionBar {...props} visible colors={colors} host={CORE_SELECTION_BAR_PREVIEW_HOST}
-            reducedMotion moreLabel={t('common.moreActions')} shape={claimsPhoneBottom ? 'capsule' : 'pill'}
+            reducedMotion moreLabel={t('common.moreActions')} shape={shape}
+            collapse={collapse ? { ...collapse, onPress() {} } : undefined}
             dismiss={props.dismiss ? { ...props.dismiss, onPress() {} } : undefined}
             selectAll={props.selectAll ? { ...props.selectAll, onPress() {} } : undefined}
             onLayoutChange={undefined} actions={actions.map(action => ({ ...action, onPress() {}, onLongPress: undefined }))}
             renderMaterialSurface={renderSelectionBarMaterialSurface} />
-    ), [props, colors, claimsPhoneBottom]);
+    ), [props, colors, shape, collapse]);
     const selectionPlacement = useSelectionBarPlacement(listType, props.actions, renderPreview);
     const bar = (
         <HappierSelectionActionBar
             {...props}
             actions={selectionPlacement.actions}
             colors={colors}
-            shape={claimsPhoneBottom ? 'capsule' : 'pill'}
+            shape={shape}
+            collapse={collapse}
             host={CORE_SELECTION_BAR_HOST}
             reducedMotion={reducedMotion}
             moreLabel={t('common.moreActions')}
