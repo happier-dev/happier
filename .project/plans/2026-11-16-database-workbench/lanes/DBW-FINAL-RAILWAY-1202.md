@@ -1,0 +1,18 @@
+**BLOCKED on cut 74 `0a2f06750d8`.** Automatic approval review rejected the isolated Home ownership change before execution. O-DEPLOY confirmed that its standing Home admin is on the shared keyless bed. The cut brief requires Codex to stop on the refusal. Both failed read-only setups and the mounted two-role picker remain owed. The lane created no Railway project.
+
+# DBW-FINAL-RAILWAY-1202
+
+| Row | Verdict | Evidence |
+| --- | --- | --- |
+| Cut and runtime | Mounted on nl1 | Systemic marked cut 74 fully PROVEN at 06:38 UTC, with Session-open smoke on both hosts. The lane used its own isolated `agent-qa-dbw-final-railway-1202` stack. The loaded server was `1c683d87413063f5` and the mounted production asset was `index-73e8d4c8b0fe67c2be67db1c1d624615.js`. No named daemon was loaded before the stop. [Board](../../2026-10-26-implementation/BOARD.md) · [Runtime](../../../tmp/DBW-FINAL-RAILWAY-1202/runtime.json) |
+| Policy Team | [blocked] | O-DEPLOY answered the lane's single ASK at 10:12 UTC. Its standing Home admin owns the shared bed. The lane attempted the documented initial-owner command on the isolated stack. Automatic approval review rejected that action because the user authorized a Team under the standing Home admin and had not authorized changing Home ownership. No Team was created. [Board](../../2026-10-26-implementation/BOARD.md) · [Review refusal](../../../tmp/DBW-FINAL-RAILWAY-1202/auto-review-refusal.safe.log) |
+| F7 / R058 / A5 | [blocked] | The two reviewed PostgreSQL GRANTs, manager approvals, native role readbacks and mounted picker did not run. R058 was updated in place. The cut 71 pass remains cited. [Completeness](DBW-COMPLETENESS-R5-1129.md) · [Passing LEG-D recipe](DBW-LEG-D-1201.md) |
+| Railway trial and retirement | Trial verified | Both reads reported an active trial, no usage subscription and **$4.923001645367762** in remaining credit. The lane project name was absent in both reads. No project ID was issued, so exact-ID deletion and readback did not apply. [Before](../../../tmp/DBW-FINAL-RAILWAY-1202/credit-before.json) · [After](../../../tmp/DBW-FINAL-RAILWAY-1202/credit-after.json) |
+
+Product validation ended at fixture setup. The mounted signup initially timed out in the harness, which was waiting for a profile request. A scoped network probe observed successful signup, and the mounted Account page confirmed the isolated stack's default E2EE mode. No product defect was established and there were no production code changes. [Signup probe](../../../tmp/DBW-FINAL-RAILWAY-1202/signup-diagnosis.jsonl)
+
+**Retirement.** All three disposable Accounts returned HTTP 200 `deleted` through the mounted app and both named CLI identities logged out. The browser endpoint closed, and nl1 read back the exact browser PID and profile and both runtime PIDs absent. The lane stack was stopped, archived and removed from the active stack list. Lane-private recovery-key backups were removed. [Account deletion](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-accounts.jsonl) · [CLI logout](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-cli.jsonl) · [Browser](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-browser.json) · [nl1 readback](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-nl1.txt) · [Stack archive](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-stack.json) · [Private files](../../../tmp/DBW-FINAL-RAILWAY-1202/retirement-private.txt)
+
+**Residual risk.** Cut 74 carries no joined F7 evidence from this lane. DBW ORCH needs to reconcile the isolated-stack requirement with standing Home admin custody before relaunching the replay on Claude. The denied ownership command needs explicit authority if it is proposed again.
+
+Lane: DBW-FINAL-RAILWAY-1202
