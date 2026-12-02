@@ -6740,6 +6740,7 @@ describe('deployment children retain their controller Action authority', () => {
                     // Reinstall on this Machine: relink the runtime member at its new installation, then save the
                     // unchanged bindings again. Nothing is edited; every grant is re-sealed to the new installation.
                     await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
+                    await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id, state: 'deployed' } });
                     const reinstalledKeys = nacl.sign.keyPair();
                     const currentInstallationId = crypto.randomUUID();
                     await db.machine.update({ where: { id: f.member.id }, data: { installationId: currentInstallationId,
@@ -6779,6 +6780,110 @@ describe('deployment children retain their controller Action authority', () => {
                             ...currentAccountStoredContentCompatibilityHeaders, ...resealHeaders }, payload: resealBody });
                         expect(resaved.statusCode, resaved.body).toBe(200);
                         expect(await sealedTo()).toEqual([[f.member.id, currentInstallationId]]);
+
+                        // Signed successor Deploy settlement on the replacement Link must reject a fabricated
+                        // servingDeploymentId pointing to the retired predecessor Link's receipt, settle the
+                        // successor receipt active on the successor Link, and admit Backup + Restore prepare
+                        // for the original requester while refusing an unrelated Account.
+                        const resavedEnv = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
+                        const successorLinkBefore = await db.deploymentTargetLink.findUniqueOrThrow({
+                            where: { id: relinked.targetLinkId }, include: { machines: true } });
+                        expect(successorLinkBefore).toMatchObject({ predecessorTargetLinkId: f.link.id, activeDeploymentId: f.receipt.id });
+                        expect(successorLinkBefore.machines).toEqual([expect.objectContaining({
+                            machineId: f.member.id, installationId: currentInstallationId, state: 'joining',
+                        })]);
+                        const deployOperationId = crypto.randomUUID();
+                        const successorReceiptContent = await f.content('deployment-receipt.v1');
+                        const deployInput = {
+                            serverId, environmentId: f.environment.id, targetLinkId: relinked.targetLinkId,
+                            expectedRevision: resavedEnv.revision, expectedTargetLinkRevision: relinked.targetLinkRevision,
+                            requestKey: crypto.randomUUID(), actionOperationId: deployOperationId, ...successorReceiptContent,
+                        };
+                        const deployEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: deployInput };
+                        const deployAuth = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                            accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+                            actionId: 'deployments.deploy', machineId: f.controller.id, target, requestId: deployEnvelope.requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(deployEnvelope) }, { input: deployInput });
+                        const reserved = await inTx(tx => createDeploymentInTx(tx, f.account.id, deployInput, 'deploy', {}, deployAuth.binding));
+                        if (!reserved.ok || !('deploymentId' in reserved)) throw new Error(JSON.stringify(reserved));
+                        const signTransition = (transitionBody: Omit<DeploymentTransitionInputV1, 'proof'>) => ({
+                            ...transitionBody,
+                            proof: signMachineInstallationProof({ privateKey: identity.privateKey, payload: { version: 1,
+                                accountId: f.account.id, machineId: f.controller.id, installationId: identity.installationId,
+                                deploymentTransition: { serverId, environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                                    actionOperationId: deployOperationId, expectedRevision: transitionBody.expectedRevision,
+                                    requestBodyDigest: computeDeploymentTransitionRequestDigestV1(transitionBody) } } }),
+                        });
+                        const staged = await inTx(tx => transitionDeploymentInTx(tx, f.account.id, signTransition({
+                            serverId, environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                            expectedRevision: reserved.deploymentRevision, actionOperationId: deployOperationId,
+                            machineId: f.controller.id, installationId: identity.installationId, kind: 'stage', state: 'running',
+                        })));
+                        if (!staged.ok || !('deploymentRevision' in staged)) throw new Error(JSON.stringify(staged));
+                        const fabricatedPredecessorSettle = await inTx(tx => transitionDeploymentInTx(tx, f.account.id, signTransition({
+                            serverId, environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                            expectedRevision: staged.deploymentRevision, actionOperationId: deployOperationId,
+                            machineId: f.controller.id, installationId: identity.installationId, kind: 'settle', state: 'succeeded',
+                            expectedTargetLinkRevision: relinked.targetLinkRevision, servingDeploymentId: f.receipt.id,
+                        })));
+                        expect(fabricatedPredecessorSettle).toEqual({ ok: false, error: 'deployment_conflict' });
+                        expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: relinked.targetLinkId } })).activeDeploymentId)
+                            .toBe(f.receipt.id);
+                        const settled = await inTx(tx => transitionDeploymentInTx(tx, f.account.id, signTransition({
+                            serverId, environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                            expectedRevision: staged.deploymentRevision, actionOperationId: deployOperationId,
+                            machineId: f.controller.id, installationId: identity.installationId, kind: 'settle', state: 'succeeded',
+                            expectedTargetLinkRevision: relinked.targetLinkRevision,
+                        })));
+                        expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
+                        const successorLinkAfter = await db.deploymentTargetLink.findUniqueOrThrow({
+                            where: { id: relinked.targetLinkId }, include: { machines: true } });
+                        expect(successorLinkAfter.activeDeploymentId).toBe(reserved.deploymentId);
+                        expect(successorLinkAfter.machines).toEqual([expect.objectContaining({
+                            machineId: f.member.id, installationId: currentInstallationId, state: 'active',
+                        })]);
+
+                        const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        const memberTarget = { kind: 'machine' as const, machineId: f.member.id };
+                        const backupInput = buildDeploymentBackupActionInputV1('deployments.backups.run', {
+                            serverId, environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                            targetLinkId: relinked.targetLinkId, machineId: f.member.id, installationId: currentInstallationId,
+                            expectedRevision: reserved.revision, configRevision: 1,
+                        });
+                        const mintBackup = (accountId: string, tokenEpoch: number) => {
+                            const reqEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target: memberTarget, input: backupInput };
+                            return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId, accountId,
+                                authentication: { kind: 'account', tokenEpoch }, actionId: 'deployments.backups.run',
+                                machineId: f.member.id, target: memberTarget, requestId: reqEnvelope.requestId, admittedMachineRole: 'use',
+                                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(reqEnvelope) }, { input: backupInput });
+                        };
+                        const admittedBackup = await mintBackup(f.account.id, f.account.tokenEpoch);
+                        expect(admittedBackup.binding.deploymentNativeAdmission).toMatchObject({
+                            kind: 'backup', actionId: 'deployments.backups.run',
+                            environmentId: f.environment.id, deploymentId: reserved.deploymentId,
+                        });
+                        await expect(mintBackup(unrelated.id, unrelated.tokenEpoch)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+
+                        const restoreInput: DeploymentBackupRestoreInputV1 = {
+                            mode: 'prepare', serverId, environmentId: f.environment.id, targetLinkId: relinked.targetLinkId,
+                            deploymentId: f.receipt.id, machineId: f.member.id, installationId: currentInstallationId,
+                            expectedRevision: reserved.revision,
+                            source: { kind: 'repository', snapshotId: 'predecessor-snapshot' },
+                            destination: { kind: 'database', service: 'database', database: 'app_db' },
+                        };
+                        const mintRestore = (accountId: string, tokenEpoch: number) => {
+                            const reqEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target: memberTarget, input: restoreInput };
+                            return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId, accountId,
+                                authentication: { kind: 'account', tokenEpoch }, actionId: 'deployments.backups.restore',
+                                machineId: f.member.id, target: memberTarget, requestId: reqEnvelope.requestId, admittedMachineRole: 'use',
+                                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(reqEnvelope) }, { input: restoreInput });
+                        };
+                        const admittedRestore = await mintRestore(f.account.id, f.account.tokenEpoch);
+                        expect(admittedRestore.binding.deploymentNativeAdmission).toMatchObject({
+                            kind: 'restore', mode: 'prepare', environmentId: f.environment.id,
+                            targetLinkId: relinked.targetLinkId, deploymentId: f.receipt.id,
+                        });
+                        await expect(mintRestore(unrelated.id, unrelated.tokenEpoch)).rejects.toMatchObject({ code: 'credential_scope_denied' });
                     } finally {
                         await resealRequester.dispose();
                     }

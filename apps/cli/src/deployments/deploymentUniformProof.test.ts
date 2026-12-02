@@ -56,5 +56,9 @@ describe('installation-signed uniform receipt proof', () => {
             index ? { ...row, health: 'unknown' as const } : row) } })).toBeNull();
         expect(readDeploymentUniformTargetLinkRevisionV1({ ...input, targetLink: { ...targetLink, activeDeploymentId: 'changed-serving' } })).toBeNull();
         expect(readDeploymentUniformTargetLinkRevisionV1({ ...input, actionOperationId: 'stale-operation' })).toBeNull();
+        expect(readDeploymentUniformTargetLinkRevisionV1({ ...input,
+            targetLink: { ...targetLink, members: targetLink.members.map(member => ({ ...member, state: 'joining' as const })) },
+            content: { ...content, machineResults: content.machineResults.map(row => ({ ...row, restoration: 'succeeded' as const })) } }),
+        'a link with zero active serving members cannot retain a predecessor serving release').toBeNull();
     });
 });

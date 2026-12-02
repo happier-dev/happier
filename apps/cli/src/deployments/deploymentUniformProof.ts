@@ -16,6 +16,7 @@ export function readDeploymentUniformTargetLinkRevisionV1(input: Readonly<{
     const retainsServingRelease = servingDeploymentId !== undefined
         && 'ownServer' in input.content && input.content.ownServer?.rollbackTarget?.deploymentId === servingDeploymentId
         && input.targetLink.members.some(member => member.state === 'joining')
+        && input.targetLink.members.some(member => member.state !== 'joining')
         && input.actionOperationId !== undefined
         && input.targetLink.members.every(member => {
             const result = results.get(member.machineId);

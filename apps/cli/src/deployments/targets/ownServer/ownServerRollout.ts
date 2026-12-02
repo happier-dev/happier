@@ -208,7 +208,9 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         throw error;
     }
     const joining = admitted.selected ? admitted.link.members.filter(member => member.state === 'joining') : [];
-    const joinOnly = admitted.retainedSourceIntent !== null;
+    const servingMembers = admitted.link.members.filter(member => member.state !== 'joining');
+    const enrollAfterActivate = joining.length > 0 && servingMembers.length === 0;
+    const joinOnly = admitted.retainedSourceIntent !== null && servingMembers.length > 0;
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
         const serving = admitted.selected!.content.ownServer!.approvedInputBasis;
@@ -260,7 +262,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: settled.errorCode, error: settled.errorCode }), { cause: settled });
     };
     try {
-        if (admitted.selected) {
+        if (admitted.selected && !enrollAfterActivate) {
             for (const target of joining) {
                 // Join with U's retained artifacts. A distinct requested B may
                 // continue through ordinary build/rollout after enrollment.
@@ -306,7 +308,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 ownServer: { ...receipt.content.ownServer!, imageArchives: admitted.selected.content.ownServer?.imageArchives } });
         }
         // Observe can stage and write a signed member proof to this same receipt.
-        if (admitted.selected) {
+        if (admitted.selected && !enrollAfterActivate) {
             const observedBatch = await dispatchObserveBatch(admitted.link.members, admitted.selected.deployment.id);
             if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
             for (const observed of observedBatch) {
@@ -382,6 +384,15 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 return settled.ok && !executed.ok && (backupRecovery || executed.errorCode === 'plan_changed'
                     || executed.errorCode === 'effect_in_progress') ? executed : settled;
             }
+        }
+        if (enrollAfterActivate) {
+            // A replacement Link with zero active serving members enrolls
+            // routes against the newly activated containers before settling.
+            const enrolled = await host.enrollMemberRoutes!(request, { link: admitted.link, signal: initial.signal });
+            await read();
+            if (!current()) return finishChild(enrolled);
+            if (!enrolled.ok) return await write(enrolled.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
+                { ...receipt.content, failure: projectFailure('activate', enrolled.errorCode, enrolled) });
         }
         // A known refused settlement is an execution failure, just like a
         // thrown native refusal. An uncertain transport outcome must retain

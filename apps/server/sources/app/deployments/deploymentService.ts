@@ -540,10 +540,27 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     const activatesJoining = input.expectedTargetLinkRevision !== undefined
         && (input.state === 'succeeded' || input.state === 'running_unverified') && joining.length > 0;
     // Join-only settlement proves the existing serving version on the added
-    // installations; it must not replace the uniform receipt with this attempt.
-    if (input.servingDeploymentId !== undefined && (!isController || !activatesJoining
-        || link.sourceKind !== 'host' || link.targetKind !== 'ownServer'
-        || input.servingDeploymentId !== link.activeDeploymentId)) return deploymentFailure('deployment_conflict');
+    // installations; it must not replace the uniform receipt with this attempt,
+    // nor pin a predecessor TargetLink's receipt when zero active members remain.
+    if (input.servingDeploymentId !== undefined) {
+        if (!isController || !activatesJoining
+            || !link.machines.some(member => member.state !== 'joining')
+            || link.sourceKind !== 'host' || link.targetKind !== 'ownServer'
+            || input.servingDeploymentId !== link.activeDeploymentId) return deploymentFailure('deployment_conflict');
+        const retained = await tx.deployment.findFirst({
+            where: { id: input.servingDeploymentId, environmentId: row.environmentId },
+            select: { targetLinkId: true },
+        });
+        if (!retained) return deploymentFailure('deployment_conflict');
+        if (retained.targetLinkId !== row.targetLinkId) {
+            const lineageRows = await tx.deploymentTargetLink.findMany({ where: { environmentId: row.environmentId },
+                select: { id: true, environmentId: true, predecessorTargetLinkId: true } });
+            if (!getDeploymentTargetLinkLineageV1({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined },
+                lineageRows.map(target => ({ ...target, predecessorTargetLinkId: target.predecessorTargetLinkId ?? undefined }))).has(retained.targetLinkId)) {
+                return deploymentFailure('deployment_conflict');
+            }
+        }
+    }
     if (activatesJoining
         && !await haveDeploymentMembershipRoutesInTx(tx, { environmentId: row.environmentId,
             targetLinkId: link.id, members: joining, mode: 'join' })) return deploymentFailure('deployment_conflict');

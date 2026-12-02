@@ -1390,9 +1390,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 // A joining member receives U before attempting B. A fresh
                 // installation has no incumbent; a previous failed rollout can
                 // have left a different recorded generation serving locally.
-                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending'
-                    && snapshot.link.members.some(member => member.machineId === host.machineId
-                        && member.installationId === input.installationId && member.state === 'joining');
+                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
+                    && member.installationId === input.installationId && member.state === 'joining');
+                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
                 const incumbentDeploymentId = restored ? joiningCurrent
                     ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
                     : receipt.deployment.id : snapshot.link.activeDeploymentId;
@@ -1425,7 +1425,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (observed.kind !== 'active') refuse(observed.kind === 'unknown' ? 'outcome_unknown' : 'deployment_generation_required');
                     incumbent = observed.activation;
                 };
-                if (incumbentReceipt && (startFirst || replacesDistinctProject)) await prepareIncumbent(incumbentReceipt, replacesDistinctProject);
+                if (incumbentReceipt && (startFirst || replacesDistinctProject)) await prepareIncumbent(incumbentReceipt, replacesDistinctProject || targetJoining);
                 {
                     const source = await captureOwnServerDeploymentSource({ source: prepared.source,
                         admission: prepared.runtime.source, sharedBinds: rendered.sharedData?.bindings, namedVolumes: rendered.namedVolumes });

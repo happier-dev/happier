@@ -25,7 +25,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { transitionDeploymentInTx } from './deploymentService';
+import { createDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
@@ -500,7 +500,8 @@ describe('current runtime membership replacement', () => {
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
             createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer',
             state: 'configured', ...await artifact('deployment-target-link.v1', {}), machines: { create: members.map((member, position) => ({
-                machineId: member.id, installationId: member.installationId!, position, state: baseline ? 'active' : 'joining',
+                machineId: member.id, installationId: member.installationId!, position,
+                state: baseline || (preserve && position === 0) ? 'active' : 'joining',
             })) },
         } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
@@ -1173,5 +1174,105 @@ describe('current runtime membership replacement', () => {
 
         expect(await runCase('c'.repeat(64))).not.toBeNull();
         expect(await runCase(null)).toBeNull();
+    });
+
+    it('settles a genuine successor-Link Fleet Add with servingDeploymentId from its predecessor lineage', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
+            requestKey: crypto.randomUUID(), name: 'Fleet Add Successor', audience: [],
+            owner: { kind: 'account', accountId: owner.id },
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'owner/fleet-add', cloneUrl: 'https://github.com/owner/fleet-add.git' }, protocol: 'https' },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const keys = nacl.sign.keyPair();
+        const [activeMachine, joiningMachine] = await Promise.all(['Active', 'Joining'].map(host => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationPublicKey: new Uint8Array(keys.publicKey),
+        } })));
+        const artifact = async (kind: string, value: unknown = {}) => {
+            const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Fleet Add' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!created.ok) throw new Error(created.error);
+            return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+            createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: activeMachine!.id, buildMachineId: activeMachine!.id,
+            ...await artifact('deployment-environment.v1') } });
+        const link1 = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
+            createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'deployed', ...await artifact('deployment-target-link.v1'),
+            machines: { create: [{ machineId: activeMachine!.id, installationId: activeMachine!.installationId!, position: 0, state: 'active' }] } } });
+        const servingId = crypto.randomUUID();
+        const basis = createDeploymentReceiptDetailV1().content;
+        await db.deployment.create({ data: { id: servingId, environmentId: environment.id, targetLinkId: link1.id,
+            requestedByAccountId: owner.id, operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(),
+            actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1', { ...basis,
+                machines: [activeMachine!.id], buildMachineId: activeMachine!.id,
+                machineResults: [{ machineId: activeMachine!.id, installationId: activeMachine!.installationId!,
+                    steps: [], activation: 'succeeded', health: 'healthy', currentDeploymentId: servingId }] }) } });
+        await db.deploymentTargetLink.update({ where: { id: link1.id }, data: { activeDeploymentId: servingId } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link1.id } });
+
+        // Fleet Add creates link2 (predecessorTargetLinkId = link1.id, activeDeploymentId = servingId, [active, joining]).
+        const link2Artifact = await artifact('deployment-target-link.v1');
+        const link2 = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, {
+            serverId, environmentId: environment.id, expectedRevision: environment.revision,
+            requestKey: crypto.randomUUID(), targetId: 'own-server', role: 'runtime',
+            replacesLinkId: link1.id, expectedTargetLinkRevision: link1.revision,
+            machines: [
+                { machineId: activeMachine!.id, installationId: activeMachine!.installationId! },
+                { machineId: joiningMachine!.id, installationId: joiningMachine!.installationId! },
+            ],
+            ...link2Artifact,
+        }));
+        if (!link2.ok) throw new Error(JSON.stringify(link2));
+        expect(link2.targetLinkId).not.toBe(link1.id);
+
+        const actionOperationId = crypto.randomUUID();
+        const deployInput = { serverId, environmentId: environment.id, targetLinkId: link2.targetLinkId,
+            expectedRevision: link2.revision, expectedTargetLinkRevision: link2.targetLinkRevision,
+            requestKey: crypto.randomUUID(), actionOperationId, ...await artifact('deployment-receipt.v1') };
+        const target = { kind: 'machine' as const, machineId: activeMachine!.id };
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: deployInput };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: owner.id, authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch },
+            actionId: 'deployments.deploy', machineId: activeMachine!.id, target, requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input: deployInput });
+        const reserved = await inTx(tx => createDeploymentInTx(tx, owner.id, deployInput, 'deploy', {}, authorization.binding));
+        if (!reserved.ok || !('deploymentId' in reserved)) throw new Error(JSON.stringify(reserved));
+
+        const signTransition = (transitionBody: Omit<DeploymentTransitionInputV1, 'proof'>) => ({
+            ...transitionBody,
+            proof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1,
+                accountId: owner.id, machineId: activeMachine!.id, installationId: activeMachine!.installationId!,
+                deploymentTransition: { serverId, environmentId: environment.id, deploymentId: reserved.deploymentId,
+                    actionOperationId, expectedRevision: transitionBody.expectedRevision,
+                    requestBodyDigest: computeDeploymentTransitionRequestDigestV1(transitionBody) } } }),
+        });
+        const staged = await inTx(tx => transitionDeploymentInTx(tx, owner.id, signTransition({
+            serverId, environmentId: environment.id, deploymentId: reserved.deploymentId,
+            expectedRevision: reserved.deploymentRevision, actionOperationId,
+            machineId: activeMachine!.id, installationId: activeMachine!.installationId!, kind: 'stage', state: 'running',
+        })));
+        if (!staged.ok || !('deploymentRevision' in staged)) throw new Error(JSON.stringify(staged));
+
+        const settled = await inTx(tx => transitionDeploymentInTx(tx, owner.id, signTransition({
+            serverId, environmentId: environment.id, deploymentId: reserved.deploymentId,
+            expectedRevision: staged.deploymentRevision, actionOperationId,
+            machineId: activeMachine!.id, installationId: activeMachine!.installationId!, kind: 'settle', state: 'succeeded',
+            expectedTargetLinkRevision: link2.targetLinkRevision, servingDeploymentId: servingId,
+        })));
+        expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
+        const updatedLink2 = await db.deploymentTargetLink.findUniqueOrThrow({
+            where: { id: link2.targetLinkId }, include: { machines: { orderBy: { position: 'asc' } } } });
+        expect(updatedLink2.activeDeploymentId).toBe(servingId);
+        expect(updatedLink2.machines.map(member => member.state)).toEqual(['active', 'active']);
     });
 });
