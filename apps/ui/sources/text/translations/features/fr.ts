@@ -9538,7 +9538,8 @@ const machineDetailPageTranslations = { fr: translated({
                 native: {
                     title: "Bac à sable propre à l’agent",
                     description: "Permet à l’agent d’activer son propre bac à sable dans celui où il tourne. Désactivé sauf si tu l’actives.",
-                    noSandbox: "Ne compte que si le travail s’exécute dans un bac à sable.",
+                    noSandbox: "Choisissez d’abord un bac à sable pour l’une des lignes ci-dessus.",
+                    needsSandbox: "Ajoutez d’abord un bac à sable ci-dessous, puis choisissez-le ci-dessus.",
                     unavailable: "Non disponible pour ce type de bac à sable.",
                     unavailableIn: ({ names }: { names: string }) => `Non disponible pour ce type de bac à sable : ${names}.`,
                 },
@@ -9878,6 +9879,7 @@ const machineDetailPageTranslations = { fr: translated({
                 preparing: ({ machine }) => `Lecture exacte de ce que ${machine} installerait…`,
                 approvalWaiting: `En attente d’approbation avant l’installation`,
                 installCount: ({ count }) => count === 1 ? `Installer 1 mise à jour` : `Installer ${count} mises à jour`,
+                installNeedsAdmin: "L’installation des mises à jour nécessite un accès administrateur.",
                 admin: {
                     title: `Pouvoir d’administrateur`,
                     headlineUnknown: ({ machine }) => `Happier n’a pas encore signalé son pouvoir d’administrateur sur ${machine}.`,

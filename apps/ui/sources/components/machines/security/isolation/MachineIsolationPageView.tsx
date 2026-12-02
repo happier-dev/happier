@@ -151,8 +151,12 @@ export function MachineIsolationPageView(props: MachineIsolationPageViewProps) {
       ? `${t('machineDetailPage.isolation.native.description')} ${t('machineDetailPage.isolation.native.unavailableIn', { names: native.unsupported.join(', ') })}`
       : native.usesSandbox
         ? t('machineDetailPage.isolation.native.description')
-        : t('machineDetailPage.isolation.native.noSandbox');
-  const nativeDisabled = disabled || (native.allUnsupported && !nativeOn);
+        // A dependent row says what it needs first: a sandbox to add, or one of the rows above to run in one.
+        : entries.length === 0
+          ? t('machineDetailPage.isolation.native.needsSandbox')
+          : t('machineDetailPage.isolation.native.noSandbox');
+  // Turning it on can't do anything until work runs in a sandbox that can host it; an already-on switch can still go off.
+  const nativeDisabled = disabled || ((native.allUnsupported || !native.usesSandbox) && !nativeOn);
   const checkFailure = props.checkFailure ? (
     <SurfaceStateCard
       testID="machine-isolation-check-failure"

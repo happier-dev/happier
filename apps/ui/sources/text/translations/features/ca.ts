@@ -9522,7 +9522,8 @@ const machineDetailPageTranslations = { ca: translated({
                 native: {
                     title: "Sandbox propi de l’agent",
                     description: "Permet que l’agent activi el seu propi sandbox dins del que s’executa. Desactivat tret que l’activis.",
-                    noSandbox: "Només compta quan la feina s’executa en un sandbox.",
+                    noSandbox: "Primer tria un sandbox per a una de les files de dalt.",
+                    needsSandbox: "Primer afegeix un sandbox a sota i després tria’l a dalt.",
                     unavailable: "No disponible en aquest tipus de sandbox.",
                     unavailableIn: ({ names }: { names: string }) => `No disponible en aquest tipus de sandbox: ${names}.`,
                 },
@@ -9862,6 +9863,7 @@ const machineDetailPageTranslations = { ca: translated({
                 preparing: ({ machine }) => `Llegint exactament què instal·laria ${machine}…`,
                 approvalWaiting: `Esperant l’aprovació per instal·lar`,
                 installCount: ({ count }) => count === 1 ? `Instal·la 1 actualització` : `Instal·la ${count} actualitzacions`,
+                installNeedsAdmin: "Per instal·lar actualitzacions cal accés d’administrador.",
                 admin: {
                     title: `Poder d’administrador`,
                     headlineUnknown: ({ machine }) => `Happier encara no ha informat del seu poder d’administrador a ${machine}.`,

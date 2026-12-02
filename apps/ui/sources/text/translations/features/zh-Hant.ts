@@ -9416,7 +9416,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 native: {
                     title: "代理自己的沙箱",
                     description: "讓代理在它執行的沙箱裡開啟自己的沙箱。除非你開啟，否則維持關閉。",
-                    noSandbox: "只在工作於沙箱中執行時才有影響。",
+                    noSandbox: "請先為上方某一列選擇一個沙箱。",
+                    needsSandbox: "請先在下方新增沙箱，再於上方選擇它。",
                     unavailable: "此沙箱類型無法使用。",
                     unavailableIn: ({ names }: { names: string }) => `此沙箱類型無法使用：${names}。`,
                 },
@@ -9756,6 +9757,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 preparing: ({ machine }) => `正在讀取 ${machine} 將安裝的確切內容…`,
                 approvalWaiting: `安裝前等待核准`,
                 installCount: ({ count }) => `安裝 ${count} 個更新`,
+                installNeedsAdmin: "安裝更新需要管理員權限。",
                 admin: {
                     title: `管理員權限`,
                     headlineUnknown: ({ machine }) => `Happier 尚未回報其在 ${machine} 上的管理員權限。`,

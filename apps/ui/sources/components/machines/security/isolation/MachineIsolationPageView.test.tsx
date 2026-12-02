@@ -71,7 +71,15 @@ describe('Machine isolation page', () => {
             expect(target(kind)).toMatchObject({ selectedId: 'directly', disabled: false });
             expect(lifecycle(kind)).toBeUndefined();
         }
-        expect(nativeSwitch).toMatchObject({ value: false, disabled: false });
+        // Nothing runs in a sandbox, so the switch could not do anything yet: it waits and says what it needs first.
+        expect(nativeSwitch).toMatchObject({ value: false, disabled: true });
+        expect(native?.subtitle).toBe('machineDetailPage.isolation.native.needsSandbox');
+    });
+
+    it('lets the Agent’s own sandbox wait for a row to choose an added sandbox', async () => {
+        const unused = { ...CONFIGURED, workKinds: DIRECTLY.workKinds };
+        const { nativeSwitch, native } = await render({ policy: unused, entries: ENTRIES });
+        expect(nativeSwitch).toMatchObject({ value: false, disabled: true });
         expect(native?.subtitle).toBe('machineDetailPage.isolation.native.noSandbox');
     });
 

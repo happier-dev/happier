@@ -9476,7 +9476,8 @@ const machineDetailPageTranslations = { ja: translated({
                 native: {
                     title: "エージェント自身のサンドボックス",
                     description: "エージェントが、実行中のサンドボックスの中で自分のサンドボックスを使えるようにします。オンにするまではオフです。",
-                    noSandbox: "作業がサンドボックスで実行されるときだけ関係します。",
+                    noSandbox: "まず上のいずれかの行でサンドボックスを選んでください。",
+                    needsSandbox: "まず下でサンドボックスを追加し、上で選んでください。",
                     unavailable: "このサンドボックスの種類では使えません。",
                     unavailableIn: ({ names }: { names: string }) => `このサンドボックスの種類では使えません: ${names}。`,
                 },
@@ -9816,6 +9817,7 @@ const machineDetailPageTranslations = { ja: translated({
                 preparing: ({ machine }) => `${machine} がインストールする内容を読み取り中…`,
                 approvalWaiting: `インストールの承認を待っています`,
                 installCount: ({ count }) => `${count} 件をインストール`,
+                installNeedsAdmin: "アップデートのインストールには管理者アクセスが必要です。",
                 admin: {
                     title: `管理者権限`,
                     headlineUnknown: ({ machine }) => `Happier は ${machine} での管理者権限をまだ報告していません。`,

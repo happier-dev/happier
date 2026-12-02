@@ -85,6 +85,8 @@ export type MachineSecurityControls = Readonly<{
   onDismissReboot: () => void;
   onOpenApproval: (artifactId: string) => void;
   onOpenOperation: (operationId: string) => void;
+  /** Brings Administrator power into view: the way to the access an install needs. */
+  onOpenAdminAccess: () => void;
 }>;
 
 /**
@@ -182,6 +184,9 @@ export function MachineSecuritySection(
   }, [props.refreshKey, refresh]);
 
   const { prepare, apply, cancel } = updatesReview;
+  // Each press of an admin recovery reveals Administrator power again, even when it is already the last one asked.
+  const [adminReveal, setAdminReveal] = React.useState(0);
+  const adminHost = useSettingReveal(adminReveal > 0 ? String(adminReveal) : null, 0);
   const controls: MachineSecurityControls = {
     review: updatesReview.review,
     onPrepare: (scope, hold) => {
@@ -201,10 +206,8 @@ export function MachineSecuritySection(
       router.push(buildApprovalHref(artifactId, props.serverId) as never),
     onOpenOperation: (operationId) =>
       openActionOperationDetail({ serverId: props.serverId, operationId }),
+    onOpenAdminAccess: () => setAdminReveal((count) => count + 1),
   };
-  // Each press of the admin recovery reveals Administrator power again, even when it is already the last one asked.
-  const [adminReveal, setAdminReveal] = React.useState(0);
-  const adminHost = useSettingReveal(adminReveal > 0 ? String(adminReveal) : null, 0);
   const fix: MachineSecurityRepairControls = {
     canFix: props.canManage && props.online === true,
     canRecheck: props.online === true,
@@ -831,6 +834,8 @@ function UpdatesReviewCard(
       const prerequisite = review.kind === 'review'
         ? describeActionExecutionPrerequisite(review.setupReview?.administratorUnavailable?.reasonCode)
         : null;
+      // Missing administrator access is set on this same page: the review leads there instead of a dead Install.
+      const needsAdminAccess = prerequisite?.recovery === 'machine_security';
       return (
         <>
         <ItemGroup
@@ -841,7 +846,7 @@ function UpdatesReviewCard(
               : `${s}.reviewTitleAll`,
             { machine },
           )}
-          description={prerequisite?.message ?? confirmation?.summary ?? (hold
+          description={needsAdminAccess ? t(`${s}.installNeedsAdmin`) : prerequisite?.message ?? confirmation?.summary ?? (hold
             ? (hold.operation === 'hold' ? t(`${s}.heldPackageReason`) : undefined)
             : t(`${s}.reviewDescription`))}
         >
@@ -898,7 +903,14 @@ function UpdatesReviewCard(
         {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it. */}
         <ItemGroup surface="none">
           <SectionButtonRow>
-            <RoundButton
+            {needsAdminAccess ? (
+              <RoundButton
+                testID="machine-security-admin-access"
+                size="small"
+                title={t(`${s}.grade.recoverAdminAccess`)}
+                onPress={props.controls.onOpenAdminAccess}
+              />
+            ) : <RoundButton
               testID="machine-security-apply"
               size="small"
               title={holdLabel ?? t(`${s}.installCount`, { count: packages.length })}
@@ -906,7 +918,7 @@ function UpdatesReviewCard(
               {...(prerequisite ? { accessibilityHint: prerequisite.message } : {})}
               loading={review.kind === 'applying' && approval === null && !confirmation}
               onPress={props.controls.onApply}
-            />
+            />}
             <RoundButton
               testID="machine-security-cancel"
               size="small"

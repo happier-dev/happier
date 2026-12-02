@@ -185,7 +185,7 @@ function MachineHoldsSpecimen() {
                 },
                 onCancel: () => setReview({ kind: 'idle' }),
                 reboot: { kind: 'idle' }, canReboot: false, onReboot: noop,
-                onDismissReboot: noop, onOpenApproval: noop, onOpenOperation: noop,
+                onDismissReboot: noop, onOpenApproval: noop, onOpenOperation: noop, onOpenAdminAccess: noop,
             }} />
             <CoreCollectionScope>
                 <MachineFleetUpdatesTable testID="updates-demo.fleet-holds" onOpen={noop} rows={[{

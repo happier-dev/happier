@@ -55,6 +55,7 @@ function controls(
     onDismissReboot: vi.fn(),
     onOpenApproval: vi.fn(),
     onOpenOperation: vi.fn(),
+    onOpenAdminAccess: vi.fn(),
     ...overrides,
   };
 }
@@ -126,6 +127,22 @@ describe('Machine → Security page', () => {
       heldPackages: ['openssl'] }), true);
     expect(findTestInstanceByTypeWithProps(clean, ItemGroup, { testID: 'machine-security-updates-group' })?.props.description)
       .toBeUndefined();
+  });
+
+  it('leads an install that needs administrator access to Administrator power instead of a dead Install', async () => {
+    const plan = { v: 1 as const, basis: { kind: 'updates' as const, machineId: 'shop', scope: 'all' as const }, steps: [], nativeFacts: [],
+      planDigest: 'd'.repeat(64) };
+    const onOpenAdminAccess = vi.fn();
+    const screen = await render(model({ status: 'drifted', pendingSecurity: 1, pendingAll: 1, rebootNeeded: false }), true, controls({
+      onOpenAdminAccess,
+      review: { kind: 'review', scope: 'all', plan, packages: [{ name: 'openssl', version: '3.0.2' }],
+        setupReview: { administratorRequired: true, administratorUnavailable: { reasonCode: 'mode_none' } } as never },
+    }));
+    const group = findTestInstanceByTypeWithProps(screen, ItemGroup, { testID: 'machine-security-review-card' });
+    expect(group?.props.description).toBe(t('machineDetailPage.security.installNeedsAdmin'));
+    expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-apply' })).toBeUndefined();
+    await screen.pressByTestIdAsync('machine-security-admin-access');
+    expect(onOpenAdminAccess).toHaveBeenCalledTimes(1);
   });
 
   it('keeps Hold in each package row’s … menu and brings the opened review into view', async () => {

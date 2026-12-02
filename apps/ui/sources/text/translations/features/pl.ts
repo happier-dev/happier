@@ -9556,7 +9556,8 @@ const machineDetailPageTranslations = { pl: translated({
                 native: {
                     title: "Własna piaskownica agenta",
                     description: "Pozwala agentowi włączyć własną piaskownicę wewnątrz tej, w której działa. Wyłączone, dopóki nie włączysz.",
-                    noSandbox: "Ma znaczenie tylko, gdy praca działa w piaskownicy.",
+                    noSandbox: "Najpierw wybierz piaskownicę dla jednego z wierszy powyżej.",
+                    needsSandbox: "Najpierw dodaj piaskownicę poniżej, a potem wybierz ją powyżej.",
                     unavailable: "Niedostępne w tym typie piaskownicy.",
                     unavailableIn: ({ names }: { names: string }) => `Niedostępne w tym typie piaskownicy: ${names}.`,
                 },
@@ -9896,6 +9897,7 @@ const machineDetailPageTranslations = { pl: translated({
                 preparing: ({ machine }) => `Odczytywanie, co dokładnie zainstalowałby ${machine}…`,
                 approvalWaiting: `Czekam na zatwierdzenie przed instalacją`,
                 installCount: ({ count }) => count === 1 ? `Zainstaluj 1 aktualizację` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `Zainstaluj ${count} aktualizacje` : `Zainstaluj ${count} aktualizacji`,
+                installNeedsAdmin: "Instalowanie aktualizacji wymaga dostępu administratora.",
                 admin: {
                     title: `Uprawnienia administratora`,
                     headlineUnknown: ({ machine }) => `Happier nie zgłosił jeszcze swoich uprawnień administratora na ${machine}.`,

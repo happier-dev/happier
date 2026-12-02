@@ -137,7 +137,8 @@ export const english = {
             native: {
                 title: "Agent’s own sandbox",
                 description: "Lets the agent turn on its own sandbox inside the one it runs in. Off unless you turn it on.",
-                noSandbox: "Only matters when work runs in a sandbox.",
+                noSandbox: "Choose a sandbox for one of the rows above first.",
+                needsSandbox: "Add a sandbox below first, then choose it above.",
                 unavailable: "Not available in this sandbox type.",
                 unavailableIn: ({ names }: { names: string }) => `Not available in this sandbox type: ${names}.`,
             },
@@ -477,6 +478,7 @@ export const english = {
             preparing: ({ machine }: { machine: string }) => `Reading exactly what ${machine} would install…`,
             approvalWaiting: `Waiting for approval before installing`,
             installCount: ({ count }: { count: number }) => count === 1 ? `Install 1 update` : `Install ${count} updates`,
+            installNeedsAdmin: "Installing updates needs administrator access.",
             admin: {
                 title: `Administrator power`,
                 headlineUnknown: ({ machine }: { machine: string }) => `Happier hasn't reported its administrator power on ${machine} yet.`,

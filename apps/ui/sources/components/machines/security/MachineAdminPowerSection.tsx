@@ -313,7 +313,7 @@ export function MachineAdminPowerView(
         title={t(`${s}.title`)}
         description={
           <Text>
-            <HeadlineStatement>{headline.statement}</HeadlineStatement>
+            {headline.statement}
             {headline.rest ? ' ' : null}
             {headline.rest ? <HeadlineRest attention={headline.attention}>{headline.rest}</HeadlineRest> : null}
           </Text>
@@ -441,8 +441,10 @@ export function MachineAdminPowerView(
   );
 }
 
-/** The headline's statement in ink, the rest in the description's own tone (lab "Administrator power" lead). */
-/** What the rest of the headline says about agents; amber when agents hold administrator power (lab `security/off`). */
+/**
+ * What the rest of the headline says about agents; amber when agents hold administrator power (lab `security/off`).
+ * The statement before it reads in the description's own tone like every sibling section's (DESIGN-ACCEPT §3).
+ */
 function HeadlineRest(props: Readonly<{ attention: boolean; children: React.ReactNode }>) {
   const { theme } = useUnistyles();
   return props.attention
@@ -466,11 +468,6 @@ export function describeRunsAs(
     noLogin ? t(`${s}.runsAsNoSignIn`) : null,
   ].filter((fact): fact is string => fact !== null);
   return facts.length > 0 ? facts.join(' · ') : undefined;
-}
-
-function HeadlineStatement(props: Readonly<{ children: React.ReactNode }>) {
-  const { theme } = useUnistyles();
-  return <Text emphasis="semiBold" style={{ color: theme.colors.text.primary }}>{props.children}</Text>;
 }
 
 function describeIsolation(

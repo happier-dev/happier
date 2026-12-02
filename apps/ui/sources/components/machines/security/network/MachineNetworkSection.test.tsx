@@ -211,13 +211,15 @@ describe('Machine → Network page', () => {
       : findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-unavailable' });
     if (code === 'mode_none') {
       expect(notice?.props.reason).toBe(t('machineDetailPage.security.reasons.needsAdminToCheck'));
-      expect(notice?.props.action?.label).toBe(t('machineDetailPage.subPages.security'));
+      expect(notice?.props.action?.label).toBe(t('machineDetailPage.security.grade.recoverAdminAccess'));
       notice?.props.action.onPress();
       expect(onOpenSecurity).toHaveBeenCalledOnce();
     } else {
       expect(notice?.props.reason).toBe(t('machineDetailPage.security.reasons.restorePasswordlessSudo'));
       expect(notice?.props.action).toBeUndefined();
     }
+    // A permission gap reads as denied, never with the offline glyph.
+    if (!retained) expect(notice?.props.kind).toBe('denied');
     expect(network.refresh).not.toHaveBeenCalled();
   });
   it('keeps the last-reported facts at full strength while the Machine is offline, and says so once', async () => {

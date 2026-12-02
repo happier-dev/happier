@@ -9416,7 +9416,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 native: {
                     title: "智能体自己的沙盒",
                     description: "让智能体在它运行的沙盒里开启自己的沙盒。除非你打开，否则保持关闭。",
-                    noSandbox: "只在工作于沙盒中运行时才有影响。",
+                    noSandbox: "请先为上方某一行选择一个沙盒。",
+                    needsSandbox: "请先在下方添加沙盒，再在上方选择它。",
                     unavailable: "此沙盒类型不支持。",
                     unavailableIn: ({ names }: { names: string }) => `此沙盒类型不支持：${names}。`,
                 },
@@ -9756,6 +9757,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 preparing: ({ machine }) => `正在读取 ${machine} 将安装的确切内容…`,
                 approvalWaiting: `安装前等待批准`,
                 installCount: ({ count }) => `安装 ${count} 个更新`,
+                installNeedsAdmin: "安装更新需要管理员权限。",
                 admin: {
                     title: `管理员权限`,
                     headlineUnknown: ({ machine }) => `Happier 尚未报告其在 ${machine} 上的管理员权限。`,

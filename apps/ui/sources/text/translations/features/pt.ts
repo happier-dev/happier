@@ -9516,7 +9516,8 @@ const machineDetailPageTranslations = { pt: translated({
                 native: {
                     title: "Sandbox próprio do agente",
                     description: "Permite que o agente ligue o próprio sandbox dentro daquele em que roda. Desligado até você ligar.",
-                    noSandbox: "Só importa quando o trabalho roda num sandbox.",
+                    noSandbox: "Primeiro escolha um sandbox para uma das linhas acima.",
+                    needsSandbox: "Primeiro adicione um sandbox abaixo e depois escolha-o acima.",
                     unavailable: "Não disponível neste tipo de sandbox.",
                     unavailableIn: ({ names }: { names: string }) => `Não disponível neste tipo de sandbox: ${names}.`,
                 },
@@ -9856,6 +9857,7 @@ const machineDetailPageTranslations = { pt: translated({
                 preparing: ({ machine }) => `A ler exatamente o que ${machine} instalaria…`,
                 approvalWaiting: `À espera de aprovação para instalar`,
                 installCount: ({ count }) => count === 1 ? `Instalar 1 atualização` : `Instalar ${count} atualizações`,
+                installNeedsAdmin: "Instalar atualizações requer acesso de administrador.",
                 admin: {
                     title: `Poder de administrador`,
                     headlineUnknown: ({ machine }) => `O Happier ainda não comunicou o seu poder de administrador em ${machine}.`,

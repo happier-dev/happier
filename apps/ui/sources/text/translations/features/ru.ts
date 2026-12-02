@@ -9558,7 +9558,8 @@ const machineDetailPageTranslations = { ru: translated({
                 native: {
                     title: "Своя песочница агента",
                     description: "Позволяет агенту включить свою песочницу внутри той, где он работает. Выключено, пока вы не включите.",
-                    noSandbox: "Важно, только когда работа идёт в песочнице.",
+                    noSandbox: "Сначала выберите песочницу для одной из строк выше.",
+                    needsSandbox: "Сначала добавьте песочницу ниже, затем выберите её выше.",
                     unavailable: "Недоступно в этом типе песочницы.",
                     unavailableIn: ({ names }: { names: string }) => `Недоступно в этом типе песочницы: ${names}.`,
                 },
@@ -9898,6 +9899,7 @@ const machineDetailPageTranslations = { ru: translated({
                 preparing: ({ machine }) => `Читаем, что именно установит ${machine}…`,
                 approvalWaiting: `Ожидание одобрения перед установкой`,
                 installCount: ({ count }) => count % 10 === 1 && count % 100 !== 11 ? `Установить ${count} обновление` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `Установить ${count} обновления` : `Установить ${count} обновлений`,
+                installNeedsAdmin: "Для установки обновлений нужен доступ администратора.",
                 admin: {
                     title: `Права администратора`,
                     headlineUnknown: ({ machine }) => `Happier ещё не сообщил о своих правах администратора на ${machine}.`,

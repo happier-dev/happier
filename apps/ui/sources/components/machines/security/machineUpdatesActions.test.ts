@@ -26,6 +26,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { useMachineUpdates } = await import('./useMachineUpdates');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { t } = await import('@/text');
 const baseline = storage.getState();
 afterEach(async () => { standardCleanup(); actionOperationStore.reset(); await homes.reset(); storage.setState(baseline, true); });
 
@@ -122,7 +123,7 @@ it.each(['accepted', 'plan_changed', 'settled', 'settled_refusal'] as const)('us
   const { updates, review } = hook.getCurrent();
   const screen = await renderScreen(React.createElement(MachineSecurityView, { updates, machineName: 'shop-prod', online: true,
     controls: { review: review.review, onPrepare: scope => { void review.prepare(scope); }, onApply: () => { void review.apply(); },
-      onCancel: review.cancel, reboot: { kind: 'idle' }, canReboot: true, onReboot: () => {}, onDismissReboot: () => {},
+      onCancel: review.cancel, reboot: { kind: 'idle' }, canReboot: true, onReboot: () => {}, onDismissReboot: () => {}, onOpenAdminAccess: () => {},
       onOpenApproval: () => {}, onOpenOperation: () => {} } }));
   if (outcome === 'accepted') {
     expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-installing-row' })).toBeTruthy();
@@ -177,13 +178,16 @@ it('keeps the receiving Plan administrator prerequisite through the Security rev
     const { updates, review } = hook.getCurrent();
     return renderScreen(React.createElement(MachineSecurityView, { updates, machineName: 'shop-prod', online: true,
       controls: { review: review.review, onPrepare: scope => { void review.prepare(scope); }, onApply: () => { void review.apply(); },
-        onCancel: review.cancel, reboot: { kind: 'idle' }, canReboot: true, onReboot: () => {}, onDismissReboot: () => {},
+        onCancel: review.cancel, reboot: { kind: 'idle' }, canReboot: true, onReboot: () => {}, onDismissReboot: () => {}, onOpenAdminAccess: () => {},
         onOpenApproval: () => {}, onOpenOperation: () => {} } }));
   };
   await act(async () => { await hook.getCurrent().review.prepare('security'); });
   const blocked = await showReview();
-  expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-apply' })?.props.disabled).toBe(true);
-  expect(blocked.getTextContent()).toContain(describeActionExecutionPrerequisite('mode_none')!.message);
+  // No Install that cannot run: the review leads to the administrator access it needs.
+  expect(describeActionExecutionPrerequisite('mode_none')?.recovery).toBe('machine_security');
+  expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-apply' })).toBeUndefined();
+  expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-admin-access' })).toBeDefined();
+  expect(blocked.getTextContent()).toContain(t('machineDetailPage.security.installNeedsAdmin'));
   await act(async () => { findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-cancel' })?.props.onPress(); });
   expect(hook.getCurrent().review.review.kind).toBe('idle');
   await blocked.unmount();

@@ -211,7 +211,8 @@ export function MachineNetworkView(
   const prerequisite = describeActionExecutionPrerequisite(network.failure?.errorCode);
   const failureAction = prerequisite
     ? prerequisite.recovery === 'machine_security'
-      ? { label: t('machineDetailPage.subPages.security'), onPress: props.onOpenSecurity }
+      // Says what it does: the missing access is set on Security's Administrator power, not a tab name.
+      ? { label: t('machineDetailPage.security.grade.recoverAdminAccess'), onPress: props.onOpenSecurity }
       : undefined
     : { label: t('common.retry'), onPress: () => { void network.refresh(); } };
   // Home admits the Network read only for Manage. A Use grantee gets the reason and who to ask, never a Retry
@@ -259,7 +260,8 @@ export function MachineNetworkView(
       <ItemGroup surface="none">
         <SurfaceStateCard
           testID="machine-network-unavailable"
-          kind="unavailable"
+          // A permission gap is not an outage: the offline glyph only when the Machine is offline.
+          kind={!offline && prerequisite ? 'denied' : 'unavailable'}
           title={t('machineDetailPage.network.unavailableTitle', { machine })}
           reason={offline ? t('machineDetailPage.network.offlineReason', { machine })
             : resolveActionExecutionErrorMessage(network.failure, t('machineDetailPage.network.failedReason', { machine }), { safeToRetry: true })}
