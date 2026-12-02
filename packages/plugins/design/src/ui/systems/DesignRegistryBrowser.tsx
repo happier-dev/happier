@@ -28,16 +28,14 @@ export type DesignRegistryBrowserProps = Readonly<{
 
 export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
     const { executeAction, signal } = props;
-    const [filter, setFilter] = useState<string | null>(null);
     const [message, setMessage] = useState<string>();
     const [importing, setImporting] = useState<string>();
     const [addingUrl, setAddingUrl] = useState(false);
     const [savingUrl, setSavingUrl] = useState(false);
-    const registry = useDesignRegistryQuery({ executeAction, signal, sourceFilter: filter, initial: props.initial });
-    const { sources, sourceTitle } = registry;
+    const registry = useDesignRegistryQuery({ executeAction, signal, initial: props.initial });
+    const { sources, sourceTitle, sourceFilter, selectSource, total } = registry;
     const picks = registry.items.filter(item => item.pick);
     const community = registry.items.filter(item => !item.pick);
-    const total = sources.reduce((sum, source) => sum + source.total, 0);
 
     const addUrl = async (url: string) => {
         setMessage(undefined);
@@ -60,7 +58,6 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                 await executeAction(REGISTRY_SOURCE_CREATE_ACTION_ID_V1, { url, title: detected.title, kinds: ['designSystem'] }, { signal }));
             if (signal.aborted) return;
             registry.includeSource(source);
-            setFilter(source.id);
             setAddingUrl(false);
         } catch (error) {
             if (!signal.aborted) setMessage(errorMessage(error, 'The registry URL could not be added.'));
@@ -122,8 +119,8 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                 <button type="button" className="dce-btn ghost" disabled={savingUrl} onClick={() => { setAddingUrl(false); setMessage(undefined); }}>Cancel</button>
             </form> : null}
             <div className="dss-chips" role="group" aria-label="Sources">
-                <button type="button" className="dss-chip" aria-pressed={filter === null} onClick={() => setFilter(null)}>All <em>{total}</em></button>
-                {sources.map(source => <button key={source.sourceId} type="button" className="dss-chip" aria-pressed={filter === source.sourceId} onClick={() => setFilter(source.sourceId)}>{source.title} <em>{source.total}</em></button>)}
+                <button type="button" className="dss-chip" aria-pressed={sourceFilter === undefined} onClick={() => selectSource()}>All{total === undefined ? null : <> <em>{total}</em></>}</button>
+                {sources.map(source => <button key={source.sourceId} type="button" className="dss-chip" aria-pressed={sourceFilter === source.sourceId} onClick={() => selectSource(source.sourceId)}>{source.title}{source.total === undefined ? null : <> <em>{source.total}</em></>}</button>)}
             </div>
             {message ? <p className="dss-err" role="alert">{message}</p> : null}
             {picks.length ? <><h2 className="dss-sech">Happier picks <em>{picks.length}</em></h2><div className="dss-rgrid">{picks.map(card)}</div></> : null}

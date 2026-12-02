@@ -58,6 +58,7 @@ export type ArtifactsActionInputById = {
         teamResourceKind?: 'otherArtifacts' | 'projectDocuments' | 'prompts' | 'reviews' | 'workflows' | undefined;
         search?: string | undefined;
         kind?: string | undefined;
+        projectKey?: string | undefined;
         kinds?: string[] | undefined;
         approvalStates?: ('approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected')[] | undefined;
         sort?: 'created_desc' | 'size_desc' | 'title_asc' | 'updated_desc' | undefined;

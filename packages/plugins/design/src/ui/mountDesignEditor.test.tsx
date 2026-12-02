@@ -492,8 +492,9 @@ describe('hosted Design editor mounted observation', () => {
                 missingNodeIds: [], unsupportedProperties: ['unknown-property'],
             } },
         } });
+        const beforeModeChange = sent.length;
         await act(async () => host.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Dark"]')!.click());
-        expect(sent.slice(-2)).toEqual([{ kind: 'retired' }, { kind: 'ready', targets: ready.targets.map(target => ({ ...target, modeId: 'dark' })) }]);
+        expect(sent.slice(beforeModeChange)).toEqual([{ kind: 'ready', targets: ready.targets.map(target => ({ ...target, modeId: 'dark' })) }]);
         deliver?.({ kind: 'capture', requestId: 'stale-light', request });
         expect(sent.at(-1)).toMatchObject({ kind: 'result', requestId: 'stale-light', response: { status: 'unavailable', reason: 'stale_renderer' } });
         deliver?.({ kind: 'capture', requestId: 'image-dark', request: { ...request, target: { ...light, modeId: 'dark' }, operation: { kind: 'screenshot' } } });

@@ -58,12 +58,52 @@ export type HostedMountedRenderScope = Readonly<{
     watchArtifactAccess(artifactId: string, listener: (admitted: boolean) => void): () => void;
 }>;
 
+type RenderTarget = MountedRenderAddressV1['target'];
+
+function watchArtifactReceivers(input: HostedMountedRenderScope, artifactId: string, render: MountedRenderReceiverBinding['render']) {
+    let desired = new Map<string, MountedRenderAddressV1>();
+    let admitted = false;
+    const receivers = new Map<string, AbortController>();
+    function reconcile() {
+        for (const [method, lifetime] of receivers) {
+            if (admitted && desired.has(method)) continue;
+            receivers.delete(method);
+            lifetime.abort();
+        }
+        if (!admitted) return;
+        for (const [method, address] of desired) {
+            if (receivers.has(method)) continue;
+            const lifetime = new AbortController();
+            receivers.set(method, lifetime);
+            registerMountedRenderReceiver({ address, signal: lifetime.signal, register: input.register, render });
+        }
+    }
+    const stop = input.watchArtifactAccess(artifactId, allowed => {
+        admitted = allowed;
+        reconcile();
+    });
+    return {
+        update(targets: readonly RenderTarget[]) {
+            desired = new Map(targets.map(target => {
+                const address = { target, requesterAccountId: input.accountId };
+                return [mountedRenderMethodV1(address), address];
+            }));
+            reconcile();
+        },
+        dispose() {
+            stop();
+            admitted = false;
+            reconcile();
+        },
+    };
+}
+
 /** One elected renderer per physical hosted document, lent the incumbent bridge and RPC transports. */
 export function createHostedMountedRenderBridge(input: HostedMountedRenderScope & Readonly<{
     isCurrent?: () => boolean;
     push(message: HostedMountedRenderHostMessageV1): void;
 }>) {
-    const accessWatches: Array<() => void> = [];
+    const accessWatches = new Map<string, ReturnType<typeof watchArtifactReceivers>>();
     const pending = new Map<string, (response: MountedRenderResponseV1) => void>();
     let sequence = 0;
     let disposed = false;
@@ -88,7 +128,8 @@ export function createHostedMountedRenderBridge(input: HostedMountedRenderScope 
     }
 
     function retire() {
-        for (const stop of accessWatches.splice(0)) stop();
+        for (const watch of accessWatches.values()) watch.dispose();
+        accessWatches.clear();
     }
 
     function dispose() {
@@ -110,35 +151,24 @@ export function createHostedMountedRenderBridge(input: HostedMountedRenderScope 
             switch (message.kind) {
                 case 'ready': {
                     if (message.targets.some(target => target.ref.serverId !== input.serverId)) return false;
-                    retire();
                     const targetsByArtifact = new Map<string, typeof message.targets>();
                     for (const target of message.targets) {
                         const targets = targetsByArtifact.get(target.ref.artifactId);
                         if (targets) targets.push(target);
                         else targetsByArtifact.set(target.ref.artifactId, [target]);
                     }
+                    for (const [artifactId, watch] of accessWatches) {
+                        if (targetsByArtifact.has(artifactId)) continue;
+                        accessWatches.delete(artifactId);
+                        watch.dispose();
+                    }
                     for (const [artifactId, targets] of targetsByArtifact) {
-                        let receivers: AbortController | undefined;
-                        const stop = input.watchArtifactAccess(artifactId, admitted => {
-                            if (!admitted) {
-                                receivers?.abort();
-                                receivers = undefined;
-                            } else if (!receivers) {
-                                receivers = new AbortController();
-                                for (const target of targets) {
-                                    registerMountedRenderReceiver({
-                                        address: { requesterAccountId: input.accountId, target },
-                                        signal: receivers.signal,
-                                        register: input.register,
-                                        render,
-                                    });
-                                }
-                            }
-                        });
-                        accessWatches.push(() => {
-                            stop();
-                            receivers?.abort();
-                        });
+                        let watch = accessWatches.get(artifactId);
+                        if (!watch) {
+                            watch = watchArtifactReceivers(input, artifactId, render);
+                            accessWatches.set(artifactId, watch);
+                        }
+                        watch.update(targets);
                     }
                     return true;
                 }

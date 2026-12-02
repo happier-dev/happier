@@ -234,7 +234,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             adapter: { ...adapterResult.adapter, async dispatchCommand(command, scope) {
                 return runCommand(async () => {
                     const result = await adapterResult.adapter.dispatchCommand(command, scope);
-                    if (command.kind === 'openView' && result.status === 'dispatched' && !wayBack) {
+                    if (command.kind === 'openView' && !command.retireOnAbort && result.status === 'dispatched' && !wayBack) {
                         // Re-admit the original open Action with a fresh command receipt identity.
                         wayBack = [{ label: 'reopen', actionId: 'browser.view.open',
                             input: projectNativeJsonValueForTransport({ ...command, commandId: randomUUID() }) }];

@@ -224,6 +224,8 @@ type BoundView = BrowserSidecarCdpPageHandle & {
     navigationEvent?: Extract<BrowserEventV1, { kind: 'navigationStateChanged' }>;
     loaderId?: string;
     frameId?: string;
+    captureScoped?: true;
+    detachLifetime?: () => void;
 };
 
 function dispatched(command: Readonly<{ commandId: string }>): Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }> {
@@ -317,17 +319,19 @@ export function createBrowserSidecarCdpControlAdapter(
     }
 
     function unbindView(view: BoundView, sourceDestroyed = false, unavailableReason?: string): BrowserEventV1 {
+        view.detachLifetime?.();
         const event: BrowserEventV1 = { eventId: `cdp:${++eventSequence}`, occurredAt: Date.now(),
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.state.navigationGeneration,
             ...(unavailableReason ? { kind: 'adapterUnavailable', adapterKind: 'chromiumSidecar', reasonCode: unavailableReason }
                 : { kind: 'viewClosed' }) };
         boundViews.delete(browserViewKey(view));
-        terminalViews.set(browserViewKey(view), { browserSessionId: view.browserSessionId, viewId: view.viewId,
+        if (!view.captureScoped) terminalViews.set(browserViewKey(view), { browserSessionId: view.browserSessionId, viewId: view.viewId,
             sourceId: browserViewKey(view), target: view.target, platform: view.platform,
             adapterKind: 'chromiumSidecar', events: [event] });
         // Deliver closure while capture's metadata subscription still exists.
         publishEvent(event);
         emitLifecycle({ type: 'unbound', browserSessionId: view.browserSessionId, viewId: view.viewId,
+            ...(view.captureScoped ? { captureScoped: true } : {}),
             ...(sourceDestroyed ? { sourceDestroyed: true } : {}) });
         releaseCdpListener();
         return event;
@@ -682,11 +686,16 @@ export function createBrowserSidecarCdpControlAdapter(
     }
 
     async function openView(
-        command: Readonly<{ commandId: string; browserSessionId: string; viewId: string; target: SidecarViewTarget; platform: BrowserPlatformV1; focus?: boolean }>,
+        command: Readonly<{ commandId: string; browserSessionId: string; viewId: string; target: SidecarViewTarget;
+            platform: BrowserPlatformV1; focus?: boolean; retireOnAbort?: true }>,
         url: string,
         scope: BrowserSidecarCdpCommandScope = {},
     ): Promise<BrowserCommandDispatchResultV1> {
         if (disposed) return cdpFailure(command, 'known');
+        const lifetime = command.retireOnAbort ? scope.signal : undefined;
+        if (command.retireOnAbort && !lifetime) {
+            return failed(command, 'unsupported_command', 'A capture view requires a cancellable Browser operation.');
+        }
         if (command.browserSessionId !== input.browserSessionId) {
             return failed(command, 'unsupported_command', 'Browser sidecar does not own this browser session.');
         }
@@ -707,8 +716,9 @@ export function createBrowserSidecarCdpControlAdapter(
                 return lateFailure;
             }
             const previous = boundViews.get(browserViewKey(command));
+            previous?.detachLifetime?.();
             terminalViews.delete(browserViewKey(command));
-            boundViews.set(browserViewKey(command), {
+            const openedView: BoundView = {
                 browserSessionId: command.browserSessionId,
                 viewId: command.viewId,
                 target: command.target,
@@ -719,7 +729,9 @@ export function createBrowserSidecarCdpControlAdapter(
                     ...(currentUrl.success ? { currentUrl: currentUrl.data } : {}), loadingState: 'loading', canGoBack: false, canGoForward: false },
                 targetId: page.targetId,
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
-            });
+                ...(lifetime ? { captureScoped: true } : {}),
+            };
+            boundViews.set(browserViewKey(command), openedView);
             if (previous?.targetId !== page.targetId) replacedTargetId = previous?.targetId;
             listenToCdp();
             emitLifecycle({
@@ -727,14 +739,13 @@ export function createBrowserSidecarCdpControlAdapter(
                 browserSessionId: command.browserSessionId,
                 viewId: command.viewId,
             });
-            const bound = boundViews.get(browserViewKey(command));
-            if (bound && input.transport.subscribeCdpEvents) {
+            if (input.transport.subscribeCdpEvents) {
                 try {
                     await input.transport.dispatchBrowserCommand({ ...scope, method: 'Target.setDiscoverTargets', params: { discover: true } });
-                    await observePage(bound, scope);
+                    await observePage(openedView, scope);
                     scope.signal?.throwIfAborted();
                 } catch {
-                    if (boundViews.get(browserViewKey(command)) === bound) {
+                    if (boundViews.get(browserViewKey(command)) === openedView) {
                         boundViews.delete(browserViewKey(command));
                         emitLifecycle({ type: 'unbound', browserSessionId: command.browserSessionId, viewId: command.viewId });
                         releaseCdpListener();
@@ -743,8 +754,20 @@ export function createBrowserSidecarCdpControlAdapter(
                     return cdpFailure(command);
                 }
             }
-            const openedView = boundViews.get(browserViewKey(command));
-            if (!openedView) return cdpFailure(command);
+            if (boundViews.get(browserViewKey(command)) !== openedView) return cdpFailure(command);
+            if (lifetime) {
+                const retire = () => {
+                    if (boundViews.get(browserViewKey(command)) !== openedView) return;
+                    void dispatchBrowserTargetCommand({ kind: 'closeView', commandId: command.commandId,
+                        browserSessionId: command.browserSessionId, viewId: command.viewId }, 'Target.closeTarget');
+                };
+                openedView.detachLifetime = () => lifetime.removeEventListener('abort', retire);
+                lifetime.addEventListener('abort', retire, { once: true });
+                if (lifetime.aborted) {
+                    retire();
+                    return cdpFailure(command, 'known');
+                }
+            }
             const opened = openedViewEvent(openedView);
             publishEvent(opened);
             return { ...dispatched(command), events: [opened, stateEvent(openedView)] };
@@ -783,6 +806,9 @@ export function createBrowserSidecarCdpControlAdapter(
         subscribeBrowserEvents(listener) { eventListeners.add(listener); return () => { eventListeners.delete(listener); }; },
         listTerminalViews(browserSessionId) {
             return browserSessionId === input.browserSessionId ? [...terminalViews.values()] : [];
+        },
+        isCaptureView(view) {
+            return boundViews.get(browserViewKey(view))?.captureScoped === true;
         },
         listViews(browserSessionId) {
             if (disposed || browserSessionId !== input.browserSessionId) return [];

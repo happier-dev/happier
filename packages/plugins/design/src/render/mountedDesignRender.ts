@@ -124,13 +124,18 @@ export function connectMountedDesignRender(input: Readonly<{
     if (!transport || input.signal.aborted) return;
     let active: Readonly<{ work: DesignWorkV1; methods: ReadonlySet<string>; media: OpenedDesignMedia | undefined;
         projection: DesignBreakpointProjection | undefined }> | undefined;
-    const pending = new Map<string, AbortController>();
+    const pending = new Map<string, { method: string; controller: AbortController }>();
+
+    function cancel(requestId: string) {
+        const capture = pending.get(requestId);
+        pending.delete(requestId);
+        capture?.controller.abort();
+    }
 
     function retire() {
         if (!active) return;
         active = undefined;
-        for (const controller of pending.values()) controller.abort();
-        pending.clear();
+        for (const requestId of pending.keys()) cancel(requestId);
         transport!.send({ kind: 'retired' });
     }
 
@@ -139,7 +144,7 @@ export function connectMountedDesignRender(input: Readonly<{
         if (!parsed.success) return;
         const message = parsed.data;
         if (message.kind === 'cancel') {
-            pending.get(message.requestId)?.abort();
+            cancel(message.requestId);
             return;
         }
         const { request, requestId } = message;
@@ -147,18 +152,19 @@ export function connectMountedDesignRender(input: Readonly<{
             transport.send({ kind: 'result', requestId, response: { v: 1, status: 'refused', reason: 'requester_mismatch' } });
             return;
         }
-        if (!active?.methods.has(mountedRenderMethodV1(request))) {
+        const method = mountedRenderMethodV1(request);
+        if (!active?.methods.has(method)) {
             transport.send({ kind: 'result', requestId, response: stale });
             return;
         }
-        const capture = new AbortController();
+        const capture = { method, controller: new AbortController() };
         pending.set(requestId, capture);
         const sendResult = (response: MountedRenderResponseV1) => {
             if (pending.get(requestId) !== capture) return;
             pending.delete(requestId);
-            if (!capture.signal.aborted) transport.send({ kind: 'result', requestId, response });
+            transport.send({ kind: 'result', requestId, response });
         };
-        void observeMountedDesign(input.document, active.work, request, capture.signal, active.media, active.projection)
+        void observeMountedDesign(input.document, active.work, request, capture.controller.signal, active.media, active.projection)
             .then(sendResult, () => sendResult(unavailable));
     });
     function dispose() {
@@ -174,7 +180,9 @@ export function connectMountedDesignRender(input: Readonly<{
             if (input.signal.aborted || targets.length === 0) return retire();
             const methods = new Set(targets.map(target => mountedRenderMethodV1({ target, requesterAccountId: input.requesterAccountId })));
             if (active && active.methods.size === methods.size && [...methods].every(method => active?.methods.has(method))) return;
-            retire();
+            for (const [requestId, capture] of pending) {
+                if (!methods.has(capture.method)) cancel(requestId);
+            }
             active = { work, methods, media, projection };
             transport.send({ kind: 'ready', targets });
         },

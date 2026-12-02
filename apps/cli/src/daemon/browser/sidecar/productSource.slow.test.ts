@@ -12,6 +12,7 @@ const environment = vi.hoisted(() => ({ directory: '' }));
 vi.mock('@/configuration', () => ({ configuration: {
     get happyHomeDir() { return environment.directory; },
     get logsDir() { return join(environment.directory, 'logs'); },
+    organizationPolicy: { status: 'absent' },
 } }));
 
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
@@ -175,6 +176,45 @@ describe('managed browser live Session execution', () => {
             }
             expect(await screenshot('live_session_a')).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available', media: { mediaKind: 'image' } });
             expect(await screenshot('live_session_b')).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            async function nativePageCount() {
+                const handle = capture.resolvePageHandle(view);
+                if (!handle) throw new Error('The ordinary Browser page is missing.');
+                const targets = await capture.transport.dispatchPageCommand({ ...handle, method: 'Target.getTargets' }) as {
+                    targetInfos: { type: string }[];
+                };
+                return targets.targetInfos.filter(target => target.type === 'page').length;
+            }
+            const baseline = await nativePageCount();
+            for (const outcome of ['extracted', 'stopped'] as const) {
+                const operation = new AbortController();
+                const captureView = { ...view, viewId: `capture_${outcome}` };
+                expect(await execute({ actionId: 'browser.view.open',
+                    context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
+                    input: { ...captureView, kind: 'openView', commandId: captureView.viewId, platform: 'web',
+                        focus: false, retireOnAbort: true, target: { kind: 'externalUrl', targetId: 'fixture', url } },
+                })).toMatchObject({ status: 'dispatched' });
+                expect(await nativePageCount()).toBe(baseline + 1);
+                const retired = Promise.withResolvers<void>();
+                const unsubscribe = capture.subscribeViewLifecycle?.(event => {
+                    if (event.type === 'unbound' && event.viewId === captureView.viewId) retired.resolve();
+                });
+                if (!unsubscribe) throw new Error('No Browser lifecycle observer.');
+                try {
+                    if (outcome === 'extracted') {
+                        expect(await execute({ actionId: 'browser.context.captureScreenshot',
+                            context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
+                            input: { ...captureView, contextId: captureView.viewId, includeDesignStyles: true,
+                                navigationGeneration: capture.getNavigationState?.(captureView)?.navigationGeneration ?? 0 },
+                        })).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available' });
+                    }
+                    operation.abort();
+                    await retired.promise;
+                    expect(await nativePageCount()).toBe(baseline);
+                } finally {
+                    operation.abort();
+                    unsubscribe();
+                }
+            }
             await evaluate('live_session_a', 'document.body.insertAdjacentHTML("beforeend", \'<input type="password" value="private">\')');
             expect(await screenshot('live_session_a')).toMatchObject({ lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked' });
             const profile = profiles.listProfiles().find(candidate => candidate.owner.id === 'live_session_a');

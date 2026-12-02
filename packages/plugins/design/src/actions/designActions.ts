@@ -11,7 +11,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
 import {
@@ -67,9 +67,9 @@ async function open(context: PluginAccountActionContext, target: z.infer<typeof 
     return (await openDesignArtifact(context, target.artifactId)).artifact;
 }
 
-export async function openWork(context: PluginAccountActionContext, target: z.infer<typeof ref>) {
+export async function openWork(context: PluginAccountActionContext, target: z.infer<typeof ref>, options?: DesignPackageReadOptionsV1) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    return openDesignWorkContent(context, target.artifactId);
+    return openDesignWorkContent(context, target.artifactId, options);
 }
 
 type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
@@ -77,7 +77,7 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
 };
 
 /** The Artifact owner opens the head once and, when needed, passes the decoded Blob to its local caller. */
-export async function openDesignWorkContent(context: WorkActionContext, artifactId: string) {
+export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1) {
     const { artifact, bytes } = await openDesignArtifact(context, artifactId);
     return decodeDesignWorkContent(artifact, bytes, options);
 }
@@ -114,8 +114,7 @@ export async function openDesignExportSource(context: PluginAccountActionContext
 export function decodeDesignWorkContent<T extends Readonly<{
     header: Readonly<Record<string, unknown>>;
     body: unknown;
-}>>(artifact: T, bytes?: Uint8Array, options?: Readonly<{
-    includeAssets?: boolean;
+}>>(artifact: T, bytes?: Uint8Array, options?: DesignPackageReadOptionsV1 & Readonly<{
     /** A frozen preview carries a Work snapshot too; only a viewer admits it, so no writer ever opens one as a Work. */
     admit?: 'work' | 'work-or-preview';
 }>) {
@@ -135,7 +134,8 @@ export function decodeDesignWorkContent<T extends Readonly<{
     if (work.assets.some(id => !packageContent.mimeByAssetId.has(id))) {
         fail('design_invalid_snapshot', 'The Design package is missing a referenced asset.');
     }
-    return { artifact, work, media: options?.includeAssets === false ? undefined : packageContent, snapshot: packageContent.snapshot };
+    return { artifact, work, media: options?.includeAssets === false && !packageContent.rewriteSnapshot ? undefined : packageContent,
+        snapshot: packageContent.snapshot };
 }
 
 function frameOf(work: DesignWorkV1, id: string): DesignFrameV1 {
@@ -154,9 +154,13 @@ type OpenWork = Awaited<ReturnType<typeof openWork>>;
 export async function save(context: PluginAccountActionContext, basis: OpenWork, work: DesignWorkV1, title?: string) {
     const parsed = DesignWorkV1Schema.safeParse(work);
     if (!parsed.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
-    if (basis.media) return saveDesignPackageContent(context, basis.artifact, encodeDesignPackageV1({
-        snapshot: JSON.stringify(parsed.data), assets: [...basis.media.assets.values()], fontFaces: basis.media.fontFaces,
-    }), title);
+    if (basis.media) {
+        const snapshot = JSON.stringify(parsed.data);
+        const bytes = basis.media.rewriteSnapshot?.(snapshot) ?? encodeDesignPackageV1({
+            snapshot, assets: [...basis.media.assets.values()], fontFaces: basis.media.fontFaces,
+        });
+        return saveDesignPackageContent(context, basis.artifact, bytes, title);
+    }
     return saveSnapshot(context, basis.artifact, parsed.data, title);
 }
 
@@ -214,13 +218,14 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         return editDesignWorkLayers(work, input.frameId, operations, artifact.revision.bodyVersion + 1);
     }
 
-    let basis = await openWork(context, input.ref);
+    const packageRead = { prepareSnapshotRewrite: true } as const;
+    let basis = await openWork(context, input.ref, packageRead);
     let next = apply(basis);
     let saved;
     try { saved = await save(context, basis, next.work); }
     catch (error) {
         if (!isPluginError(error) || error.code !== 'version_mismatch') throw error;
-        const latest = await openWork(context, input.ref);
+        const latest = await openWork(context, input.ref, packageRead);
         if (sameStrictJsonValue(latest.artifact.revision, basis.artifact.revision)) throw error;
         basis = latest;
         next = apply(basis);
@@ -335,12 +340,9 @@ export function createDesignSnapshotArtifact(context: PluginAccountActionContext
 export const designActions = {
     [ids.list]: action(ids.list, 'List Design work', z.strictObject({
         projectKey: z.optional(designId), cursor: z.optional(designId),
-    }), false, async ({ projectKey, cursor }, context) => {
-        const result = completed(await context.services.actions.execute('artifact.list', {
-            kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
-        }, { signal: context.signal }));
-        return { ...result, items: result.items.filter(item => projectKey === undefined || item.header.projectKey === projectKey) };
-    }),
+    }), false, async ({ projectKey, cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
+        kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(projectKey ? { projectKey } : {}), ...(cursor ? { cursor } : {}),
+    }, { signal: context.signal }))),
     [ids.systemList]: action(ids.systemList, 'List Design systems', z.strictObject({
         cursor: z.optional(designId),
     }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {

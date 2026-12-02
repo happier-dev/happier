@@ -6,6 +6,7 @@ import type { ActionExecutionOptions, PluginAccountActionContext } from '@happie
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
@@ -17,6 +18,46 @@ import { mountDesignPage } from './mountDesignPage.js';
 
 const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
 vi.mock('@happier-dev/plugin-sdk/ui/client', () => ({ createPluginUiRenderContext: renderContext }));
+
+it('does not subscribe to the mounted renderer in Session Details before Work opens', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = document.createElement('main');
+    root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(root);
+    const lifetime = new AbortController();
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    const posted = vi.fn();
+    onTestFinished(async () => {
+        await act(async () => lifetime.abort());
+        root.remove();
+        vi.unstubAllGlobals();
+    });
+    const surface = { target: { kind: 'session', sessionId: 'session' }, mount: { kind: 'page' },
+        accountScope: { serverId: 'home', accountId: 'owner' } };
+    const work = createPricingWork();
+    const executeAction = async (id: string) => {
+        if (id === 'artifact.get') return { artifact: { artifactId: 'work', header: { kind: work.kind, title: 'Work' },
+            ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work),
+            revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        throw new Error(id);
+    };
+    const context = { surface, signal: lifetime.signal, hostApi: { executeAction },
+        [PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY]: { subscribe, send: posted } };
+    renderContext.mockResolvedValue(context);
+    await act(mountDesignPage);
+    expect(root.querySelector('#status')?.textContent).toContain('Open a Design work');
+    expect(subscribe).not.toHaveBeenCalled();
+
+    renderContext.mockResolvedValue({ ...context, launchInput: { artifactId: 'work' } });
+    await act(mountDesignPage);
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(posted).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ready' }));
+    await act(async () => lifetime.abort());
+    expect(unsubscribe).toHaveBeenCalledOnce();
+});
 
 it('sends a media-bearing Studio edit through the same revision-bound Action as an agent', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

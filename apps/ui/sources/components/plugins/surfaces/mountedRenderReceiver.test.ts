@@ -32,6 +32,7 @@ function mount(signal = new AbortController().signal, initiallyAdmitted = true) 
     const watchers = new Set<(admitted: boolean) => void>();
     const handlers = new Map<string, (request: unknown, signal?: AbortSignal) => Promise<MountedRenderResponseV1>>();
     const pushed: Array<{ kind: string; requestId: string }> = [];
+    const registrations = { register: 0, unregister: 0 };
     const bridge = createHostedMountedRenderBridge({
         machineId: 'machine', accountId: 'owner', serverId: 'home',
         onRetire(cancel) {
@@ -45,19 +46,48 @@ function mount(signal = new AbortController().signal, initiallyAdmitted = true) 
             return () => { watchers.delete(listener); };
         },
         register(method, handler) {
+            registrations.register++;
             handlers.set(method, handler);
-            return () => { handlers.delete(method); };
+            return () => {
+                registrations.unregister++;
+                handlers.delete(method);
+            };
         },
         push(message) {
             pushed.push(message);
         },
     });
     const invoke = (request: unknown = opened) => handlers.get(mountedRenderMethodV1(opened))!(request, new AbortController().signal);
-    return { handlers, pushed, bridge, invoke,
+    return { handlers, pushed, bridge, invoke, registrations,
         setAccess(next: boolean) { admitted = next; for (const watcher of watchers) watcher(next); } };
 }
 
 describe('hosted mount and its exact reverse RPC method', () => {
+    it('only registers or withdraws the placement that changed, preserving pending captures for siblings', async () => {
+        const { bridge, registrations, pushed, invoke } = mount();
+        const tablet = { ...opened.target, viewportId: 'tablet' };
+        const desktop = { ...opened.target, viewportId: 'desktop' };
+        bridge.handle({ kind: 'ready', targets: [opened.target, tablet] });
+        expect(registrations).toEqual({ register: 2, unregister: 0 });
+        const inFlight = invoke();
+        bridge.handle({ kind: 'ready', targets: [opened.target, tablet, desktop] });
+        const afterAddition = { ...registrations };
+        bridge.handle({ kind: 'ready', targets: [opened.target, desktop] });
+        const afterRemoval = { ...registrations };
+        bridge.handle({ kind: 'result', requestId: pushed[0]!.requestId, response: measured });
+        await expect({
+            afterAddition, afterRemoval, pendingResult: await inFlight,
+        }).toEqual({
+            afterAddition: { register: 3, unregister: 0 },
+            afterRemoval: { register: 3, unregister: 1 },
+            pendingResult: measured,
+        });
+        bridge.handle({ kind: 'retired' });
+        const revision = { ...opened.target.revision, bodyVersion: 6 };
+        bridge.handle({ kind: 'ready', targets: [opened.target, desktop].map(target => ({ ...target, revision })) });
+        expect(registrations).toEqual({ register: 5, unregister: 3 });
+    });
+
     it('serves the authenticated renderer only after readiness and retires it at edit, with no unsolicited work', async () => {
         const { bridge, handlers, pushed, invoke } = mount();
         expect(handlers.size).toBe(0);

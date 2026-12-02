@@ -35,6 +35,11 @@ type Manifest = Readonly<{
     fontFaces: readonly DesignPackageFontFaceV1[];
 }>;
 
+export type DesignPackageReadOptionsV1 = Readonly<{
+    includeAssets?: boolean;
+    prepareSnapshotRewrite?: true;
+}>;
+
 const utf8 = new TextEncoder();
 const readUtf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -96,22 +101,27 @@ export function encodeDesignPackageV1(input: Readonly<{
     });
 
     const manifest: Manifest = { v: 1, snapshot: input.snapshot, assets, fontFaces: parseFontFaces(input.fontFaces ?? [], mimeByAssetId) };
+    return writePackage(manifest, payloadSize, input.assets.map(asset => asset.bytes));
+}
+
+function writePackage(manifest: Manifest, payloadSize: number, members: readonly Uint8Array[]): Uint8Array {
     const header = utf8.encode(JSON.stringify(manifest) + '\n');
     const result = new Uint8Array(header.byteLength + payloadSize);
     result.set(header);
     let offset = header.byteLength;
-    for (const { bytes } of input.assets) {
+    for (const bytes of members) {
         result.set(bytes, offset);
         offset += bytes.byteLength;
     }
     return result;
 }
 
-export function decodeDesignPackageV1(bytes: Uint8Array, options?: Readonly<{ includeAssets?: boolean }>): Readonly<{
+export function decodeDesignPackageV1(bytes: Uint8Array, options?: DesignPackageReadOptionsV1): Readonly<{
     snapshot: string;
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     mimeByAssetId: ReadonlyMap<string, string>;
     fontFaces: readonly DesignPackageFontFaceV1[];
+    rewriteSnapshot?: (snapshot: string) => Uint8Array;
 }> {
     const newline = bytes.indexOf(10);
     if (newline < 0) invalidPackage('Missing Design package manifest.');
@@ -128,6 +138,7 @@ export function decodeDesignPackageV1(bytes: Uint8Array, options?: Readonly<{ in
 
     const assets = new Map<string, DesignPackageAssetV1>();
     const mimeByAssetId = new Map<string, string>();
+    const entries: AssetEntry[] = [];
     let offset = newline + 1;
     for (const entry of manifest.assets as readonly unknown[]) {
         if (!hasKeys(entry, ['assetId', 'path', 'mime', 'sizeBytes', 'sha256'])
@@ -144,9 +155,18 @@ export function decodeDesignPackageV1(bytes: Uint8Array, options?: Readonly<{ in
         const content = bytes.subarray(offset, offset + sizeBytes);
         if (computeSha256HexDigest(content) !== sha256) invalidPackage('Design package asset digest mismatch.');
         checkMedia(mime, content);
-        if (options?.includeAssets !== false) assets.set(assetId, { assetId, mime, bytes: new Uint8Array(content) });
+        if (options?.prepareSnapshotRewrite) entries.push({ assetId, path, mime, sizeBytes, sha256 });
+        else if (options?.includeAssets !== false) assets.set(assetId, { assetId, mime, bytes: new Uint8Array(content) });
         offset += sizeBytes;
     }
     if (offset !== bytes.byteLength) invalidPackage('Invalid Design package length.');
-    return { snapshot: manifest.snapshot, assets, mimeByAssetId, fontFaces: parseFontFaces(manifest.fontFaces, mimeByAssetId) };
+    const fontFaces = parseFontFaces(manifest.fontFaces, mimeByAssetId);
+    const opened = { snapshot: manifest.snapshot, assets, mimeByAssetId, fontFaces };
+    if (!options?.prepareSnapshotRewrite) return opened;
+    // Keep an owned copy of the validated payload. The caller can still mutate its input bytes.
+    const payload = new Uint8Array(bytes.subarray(newline + 1));
+    const verifiedFontFaces = fontFaces.map(face => ({ ...face }));
+    return { ...opened, rewriteSnapshot: snapshot => writePackage(
+        { v: 1, snapshot, assets: entries, fontFaces: verifiedFontFaces }, payload.byteLength, [payload],
+    ) };
 }

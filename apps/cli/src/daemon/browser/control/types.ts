@@ -62,6 +62,7 @@ export type BrowserDaemonViewLifecycleEvent = BrowserDaemonControlViewIdentity &
   type: 'bound' | 'unbound';
   /** Present only after the producer acknowledged destruction of this exact bound target. */
   sourceDestroyed?: boolean;
+  captureScoped?: true;
 }>;
 
 /** Session-owned Actions need profile custody without manufacturing a control command. */
@@ -88,6 +89,8 @@ export type BrowserDaemonControlAdapter = Readonly<{
   adapterKind: BrowserDaemonControlAdapterKind;
   ownsView(input: BrowserDaemonControlViewIdentity): boolean;
   listViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
+  /** Capture-only views are excluded from restart recovery. */
+  isCaptureView?(view: BrowserDaemonControlViewIdentity): boolean;
   /** Terminal discovery facts, separate from executable/capturable view inventory. */
   listTerminalViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
   /** Profile custody also governs controller effects executed outside native dispatch. */

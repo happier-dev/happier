@@ -2716,6 +2716,11 @@ meaning. The existing Details Browser resource retains the optional engine choic
 and old resources remain readable. No wire epoch, profile storage migration or released
 compatibility adapter is introduced by this direct development cut.
 
+Managed Browser view open also accepts optional `retireOnAbort: true` on
+matching 0.3 development hosts. It binds the opened page to the caller's
+operation signal and excludes it from Browser restart recovery. Ordinary
+views keep their existing lifetime when the field is omitted.
+
 Shared-Machine Browser and Computer viewers reuse the existing V1 installed-source
 proof and V2 viewer-bound relay grant. The common stream starter now obtains that
 proof for shared Machines, including Manage requesters. Browser source admission
@@ -6283,6 +6288,11 @@ The existing header batch HTTP contract and stored formats do not change;
 no wire epoch, runtime ABI or compatibility adapter is added. The inspected
 `../0.2` frontier at `24731ff73c0e032af6ee6b1347b0fceef947949b` has neither
 this Artifact Action contract nor the built-in Review source.
+
+The optional `artifact.list` selector `projectKey` matches admitted private
+headers in the keyholding Action host before paging Project Work. The key stays
+out of the transport query. Sending this selector requires the matching 0.3
+Action host.
 
 Artifact kind filtering is an additive HTTP and persistence extension.
 Current readers send the optional coarse `kind` query, exact `kinds` set, or

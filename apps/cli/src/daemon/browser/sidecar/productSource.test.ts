@@ -140,6 +140,16 @@ describe('browser sidecar product source owner', () => {
                 expect(connections.get(browserSessionId)?.pasted).toEqual([`paste:${browserSessionId}`]);
             }
             const view = { browserSessionId: 'session-a', viewId: 'view' };
+            const lifetime = new AbortController();
+            const captureView = { ...view, viewId: 'capture' };
+            expect(await runtime.adapter.dispatchCommand({
+                ...captureView, kind: 'openView', commandId: 'capture', platform: 'web', retireOnAbort: true,
+                target: { kind: 'externalUrl', targetId: 'capture', url: 'https://example.test/capture' },
+            }, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
+            try {
+                expect((await profileStore.readRetainedSessionPages()).find(page => page.browserSessionId === view.browserSessionId))
+                    .toMatchObject({ viewId: view.viewId });
+            } finally { lifetime.abort(); }
             const emit = (method: string, params: Record<string, unknown>) => connections.get('session-a')?.emit({ method, params, sessionId: 'cdp' });
             emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'document-1', url: 'https://example.test/next' } });
             const navigationGeneration = capture.getNavigationState?.(view)?.navigationGeneration;

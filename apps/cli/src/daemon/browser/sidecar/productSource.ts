@@ -202,6 +202,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
+        function stopEmptySession(sessionId: string, session: SessionLaunch, pendingCommands: number) {
+            if (!session.closing && session.pendingCommands === pendingCommands
+                && session.result?.adapter.listViews?.(sessionId).length === 0) return session.stop();
+        }
+
         async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless', finite = false): Promise<BrowserSidecarControlAdapterFactoryResult> {
             const existing = sessions.get(sessionId);
             if (existing?.promise) {
@@ -304,6 +309,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     result.contextCapture?.subscribeViewLifecycle?.((event) => {
                         if (event.type === 'bound') session.terminalViews = session.terminalViews.filter(view => !view.closedAfterRestart);
                         emit(viewListeners, event);
+                        if (event.type === 'unbound' && event.captureScoped && event.sourceDestroyed) {
+                            void stopEmptySession(sessionId, session, 0)
+                                ?.catch(() => logger.warn('[browser] Capture engine could not be retired.'));
+                        }
                     });
                     result.contextCapture?.subscribeBrowserEvents?.((event) => {
                         const replacement = profileReplacements.get(event.browserSessionId);
@@ -397,7 +406,9 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             return result;
         }
         async function dispatchSessionCommand(
-            command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{ kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string }>,
+            command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{
+                kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string; retireOnAbort?: true;
+            }>,
             scope: BrowserSidecarCdpCommandScope | undefined,
             dispatch: (result: Launched) => ReturnType<Launched['adapter']['dispatchCommand']>,
             presentation: 'headless' | 'window' = 'headless',
@@ -442,13 +453,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 }
                 if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
                 const dispatched = await dispatch(result);
-                if (dispatched.status === 'dispatched') {
+                if (dispatched.status === 'dispatched' && !command.retireOnAbort) {
                     // Keep one recoverable page through the profile owner, including when a
                     // closed tab leaves another page alive. Never replace the native result
                     // with a metadata-write failure after the effect has already happened.
                     try {
                         const session = sessions.get(command.browserSessionId);
-                        const pages = session?.result?.adapter.listViews?.(command.browserSessionId) ?? [];
+                        const pages = result.adapter.listViews?.(command.browserSessionId)
+                            .filter(view => !result.adapter.isCaptureView?.(view)) ?? [];
                         const page = pages.find(page => page.viewId === command.viewId) ?? pages.at(-1);
                         if (page && session) {
                             const currentUrl = session.result?.contextCapture?.getNavigationState?.(page)?.currentUrl;
@@ -464,11 +476,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                         logger.warn('[browser] Restart recovery metadata could not be saved.');
                     }
                 }
-                if (commandSession?.pendingCommands === 1
-                    && result.adapter.listViews?.(command.browserSessionId).length === 0) {
+                if (commandSession) {
                     // Retire the engine after the final in-flight command drains,
                     // retaining its Session workspace for the next open.
-                    await commandSession.stop();
+                    await stopEmptySession(command.browserSessionId, commandSession, 1);
                 }
                 const created = command.kind === 'openView' && dispatched.status === 'dispatched'
                     ? sessionCreatedEvent(command.browserSessionId) : null;

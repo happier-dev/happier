@@ -146,32 +146,38 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
         }
         const { viewId } = input;
         const commandId = computeSha256HexDigest(JSON.stringify([browserSessionId, viewId, url.href]));
-        const opened = completed(await context.services.actions.execute('browser.view.open', {
-            kind: 'openView', commandId, browserSessionId, viewId, platform: 'web', focus: false, engineOverride: 'managed',
-            target: { kind: 'externalUrl', targetId: viewId, url: url.href },
-        }, options));
-        if (opened.status !== 'dispatched') {
-            if ('error' in opened) unavailable(opened.error.code, 'Managed Browser could not open the website.');
-            unavailable('design_website_loading', 'Wait for Managed Browser provisioning to finish, then retry.');
+        const lifetime = new AbortController();
+        const captureOptions = { signal: AbortSignal.any([context.signal, lifetime.signal]) };
+        try {
+            const opened = completed(await context.services.actions.execute('browser.view.open', {
+                kind: 'openView', commandId, browserSessionId, viewId, platform: 'web', focus: false, engineOverride: 'managed',
+                target: { kind: 'externalUrl', targetId: viewId, url: url.href }, retireOnAbort: true,
+            }, captureOptions));
+            if (opened.status !== 'dispatched') {
+                if ('error' in opened) unavailable(opened.error.code, 'Managed Browser could not open the website.');
+                unavailable('design_website_loading', 'Wait for Managed Browser provisioning to finish, then retry.');
+            }
+            let navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
+            if (!navigation) {
+                const listed = completed(await context.services.actions.execute('browser.view.list', { browserSessionId }, captureOptions));
+                const view = listed.views.find(entry => entry.viewId === viewId);
+                navigation = readReadyNavigation(view?.events ?? [], browserSessionId, viewId);
+            }
+            if (!navigation) unavailable('design_website_loading', 'Wait for the Browser to finish opening the website, then retry.');
+            const response = completed(await context.services.actions.execute('browser.context.captureScreenshot', {
+                browserSessionId, viewId, navigationGeneration: navigation.generation, includeDesignStyles: true,
+            }, captureOptions));
+            const failure = BrowserContextRouteFailureV1Schema.safeParse(response);
+            if (failure.success) throw new PluginError({ code: failure.data.errorCode, message: failure.data.error });
+            const capture = BrowserContextItemV1Schema.safeParse(response);
+            if (!capture.success || capture.data.kind !== 'browserScreenshot' || capture.data.lifecycleState !== 'available') {
+                unavailable('design_evidence_unavailable', 'The admitted Browser screenshot is unavailable.');
+            }
+            return extractDesignEvidence({ source: 'website', locator: new URL(navigation.url).origin,
+                ...await read(capture.data.media), observedTokens: capture.data.designStyles });
+        } finally {
+            lifetime.abort();
         }
-        let navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
-        if (!navigation) {
-            const listed = completed(await context.services.actions.execute('browser.view.list', { browserSessionId }, options));
-            const view = listed.views.find(entry => entry.viewId === viewId);
-            navigation = readReadyNavigation(view?.events ?? [], browserSessionId, viewId);
-        }
-        if (!navigation) unavailable('design_website_loading', 'Wait for the Browser to finish opening the website, then retry.');
-        const response = completed(await context.services.actions.execute('browser.context.captureScreenshot', {
-            browserSessionId, viewId, navigationGeneration: navigation.generation, includeDesignStyles: true,
-        }, options));
-        const failure = BrowserContextRouteFailureV1Schema.safeParse(response);
-        if (failure.success) throw new PluginError({ code: failure.data.errorCode, message: failure.data.error });
-        const capture = BrowserContextItemV1Schema.safeParse(response);
-        if (!capture.success || capture.data.kind !== 'browserScreenshot' || capture.data.lifecycleState !== 'available') {
-            unavailable('design_evidence_unavailable', 'The admitted Browser screenshot is unavailable.');
-        }
-        return extractDesignEvidence({ source: 'website', locator: new URL(navigation.url).origin,
-            ...await read(capture.data.media), observedTokens: capture.data.designStyles });
     }
     const result = completed(await context.services.actions.execute('registries.items.read', {
         kind: 'designSystem', sourceId: input.sourceId, itemId: input.itemId, version: input.version,

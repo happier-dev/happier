@@ -190,11 +190,13 @@ it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads 
         sessionId: 'requester-session', storage: 'session' as const, path: 'media/reference.png', sha256: 'a'.repeat(64), mimeType: 'image/png' as const,
     } };
     const calls: string[] = [];
+    let browserLifetime: AbortSignal | undefined;
     const actions = {
-        async execute(id: string, value: unknown) {
+        async execute(id: string, value: unknown, options?: { signal: AbortSignal }) {
             calls.push(id);
             if (id === 'browser.view.open') {
-                expect(value).toMatchObject({ browserSessionId });
+                expect(value).toMatchObject({ browserSessionId, retireOnAbort: true });
+                browserLifetime = options?.signal;
                 return BrowserCommandDispatchResultV1Schema.parse({
                 v: 1, status: 'dispatched', commandId: (value as { commandId: string }).commandId, adapterKind: 'chromiumSidecar',
                 events: [navigation(readyOnOpen ? 'ready' : 'loading', 0)],
@@ -227,6 +229,7 @@ it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads 
         const result = kit.invokeAction(DESIGN_ACTION_IDS.extract, input, { sessionId: browserSessionId });
         if (state === 'still loading') await expect(result).rejects.toMatchObject({ code: 'design_website_loading' });
         else await expect(result).resolves.toMatchObject({ evidence: { source: 'website', locator: 'https://redirect.example.com' } });
+        expect(browserLifetime?.aborted).toBe(true);
         expect(calls).toEqual([
             'browser.view.open',
             ...(readyOnOpen ? [] : ['browser.view.list']),

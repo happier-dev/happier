@@ -47,6 +47,8 @@ export const BrowserOpenViewCommandV1Schema = lazyZodSchema(() => z.extend(Brows
   currentUrl: z.optional(BrowserHttpUrlV1Schema),
   currentUrlExpiresAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   focus: z._default(z.optional(z.boolean()), true),
+  /** Managed capture views follow the command's caller-owned abort signal. */
+  retireOnAbort: z.optional(z.literal(true)),
   profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   openerViewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));

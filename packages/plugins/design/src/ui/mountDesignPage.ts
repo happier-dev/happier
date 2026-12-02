@@ -46,7 +46,6 @@ export async function mountDesignPage() {
     let detachEditor: (() => void) | null = null;
     let detachHome: (() => void) | undefined;
     let importDiagnostics: HTMLElement | undefined;
-    const mountedRender = connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal });
     signal.addEventListener('abort', () => {
         detachEditor?.();
         detachHome?.();
@@ -63,8 +62,20 @@ export async function mountDesignPage() {
     const baseEditor = {
         executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId,
         selfAccountId: accountId, onStatus: (message: string) => { status.textContent = message; },
-        ...(mountedRender ? { mountedRender } : {}),
     };
+    function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
+        const mountedRender = connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal });
+        try {
+            const unmount = mountDesignEditor({ ...baseEditor, ...input, ...(mountedRender ? { mountedRender } : {}) });
+            return () => {
+                try { unmount(); }
+                finally { mountedRender?.dispose(); }
+            };
+        } catch (error) {
+            mountedRender?.dispose();
+            throw error;
+        }
+    }
     let openRequest: AbortController | undefined;
     function breakpointReads(readOptions: typeof options) {
         async function preferences() {
@@ -207,8 +218,7 @@ export async function mountDesignPage() {
         importDiagnostics?.remove();
         importDiagnostics = undefined;
         selected.replaceChildren();
-        detachEditor = mountDesignEditor({
-            ...baseEditor,
+        detachEditor = mountWorkEditor({
             element: selected,
             opened: opened(),
             ...(target.kind === 'project' && !revision && !frozen ? { figmaImport: {
@@ -297,8 +307,8 @@ export async function mountDesignPage() {
                 return local;
             });
             const { opened } = candidate;
-            detachMix = mountDesignEditor({
-                ...baseEditor, element: canvas, opened, readOnly: true,
+            detachMix = mountWorkEditor({
+                element: canvas, opened, readOnly: true,
                 editorOptions: { ...focusFrame(opened, candidate.frameId), initialTool: 'mix',
                     initialMix: { parts: initialParts, prompt: draft.prompt }, onBack: closeMix },
                 onMixDraft: (parts, prompt) => {

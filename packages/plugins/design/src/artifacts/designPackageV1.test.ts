@@ -74,4 +74,22 @@ describe('Design snapshot package V1', () => {
             snapshot, assets: new Map(), mimeByAssetId: new Map([[image.assetId, image.mime], [font.assetId, font.mime]]), fontFaces,
         });
     });
+
+    it('rewrites a media-bearing snapshot from verified bytes without exposing members to the editor', () => {
+        const largeImage = { ...image, bytes: new Uint8Array(1024 * 1024) };
+        largeImage.bytes.set(image.bytes);
+        const assets = [largeImage, font];
+        const fontFaces = [{ assetId: font.assetId, family: 'Example' }];
+        const nextSnapshot = JSON.stringify({ text: 'Updated', image: image.assetId });
+        const stored = encodeDesignPackageV1({ snapshot, assets, fontFaces });
+        const baseline = decodeDesignPackageV1(stored);
+        const expected = encodeDesignPackageV1({ snapshot: nextSnapshot, assets: [...baseline.assets.values()], fontFaces });
+        expect(stored.length - stored.indexOf(10) - 1).toBe(1_048_584);
+
+        const rewrite = decodeDesignPackageV1(stored, { prepareSnapshotRewrite: true });
+        expect(rewrite.assets.size).toBe(0);
+        stored.fill(0);
+        expect(rewrite.rewriteSnapshot).toBeTypeOf('function');
+        expect(rewrite.rewriteSnapshot?.(nextSnapshot)).toEqual(expected);
+    });
 });

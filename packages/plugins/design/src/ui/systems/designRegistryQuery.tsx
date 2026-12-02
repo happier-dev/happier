@@ -27,18 +27,19 @@ function projectPage({ sourceId, total, status, nextCursor, items }: RegistryLis
 
 const readError = (error: unknown) => error instanceof Error && error.message ? error.message : 'Design systems could not be listed.';
 
-async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, page?: { sourceId: string; cursor: string }) {
+async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, sourceId?: string, cursor?: string) {
     const response = await execute(REGISTRY_ITEMS_LIST_ACTION_ID_V1, {
-        kind: 'designSystem', ...(query ? { query } : {}), ...(page ? { sourceIds: [page.sourceId], cursor: page.cursor } : {}),
+        kind: 'designSystem', ...(query ? { query } : {}), ...(sourceId ? { sourceIds: [sourceId] } : {}), ...(cursor ? { cursor } : {}),
     }, { signal }) as { pages: RegistryListPageV1[] };
     return response.pages.map(projectPage);
 }
 
 /** An opened surface owns one label read and a cancellable sequence of explicitly requested result pages. */
-export function useDesignRegistryQuery({ executeAction, signal, enabled = true, sourceFilter = null, initial }: {
-    executeAction: ExecuteDesignAction; signal: AbortSignal; enabled?: boolean; sourceFilter?: string | null; initial?: DesignRegistrySeed;
+export function useDesignRegistryQuery({ executeAction, signal, enabled = true, initial }: {
+    executeAction: ExecuteDesignAction; signal: AbortSignal; enabled?: boolean; initial?: DesignRegistrySeed;
 }) {
-    const [request, setRequest] = useState<{ query: string } | null>(() => initial ? null : { query: '' });
+    const [sourceFilter, setSourceFilter] = useState<string>();
+    const [request, setRequest] = useState<{ query: string; sourceId?: string } | null>(() => initial ? null : { query: '' });
     const [titles, setTitles] = useState(() => new Map(initial?.sources.map(({ sourceId, title }) => [sourceId, title])));
     const [result, setResult] = useState<Result>(() => initial ? {
         state: 'ready', pages: initial.sources.map(({ sourceId, total }) => ({
@@ -65,7 +66,7 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
         searchCycle.current = { controller, signal: active };
-        void listPages(executeAction, active, request.query).then(pages => {
+        void listPages(executeAction, active, request.query, request.sourceId).then(pages => {
             if (!active.aborted) setResult({ state: 'ready', pages });
         }, error => {
             if (!active.aborted) setResult({ state: 'failed', message: readError(error) });
@@ -75,7 +76,10 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
 
     const sourceTitle = (sourceId: string) => titles.get(sourceId) ?? sourceId;
     const pages = result.state === 'ready' ? result.pages : [];
-    const visiblePages = sourceFilter === null ? pages : pages.filter(page => page.sourceId === sourceFilter);
+    const visiblePages = sourceFilter === undefined ? pages : pages.filter(page => page.sourceId === sourceFilter);
+    const totals = new Map(pages.map(page => [page.sourceId, page.total ?? page.items.length]));
+    const sources = [...new Set([...titles.keys(), ...totals.keys()])]
+        .map(sourceId => ({ sourceId, title: sourceTitle(sourceId), total: totals.get(sourceId) }));
     const continuations = visiblePages.flatMap(({ sourceId, nextCursor }) => nextCursor === null ? [] : [{ sourceId, cursor: nextCursor }]);
     const sourceErrors = visiblePages.flatMap(page => page.issue ? [{ sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId) }] : []);
 
@@ -83,7 +87,8 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         const active = searchCycle.current?.signal;
         if (!active || active.aborted || !request || result.state !== 'ready' || result.loadingMore || !continuations.length) return;
         setResult({ ...result, loadingMore: true, pageError: undefined });
-        const reads = await Promise.allSettled(continuations.map(page => listPages(executeAction, active, request.query, page)));
+        const reads = await Promise.allSettled(continuations.map(({ sourceId, cursor }) =>
+            listPages(executeAction, active, request.query, sourceId, cursor)));
         if (active.aborted) return;
         const bySource = new Map(continuations.map(({ sourceId }, index) => [sourceId, reads[index]]));
         const failure = reads.find(read => read.status === 'rejected');
@@ -100,9 +105,17 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         });
     }
 
+    function startSearch(query: string, sourceId?: string) {
+        searchCycle.current?.controller.abort();
+        setResult({ state: 'loading' });
+        setRequest({ query, sourceId });
+    }
+
     return {
         items: visiblePages.flatMap(page => page.items),
-        sources: pages.map(page => ({ sourceId: page.sourceId, title: sourceTitle(page.sourceId), total: page.total ?? page.items.length })),
+        sources,
+        total: result.state === 'ready' && request?.sourceId === undefined
+            ? [...totals.values()].reduce((sum, total) => sum + total, 0) : undefined,
         sourceTitle,
         sourceErrors,
         query: request?.query ?? '',
@@ -111,18 +124,23 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         hasMore: continuations.length > 0,
         loadingMore: result.state === 'ready' && result.loadingMore === true,
         loadMore,
+        sourceFilter,
+        selectSource(sourceId?: string) {
+            if (sourceId === sourceFilter) return;
+            setSourceFilter(sourceId);
+            // An unscoped result already covers every source and carries their continuations.
+            if (result.state === 'ready' && request?.sourceId === undefined) return;
+            startSearch(request?.query ?? '', sourceId);
+        },
         includeSource({ id, title }: Pick<RegistrySourceDescriptorV1, 'id' | 'title'>) {
             setTitles(current => new Map(current).set(id, title));
-            searchCycle.current?.controller.abort();
-            setResult({ state: 'loading' });
-            setRequest({ query: '' });
+            setSourceFilter(id);
+            startSearch('', id);
         },
         search(query: string) {
             // Searching as people type: the same words ask nothing again, unless the last answer failed.
             if (query.trim() === request?.query && result.state !== 'failed') return;
-            searchCycle.current?.controller.abort();
-            setResult({ state: 'loading' });
-            setRequest({ query: query.trim() });
+            startSearch(query.trim(), sourceFilter);
         },
     };
 }

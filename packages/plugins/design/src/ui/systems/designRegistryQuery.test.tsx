@@ -173,12 +173,12 @@ describe('Design registry demand', () => {
             expect(view.button('Load more')).toBeUndefined();
             await view.fillSearch('first draft');
             expect(lists).toHaveLength(3);
-            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'first draft' });
+            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'first draft', sourceIds: ['second'] });
             // A trailing space is the same search: nothing is asked again.
             await view.fillSearch('first draft ');
             expect(lists).toHaveLength(3);
             await view.fillSearch('new search');
-            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'new search' });
+            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'new search', sourceIds: ['second'] });
             expect(lists.at(-2)?.signal.aborted).toBe(true);
             expect(view.container.querySelector('[role=status]')?.textContent).toContain('Loading');
             expect(view.container.textContent).not.toContain('No design systems match.');
@@ -188,6 +188,7 @@ describe('Design registry demand', () => {
             expect(view.button('Import Superseded match')).toBeUndefined();
             expect(view.button('Import Second next')).toBeUndefined();
             expect(view.button('Second catalog 1')).toBeDefined();
+            expect(view.button('First catalog')).toBeDefined();
             await view.fillSearch('empty');
             expect(view.container.textContent).toContain('No design systems match.');
             await view.fillSearch('unavailable');

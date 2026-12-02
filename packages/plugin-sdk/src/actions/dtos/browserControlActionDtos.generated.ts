@@ -28,6 +28,7 @@ export type BrowserControlActionInputById = {
         currentUrl?: string | undefined;
         currentUrlExpiresAt?: number | undefined;
         focus?: boolean | undefined;
+        retireOnAbort?: true | undefined;
         openerViewId?: string | undefined;
     };
     readonly "browser.profile.delete": {
@@ -118,6 +119,7 @@ export type BrowserControlActionInputById = {
         currentUrl?: string | undefined;
         currentUrlExpiresAt?: number | undefined;
         focus?: boolean | undefined;
+        retireOnAbort?: true | undefined;
         profileId?: string | undefined;
         openerViewId?: string | undefined;
     };
@@ -254,6 +256,7 @@ export type BrowserControlActionResultById = {
                 engineOverride?: 'embedded' | 'managed' | undefined;
                 currentUrl?: string | undefined;
                 currentUrlExpiresAt?: number | undefined;
+                retireOnAbort?: true | undefined;
                 profileId?: string | undefined;
                 openerViewId?: string | undefined;
             };

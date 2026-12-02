@@ -77,6 +77,8 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
   teamResourceKind: z.optional(ArtifactTeamResourceKindV1Schema),
   search: z.optional(z.string()), kind: z.optional(z.string().check(z.minLength(1))),
+  /** Private header membership evaluated by the keyholding Action host. */
+  projectKey: z.optional(z.string().check(z.minLength(1))),
   kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   approvalStates: z.optional(z.array(ApprovalArtifactStateV1Schema)),
   sort: z.optional(z.enum(ARTIFACT_LIST_SORTS_V1)),

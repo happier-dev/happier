@@ -13,6 +13,33 @@ const encodeCursor = (row: Readonly<{ artifactId: string }>) => row.artifactId;
 const completeKindCoverage = { status: 'complete', unclassifiedCount: 0 } as const;
 
 describe('Artifact coarse selection', () => {
+  it('fills one Project Work page through other project headers without exposing the Project key to transport', async () => {
+    const rows = ['first', 'second', 'third', 'linked'].map((artifactId, index) => ({
+      artifactId, header: { kind: 'design_work.v1', projectKey: index === 3 ? 'selected' : 'other' },
+      createdAt: 1, updatedAt: 4 - index,
+    }));
+    const transportPages: unknown[] = [];
+    async function readPage(page?: PageOptions) {
+      transportPages.push(page);
+      const index = rows.findIndex(row => row.artifactId === page?.cursor) + 1;
+      const row = rows[index]!;
+      return { items: [row], nextCursor: index < rows.length - 1 ? row.artifactId : undefined, kindCoverage: completeKindCoverage };
+    }
+
+    const unscoped = ArtifactListInputV1Schema.parse({ kind: 'design_work.v1', limit: 1 });
+    const baseline = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(unscoped), encodeCursor, readPage });
+    expect(baseline.items.filter(row => row.header.projectKey === 'selected')).toEqual([]);
+    expect(baseline.nextCursor).toBe('first');
+    transportPages.length = 0;
+
+    const scoped = ArtifactListInputV1Schema.parse({ ...unscoped, projectKey: 'selected' });
+    const result = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(scoped), encodeCursor, readPage });
+    expect(result.items.map(row => row.artifactId)).toEqual(['linked']);
+    expect(result.nextCursor).toBeUndefined();
+    expect(transportPages).toHaveLength(4);
+    for (const page of transportPages) expect(page).not.toHaveProperty('projectKey');
+  });
+
   it.each(['library', 'received'] as const)('orders the %s Action list by stored bytes before paging', async scope => {
     const audience = scope === 'received' ? scope : undefined;
     const input = ArtifactListInputV1Schema.parse({ sort: 'size_desc', limit: 2, audience });

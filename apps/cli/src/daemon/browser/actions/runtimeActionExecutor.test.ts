@@ -241,6 +241,48 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
 }
 
 describe('daemon browser runtime action executor', () => {
+  it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {
+    const nativePages = new Set<string>();
+    let nextTarget = 0;
+    const control = createBrowserSidecarCdpControlAdapter({
+      browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar',
+      transport: {
+        async openPage() {
+          const targetId = String(++nextTarget);
+          nativePages.add(targetId);
+          return { targetId };
+        },
+        async dispatchBrowserCommand({ method, params }) {
+          if (method === 'Target.closeTarget') return { success: nativePages.delete(String(params?.targetId)) };
+          return {};
+        },
+        async dispatchPageCommand() { return {}; },
+      },
+    });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(control);
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({
+        control: createBrowserDaemonControlRoutes({ broker }), featureGate: allowAllBrowserGate(),
+      }),
+    }));
+    const lifetime = new AbortController();
+    const request = { kind: 'openView', ...browserAutomationView, platform: 'web', focus: false, engineOverride: 'managed',
+      target: { kind: 'externalUrl', targetId: 'website', url: 'https://example.test' } };
+    const context = { surface: 'mcp', authority: 'account_automation', bypassApprovals: true } as const;
+    try {
+      const ordinary = await executor.execute('browser.view.open', { ...request, commandId: 'ordinary', viewId: 'ordinary' }, context);
+      expect(ordinary, JSON.stringify(ordinary)).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      const baseline = [...nativePages];
+      expect(await executor.execute('browser.view.open', { ...request, commandId: 'capture', retireOnAbort: true },
+        { ...context, signal: lifetime.signal })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      expect(nativePages.size).toBe(baseline.length + 1);
+      lifetime.abort(outcome);
+      await vi.waitFor(() => expect([...nativePages]).toEqual(baseline));
+      expect(control.resolvePageHandle(browserAutomationView)).toBeNull();
+    } finally { control.dispose(); }
+  });
+
   it('allows explicit agent navigation after its snapshot even when the page changes at the public Action entry', async () => {
     const path = await createRealAutomationPath('Submit');
     try {

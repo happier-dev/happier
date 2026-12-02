@@ -7,7 +7,7 @@ import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction } from './designActions.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 
 export async function proposeCanvasEdit({ proposal, parentMessageRef, localId }: z.infer<typeof CanvasEditProposeInputV1Schema>,
@@ -25,7 +25,7 @@ export async function proposeCanvasEdit({ proposal, parentMessageRef, localId }:
 }
 
 export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposal, artifact, bytes) => {
-    const { work, media } = decodeDesignWorkContent(artifact, bytes);
+    const { work, media } = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
     const { target } = proposal;
     const frame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
     if (!frame || frame.frameRevision !== target.frameRevision || !Object.hasOwn(frame.layerTree.nodes, target.nodeId)
@@ -37,8 +37,7 @@ export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposa
     const parsed = DesignWorkV1Schema.safeParse(edited.work);
     if (!parsed.success) throw new PluginError({ code: 'design_invalid_edit', message: 'The proposed edit has invalid scene references.' });
     const snapshot = JSON.stringify(parsed.data);
-    return media ? { mime: DESIGN_PACKAGE_MIME_V1,
-        bytes: encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) } : snapshot;
+    return media?.rewriteSnapshot ? { mime: DESIGN_PACKAGE_MIME_V1, bytes: media.rewriteSnapshot(snapshot) } : snapshot;
 };
 
 async function decideCanvasEdit(input: z.infer<typeof CanvasEditDecisionInputV1Schema>, context: PluginAccountActionContext) {

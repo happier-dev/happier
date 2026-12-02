@@ -35,13 +35,16 @@ export type ArtifactListPageOptionsV1 = Readonly<Pick<ArtifactListSelectionOptio
 
 /** Public hosts select membership before paging. The executor admits private approval callers. */
 export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'artifact.list'> & Readonly<{ signal?: AbortSignal }>): ArtifactListSelectionOptionsV1 {
-  const { kind, kinds, approvalStates, ...options } = input;
+  const { kind, kinds, approvalStates, projectKey, ...options } = input;
   const requested = kinds ?? (kind === undefined ? undefined : [kind]);
   const sort = input.sort ?? 'updated_desc';
-  if (requested === undefined) return { ...options, sort, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
+  const selection: ArtifactListSelectionOptionsV1 = projectKey === undefined
+    ? { ...options, sort }
+    : { ...options, sort, headerFilter: header => header.projectKey === projectKey };
+  if (requested === undefined) return { ...selection, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
   const selected = requested.filter(value => (kind === undefined || value === kind)
     && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value) || value === BOT_TEMPLATE_ARTIFACT_KIND_V1));
-  return { ...options, sort, kinds: selected,
+  return { ...selection, kinds: selected,
     ...(selected.some(isApprovalArtifactKindV1) && approvalStates !== undefined ? { approvalStates } : {}) };
 }
 
