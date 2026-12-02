@@ -6,9 +6,9 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
+import { alertConnectedServiceSettingsFailure } from '../connectedServiceSettingsErrors';
 import type { AgentDefaultChoice } from './agentDefaultChoices';
 
 /**
@@ -73,9 +73,9 @@ export const AgentDefaultMenuButton = React.memo(function AgentDefaultMenuButton
                         while (next.desired !== next.confirmed) {
                             const sent = next.desired;
                             try { await onChange(id, sent); next.confirmed = sent; }
-                            catch {
+                            catch (error) {
                                 next.desired = next.confirmed;
-                                if (mountedRef.current) Modal.alert(t('common.error'), t('common.unavailable'));
+                                if (mountedRef.current) alertConnectedServiceSettingsFailure(error);
                             }
                         }
                         changes.current.delete(id);

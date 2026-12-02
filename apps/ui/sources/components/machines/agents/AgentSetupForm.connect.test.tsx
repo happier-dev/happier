@@ -64,7 +64,8 @@ describe('Machine agent Connect handoff', () => {
             vi.mocked(Modal.show).mockClear();
             try {
                 await screen.pressByTestIdAsync('agent-connect.openTerminal');
-                await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('actionConfirmations.turnedOffUnnamedMessage')));
+                await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(t('common.error'),
+                    t('actionConfirmations.turnedOffUnnamedMessage'), expect.any(Array)));
                 expect(Modal.show).not.toHaveBeenCalled();
             } finally {
                 await screen.unmount();

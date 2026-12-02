@@ -15,8 +15,7 @@ import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverP
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { Modal } from '@/modal';
+import { alertConnectedServiceSettingsFailure } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { t } from '@/text';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
@@ -92,7 +91,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
     }, [execution.isCurrent, mutateDefaults, props.machineId]);
     const credentialFailure = React.useCallback((error: unknown) => {
         if (!execution.isCurrent()) return;
-        Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('errors.operationFailed')));
+        alertConnectedServiceSettingsFailure(error);
     }, [execution.isCurrent]);
 
     const install = React.useCallback((intent: 'install' | 'update' | 'uninstall') => {

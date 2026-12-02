@@ -1,4 +1,7 @@
 import { t } from '@/text';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -14,6 +17,7 @@ type ErrorLike = Readonly<{
     resetAtMs?: unknown;
     diagnostic?: unknown;
     requestId?: unknown;
+    failureCause?: unknown;
 }>;
 
 function asErrorLike(error: unknown): ErrorLike {
@@ -35,6 +39,18 @@ export function readConnectedAccountOAuthDenialReason(error: unknown): string | 
 export function readConnectedServiceSettingsErrorRequestId(error: unknown): string | undefined {
     const requestId = asErrorLike(error).requestId;
     return typeof requestId === 'string' ? requestId : undefined;
+}
+
+export function alertConnectedServiceSettingsFailure(error: unknown): void {
+    const cause = ActionFailureCauseV1Schema.safeParse(asErrorLike(error).failureCause);
+    const code = readConnectedServiceSettingsErrorDetailsCode(error);
+    const reason = resolveConnectedServiceSettingsErrorMessage(error);
+    alertActionFailure({
+        reason: isActionTurnedOffErrorCode(code) ? resolveActionExecutionErrorMessage(error, reason) : reason,
+        code,
+        requestId: readConnectedServiceSettingsErrorRequestId(error),
+        ...(cause.success ? { failureCause: cause.data } : {}),
+    });
 }
 
 export function readConnectedServiceSettingsErrorDetailsCode(error: unknown): string | null {

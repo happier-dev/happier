@@ -46,7 +46,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import { ConnectedAccountActionApprovalNotice } from '@/components/settings/connectedServices/ConnectedAccountActionApprovalNotice';
-import { Modal } from '@/modal';
+import { alertConnectedServiceSettingsFailure } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import {
     resolveBundledAgentIdFromContributionIdentity,
 } from '@/agents/catalog/catalog';
@@ -296,7 +296,7 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
                     : { source: 'native' }),
             ...(teamResource ? { teamId: teamResource.teamId } : {}),
             ...(props.machineId ? { machineId: props.machineId } : {}),
-        } }).catch(() => Modal.alert(t('common.error'), t('widgetAdd.inputsUnavailable')));
+        } }).catch(alertConnectedServiceSettingsFailure);
     }, [mutateDefaults, purposeCatalog.value, identity, props.accountSettingsAvailable, props.projection.agentId, props.machineId]);
 
     if (!identity || declarations.length === 0) return null;

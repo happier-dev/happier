@@ -15,19 +15,10 @@ import { readConnectedAccountPurposeSetupDeclaration, resolveConnectedAccountPur
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { projectConnectedServiceRegistryEntries, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { readConnectedServiceSettingsErrorDetailsCode, readConnectedServiceSettingsErrorRequestId,
-    resolveConnectedServiceSettingsErrorMessage } from '../connectedServiceSettingsErrors';
-
-function presentPurposeSetupFailure(error: unknown): void {
-    const requestId = readConnectedServiceSettingsErrorRequestId(error);
-    alertActionFailure({ reason: resolveConnectedServiceSettingsErrorMessage(error),
-        code: readConnectedServiceSettingsErrorDetailsCode(error),
-        ...(requestId ? { context: { requestId } } : {}) });
-}
+import { alertConnectedServiceSettingsFailure } from '../connectedServiceSettingsErrors';
 
 /** Purpose admission, returned selections and Resource-default settlement share one owner. */
 export function useConnectedAccountPurposeSetup(input: Readonly<{
@@ -106,7 +97,7 @@ export function useConnectedAccountPurposeSetup(input: Readonly<{
             }
             return selected.ref;
         } catch (error) {
-            presentPurposeSetupFailure(error);
+            alertConnectedServiceSettingsFailure(error);
             return null;
         }
     };
@@ -117,7 +108,7 @@ export function useConnectedAccountPurposeSetup(input: Readonly<{
                 if (!lifetime?.isCurrent()) return;
                 await getSyncSingleton().refreshProfile();
                 if (lifetime.isCurrent()) await select({ kind: 'account', account }, 'connected', facts);
-            } catch (error) { presentPurposeSetupFailure(error); }
+            } catch (error) { alertConnectedServiceSettingsFailure(error); }
         })();
     };
     const selected = input.onSelected ? input.selectedTarget ?? null

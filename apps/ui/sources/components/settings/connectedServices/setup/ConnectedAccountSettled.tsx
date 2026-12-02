@@ -13,7 +13,6 @@ import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connected
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { ConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
@@ -22,6 +21,7 @@ import type { useConnectedServicesIndex } from '../model/useConnectedServicesInd
 import { selectConnectedAccountSettleOffer, type ConnectedAccountSettleOffer } from './selectConnectedAccountSettleOffer';
 import { suggestAgentDefaultForNewAccount } from './suggestAgentDefaultForNewAccount';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
+import { alertConnectedServiceSettingsFailure } from '../connectedServiceSettingsErrors';
 
 type AgentEntries = ReturnType<typeof useConnectedServicesIndex>['agentEntries'];
 
@@ -96,8 +96,8 @@ export function ConnectedAccountSettled(props: Readonly<{
                         selection: { source: 'connected', selection: 'profile', profileId: account.accountId }, onlyIfUnset: true,
                     } });
                     if (written) onDismiss();
-                } catch {
-                    Modal.alert(t('common.error'), t('widgetAdd.inputsUnavailable'));
+                } catch (error) {
+                    alertConnectedServiceSettingsFailure(error);
                 }
             }}
         />

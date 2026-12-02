@@ -3,11 +3,36 @@ import { expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { AgentDefaultMenuButton } from './AgentDefaultMenuButton';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildAgentDefaultChoices, writeAgentDefaultChoice } from '@happier-dev/protocol/connect/agentDefaultChoices';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, type QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+it('shows the specific default write refusal and its request reference', async () => {
+    vi.mocked(Modal.alert).mockClear();
+    const error = createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_configuration_changed',
+        error: 'Producer diagnostics', requestId: 'default-write-refusal' });
+    const screen = await renderScreen(
+        <AgentDefaultMenuButton choices={[{ agentId: 'codex', title: 'Codex', isDefault: false }]}
+            onChange={async () => { throw error; }} />,
+    );
+    try {
+        await act(async () => { await screen.findByType(DropdownMenu).props.onSelect('codex'); });
+        const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+        expect(alert?.[1]).toBe(t('connectedServices.errors.accountConfigurationChanged'));
+        const details = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details?.onPress?.();
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toEqual({
+            code: 'connected_account_configuration_changed', requestId: 'default-write-refusal',
+        });
+    } finally { await screen.unmount(); }
+});
 
 it('retains an unavailable default control rather than representing unread choices as an empty set', async () => {
     const screen = await renderScreen(React.createElement(AgentDefaultMenuButton, {
