@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import { RelationList } from '@happier-dev/plugin-ui/components';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { PUBLIC_TOOLCHAIN_COMPATIBILITY_V1 } from '@happier-dev/plugin-sdk/browser';
 import type {
   PluginUiHostApi,
@@ -55,6 +56,9 @@ function browserHostApi(context: SurfaceContext): PluginUiHostApi {
   }) as PluginUiHostApi;
 }
 
+/** The chapter as a detail draws it: on the page's text edge, at a detail pane's width. */
+const CHAPTER_STYLE = Object.freeze({ margin: HAPPIER_PAGE_METRICS.pageTextInsetPx, width: 600 });
+
 function BlockedBy() {
   const context = React.useMemo(() => createSurfaceContextFixture(), []);
   const hostApi = React.useMemo(() => browserHostApi(context), [context]);
@@ -82,7 +86,7 @@ function BlockedBy() {
   return (
     <PluginUiProvider hostApi={hostApi} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
-        <View style={{ margin: 40, width: 600 }}>
+        <View style={CHAPTER_STYLE}>
           <RelationList
             testID="rel"
             accessibilityLabel="Blocked by"
