@@ -2,6 +2,7 @@ import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/def
 import { CORPUS_SOURCE_INSTANCES_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../../corpus/collections/rows.js';
+import { createAccountDataSourceRecordV1 } from '../../corpus/configuration/accountDataSources.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginUiDataClient, PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
@@ -989,6 +990,127 @@ it('ignores unchanged source-instances collection catch-up notifications on a wa
     listener?.();
     await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2));
     expect(reads).toBeGreaterThan(readsAfterAdd);
+  } finally {
+    lease.release();
+  }
+});
+
+it('ignores unchanged source-instances catch-up when snapshot includes a setup-free accountDataInstance source, and still refreshes on stored row revision or deletion', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const { collections, control } = createTestkitCorpusCollections();
+  const ERRORS_SOURCE = Object.freeze({ pluginId: 'happier.errors', localId: 'exception-issues' });
+  const ERRORS_INSTANCE_ID = '33333333-3333-4333-8333-333333333333';
+  const errorsAccountDataSource = createAccountDataSourceRecordV1(
+    { pluginId: ERRORS_SOURCE.pluginId, contributionId: ERRORS_SOURCE.localId },
+    {
+      sourceInstanceId: ERRORS_INSTANCE_ID,
+      configurationRowId: 'errors-account-data',
+      draft: {
+        v: 1,
+        binding: { purpose: 'triage-source', source: 'accountData' },
+        localInstanceKey: 'account-errors',
+        configuration: { v: 1 },
+      },
+    },
+  );
+  const makeRow = (
+    sourceInstanceId: string,
+    instanceTag: string,
+    configuredAtMs: number,
+  ): CorpusSourceInstanceRowV1 => ({
+    instanceTag,
+    sourceQualifiedId: `${SOURCE.pluginId}/${SOURCE.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+    configuredAtMs,
+    configured: {
+      v: 1,
+      instance: { source: SOURCE, sourceInstanceId },
+      binding: {
+        purpose: 'triage-source',
+        account: { service: { pluginId: SOURCE.pluginId, localId: 'accounts' }, accountId: 'acct-1' },
+      },
+      localInstanceKey: instanceTag,
+      configuration: { v: 1, tag: instanceTag },
+    },
+  });
+  const tagA = 'a'.repeat(32);
+  control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 1)));
+
+  let listener: (() => void) | undefined;
+  let reads = 0;
+  const host: TriageListWindowHostV1 = {
+    async executeAction() {
+      reads++;
+      const page = await collections.sourceInstances.query({
+        index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
+        prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active],
+        order: 'asc',
+      });
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [
+          ...page.rows.map(row => {
+            const value = row.value as unknown as CorpusSourceInstanceRowV1;
+            return {
+              sourceInstanceId: value.configured.instance.sourceInstanceId,
+              configurationRowId: row.rowId,
+              configurationRevision: row.revision,
+              source: value.configured.instance.source,
+              available: true,
+            };
+          }),
+          {
+            sourceInstanceId: ERRORS_INSTANCE_ID,
+            configurationRowId: errorsAccountDataSource.rowId,
+            configurationRevision: errorsAccountDataSource.revision,
+            source: ERRORS_SOURCE,
+            available: true,
+          },
+        ],
+        configuredSourcesStatus: 'complete',
+        window: { v: 1, coverage: 'complete', assembledAtMs: reads, rows: [], lanes: [] },
+      });
+    },
+  };
+  const data = {
+    async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], next: () => void) {
+      if (selection.kind === 'collection' && selection.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION.id) {
+        listener = next;
+      }
+      return { dispose() { if (selection.kind === 'collection') listener = undefined; } };
+    },
+    collection: (() => collections.sourceInstances) as unknown as PluginUiDataClient['collection'],
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data, true, [errorsAccountDataSource]);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2);
+    const readsAfterInitial = reads;
+
+    // 1. Reconnect catch-up with unchanged stored row and setup-free accountDataInstance source -> 0 refreshes!
+    listener?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(reads).toBe(readsAfterInitial);
+
+    // 2. Revising stored row (revision 1 -> 2) -> MUST refresh!
+    const existing = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.put(
+      toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 2)),
+      { expectedRevision: existing!.revision },
+    );
+    listener?.();
+    await vi.waitFor(() => expect(
+      readTriageListWindowSnapshot(host, scope).configuredSources.find(s => s.sourceInstanceId === INSTANCE_A)?.configurationRevision,
+    ).toBe(2));
+    const readsAfterRevision = reads;
+    expect(readsAfterRevision).toBeGreaterThan(readsAfterInitial);
+
+    // 3. Deleting stored row -> MUST refresh!
+    const revised = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.delete(tagA, { expectedRevision: revised!.revision });
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(1));
+    expect(reads).toBeGreaterThan(readsAfterRevision);
   } finally {
     lease.release();
   }

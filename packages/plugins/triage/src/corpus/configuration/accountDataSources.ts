@@ -1,4 +1,10 @@
-import { admitTriageSourceDescriptorV1, type TriageSourceDescriptorV1 } from '@happier-dev/triage-protocol/v1';
+import {
+    TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+    TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+    TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+    admitTriageSourceDescriptorV1,
+    type TriageSourceDescriptorV1,
+} from '@happier-dev/triage-protocol/v1';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { renderSourceQualifiedId } from '../identity/components.js';
@@ -46,6 +52,30 @@ export function readAccountDataSourceRecordsV1(sources: ReadonlyMap<string, {
         const declaration = source.descriptor.accountDataInstance;
         return declaration ? [createAccountDataSourceRecordV1(source.contributor, declaration)] : [];
     });
+}
+
+/** Extract setup-free Account instances from a surface's targetedContributions snapshot. */
+export function readTargetedContributionAccountDataSourcesV1(
+    targetedContributions: Readonly<{
+        points: readonly Readonly<{
+            pointId: string;
+            protocols: readonly Readonly<{
+                protocol: Readonly<{ id: string; version: string | number }>;
+                contributions: readonly Readonly<{
+                    contributor: Readonly<{ pluginId: string; contributionId: string }>;
+                    descriptor?: unknown;
+                }>[];
+            }>[];
+        }>[];
+    }> | null | undefined,
+): readonly AccountDataSourceRecordV1[] {
+    const contributions = targetedContributions?.points
+        .find(point => point.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1)
+        ?.protocols.find(protocol =>
+            protocol.protocol.id === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1
+            && protocol.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+        )?.contributions ?? [];
+    return readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1(contributions));
 }
 
 /** Stored predecessors of a declaration address the same Account inventory. */

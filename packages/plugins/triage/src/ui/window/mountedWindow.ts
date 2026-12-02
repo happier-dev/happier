@@ -1,4 +1,5 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
+import type { AccountDataSourceRecordV1 } from '../../corpus/configuration/accountDataSources.js';
 import { readActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
@@ -123,9 +124,11 @@ export type TriageListClientReadinessV1 = PluginUiHostReadiness & Readonly<{ sou
 type SharedMountedWindow = Readonly<{
   store: TriageListWindowStoreV1;
   registerClient(host: TriageListWindowHostV1, readiness: TriageListClientReadinessV1 | undefined,
-    data: AccountDataObserver | null, scope: PluginUiEphemeralSharedScope): () => void;
+    data: AccountDataObserver | null, scope: PluginUiEphemeralSharedScope,
+    accountDataSources?: readonly AccountDataSourceRecordV1[]): () => void;
   // Older v1 artifact producers expose only store/registerClient.
   setClientReadiness?(host: TriageListWindowHostV1, readiness: TriageListClientReadinessV1): void;
+  setClientAccountDataSources?(host: TriageListWindowHostV1, accountDataSources: readonly AccountDataSourceRecordV1[]): void;
   readState?(): TriageMountedWindowReadState;
   subscribeReadiness?(listener: () => void): () => void;
 }>;
@@ -196,6 +199,7 @@ export function acquireTriageListWindow(
   readiness: TriageListClientReadinessV1 = UNSPECIFIED_READINESS,
   data: AccountDataObserver | null = null,
   active = true,
+  accountDataSources?: readonly AccountDataSourceRecordV1[],
 ): TriageListWindowLeaseV1 {
   if (scope === null) return Object.freeze({ release() {} });
   const byScope = mountedByHost.get(host);
@@ -207,7 +211,8 @@ export function acquireTriageListWindow(
       TRIAGE_LIST_WINDOW_SHARED_KEY_V1,
       () => {
         const clients = new Map<TriageListWindowHostV1, { leases: number; readiness: TriageListClientReadinessV1 | null;
-          data: AccountDataObserver | null; scope: PluginUiEphemeralSharedScope }>();
+          data: AccountDataObserver | null; scope: PluginUiEphemeralSharedScope;
+          accountDataSources: readonly AccountDataSourceRecordV1[] }>();
         const readinessListeners = new Set<() => void>();
         let activeReadiness: TriageListClientReadinessV1 | null = null;
         let readState = UNMOUNTED_READ_STATE;
@@ -281,9 +286,12 @@ export function acquireTriageListWindow(
                 && snapshot.configuredSourcesReady === true
                 && typeof next.collection === 'function'
               ) {
+                const currentAccountDataSources = [...clients.values()].find(
+                  client => client.accountDataSources.length > 0,
+                )?.accountDataSources ?? [];
                 void readActiveConfiguredSourceRows(
                   next.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
-                  { signal: controller.signal },
+                  { signal: controller.signal, accountDataSources: currentAccountDataSources },
                 ).then(result => {
                   if (controller.signal.aborted) return;
                   const latest = store.getSnapshot();
@@ -363,9 +371,20 @@ export function acquireTriageListWindow(
             current.readiness = next;
             publishReadiness();
           },
-          registerClient(client, next, data, clientScope) {
-            clients.set(client, { leases: (clients.get(client)?.leases ?? 0) + 1, readiness: next ?? null,
-              data: data ?? null, scope: clientScope });
+          setClientAccountDataSources(client, next) {
+            const current = clients.get(client);
+            if (!current || current.accountDataSources === next) return;
+            current.accountDataSources = next;
+          },
+          registerClient(client, next, data, clientScope, clientAccountDataSources) {
+            const existingClient = clients.get(client);
+            clients.set(client, {
+              leases: (existingClient?.leases ?? 0) + 1,
+              readiness: next ?? null,
+              data: data ?? null,
+              scope: clientScope,
+              accountDataSources: clientAccountDataSources ?? existingClient?.accountDataSources ?? [],
+            });
             observeChanges();
             publishReadiness();
             let registered = true;
@@ -413,7 +432,9 @@ export function acquireTriageListWindow(
       leases: 0,
     };
   }
-  const unregisterClient = active ? mounted.shared.registerClient(host, readiness, data, scope) : undefined;
+  const unregisterClient = active
+    ? mounted.shared.registerClient(host, readiness, data, scope, accountDataSources)
+    : undefined;
   mounted.leases += 1;
   if (existing === undefined) {
     const target = byScope ?? new Map<PluginUiEphemeralSharedScope, MountedWindow>();
@@ -453,6 +474,11 @@ export function subscribeToTriageListWindow(
 export function setTriageListWindowReadiness(host: TriageListWindowHostV1,
   scope: PluginUiEphemeralSharedScope | null, readiness: TriageListClientReadinessV1): void {
   mountedFor(host, scope)?.shared.setClientReadiness?.(host, readiness);
+}
+
+export function setTriageListWindowAccountDataSources(host: TriageListWindowHostV1,
+  scope: PluginUiEphemeralSharedScope | null, accountDataSources: readonly AccountDataSourceRecordV1[]): void {
+  mountedFor(host, scope)?.shared.setClientAccountDataSources?.(host, accountDataSources);
 }
 
 export function readTriageMountedWindowReadState(host: TriageListWindowHostV1,

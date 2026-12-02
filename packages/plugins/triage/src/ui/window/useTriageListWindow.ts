@@ -1,7 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
-import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, usePluginUiDataClientOrNull, type PluginUiHostReadiness } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, usePluginUiDataClientOrNull, useSurfaceContext, type PluginUiHostReadiness } from '@happier-dev/plugin-ui';
 
+import { readTargetedContributionAccountDataSourcesV1 } from '../../corpus/configuration/accountDataSources.js';
 import type { TriageListLensV1 } from '../../projection/listWindow.js';
 import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageListPublicationV1 } from '../list/publication.js';
@@ -11,6 +12,7 @@ import {
   loadMoreTriageListWindow,
   readTriageMountedWindowReadState,
   readTriageListWindowReadOwner,
+  setTriageListWindowAccountDataSources,
   setTriageListWindowReadiness,
   refreshTriageListWindow,
   setTriageListWindowLens,
@@ -62,18 +64,35 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
   const hostApi = usePluginHostApi();
   const dataClient = usePluginUiDataClientOrNull();
   const { active } = usePluginSurfaceActivity();
+  const surface = useSurfaceContext();
   const sharedScope = usePluginUiEphemeralSharedScope();
   const hostReadiness = usePluginHostReadiness(Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const sourceMachine = usePluginHostReadiness();
   const clientReadiness = useMemo(() => ({ ...hostReadiness, sourceMachine }), [hostReadiness, sourceMachine]);
+  const accountDataSources = useMemo(
+    () => readTargetedContributionAccountDataSourcesV1(surface.targetedContributions),
+    [surface.targetedContributions],
+  );
   const committedReadiness = useRef(clientReadiness);
+  const committedAccountDataSources = useRef(accountDataSources);
   useLayoutEffect(() => {
     committedReadiness.current = clientReadiness;
     setTriageListWindowReadiness(hostApi, sharedScope, clientReadiness);
   }, [hostApi, sharedScope, clientReadiness]);
+  useLayoutEffect(() => {
+    committedAccountDataSources.current = accountDataSources;
+    setTriageListWindowAccountDataSources(hostApi, sharedScope, accountDataSources);
+  }, [hostApi, sharedScope, accountDataSources]);
 
   const subscribe = useCallback((listener: () => void) => {
-    const lease = acquireTriageListWindow(hostApi, sharedScope, committedReadiness.current, dataClient, active);
+    const lease = acquireTriageListWindow(
+      hostApi,
+      sharedScope,
+      committedReadiness.current,
+      dataClient,
+      active,
+      committedAccountDataSources.current,
+    );
     const unsubscribe = active ? subscribeToTriageListWindow(hostApi, change => {
       publication?.synchronize(readTriageMountedWindowReadState(hostApi, sharedScope).snapshot, change);
       listener();
