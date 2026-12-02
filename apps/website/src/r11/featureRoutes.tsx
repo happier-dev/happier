@@ -40,6 +40,7 @@ import remoteWorkspacesData from './data/remote-workspaces.js';
 import reviewsData from './data/reviews.js';
 import searchData from './data/search.js';
 import secretsData from './data/secrets.js';
+import hostedHomesData from './data/hosted-homes.js';
 import selfHostingData from './data/self-hosting.js';
 import serversData from './data/servers.js';
 import sessionsData from './data/sessions.js';
@@ -362,6 +363,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'A crawl after each release compared with the last, Search Console history with deploy markers, draft fixes from your agent, and social posts that wait for your yes.',
         data: growthData,
+    },
+    {
+        slug: 'hosted-homes',
+        title: 'Hosted Homes — your own Home, run for you | Happier',
+        description:
+            'Your own isolated Happier Home with its own address, end-to-end encryption, automatic updates and verified backups, or run the same MIT Home yourself.',
+        ogTitle: 'A private Happier Home you do not have to run yourself',
+        ogDescription:
+            'An isolated Home with its own address and database, encrypted by default, updated with automatic rollback and backed up nightly. Move it to your own server any time.',
+        data: hostedHomesData,
     },
     {
         slug: 'self-hosting',

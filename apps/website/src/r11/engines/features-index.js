@@ -12,7 +12,7 @@ export const GROUPS = [
   { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'] },
   { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'] },
   { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'always-on', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
-  { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'growth', 'self-hosting'] },
+  { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'growth', 'hosted-homes', 'self-hosting'] },
 ];
 
 /** The two larger doors beside the groups. */
@@ -59,6 +59,7 @@ export const FEATURES = {
   insights:            { label: 'Insights', hint: 'Product analytics tied to every deploy', icon: 'chart', palette: 'indigo', sky: 'blue', brief: 'R19 copy deck § 3 (.project/plans/2026-12-02-native-analytics)', related: ['telemetry', 'deployments', 'monitoring'] },
   growth:              { label: 'Growth', hint: 'SEO checks after deploys and approved posts', icon: 'target', palette: 'moss', sky: 'warm', brief: 'R19 copy deck § 4 (.project/plans/2026-12-02-growth-pack)', related: ['deployments', 'insights', 'monitoring'] },
   telemetry:           { label: 'Telemetry', hint: 'Traces, logs and queries from your apps', icon: 'capture', palette: 'lagoon', sky: 'calm', brief: 'R13 Telemetry (packages/plugins/telemetry)', related: ['monitoring', 'databases', 'deployments'] },
+  'hosted-homes':      { label: 'Hosted Homes', hint: 'A private Home you don’t have to run', icon: 'homes', palette: 'glacier', sky: 'calm', brief: 'R19 copy deck § 6 (.project/plans/2026-12-02-hosted-home-fleet)', related: ['self-hosting', 'teams', 'secrets'] },
   'self-hosting':      { label: 'Self-hosting & Homes', hint: 'Run a Personal Home or company cluster on your own infra', icon: 'server', palette: 'moss', sky: 'calm', brief: 'R11 Self-hosting', related: ['servers', 'teams', 'secrets'] },
   // Featured doors
   'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },

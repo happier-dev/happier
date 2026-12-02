@@ -821,6 +821,12 @@ export default {
       title: 'The operational details, already handled',
       items: [
         {
+          icon: 'homes',
+          href: '/features/hosted-homes',
+          title: 'Or let Happier run it',
+          text: 'A Hosted Home is this same MIT-licensed Home, kept online, updated and backed up for you. Move it to your own server any time.',
+        },
+        {
           icon: 'pulse',
           title: 'Prometheus &amp; Grafana',
           text: 'Ready-made dashboards and alert rules ship with the server.',

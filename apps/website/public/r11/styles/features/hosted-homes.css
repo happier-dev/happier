@@ -1,0 +1,1076 @@
+/* Hosted Homes feature page (.ed--hosted-homes): one Home (Maya's Home) recreated on the shared .aui window material
+   (editorial.css) after the approved lab .happier/design-lab/hosted-home-fleet-1202 (J2 Home page, rolled-back notice,
+   J4 move, J5 paused). Grammar of the Home page: identity (the brand planet, name, address, a facts line), then sections:
+   a title and its description above one sheet of rows or stat cells. Green only for what is verified or running,
+   amber only for the skipped update and the paused Home. Numbers are tabular; addresses, files and commands mono. */
+
+.ed--hosted-homes {
+  --hh-ok: var(--live);
+  --hh-warn: var(--attention);
+}
+.ed--hosted-homes .ed-spot__text a,
+.ed--hosted-homes .ed-lede a,
+.ed--hosted-homes .ed-qa__a a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+.ed--hosted-homes .ed-lede code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.88em;
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.hh-only-n {
+  display: none;
+}
+@media (max-width: 720px) {
+  .hh-only-n {
+    display: inline;
+  }
+}
+.hh-mono {
+  font-family: var(--mono);
+  font-size: 0.94em;
+  letter-spacing: -0.01em;
+}
+
+/* ── Window and its parts ────────────────────────────────────────────────────────────────────────────────────────── */
+.hh-win {
+  gap: 0;
+  padding: 18px 20px 20px;
+  font-size: 13px;
+}
+.hh-win code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font: 400 11.5px/1.3 var(--mono);
+  color: var(--fg);
+  background: var(--aui-fill-2);
+}
+
+/* Identity: the planet, name, address and one facts line, with "…" at the end. */
+.hh-id {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.hh-planet {
+  display: block;
+  flex: none;
+}
+.hh-id__t {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.hh-id__t > b {
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hh-addr {
+  overflow: hidden;
+  font: 400 13px/1.35 var(--mono);
+  color: var(--fg-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hh-id__t > small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+.hh-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.hh-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hh-ok);
+}
+.hh-paused[data-st='paused'] .hh-state::before {
+  background: var(--fg-3);
+}
+.hh-box .hh-state::before {
+  display: none;
+}
+.hh-more {
+  align-self: flex-start;
+  color: var(--fg-3);
+}
+
+/* A section: a title and its description above one sheet. */
+.hh-sec {
+  display: grid;
+  gap: 10px;
+  margin-top: 22px;
+}
+.hh-sec__h {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 2px;
+}
+.hh-sec__h > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.hh-sec__h b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.hh-sec__h small {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.hh-sheet {
+  min-width: 0;
+  border-radius: 12px;
+  background: var(--aui-fill);
+  overflow: hidden;
+}
+
+/* Rows: one title and its description, one accessory on the right; inset hairlines between rows. */
+.hh-rows,
+.hh-parts,
+.hh-acts {
+  display: grid;
+}
+.hh-row,
+.hh-part,
+.hh-act {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 10px 14px;
+}
+:is(.hh-row, .hh-part, .hh-act) + :is(.hh-row, .hh-part, .hh-act)::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 0;
+  height: 1px;
+  background: var(--aui-hair);
+}
+.hh-row__g,
+.hh-part__g,
+.hh-act__g {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  color: var(--fg-2);
+}
+.hh-row__t {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.hh-row__t b {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--fg);
+}
+.hh-row__t small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+.hh-row__v {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
+/* State pill: green for verified or running, amber for a skipped update. */
+.hh-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px 0 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--hh-ok);
+  background: color-mix(in srgb, var(--hh-ok) 12%, transparent);
+}
+.hh-pill--warn {
+  padding-left: 9px;
+  color: var(--hh-warn);
+  background: color-mix(in srgb, var(--sun) 16%, transparent);
+}
+
+/* A quiet bordered button, as the Home page draws them. */
+.hh-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  font: 500 12.5px/1 var(--sans);
+  color: var(--fg);
+  background: var(--aui-bg);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    box-shadow 0.2s;
+}
+.hh-btn[aria-pressed='true'] {
+  color: var(--hh-ok);
+}
+.hh-btn:hover {
+  background: var(--aui-fill-2);
+}
+.hh-btn:focus-visible,
+.hh-seg > button:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.hh-btn:active {
+  transform: translateY(0.5px);
+}
+
+.hh-seg {
+  flex: none;
+  padding: 2px;
+  border-radius: 9px;
+}
+.hh-seg > button {
+  min-height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Stats: tabular cells split by hairlines (the Home page's "Hosted by Happier" strip). */
+.hh-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.hh-stats--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 16px;
+}
+.hh-stat {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  padding: 13px 14px 14px;
+}
+.hh-stat + .hh-stat {
+  box-shadow: inset 1px 0 0 var(--aui-hair);
+}
+.hh-stat__k {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.hh-stat__v {
+  overflow: hidden;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.hh-stat__v small {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.hh-stat__s {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hh-meter {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  margin: 2px 0 1px;
+  border-radius: 2px;
+  background: var(--aui-fill-2);
+  overflow: hidden;
+}
+.hh-meter i {
+  width: var(--w);
+  background: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.hh-meter i + i {
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
+}
+
+/* Nightly backups: one tick per night, a dot under each verified restore. */
+.hh-nights {
+  padding: 13px 14px 12px;
+  box-shadow: inset 0 1px 0 var(--aui-hair);
+}
+.hh-nights__h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.hh-nights__h > b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.hh-nights__h span b {
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.hh-nights__bar {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: 4px;
+  height: 34px;
+  margin-top: 12px !important;
+}
+.hh-nights__bar li {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 6px);
+  height: 22px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 24%, transparent);
+}
+.hh-nights__bar li:last-child {
+  background: color-mix(in srgb, var(--fg) 62%, transparent);
+}
+.hh-nights__bar li[data-v]::after,
+.hh-nights__x i {
+  content: '';
+  position: absolute;
+  bottom: -9px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--hh-ok);
+}
+.hh-nights__x {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.hh-nights__x > span:nth-child(2) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hh-nights__x i {
+  position: static;
+  margin: 0;
+}
+
+/* ── Hero ───────────────────────────────────────────────────────────────────────────────────────────────────────── */
+.ed--hosted-homes .ed-hero__stage {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 760px);
+  min-width: 0;
+}
+.hh-hero {
+  padding: 22px 24px 24px;
+}
+.hh-hero .hh-id__t > b {
+  font-size: 20px;
+}
+
+/* ── Spotlight stages ───────────────────────────────────────────────────────────────────────────────────────────── */
+.ed--hosted-homes .hh-stage {
+  padding: clamp(18px, 2.4vw, 32px);
+}
+.ed--hosted-homes .hh-stage > .aui {
+  width: 100%;
+  max-width: 560px;
+}
+
+/* 6.1 Isolation: the Home's four parts, then the other Homes as empty outlines it shares nothing with. */
+.hh-box__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.hh-box .hh-id {
+  flex: 1;
+}
+.hh-box .hh-id__t > b {
+  font-size: 15.5px;
+}
+.hh-part[data-flash] .hh-row__t small {
+  animation: hh-flash 0.9s ease-out;
+}
+@keyframes hh-flash {
+  0% {
+    color: var(--fg);
+  }
+}
+.hh-neighbors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.hh-neighbors span {
+  height: 26px;
+  border-radius: 9px;
+  border: 1px dashed var(--line-2);
+}
+.aui .hh-note {
+  margin-top: 8px !important;
+  font-size: 12px;
+  color: var(--fg-3);
+  text-align: center;
+}
+
+/* 6.2 Encryption: the same message on the phone and on the Home. */
+.hh-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.hh-pane {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+.aui .hh-k {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.aui .hh-bubble {
+  padding: 9px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--aui-fill-2);
+  text-wrap: pretty;
+}
+.aui .hh-cipher {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font: 400 11.5px/1.5 var(--mono);
+  color: var(--fg-3);
+  word-break: break-all;
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+}
+.hh-cipher > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.hh-pair__to {
+  align-self: center;
+  margin-top: 18px;
+  color: var(--fg-3);
+}
+
+/* 6.3 Updates: a banner slot that keeps its height, then the activity rows. */
+.hh-upd__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.hh-upd__top > b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.hh-upd__slot,
+.hh-swap {
+  display: grid;
+}
+.hh-upd__slot > *,
+.hh-swap > * {
+  grid-area: 1 / 1;
+}
+.hh-upd__slot {
+  margin-bottom: 12px;
+}
+.aui .hh-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.hh-banner svg {
+  margin-top: 1px;
+}
+.hh-banner b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.hh-banner--ok {
+  align-self: start;
+  color: var(--fg-2);
+  background: var(--aui-fill);
+}
+.hh-banner--ok svg {
+  color: var(--hh-ok);
+}
+.hh-banner--warn {
+  background: color-mix(in srgb, var(--sun) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 24%, transparent);
+}
+.hh-banner--warn svg {
+  color: var(--hh-warn);
+}
+[data-run='ok'] [data-when='fail'],
+[data-run='fail'] [data-when='ok'],
+[data-st='paused'] [data-when='live'],
+[data-st='live'] [data-when='paused'] {
+  visibility: hidden;
+}
+.hh-act .hh-row__t small {
+  display: grid;
+}
+.hh-act .hh-row__t small > * {
+  grid-area: 1 / 1;
+}
+.hh-swap {
+  justify-items: end;
+}
+
+/* 6.4 Move: Home Settings on the left, the terminal on your server on the right, the archive between. */
+.ed--hosted-homes .hh-move-plate {
+  margin-top: clamp(28px, 3.4vw, 44px);
+  padding: clamp(20px, 3vw, 40px);
+}
+.hh-move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr);
+  align-items: stretch;
+}
+.hh-move__side {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+}
+.hh-move__side > .aui {
+  height: 100%;
+}
+.hh-move__cap {
+  order: -1;
+  justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--aui-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.hh-move__cap b {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.hh-move__cap span {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.hh-move__a .hh-sheet {
+  margin-top: 18px;
+}
+.hh-move__a .hh-id__t > b {
+  font-size: 15.5px;
+}
+.hh-row--stack {
+  align-items: center;
+  padding-block: 12px;
+}
+.aui .hh-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 12px !important;
+  padding-left: 4px;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.hh-file > svg {
+  color: var(--hh-ok);
+}
+.hh-file .hh-mono {
+  overflow: hidden;
+  color: var(--fg-2);
+  text-overflow: ellipsis;
+}
+.hh-move[data-phase='download'] .hh-file {
+  opacity: 0.35;
+}
+.hh-move__via {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  height: 80px;
+  margin-top: 40px;
+  color: var(--fg-3);
+}
+.hh-move__chip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font: 500 11.5px/1 var(--mono);
+  color: var(--fg-2);
+  background: var(--bg-1, var(--aui-bg));
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  transform: translateX(-50%);
+}
+.hh-move[data-phase='download'] .hh-move__chip {
+  opacity: 0;
+  transform: translateX(-130%);
+}
+.hh-move[data-phase='carry'] .hh-move__chip {
+  animation: hh-carry 0.8s cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+@keyframes hh-carry {
+  from {
+    opacity: 0;
+    transform: translateX(-130%);
+  }
+}
+
+/* The terminal on your own server. */
+.hh-t {
+  padding: 0;
+  font: 400 12.5px/1.6 var(--mono);
+}
+.aui .hh-t__top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px 10px;
+  font: 500 12px/1 var(--sans);
+  color: var(--fg-3);
+  box-shadow: inset 0 -1px 0 var(--aui-hair);
+}
+.hh-t__dots {
+  display: inline-flex;
+  gap: 6px;
+}
+.hh-t__dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--aui-fill-2);
+}
+.hh-t__body {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px 18px;
+}
+.hh-t__l {
+  min-width: 0;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+  transition: opacity 0.25s;
+}
+.hh-t__cmd {
+  margin-bottom: 4px !important;
+  color: var(--fg);
+}
+.hh-t__p {
+  color: var(--fg-3);
+}
+.hh-t__ok {
+  color: var(--hh-ok);
+}
+.hh-t__dim {
+  margin-top: 6px !important;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.hh-move:is([data-phase='download'], [data-phase='carry']) .hh-t__l,
+.hh-move[data-phase] .hh-t__l:not([data-on]) {
+  opacity: 0;
+}
+.hh-move[data-phase='done'] .hh-t__l {
+  opacity: 1;
+}
+.hh-price {
+  margin-top: 26px !important;
+  font-size: 14.5px;
+  color: var(--fg-3);
+  text-align: center;
+}
+
+/* 6.5 Paused: the notice with two equal buttons, then what is kept. */
+.hh-notice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px 14px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sun) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 22%, transparent);
+  transition:
+    background-color 0.3s,
+    box-shadow 0.3s;
+}
+.hh-paused[data-st='live'] .hh-notice {
+  background: var(--aui-fill);
+  box-shadow: none;
+}
+.hh-notice__g {
+  grid-area: 1 / 1;
+  margin-top: 1px;
+  color: var(--hh-warn);
+}
+.hh-notice__g--ok {
+  color: var(--hh-ok);
+}
+.hh-notice__t {
+  grid-column: 2;
+  grid-row: 1;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.hh-notice__t .hh-swap {
+  justify-items: start;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.hh-notice__t .hh-swap > span > b:first-child {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.hh-inline {
+  font-weight: 600;
+  color: var(--fg);
+}
+.hh-notice__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.aui .hh-notice__s {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 16px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.hh-notice__s > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hh-notice__s > svg:first-child {
+  flex: none;
+}
+.hh-spin {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.25px) 0
+    0 / 4px 4px;
+  animation: aui-breathe 1.3s ease-in-out infinite;
+}
+.hh-paused[data-st='live'] .hh-stats--3 {
+  opacity: 0.55;
+}
+.hh-paused .hh-stats--3 {
+  transition: opacity 0.3s;
+}
+
+/* ── Phone: one column, one idea per figure, at most one viewport ────────────────────────────────────────────────── */
+@media (max-width: 720px) {
+  .ed--hosted-homes .hh-hide-n {
+    display: none !important;
+  }
+  .ed--hosted-homes .ed-hero__plate,
+  .ed--hosted-homes .hh-stage,
+  .ed--hosted-homes .hh-move-plate {
+    padding: 12px;
+  }
+  .hh-win,
+  .hh-hero {
+    padding: 14px 14px 16px;
+  }
+  .hh-id {
+    gap: 12px;
+  }
+  .hh-hero .hh-id__t > b {
+    font-size: 17px;
+  }
+  .hh-sec {
+    margin-top: 16px;
+  }
+  .hh-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hh-stat:nth-child(odd) {
+    box-shadow: none;
+  }
+  .hh-stat:nth-child(n + 3) {
+    box-shadow: inset 0 1px 0 var(--aui-hair);
+  }
+  .hh-stat:nth-child(4) {
+    box-shadow: inset 1px 1px 0 var(--aui-hair);
+  }
+  .hh-stats--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .hh-stats--3 .hh-stat {
+    padding: 11px 10px 12px;
+  }
+  .hh-stats--3 .hh-stat:nth-child(n) {
+    box-shadow: none;
+  }
+  .hh-stats--3 .hh-stat + .hh-stat {
+    box-shadow: inset 1px 0 0 var(--aui-hair);
+  }
+  .hh-stats--3 .hh-stat__v {
+    font-size: 14.5px;
+  }
+  .hh-stat__v {
+    font-size: 17px;
+  }
+  .hh-nights__bar {
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+    height: 30px;
+  }
+  .hh-nights__bar li:nth-child(-n + 15) {
+    display: none;
+  }
+  .hh-hero .hh-sec:last-child .hh-row:last-child {
+    display: none;
+  }
+  .hh-hero .hh-sec:last-child .hh-sec__h small {
+    display: none;
+  }
+  .hh-row,
+  .hh-part,
+  .hh-act {
+    gap: 10px;
+    padding: 9px 12px;
+  }
+  :is(.hh-row, .hh-part, .hh-act) + :is(.hh-row, .hh-part, .hh-act)::before {
+    left: 12px;
+  }
+
+  .hh-box__top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hh-box .hh-seg {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .hh-box .hh-seg > button {
+    justify-content: center;
+  }
+  .hh-neighbors span {
+    height: 18px;
+  }
+
+  .hh-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .hh-pair__to {
+    justify-self: center;
+    margin: 0;
+    transform: rotate(90deg);
+  }
+  .hh-cipher > span {
+    -webkit-line-clamp: 3;
+  }
+  .hh-stat__v,
+  .hh-stat__s,
+  .hh-notice__s > span {
+    white-space: normal;
+  }
+
+  .hh-upd__top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hh-upd__top .hh-seg {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .hh-upd__top .hh-seg > button {
+    justify-content: center;
+  }
+  .hh-act {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .hh-act > :last-child {
+    margin-left: 30px;
+  }
+  .hh-act .hh-row__t {
+    flex-basis: calc(100% - 30px);
+  }
+  .hh-act .hh-swap {
+    justify-items: start;
+  }
+
+  .hh-move {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hh-move__side {
+    gap: 10px;
+  }
+  .hh-move__via {
+    height: 52px;
+    margin: 8px 0 6px;
+  }
+  .hh-move__arrow {
+    transform: rotate(90deg);
+  }
+  .hh-move__chip {
+    top: 50%;
+    left: calc(50% + 40px);
+    transform: translateY(-50%);
+  }
+  .hh-move[data-phase='download'] .hh-move__chip {
+    transform: translate(-50%, -150%);
+  }
+  @keyframes hh-carry {
+    from {
+      opacity: 0;
+      transform: translateY(-150%);
+    }
+  }
+  .hh-row--stack {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hh-row--stack .hh-btn {
+    align-self: flex-start;
+  }
+  .hh-t {
+    font-size: 11.5px;
+  }
+  .hh-t__body {
+    padding: 12px 14px 14px;
+  }
+  .hh-price {
+    margin-top: 20px !important;
+    font-size: 14px;
+  }
+
+  .hh-notice {
+    padding: 12px;
+    gap: 10px;
+  }
+  .hh-notice__acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hh-notice__acts .hh-btn {
+    padding: 0 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hh-part[data-flash] .hh-row__t small,
+  .hh-move[data-phase='carry'] .hh-move__chip,
+  .hh-spin {
+    animation: none;
+  }
+  .hh-t__l,
+  .hh-notice,
+  .hh-paused .hh-stats--3 {
+    transition: none;
+  }
+}
