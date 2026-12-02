@@ -24,6 +24,7 @@ import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-
 import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -33,6 +34,7 @@ import { ManagedListInputV1Schema, ManagedListOutputV1Schema, managedMachineActi
 
 const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
 
+const platform = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 const route = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
@@ -40,7 +42,7 @@ const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [
 // fixture transport; host classification must not issue an Expo request.
 vi.mock('expo/fetch', () => ({ fetch: () => { throw new Error('Unexpected native HTTP request'); } }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
-    Platform: { get OS() { return 'web'; } },
+    Platform: { get OS() { return platform.os; } },
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
@@ -155,12 +157,6 @@ await prepareAuthenticationInventory(packaged, { manifest: vercelDeploymentPlugi
     packageName: '@happier-dev/plugins-deploy-vercel' });
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-// react-native aliases this module; bypass the renderer's module mock to reach
-// the platform object captured by vitestSetup's earlier runtimeFetch import.
-const { Platform: runtimePlatform } = await vi.importActual<typeof import('@/dev/reactNativeStub')>('@/dev/reactNativeStub');
-const runtimePlatformOsDescriptor = Object.getOwnPropertyDescriptor(runtimePlatform, 'OS')!;
-
-
 afterEach(async () => {
     route.params = {};
     route.push.mockClear();
@@ -169,7 +165,7 @@ afterEach(async () => {
     await connection?.dispose();
     await homes.reset();
     vi.restoreAllMocks();
-    Object.defineProperty(runtimePlatform, 'OS', runtimePlatformOsDescriptor);
+    platform.os = 'web';
 });
 
 function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials']>;
@@ -427,6 +423,22 @@ async function restoreClaudeBrowserMachineFixture(machinePresence: 'online' | 'l
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
             credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null })] });
     return fixture;
+}
+
+async function publishPortableProfile(serverId: string, accounts: readonly ReturnType<typeof QualifiedConnectedAccountProfileV4Schema.parse>[]) {
+    // A Home profile read can arrive after the initial render and must carry the same inventory.
+    homes.answer(serverId, '/v1/account/profile', {
+        body: AccountProfileSchema.parse({ id: 'portable-controller', connectedAccountsV4: accounts }),
+    });
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshProfile();
+}
+
+async function choosePortableTokenMethod(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    // Vercel offers browser sign-in first. These cases exercise the explicit Access token choice.
+    const tokenMethod = 'connected-service-setup:method:token';
+    await vi.waitFor(() => expect(screen.findHostByTestId(tokenMethod), screen.getTextContent()).not.toBeNull());
+    await screen.pressByTestIdAsync(tokenMethod);
 }
 
 function withPortableSheetBrowser(run: () => Promise<void>) {
@@ -780,14 +792,12 @@ it('leaves a native-addressed attempt alone when choosing an Account method', as
 
 
 async function useNativeAccountHttpHost() {
-    // vitestSetup preloads runtimeFetch against this canonical platform stub;
-    // the renderer keeps its web mock while HTTP uses the real native branch.
-    Object.defineProperty(runtimePlatform, 'OS', { configurable: true, enumerable: true, get: () => 'ios' });
+    // Runtime HTTP uses the mocked platform and classifies placement itself.
+    platform.os = 'ios';
     expect(await (await import('@/utils/system/runtimeFetch')).readRuntimeFetchHost('https://portable-controller.test')).toBe('native');
 }
 
 it('explains the typed Cloudflare web placement refusal after describing a fresh Account without a Machine', async () => {
-    Object.defineProperty(runtimePlatform, 'OS', { configurable: true, enumerable: true, get: () => 'web' });
     expect(await (await import('@/utils/system/runtimeFetch')).readRuntimeFetchHost('https://portable-controller.test')).toBe('browser');
     const fixture = await restorePortableFixture(cloudflare);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} onCancel={() => {}} />);
@@ -816,9 +826,8 @@ it('opens a browser-restricted account detail without a React state-update warni
         ref, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', status: 'connected',
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
     });
-    const { storage } = await import('@/sync/domains/state/storageStore');
-    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [profile] });
     homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: cloudflare, accounts: [profile] } });
+    await publishPortableProfile(fixture.serverId, [profile]);
     route.params = { ...cloudflare, accountId: ref.accountId };
     const consoleError = vi.spyOn(console, 'error');
     const screen = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
@@ -826,8 +835,7 @@ it('opens a browser-restricted account detail without a React state-update warni
     </InjectedAuthProvider>);
     try {
         await vi.waitFor(() => expect(fixture.paths).toContain('/v4/connect/qualified/accounts'));
-        await flushHookEffects();
-        expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail'), screen.getTextContent()).not.toBeNull());
         expect(consoleError.mock.calls.flat()).not.toContainEqual(expect.stringContaining('second callback argument'));
     } finally { await screen.unmount(); consoleError.mockRestore(); }
 }));
@@ -984,23 +992,27 @@ it.each(['configurationRequired', 'awaitingManual'] as const)('recovers Vercel f
     // actual HTTP records while starting a new registration/attempt owner.
     fixture.transactions.clear();
     for (const [id, record] of retained) fixture.transactions.set(id, record);
+    const beginsBeforeReopen = fixture.creates;
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} />);
     try {
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:teamId')).not.toBeNull());
+        await choosePortableTokenMethod(screen);
+        // Release the key-only wait so the full settings-and-key form can reopen for correction.
+        // Keep the configuration draft and do not begin another attempt before submission.
+        const retainedDraftIds = [...retained.entries()]
+            .filter(([, record]) => record.scope.phase === 'configurationRequired').map(([id]) => id);
+        await vi.waitFor(() => expect([...fixture.transactions.keys()]).toEqual(retainedDraftIds));
         const { listPendingConnectedAccountAuthenticationActions } = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
-        // The shared attempt owner restores admitted manual work after browser
-        // loss. The form must recover without creating another address.
         const pending = await listPendingConnectedAccountAuthenticationActions({ serverId: fixture.serverId,
             expectedAccountId: 'portable-controller', service: vercel });
         expect(pending.status).toBe('pendingAttempts');
         if (pending.status !== 'pendingAttempts') throw new Error('Expected restored Vercel attempts');
-        expect(pending.attempts.map(attempt => attempt.attemptId).sort()).toEqual([...retained.keys()].sort());
-        expect(fixture.transactions.size).toBe(retained.size);
+        expect(pending.attempts.map(attempt => attempt.attemptId)).toEqual(retainedDraftIds);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:teamId'), screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-configuration:projectId')).not.toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')!.props.secureTextEntry).toBe(true);
         expect(fixture.machineRpcs).toBe(0);
+        expect(fixture.creates).toBe(beginsBeforeReopen);
         expect(fixture.machineReads).toBe(0);
     } finally { await screen.unmount(); }
 });
@@ -1083,10 +1095,7 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
     let material = { v: 1, name: 'Work token', kind: 'token', value: original };
     let secretRevision = 1;
     let listUnavailable = true;
-    const publishProfile = async () => {
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [profile] });
-    };
+    const publishProfile = () => publishPortableProfile(fixture.serverId, [profile]);
     const entry = () => ({
         ref, source: 'shared_resource', relationship: 'owner', name: material.name, kind: material.kind,
         encryptionMode: 'plain', ownerAccountId: 'portable-controller', revision: secretRevision, materialStatus: 'ready',
@@ -1182,6 +1191,7 @@ it('renders Vercel configuration and secret token fields with a stale registry a
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet
         initialTarget={{ serverIdentityId: fixture.serverId, machineId: 'selected-qa-machine' }} onCancel={() => {}} />, { wrapper: React.StrictMode });
     try {
+        await choosePortableTokenMethod(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:teamId'), screen.getTextContent()).not.toBeNull());
         const { getConnectedServiceRegistrySnapshot } = await import('@/sync/domains/connectedServices/connectedServiceRegistry');
         const registry: ConnectedServiceRegistrySnapshot = { ...getConnectedServiceRegistrySnapshot(), status: 'stale' };
@@ -1202,6 +1212,7 @@ it('shows a fresh Connect as in progress while the Account description loads, th
     const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503, accountsReady);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} />);
     try {
+        await choosePortableTokenMethod(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         await act(async () => { screen.changeTextByTestId('connected-account-manual:token', 'synthetic-inline-token'); });
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')!.props.disabled).toBe(false));
@@ -1233,6 +1244,8 @@ it.each([
         : <PortableSetup credentials={fixture.credentials} service={service} sheet onCancel={() => {}} onConnected={onConnected} />);
     try {
         if (fromDeployment) {
+            // The first-connection offer waits for this Account's inventory to load.
+            await publishPortableProfile(fixture.serverId, []);
             const { showDeploymentPlatformTargetSheet } = await import('@/components/projects/deployments/DeploymentPlatformTargetSheet');
             const { createDeploymentActions } = await import('@/components/projects/deployments/deploymentActions');
             await act(async () => showDeploymentPlatformTargetSheet({ name: 'First Vercel app',
@@ -1242,6 +1255,7 @@ it.each([
                 initialTargetKey: 'happier.deploy.vercel/runtime' }));
             await vi.waitFor(() => expect(screen.findHostByTestId('project-deployments.platform.connect.add'), screen.getTextContent()).not.toBeNull());
             await screen.pressByTestIdAsync('project-deployments.platform.connect.add');
+            await choosePortableTokenMethod(screen);
         }
         await vi.waitFor(() => expect(screen.findHostByTestId(`connected-account-configuration:${fieldId}`), screen.getTextContent()).not.toBeNull());
         await act(async () => {
@@ -1259,6 +1273,11 @@ it.each([
         expect(fixture.machineRpcs).toBe(0);
         if (fromDeployment) {
             const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
+            await act(async () => publishPortableProfile(fixture.serverId, [QualifiedConnectedAccountProfileV4Schema.parse({
+                ref: credential.ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', status: 'connected',
+                credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
+                configurationRevision: 'configured-account-1',
+            })]));
             await vi.waitFor(() => expect(screen.findAllByType(ConnectedAccountPurposeTargetChooser)
                 .map(node => node.props.value), screen.getTextContent()).toContainEqual({ kind: 'account', account: credential.ref }));
             expect(screen.findHostByTestId('project-deployments.platform.connect')).toBeNull();
