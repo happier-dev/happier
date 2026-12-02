@@ -24,7 +24,11 @@ vi.mock('@/utils/system/sentry', async (importOriginal) => ({
 // registered; their cold transform is not the contract under test.
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
-const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('./serverCredentialAccountScope');
+const {
+    resolveServerCredentialAccountScope,
+    captureServerCredentialAccountScopeLifetime,
+    readServerCredentialPresentationAccountId,
+} = await import('./serverCredentialAccountScope');
 
 describe('resolveServerCredentialAccountScope', () => {
     let localStorage: LocalStorageMockHandle | null = null;
@@ -97,16 +101,20 @@ describe('resolveServerCredentialAccountScope', () => {
         if (nextReader.kind !== 'bound') throw new Error('Expected retained credential');
         expect(captureServerCredentialAccountScopeLifetime(nextReader)).toBe(lifetime);
         expect(lifetime.isCurrent()).toBe(true);
+        expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBe('original');
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: token('replacement') });
         expect(lifetime.isCurrent()).toBe(false);
         expect(retire).toHaveBeenCalledTimes(1);
+        expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBeUndefined();
         const replacement = await resolveServerCredentialAccountScope(home.id);
         if (replacement.kind !== 'bound') throw new Error('Expected replacement credential');
         const replaced = captureServerCredentialAccountScopeLifetime(replacement);
         expect(replaced).not.toBe(lifetime);
         expect(replaced.scope.accountId).toBe('replacement');
+        expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBe('replacement');
         await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
         expect(replaced.isCurrent()).toBe(false);
+        expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBeUndefined();
     });
 
     it('reports an unreadable credential store as unavailable, never as a sign-out', async () => {

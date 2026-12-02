@@ -62,7 +62,8 @@ import { areSessionWorkspaceOrderMapsEqual } from '@/sync/domains/session/listin
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { projectSessionListAcceptedProjects } from '@/sync/domains/session/listing/sessionListProjectProjection';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readServerCredentialPresentationAccountId } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSessionListRecordingPrivacy } from './useSessionListRecordingPrivacy';
 
@@ -591,8 +592,18 @@ export function useVisibleSessionListViewState(
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
     const viewerBindings = useServerCredentialAccountScopeBindings(surfaceDataActive ? workFilter.homeServerIds : []);
-    const viewerAccountIdByServerId = React.useMemo(() => new Map([...viewerBindings]
-        .filter(([, binding]) => binding.isCurrent()).map(([serverId, binding]) => [serverId, binding.accountId] as const)), [viewerBindings]);
+    const viewerAccountIdByServerId = React.useMemo(() => {
+        const accountIds = new Map<string, string>();
+        if (surfaceDataActive) {
+            for (const serverId of workFilter.homeServerIds) {
+                const home = normalizeCredentialScopeServerId(serverId);
+                if (!home) continue;
+                const accountId = readServerCredentialPresentationAccountId(home, viewerBindings.get(home));
+                if (accountId) accountIds.set(home, accountId);
+            }
+        }
+        return accountIds;
+    }, [surfaceDataActive, viewerBindings, workFilter.homeServerIds]);
     const attentionSource = React.useMemo(() => options.includeNeedsYouEverywhere === true && surfaceDataActive
         ? ordinarySourceIndex?.filter(item => item.type === 'session' && (() => {
             const home = resolveServerProfileScopeIdForIdentifier(item.serverId) || item.serverId || '';

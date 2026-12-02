@@ -29,6 +29,7 @@ import {
 } from '@/sync/domains/features/featureDecisionRuntime';
 import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
+import { readServerCredentialPresentationAccountId } from '@/sync/domains/scope/serverCredentialAccountScope';
 import {
     useServerCredentialAccountScopes,
     type ServerCredentialAccountScopeBinding,
@@ -679,8 +680,9 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             return state && state.addresses.length > 0 ? { addresses: state.addresses, retained: true } : null;
         }
         const membership = queryMembershipByKey[home.queryKey];
-        const binding = accountScopesByServerId.get(home.serverId);
-        if (!membership || !binding?.isCurrent() || membership.accountId !== binding.accountId) return null;
+        if (!membership || membership.accountId !== readServerCredentialPresentationAccountId(
+            home.serverId, accountScopesByServerId.get(home.serverId),
+        )) return null;
         return { addresses: readRetainedAddresses(membership), retained: true };
     }, [accountScopesByServerId, managedOrdinaryHomes, queryMembershipByKey]);
 

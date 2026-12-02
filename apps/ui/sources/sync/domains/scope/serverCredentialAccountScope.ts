@@ -35,6 +35,14 @@ export function readCurrentServerCredentialAccountScopeLifetime(serverId: string
     return lifetime?.isCurrent() ? lifetime : null;
 }
 
+/** Presentation can outlive a disconnected reader, for example inside a hidden Activity. */
+export function readServerCredentialPresentationAccountId(
+    serverId: string,
+    reader: Readonly<{ accountId: string; isCurrent(): boolean }> | undefined,
+): string | undefined {
+    return reader?.isCurrent() ? reader.accountId : readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope.accountId;
+}
+
 /** A resolved credential owns retained projections until its material or Home target changes. */
 export function captureServerCredentialAccountScopeLifetime(
     resolution: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
