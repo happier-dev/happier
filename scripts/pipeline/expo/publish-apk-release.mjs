@@ -8,6 +8,7 @@ import {
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
   resolveMobileImmutableReleaseMetadata,
   resolveMobileReleaseMetadata,
   supportsMobileApkReleasePublishing,
@@ -233,6 +234,7 @@ async function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES)} (got: ${requestedEnvironment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(environment);
   const targetSha = String(values['target-sha'] ?? '').trim();
   if (!targetSha) fail('--target-sha is required');
 

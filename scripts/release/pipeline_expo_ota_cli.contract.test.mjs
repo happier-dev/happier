@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
 test('pipeline CLI can run Expo OTA update in dry-run for supported non-stable lanes', async () => {
-  for (const environment of ['internaldev', 'internalpreview', 'dev', 'preview']) {
+  for (const environment of ['internaldev', 'internalpreview', 'dev']) {
     const out = execFileSync(
       process.execPath,
       [
@@ -142,7 +142,7 @@ test('pipeline CLI forwards an explicit runtime version to Expo OTA dry-runs', a
       resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
       'expo-ota',
       '--environment',
-      'preview',
+      'dev',
       '--runtime-version',
       '18',
       '--message',

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-for (const [channel, pushLatest] of [['preview', 'true'], ['stable', 'false']]) test(`hosted ${channel} publication retains candidate and channel tags with relay API/worker defaults`, () => {
+for (const [channel, pushLatest] of [['dev', 'true'], ['stable', 'false']]) test(`hosted ${channel} publication retains candidate and channel tags with relay API/worker defaults`, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-images-'));
   const output = path.join(dir, 'outputs');
   const sha = '0123456789abcdef0123456789abcdef01234567';
@@ -57,12 +57,12 @@ if (args[0] === 'buildx' && args[1] === 'inspect') console.log('Driver: docker-c
 const index = args.indexOf('--metadata-file');
 if (index >= 0) fs.writeFileSync(args[index + 1], JSON.stringify({'containerimage.digest': '${digest}'}));
 `, { mode: 0o755 });
-    const publish = () => execFileSync(process.execPath, ['scripts/pipeline/docker/publish-images.mjs', '--channel', 'preview',
+    const publish = () => execFileSync(process.execPath, ['scripts/pipeline/docker/publish-images.mjs', '--channel', 'dev',
       '--sha', sha, '--registries', 'ghcr',
       '--build-relay', 'false', '--build-dev-box', 'false', '--hosted-services', 'api'], {
       encoding: 'utf8', stdio: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`,
         GITHUB_OUTPUT: output, GITHUB_ACTIONS: 'false', GHCR_USERNAME: 'fixture', GHCR_TOKEN: 'fixture',
-        HAPPIER_DOCKER_SERVER_VERSION: '0.2.0-preview.fixture', GH_REPO: 'happier-dev/happier' },
+        HAPPIER_DOCKER_SERVER_VERSION: '0.2.0-dev.fixture', GH_REPO: 'happier-dev/happier' },
     });
     if (!matchingSource) {
       assert.throws(publish, (error) => /artifact source does not match/.test(String(error.stderr)));

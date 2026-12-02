@@ -10,11 +10,11 @@ const base = {
   attemptId: 'attempt_1',
   releaseNotesId: '2026.08.11-preview',
   bump: 'none',
-  confirm: 'release dev to preview',
+  confirm: 'release dev to main',
   deployTargets: 'ui,server',
   uiExpoAction: 'full',
   desktopMode: 'build_and_publish',
-  environment: 'preview',
+  environment: 'production',
   dryRun: false,
   eventName: 'workflow_dispatch',
   refName: 'dev',
@@ -25,12 +25,12 @@ const base = {
   overrideReason: '',
 };
 
-test('resolves preview source and comparison refs', () => {
+test('resolves stable source and comparison refs', () => {
   assert.deepEqual(validateReleaseDispatch(base), {
-    mode: 'preview_release',
+    mode: 'promote_main_from_dev_fast_forward',
     sourceRef: 'dev',
-    baseRef: 'preview',
-    compareLabel: 'preview..dev',
+    baseRef: 'main',
+    compareLabel: 'main..dev',
     deployTargets: ['ui', 'server'],
     uiExpoAction: 'full',
     desktopMode: 'build_and_publish',
