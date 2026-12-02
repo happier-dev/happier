@@ -8,7 +8,7 @@ import { resolveProvidersFeature } from "./providersFeature";
 describe("providers server feature resolver", () => {
     it("defaults first-class providers and their local capabilities to enabled", () => {
         expect(resolveProvidersFeature({} as NodeJS.ProcessEnv)).toEqual({
-            capabilities: { providerBroker: { protocolVersions: [1, 2], quotaProtocolVersions: [4] } },
+            capabilities: { providerBroker: { protocolVersions: [1, 2], actionProtocolVersions: [3], quotaProtocolVersions: [4] } },
             features: {
                 providers: {
                     enabled: true,
@@ -19,6 +19,7 @@ describe("providers server feature resolver", () => {
         });
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, serverFeatureRegistry);
 
+        expect(payload.capabilities.providerBroker?.actionProtocolVersions).toEqual([3]);
         expect(readServerEnabledBit(payload, "providers")).toBe(true);
         expect(readServerEnabledBit(payload, "providers.localDiscovery")).toBe(true);
         expect(readServerEnabledBit(payload, "providers.localModelManagement")).toBe(true);

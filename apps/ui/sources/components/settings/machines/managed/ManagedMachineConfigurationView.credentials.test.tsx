@@ -307,6 +307,14 @@ describe('managed provisioner credential purposes', () => {
             const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
             return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: catalog } } };
         } });
+        await answerExternalActionAccountForHome(harness, serverId, {
+            ...controller, actionId: 'machines.provisioners.check', tokenEpoch: 0,
+            execute: () => ({ available: true }),
+        });
+        await answerExternalActionAccountForHome(harness, serverId, {
+            ...controller, actionId: 'machines.provisioners.options', tokenEpoch: 0,
+            execute: () => createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }]),
+        });
         const onUse = vi.fn();
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const { deliveryModeLabel } = await import('@/sync/domains/teams/teamCredentialDeliveryPresentation');

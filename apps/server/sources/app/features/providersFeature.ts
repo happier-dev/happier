@@ -5,7 +5,7 @@ export function resolveProvidersFeature(env: NodeJS.ProcessEnv): FeaturesPayload
     const featureConfig = readProvidersFeatureEnv(env);
 
     return {
-        capabilities: { providerBroker: { protocolVersions: [1, 2], quotaProtocolVersions: [4] } },
+        capabilities: { providerBroker: { protocolVersions: [1, 2], actionProtocolVersions: [3], quotaProtocolVersions: [4] } },
         features: {
             providers: {
                 enabled: featureConfig.enabled,

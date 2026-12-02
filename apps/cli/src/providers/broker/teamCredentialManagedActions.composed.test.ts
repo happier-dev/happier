@@ -12,6 +12,9 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerActionOpenResponseV3Schema, type ProviderBrokerActionOpenRequestV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ApiClient } from '@/api/api';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createExternalActionAuthorizedRequestHeaders, dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorizationResult,
   verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createDaemonControlApp } from '@/daemon/controlServer';
@@ -36,6 +39,7 @@ import { resolveQualifiedConnectedAccountAtomicV4Negotiation, listQualifiedConne
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import { createConnectedAccountActionTeamResourceCatalogReader } from '@/daemon/connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -64,6 +68,7 @@ import { buildUniversalPluginUiArtifacts } from '../../../../../packages/plugin-
 import { sourcePluginUiBuildOptions } from '../../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { PLUGIN_MANIFEST as AGENT37 } from '../../../../../packages/plugins/machine-agent37/src/manifest';
 import { PLUGIN_MANIFEST as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
+import { PLUGIN_MANIFEST as HETZNER } from '../../../../../packages/plugins/machine-hetzner/src/index';
 
 const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
   failures: [] as string[] }));
@@ -73,7 +78,7 @@ const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: Request
 vi.mock('@/plugins/runtime/fetch/globalFetchRuntime', () => ({
   createGlobalFetchRuntime: () => ({
     async request(request) {
-      if (!['https://api.agent37.com', 'https://boat.dev'].includes(new URL(request.url).origin)) {
+      if (!['https://api.agent37.com', 'https://boat.dev', 'https://api.hetzner.cloud'].includes(new URL(request.url).origin)) {
         provider.failures.push('unexpected_provider_origin');
         throw new Error('Unexpected external HTTP origin in managed sharing fixture');
       }
@@ -101,7 +106,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     const directory = await mkdtemp(join(tmpdir(), 'team-cloud-artifact-input-'));
     try {
       const options = await sourcePluginUiBuildOptions({ repoRoot });
-      for (const [name, manifest] of [['machine-agent37', AGENT37], ['machine-boat', BOAT]] as const) {
+      for (const [name, manifest] of [['machine-agent37', AGENT37], ['machine-boat', BOAT], ['machine-hetzner', HETZNER]] as const) {
         const manifestPath = join(directory, manifest.id + '.json');
         await writeFile(manifestPath, JSON.stringify(manifest));
         await buildUniversalPluginUiArtifacts(join(repoRoot, 'packages/plugins', name), manifestPath, options);
@@ -114,6 +119,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       { manifest, role: 'options' as const, brokerRealm: true },
     ]),
     { manifest: BOAT, role: 'check' as const, brokerRealm: true },
+    { manifest: HETZNER, role: 'options' as const, brokerRealm: true },
   ])(
     'runs $manifest.id $role brokerRealm=$brokerRealm in the real Account host with a signed native root', async ({ manifest, role, brokerRealm }) => {
     const server = '../../../../server/sources/';
@@ -122,6 +128,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
     const { createTeamDirectActionMaterialFixture }: typeof import('../../../../server/sources/app/teams/credentials/directActionMaterial.testkit') = await import(server + 'app/teams/credentials/directActionMaterial.testkit');
     const { registerTeamCredentialResourceRoutes }: typeof import('../../../../server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes') = await import(server + 'app/teams/credentials/registerTeamCredentialResourceRoutes');
+    const { registerTeamRoutes }: typeof import('../../../../server/sources/app/teams/registerTeamRoutes') = await import(server + 'app/teams/registerTeamRoutes');
     const { registerQualifiedConnectedAccountCredentialRoutesV4 }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
     const { resolvePeerMediationGrantSigningConfig }: typeof import('../../../../server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1') = await import(server + 'app/machines/peer/mediation/mintDirectRouteGrantV1');
     const { registerExternalActionRoutes }: typeof import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes') = await import(server + 'app/api/routes/actions/registerExternalActionRoutes');
@@ -172,7 +179,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     let receiveAction: Parameters<typeof createExternalActionDaemonDispatcher>[0]['forwardRpc'];
-    const signedControlOptions = manifest.id === BOAT.id && role === 'options' && brokerRealm;
+    const signedControlOptions = (manifest.id === BOAT.id || manifest.id === HETZNER.id) && role === 'options' && brokerRealm;
     if (signedControlOptions) {
       machinesRoutes(app);
       const { registerSessionListingRoutes }: typeof import('../../../../server/sources/app/api/routes/session/registerSessionListingRoutes') = await import(server + 'app/api/routes/session/registerSessionListingRoutes');
@@ -183,7 +190,8 @@ describe('two-Account Team provisioner managed entry point', () => {
           return receiveAction(request);
         } }) });
     } else registerExternalActionRoutes(app);
-    registerTeamCredentialResourceRoutes(app);
+    if (manifest.id === HETZNER.id) registerTeamRoutes(app);
+    else registerTeamCredentialResourceRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
     registerPluginAvailabilityRoutes(app);
     accountRoutes(app);
@@ -223,6 +231,9 @@ describe('two-Account Team provisioner managed entry point', () => {
           : { deliveryMode: 'direct' as const, disclosedMember: shared.sourceAccount }) } }] };
     const choices = manifest.id === AGENT37.id ? { kind: 'vm', size: '2-4', region: 'eu' }
       : { size: 'small', source: { kind: 'blank' } };
+    const expectedOptions = manifest.id === HETZNER.id ? { dimensions: {
+      network: expect.arrayContaining([expect.objectContaining({ id: '10' }), expect.objectContaining({ id: '11' })]),
+    } } : { dimensions: { size: expect.arrayContaining([expect.objectContaining({ id: choices.size })]) } };
     const acquireInput = { enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, selection: {
       kind: 'one-off', homeId, controller, launch: { provider: contribution, schemaVersion: 1, name: 'Shared compute', choices,
         credentials: input.credentials }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
@@ -254,9 +265,16 @@ describe('two-Account Team provisioner managed entry point', () => {
     const diagnosticLog = vi.spyOn(logger, 'warnLocalFile');
     onTestFinished(() => diagnosticLog.mockRestore());
     provider.request.mockImplementation(async (url, init) => {
-      const path = new URL(url).pathname;
+      const { origin, pathname: path } = new URL(url);
       const method = init?.method ?? 'GET';
-      const supported = new URL(url).origin === 'https://api.agent37.com'
+      const meta = { pagination: { next_page: null } };
+      const hetznerCatalogPaths = {
+        '/v1/server_types': { server_types: [], meta }, '/v1/images': { images: [], meta }, '/v1/locations': { locations: [], meta },
+        '/v1/pricing': { pricing: { currency: 'EUR' } },
+      };
+      const hetznerResponse = Object.entries(hetznerCatalogPaths).find(([catalogPath]) => catalogPath === path)?.[1];
+      const supported = origin === 'https://api.hetzner.cloud' ? method === 'GET' && hetznerResponse !== undefined
+        : origin === 'https://api.agent37.com'
         ? path === '/v1/instances' && (method === 'GET' || method === 'POST')
         : method === 'GET' && ['/api/v1/limits', '/api/v1/saved-snapshots', '/api/v1/sandboxes'].includes(path)
           || method === 'POST' && path === '/api/v1/sandboxes';
@@ -268,6 +286,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         provider.failures.push(`authorization_mismatch:${method}:${path}`);
         throw new Error('Provider request did not receive the selected credential');
       }
+      if (origin === 'https://api.hetzner.cloud') return Response.json(hetznerResponse);
       const creating = init?.method === 'POST';
       return Response.json(manifest.id === AGENT37.id ? creating ? { id: 'ab12cd34ef', status: 'running' } : { data: [] }
         : new URL(url).pathname.endsWith('/limits') ? { ok: true, type: 'limits.info', sandboxPlanKey: 'box_100', sandboxPlanDollars: 100,
@@ -293,6 +312,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       let firstBrokerOpen: ProviderBrokerActionOpenRequestV3 | undefined;
       let brokerExecute: Parameters<typeof resolveAccountExecutionRuntime>[0]['executeTeamCredentialBrokerAction'];
       let brokerHost: ReturnType<typeof readHostSelection> | undefined;
+      let publishBrokerIngress: (() => Promise<void>) | undefined;
       if (brokerRealm) {
         if (!shared.broker) throw new Error('Missing custodian Machine');
         const brokerMachine = shared.broker;
@@ -308,7 +328,7 @@ describe('two-Account Team provisioner managed entry point', () => {
           operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
         await presence.connect({ baseUrl: serverUrl, token: controllerToken, accountId: controllerOwner.id,
           machineId: shared.machine.id, installationId, keys: signing });
-        await presence.connect({ baseUrl: serverUrl, token: custodianCredentials.token, accountId: shared.custodian.id,
+        const holderSocket = await presence.connect({ baseUrl: serverUrl, token: custodianCredentials.token, accountId: shared.custodian.id,
           machineId: brokerMachine.id, installationId: custodianInstallationId, keys: custodianKeys });
         const routeSigning = resolvePeerMediationGrantSigningConfig(process.env);
         if (!routeSigning.ok) throw new Error('Home route signing unavailable');
@@ -375,6 +395,20 @@ describe('two-Account Team provisioner managed entry point', () => {
             } },
         });
         onTestFinished(broker.close);
+        if (manifest.id === HETZNER.id) {
+          const holderClient = new ApiMachineClient(custodianCredentials.token, {
+            id: brokerMachine.id, encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+          }, undefined, { resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl, token: custodianCredentials.token }) });
+          // Use the fixture's authenticated socket so publication reaches the real Home Machine owner.
+          Reflect.set(holderClient, 'socket', holderSocket);
+          Reflect.set(holderClient, 'activeTransportGeneration', 1);
+          Reflect.set(holderClient, 'currentIrohMachineEndpoint', target.endpoint);
+          publishBrokerIngress = async () => {
+            await holderClient.setProviderBrokerIngressLive(true, broker.accountConnectionIngress,
+              broker.actionOperationIngress === true, broker.quotaReadIngress === true);
+          };
+        }
         const admission = await startPeerMediationLoopbackServer({ nowMs: Date.now, trustRoots,
           endpointExpiresAt: Date.now() + 300_000, expected: { accountId: shared.custodian.id, machineId: brokerMachine.id,
             flowKind: 'machine_rpc', routeKind: 'loopback_direct', endpointFingerprint: target.endpoint.endpointId },
@@ -401,8 +435,27 @@ describe('two-Account Team provisioner managed entry point', () => {
         await db.pluginMachineMaterialization.updateMany({ where: { machineId: controller.machineId, pluginId: manifest.id },
           data: { archiveDigestSha256: loadedDeclaration.manifestDigestSha256 } });
       }
+      const readRequesterFormOptions = () => {
+        const api = createConnectedServiceCredentialApi(credentials);
+        const getAccountEncryptionMode = () => api.getAccountEncryptionMode();
+        const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials, getAccountEncryptionMode,
+          secrets: createAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey(credentials) }) });
+        return createDaemonConnectedAccountPurposeBindingRuntime({
+          reloadController: native.controller,
+          establishedRuntimeOwner: createQualifiedConnectedAccountEstablishedRuntimeOwner({ credentials,
+            reloadController: native.controller, getAccountEncryptionMode, configuration: persistence.configuration }),
+          resolveQualifiedConnectedAccountV4Support: async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(
+            await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token })),
+          listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
+            homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials,
+              serverId: 'two-account-home', serverHttpBaseUrl: serverUrl }).homeDomainAction!,
+            privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+          }),
+        }).listActionFormConnectedAccountOptions;
+      };
       const authority = createManagedProviderOperationAuthority({ materializationBaseDir: happyHomeDir,
         purposeBindingOwner: account.purposeRuntime.purposes,
+        ...(manifest.id === HETZNER.id ? { listActionFormConnectedAccountOptions: readRequesterFormOptions() } : {}),
         requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
         resolveRequestAuthHttpPort: () => { throw new Error('These provider Actions declare no request-auth uses'); },
         createRedactionLease: () => createProviderRedactionLease({ values: [] }) });
@@ -525,9 +578,20 @@ describe('two-Account Team provisioner managed entry point', () => {
         await expect(invokeAgentOptions()).resolves.toMatchObject({ ok: false, errorCode: 'update_required', effectAttempted: false });
         await expect(prepareAgentOptions(foreignSession.id)).resolves.toMatchObject({ ok: false, phase: 'mint', code: 'credential_scope_denied' });
         expect(provider.request).toHaveBeenCalledTimes(effectsBeforeRefusal);
-        await db.machine.update({ where: { id: brokerMachineId }, data: {
-          operationProtocolCapabilities: { ...machine.operationProtocolCapabilities as object },
-        } });
+        if (publishBrokerIngress) {
+          await publishBrokerIngress();
+          const advertised = await db.machine.findUniqueOrThrow({ where: { id: brokerMachineId } });
+          expect(advertised.operationProtocolCapabilities).toMatchObject({ providerBrokerIngress: { protocolVersions: [1, 3] } });
+          const listed = await adapter({ actionId: 'machines.provisioners.list', input: { homeId, controller, contribution },
+            context: { surface: 'ui', actionRequestId: crypto.randomUUID() } });
+          expect(listed).toMatchObject({ provisioners: [{ contribution, credentialPurposes: [
+            { options: [expect.objectContaining({ value: { teamId: shared.team.id, selection: input.credentials[0]!.selection } })] },
+          ] }] });
+        } else {
+          await db.machine.update({ where: { id: brokerMachineId }, data: {
+            operationProtocolCapabilities: { ...machine.operationProtocolCapabilities as object },
+          } });
+        }
         invoke = async () => {
           const result = (await invokeLocalOptions()).json();
           if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
@@ -549,9 +613,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       }
       if (role === 'check') expect(outcome).toMatchObject({ available: true });
       if (role === 'acquire') expect(outcome).toMatchObject({ kind: 'bound' });
-      if (role === 'options') expect(outcome).toMatchObject({ dimensions: {
-        size: expect.arrayContaining([expect.objectContaining({ id: choices.size })]),
-      } });
+      if (role === 'options') expect(outcome).toMatchObject(expectedOptions);
       expect(accountCompositions).toBe(brokerRealm ? 1 : 0);
       // The custodian's brokered host and the requester's managed receiver host
       // come from one Account composition owner: same realm, manifest and Action declaration.
@@ -573,9 +635,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       expect(JSON.stringify(outcome)).not.toContain('shared-token');
       expect(authorization.binding.accountId).toBe(shared.recipient.id);
       if (invokeAgentOptions) {
-        await expect(invokeAgentOptions()).resolves.toMatchObject({ ok: true, result: { dimensions: {
-          size: expect.arrayContaining([expect.objectContaining({ id: choices.size })]),
-        } } });
+        await expect(invokeAgentOptions()).resolves.toMatchObject({ ok: true, result: expectedOptions });
       }
       if (role === 'check' && brokerRealm) {
         if (!firstBrokerOpen) throw new Error('Check did not send a broker Open');
