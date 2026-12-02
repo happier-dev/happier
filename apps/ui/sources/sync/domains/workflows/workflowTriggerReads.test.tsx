@@ -803,4 +803,52 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await hook.unmount();
         }
     });
+
+    it('runs only 1 account_all POST /v3/automations/query walk when syncAutomations and useWorkflowTriggerSets both run on J1 cold, 0 on idle non-automation wakes, and 1 on real automation change (W8-FIN-02)', async () => {
+        const row = automation('dual-walker-a');
+        home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [row], nextCursor: null } });
+        const { fetchAndApplyAutomations } = await import('@/sync/engine/automations/syncAutomations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        const queryReads = () => home.requestsFor('/v3/automations/query').length;
+
+        // 1) syncAutomations walks POST /v3/automations/query with includePrivateDefinitions: true.
+        await fetchAndApplyAutomations({
+            credentials,
+            includePrivateDefinitions: true,
+            applyAutomations: (automations, nextCursor, options) => storage.getState().applyAutomations(automations, nextCursor, options),
+            appendAutomations: (cursor, token, automations, nextCursor, options) => storage.getState().appendAutomations(cursor, token, automations, nextCursor, options),
+        });
+        expect(queryReads()).toBe(1);
+
+        // 2) Mounting useWorkflowTriggerSets('account_all') on the same focused Account reuses the store's complete census: still 1 walk total!
+        const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(hook.getCurrent().sets.map(set => set.automationId)).toEqual(['dual-walker-a']);
+            expect(queryReads()).toBe(1);
+
+            // 3) Idle non-automation /v2/changes wakes (including a mis-flagged non-trigger kind) trigger 0 walks.
+            await act(async () => {
+                publishHomeAccountChange(serverId, ['sess-idle'], { feedPageConsumed: true, changeKinds: ['session'] });
+                publishHomeAccountChange(serverId, ['mach-idle'], { feedPageConsumed: true, changeKinds: ['machine'], workflowTriggersAffect: true });
+                publishHomeAccountChange(serverId, ['art-idle'], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
+            });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(queryReads()).toBe(1);
+
+            // 4) A real automation change triggers 1 fresh walk.
+            const updated = automation('dual-walker-a', 2);
+            home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [updated], nextCursor: null } });
+            await act(async () => {
+                publishHomeAccountChange(serverId, ['dual-walker-a'], { feedPageConsumed: true, changeKinds: ['automation'] });
+            });
+            await waitForHomeGovernance(() => expect(queryReads()).toBe(2));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().sets[0]?.revision).toBe(2));
+        } finally {
+            await hook.unmount();
+        }
+    });
 });

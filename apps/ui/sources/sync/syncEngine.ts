@@ -25,6 +25,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { EMPTY_PROJECT_AUTHORING_SESSION_INPUTS } from '@/sync/store/domains/projectAuthoringSessions';
 import { readProviderAccountUsageChangeScopeV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import {
+    isArtifactWakeAwaitingClassifiedFeed,
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
     readHomeAccountReadRevision,
@@ -619,6 +620,7 @@ import {
     plannedChangesAffectMachineResources,
     plannedChangesAffectTeamSharedResources,
     plannedChangesAffectManagedMachineInventory,
+    accountChangeKindsAffectWorkflowTriggers,
     plannedChangesAffectWorkflowTriggers,
     plannedChangesAffectWorkflowDefinitions,
     plannedChangesAffectWorkflowPluginSources,
@@ -1685,7 +1687,11 @@ class Sync {
         installSyncPerformanceTelemetryGlobal(syncPerformanceTelemetry);
         installSyncReliabilityTelemetryGlobal(syncReliabilityTelemetry);
         if (!isEmbedWindowContext()) subscribeHomeAccountChange(event => {
-            if (event.workflowTriggersAffect !== true || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;
+            if (isArtifactWakeAwaitingClassifiedFeed(event)
+                || event.workflowTriggersAffect !== true
+                || (event.source !== 'snapshot' && event.source !== 'catch-up-pending' && event.source !== 'connected'
+                    && event.changeKinds !== undefined && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))
+                || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;
             // An open catalog already publishes Automation revision changes with its summary projection.
             if (this.automationCatalogRequested() && event.changeKinds?.every(kind => kind === 'automation')) return;
             storage.getState().invalidateFocusedAccountTriggerRead();
@@ -9497,10 +9503,10 @@ class Sync {
             traversalToken: expectedTraversalToken ?? undefined,
             requestContext,
             shouldContinue,
-            applyAutomations: (automations, nextCursor) =>
-                storage.getState().applyAutomations(automations, nextCursor),
-            appendAutomations: (cursor, traversalToken, automations, nextCursor) =>
-                storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor),
+            applyAutomations: (automations, nextCursor, options) =>
+                storage.getState().applyAutomations(automations, nextCursor, options),
+            appendAutomations: (cursor, traversalToken, automations, nextCursor, options) =>
+                storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor, options),
         });
         if (this.automationDefinitionTraversalToken === expectedTraversalToken) {
             this.automationDefinitionTraversalToken = result.traversalToken;
@@ -10613,13 +10619,13 @@ class Sync {
                         logError: false,
                     });
                 } : undefined,
-                applyAutomations: (automations, nextCursor) => {
-                    const traversalToken = storage.getState().applyAutomations(automations, nextCursor);
+                applyAutomations: (automations, nextCursor, options) => {
+                    const traversalToken = storage.getState().applyAutomations(automations, nextCursor, options);
                     catalogApplied = true;
                     return traversalToken;
                 },
-                appendAutomations: (cursor, traversalToken, automations, nextCursor) =>
-                    storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor),
+                appendAutomations: (cursor, traversalToken, automations, nextCursor, options) =>
+                    storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor, options),
                 getDemandedAutomationRunIds: () => refreshRuns
                     ? readAutomationRunHistoryDemand(historyLifetime) : [],
                 refreshAutomationRunsWindow: (automationId, runs, nextCursor) =>

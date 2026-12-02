@@ -1172,4 +1172,53 @@ describe('createAutomationsDomain', () => {
         expect(runsOf(harness.get(), 'a1')[0]?.id).toBe(`r${max + 5}`);
         expect(runsOf(harness.get(), 'a1').at(-1)?.id).toBe('r6');
     });
+
+    it('keeps prior identities and focused trigger revision on equal applyAutomations, and tracks complete private detail census fail-closed (W8-FIN-02)', () => {
+        const harness = createHarness();
+        const detailRow = createAutomationDefinitionFromDetail(eventDefinitionDetail);
+        let current = true;
+        const lifetime = {
+            scope: profileScope,
+            isCurrent: () => current,
+            onRetire: () => ({ dispose: () => {} }),
+        };
+
+        // Summary-only apply must never satisfy complete private detail census.
+        harness.get().applyAutomations([createAutomationDefinitionSummary(eventDefinitionSummary)], null);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+
+        // Complete private-detail apply populates the focused detail census.
+        harness.get().applyAutomations([detailRow], null, { includePrivateDefinitions: true });
+        const firstAutomations = harness.get().automations;
+        const firstRow = firstAutomations[detailRow.id];
+        const firstRevision = harness.get().selectFocusedAccountTriggerRevision(harness.get());
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Equal applyAutomations keeps prior identities and does NOT bump selectFocusedAccountTriggerRevision.
+        harness.get().applyAutomations([createAutomationDefinitionFromDetail(structuredClone(eventDefinitionDetail))], null, { includePrivateDefinitions: true });
+        expect(harness.get().automations).toBe(firstAutomations);
+        expect(harness.get().automations[detailRow.id]).toBe(firstRow);
+        expect(harness.get().selectFocusedAccountTriggerRevision(harness.get())).toBe(firstRevision);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Invalidation clears the complete detail census fail-closed.
+        harness.get().invalidateFocusedAccountTriggerRead();
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+
+        // Multi-page private-detail traversal only publishes on terminal page (nextCursor: null).
+        const token = traversalToken(harness.get().applyAutomations([detailRow], 'page-2', { includePrivateDefinitions: true }));
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+        expect(harness.get().appendAutomations('page-2', token, [], null, { includePrivateDefinitions: true })).toBe(true);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Retired lifetime or foreign scope fails closed.
+        const foreignLifetime = {
+            scope: { serverId: 'other-home', accountId: 'other-owner' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose: () => {} }),
+        };
+        expect(harness.get().readCompleteFocusedAutomationDetails(foreignLifetime)).toBeNull();
+        current = false;
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+    });
 });

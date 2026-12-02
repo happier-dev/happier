@@ -110,12 +110,17 @@ export type AutomationRefreshOptions = Readonly<{
 
 export async function fetchAndApplyAutomations(params: {
     credentials: AuthCredentials | null | undefined;
-    applyAutomations: (automations: AutomationDefinition[], nextCursor: string | null) => number | null;
+    applyAutomations: (
+        automations: AutomationDefinition[],
+        nextCursor: string | null,
+        options?: Readonly<{ includePrivateDefinitions?: boolean }>,
+    ) => number | null;
     appendAutomations?: (
         expectedCursor: string,
         expectedTraversalToken: number,
         automations: AutomationDefinition[],
         nextCursor: string | null,
+        options?: Readonly<{ includePrivateDefinitions?: boolean }>,
     ) => boolean;
     cursor?: string;
     /** Presented source readers replace the summary acquisition with this same private page. */
@@ -173,17 +178,28 @@ export async function fetchAndApplyAutomations(params: {
     if (!shouldContinue()) return { nextCursor: null, traversalToken: null };
     let traversalToken: number | null;
     if (params.cursor) {
-        if (params.traversalToken === undefined || !params.appendAutomations?.(
-            params.cursor,
-            params.traversalToken,
-            automations,
-            result.nextCursor,
-        )) {
+        const appended = params.includePrivateDefinitions
+            ? params.appendAutomations?.(
+                params.cursor,
+                params.traversalToken!,
+                automations,
+                result.nextCursor,
+                { includePrivateDefinitions: true },
+            )
+            : params.appendAutomations?.(
+                params.cursor,
+                params.traversalToken!,
+                automations,
+                result.nextCursor,
+            );
+        if (params.traversalToken === undefined || !appended) {
             return { nextCursor: null, traversalToken: null };
         }
         traversalToken = result.nextCursor === null ? null : params.traversalToken;
     } else {
-        traversalToken = params.applyAutomations(automations, result.nextCursor);
+        traversalToken = params.includePrivateDefinitions
+            ? params.applyAutomations(automations, result.nextCursor, { includePrivateDefinitions: true })
+            : params.applyAutomations(automations, result.nextCursor);
     }
 
     if (params.cursor || !params.refreshAutomationRunsWindow) {

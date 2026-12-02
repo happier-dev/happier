@@ -312,11 +312,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return result;
     };
+    const isUnfilteredAccountDetailCensusRequest = (input: Parameters<WorkflowTriggerAutomationOperations['listDetails']>[0]): boolean =>
+        input.cursor === undefined
+        && input.scope === undefined
+        && input.workflowDefinitionId === undefined
+        && input.workflowDefinitionIds === undefined
+        && input.scopeSessionId === undefined
+        && input.automationIds === undefined
+        && input.subject === undefined
+        && input.actionId === undefined
+        && input.managedTarget === undefined
+        && input.managedTargetUnindexed === undefined
+        && input.healthCheckSources === undefined
+        && input.workflowSummaries === undefined
+        && input.legacySessionLifecycleSelections === undefined;
     // Trigger sets are Account-persisted Automations: the captured Home's HTTP
     // owner serves them with no Machine reachable (03 §3.1).
     const automations: WorkflowTriggerAutomationOperations = {
         list: (input) => current(() => listAutomationDefinitions(account.credentials, input, account)),
-        listDetails: (input) => current(() => listAutomationDefinitionDetails(account.credentials, input, account)),
+        listDetails: (input) => current(async () => {
+            if (isUnfilteredAccountDetailCensusRequest(input)
+                && areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
+                const completeCensus = storage.getState().readCompleteFocusedAutomationDetails(account.accountLifetime);
+                if (completeCensus !== null) return { automations: [...completeCensus], nextCursor: null };
+            }
+            return listAutomationDefinitionDetails(account.credentials, input, account);
+        }),
         readTriggerEventDeclarations: (input) => current(() => readAutomationTriggerEventDeclarations(account.credentials, input, account)),
         get: (automationId) => current(async () => {
             try {

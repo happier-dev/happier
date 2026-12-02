@@ -102,6 +102,8 @@ function reconcileTriggerTargetMemberships(
 const EMPTY_TRIGGER_SETS: readonly WorkflowTriggerSetV1[] = [];
 type FocusedAccountTriggerRead = Readonly<{ lifetime: ServerAccountScopeLifetime; revision: object }>;
 type FocusedAccountTriggerCensus = Readonly<{ wake?: object; settled?: FocusedAccountTriggerRead }>;
+type FocusedAccountDetailCensus = Readonly<{ scope: ServerAccountScope; revision: object }>;
+export type ApplyAutomationsOptions = Readonly<{ includePrivateDefinitions?: boolean }>;
 
 /** One reader instance per mounted query; unrelated queries keep the same selected value. */
 export function createWorkflowTriggerSetSelector(queryKey: string, includeEmpty = false) {
@@ -219,8 +221,10 @@ export type AutomationsDomain = {
     workflowTriggerSetsById: Readonly<Record<string, WorkflowTriggerSetV1>>;
     workflowTriggerSetIdsByQuery: Readonly<Record<string, readonly string[]>>;
     focusedAccountTriggerCensus: FocusedAccountTriggerCensus | null;
+    focusedAccountDetailCensus: FocusedAccountDetailCensus | null;
     selectFocusedAccountTriggerRevision: (state: AutomationsDomain) => object;
     hasSettledFocusedAccountTriggerRead: (lifetime: ServerAccountScopeLifetime) => boolean;
+    readCompleteFocusedAutomationDetails: (lifetime: ServerAccountScopeLifetime) => readonly AutomationDefinitionDetail[] | null;
     resetWorkflowTriggerSets: () => void;
     applyWorkflowTriggerSetPage: (input: Readonly<{
         queryKey: string; sets: readonly WorkflowTriggerSetV1[]; focusedAccountRead?: FocusedAccountTriggerRead;
@@ -236,12 +240,13 @@ export type AutomationsDomain = {
     automationRunIdsByAutomationId: Record<string, string[]>;
     automationRunNextCursorByAutomationId: Record<string, string | null>;
     automationRunTraversalsByAutomationId: Record<string, AutomationRunTraversal>;
-    applyAutomations: (automations: AutomationDefinition[], nextCursor?: string | null) => number | null;
+    applyAutomations: (automations: AutomationDefinition[], nextCursor?: string | null, options?: ApplyAutomationsOptions) => number | null;
     appendAutomations: (
         expectedCursor: string,
         expectedTraversalToken: number,
         automations: AutomationDefinition[],
         nextCursor: string | null,
+        options?: ApplyAutomationsOptions,
     ) => boolean;
     upsertAutomation: (automation: AutomationDefinition) => void;
     applyAutomationDefinitionDetail: (detail: AutomationDefinitionDetail,
@@ -423,7 +428,8 @@ function commitAutomationRunWindows<S extends AutomationsDomain & AutomationRuns
         && next.automationDefinitionNextCursor === previous.automationDefinitionNextCursor
         && next.automationDefinitionWindowExtended === previous.automationDefinitionWindowExtended
         && next.workflowTriggerSetsById === previous.workflowTriggerSetsById
-        && next.workflowTriggerSetIdsByQuery === previous.workflowTriggerSetIdsByQuery) return previous;
+        && next.workflowTriggerSetIdsByQuery === previous.workflowTriggerSetIdsByQuery
+        && next.focusedAccountDetailCensus === previous.focusedAccountDetailCensus) return previous;
     return { ...next, automations, workflowRunsById, automationRunIdsByAutomationId,
         automationRunNextCursorByAutomationId, automationRunTraversalsByAutomationId, automationDefinitionTraversal };
 }
@@ -502,6 +508,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
         workflowTriggerSetsById: {},
         workflowTriggerSetIdsByQuery: {},
         focusedAccountTriggerCensus: null,
+        focusedAccountDetailCensus: null,
         selectFocusedAccountTriggerRevision,
         hasSettledFocusedAccountTriggerRead: lifetime => {
             const state = get();
@@ -510,12 +517,28 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 && (settled.lifetime === lifetime || areServerAccountScopesEqual(settled.lifetime.scope, lifetime.scope))
                 && settled.revision === selectFocusedAccountTriggerRevision(state));
         },
+        readCompleteFocusedAutomationDetails: lifetime => {
+            const state = get();
+            const census = state.focusedAccountDetailCensus;
+            if (!census || !lifetime.isCurrent() || !state.profileScope
+                || state.automationDefinitionNextCursor !== null || state.automationDefinitionTraversal !== null
+                || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)
+                || !areServerAccountScopesEqual(census.scope, lifetime.scope)
+                || census.revision !== selectFocusedAccountTriggerRevision(state)) return null;
+            const details: AutomationDefinitionDetail[] = [];
+            for (const definition of Object.values(state.automations)) {
+                if (definition.detail.kind !== 'available') return null;
+                details.push(definition.detail.value);
+            }
+            return details;
+        },
         resetWorkflowTriggerSets: () => {
             triggerReceiptOrdering.reset();
             set((state) => Object.keys(state.workflowTriggerSetsById).length === 0
                 && state.focusedAccountTriggerCensus === null
+                && state.focusedAccountDetailCensus === null
                 && Object.keys(state.workflowTriggerSetIdsByQuery).length === 0 ? state
-                : { ...state, workflowTriggerSetsById: {}, workflowTriggerSetIdsByQuery: {}, focusedAccountTriggerCensus: null });
+                : { ...state, workflowTriggerSetsById: {}, workflowTriggerSetIdsByQuery: {}, focusedAccountTriggerCensus: null, focusedAccountDetailCensus: null });
         },
         beginFocusedAccountTriggerRead: lifetime => {
             set(state => {
@@ -525,8 +548,8 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
             });
             return { lifetime, revision: selectFocusedAccountTriggerRevision(get()) };
         },
-        invalidateFocusedAccountTriggerRead: () => set(state => state.focusedAccountTriggerCensus === null ? state
-            : { ...state, focusedAccountTriggerCensus: { wake: {} } }),
+        invalidateFocusedAccountTriggerRead: () => set(state => state.focusedAccountTriggerCensus === null && state.focusedAccountDetailCensus === null ? state
+            : { ...state, focusedAccountTriggerCensus: state.focusedAccountTriggerCensus === null ? null : { wake: {} }, focusedAccountDetailCensus: null }),
         applyWorkflowTriggerSetPage: ({ queryKey, sets, focusedAccountRead }) => {
             set((state) => {
                 if (!state.profileScope) return state;
@@ -572,8 +595,8 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     }
                 }
                 windows = reconcileTriggerTargetMemberships(windows, facts, new Set([written.automationId]));
-                if (facts === state.workflowTriggerSetsById && windows === state.workflowTriggerSetIdsByQuery) return state;
-                return { ...state, workflowTriggerSetsById: facts, workflowTriggerSetIdsByQuery: windows };
+                if (facts === state.workflowTriggerSetsById && windows === state.workflowTriggerSetIdsByQuery && state.focusedAccountDetailCensus === null) return state;
+                return { ...state, workflowTriggerSetsById: facts, workflowTriggerSetIdsByQuery: windows, focusedAccountDetailCensus: null };
             });
         },
         automations: {},
@@ -583,7 +606,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
         automationRunIdsByAutomationId: {},
         automationRunNextCursorByAutomationId: {},
         automationRunTraversalsByAutomationId: {},
-        applyAutomations: (automations, nextCursor) => {
+        applyAutomations: (automations, nextCursor, options) => {
             const traversalToken = nextCursor === null || nextCursor === undefined
                 ? null
                 : ++nextTraversalToken;
@@ -600,10 +623,11 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         automationDefinitionNextCursor: nextCursor,
                         automationDefinitionWindowExtended: true,
                         automationDefinitionTraversal: { nextCursor, automations: freshPage },
+                        focusedAccountDetailCensus: null,
                     });
                 }
                 const replacement = replaceAutomationDefinitions(state.automations, automations);
-                return commitAutomationRunWindows(state, {
+                const committed = commitAutomationRunWindows(state, {
                     ...state,
                     automations: replacement,
                     automationDefinitionNextCursor: null,
@@ -616,10 +640,23 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         state.automationRunTraversalsByAutomationId,
                     ),
                 });
+                const completePrivateDetails = options?.includePrivateDefinitions === true
+                    && committed.profileScope != null
+                    && Object.values(committed.automations).every(row => row.detail.kind === 'available');
+                if (!completePrivateDetails) {
+                    return committed.focusedAccountDetailCensus === null ? committed : { ...committed, focusedAccountDetailCensus: null };
+                }
+                const revision = selectFocusedAccountTriggerRevision(committed);
+                const previousCensus = committed.focusedAccountDetailCensus;
+                if (previousCensus && previousCensus.revision === revision
+                    && areServerAccountScopesEqual(previousCensus.scope, committed.profileScope!)) {
+                    return committed;
+                }
+                return { ...committed, focusedAccountDetailCensus: { scope: committed.profileScope!, revision } };
             });
             return traversalToken;
         },
-        appendAutomations: (expectedCursor, expectedTraversalToken, automations, nextCursor) => {
+        appendAutomations: (expectedCursor, expectedTraversalToken, automations, nextCursor, options) => {
             let accepted = false;
             set((state) => {
                 if (
@@ -636,7 +673,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         state.automations,
                         Object.values(traversedAutomations),
                     );
-                    return commitAutomationRunWindows(state, {
+                    const committed = commitAutomationRunWindows(state, {
                         ...state,
                         automations: replacement,
                         automationDefinitionNextCursor: null,
@@ -649,6 +686,19 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                             state.automationRunTraversalsByAutomationId,
                         ),
                     });
+                    const completePrivateDetails = options?.includePrivateDefinitions === true
+                        && committed.profileScope != null
+                        && Object.values(committed.automations).every(row => row.detail.kind === 'available');
+                    if (!completePrivateDetails) {
+                        return committed.focusedAccountDetailCensus === null ? committed : { ...committed, focusedAccountDetailCensus: null };
+                    }
+                    const revision = selectFocusedAccountTriggerRevision(committed);
+                    const previousCensus = committed.focusedAccountDetailCensus;
+                    if (previousCensus && previousCensus.revision === revision
+                        && areServerAccountScopesEqual(previousCensus.scope, committed.profileScope!)) {
+                        return committed;
+                    }
+                    return { ...committed, focusedAccountDetailCensus: { scope: committed.profileScope!, revision } };
                 }
                 return commitAutomationRunWindows(state, {
                     ...state,
@@ -659,6 +709,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         nextCursor,
                         automations: traversedAutomations,
                     },
+                    focusedAccountDetailCensus: null,
                 });
             });
             return accepted;
@@ -670,6 +721,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     ...state.automations,
                     [automation.id]: automation,
                 },
+                focusedAccountDetailCensus: null,
                 automationDefinitionTraversal: state.automationDefinitionTraversal
                     ? {
                         ...state.automationDefinitionTraversal,
@@ -723,6 +775,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     ...state,
                     workflowTriggerSetsById: nextTriggerSets,
                     workflowTriggerSetIdsByQuery: nextTriggerQueries,
+                    focusedAccountDetailCensus: null,
                     automations: nextAutomations,
                     automationRunIdsByAutomationId: nextRunIdsByAutomationId,
                     automationRunNextCursorByAutomationId: nextRunCursorsByAutomationId,
