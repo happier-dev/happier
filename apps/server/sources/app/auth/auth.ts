@@ -1233,7 +1233,7 @@ class AuthModule {
     async deriveExternalActionHandoffAuthorization(
         original: ExternalActionExecutionAuthorizationV1,
         phase: Readonly<{ machineId: string; actionId: string; requestEnvelopeDigest: string }>
-            & (Readonly<{ kind: 'continuation'; handoffId: string }> | Readonly<{ kind: 'preflight' }>),
+            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined }> | Readonly<{ kind: 'preflight' }>),
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         const refuse = (step: string, code?: ApiTokenOperationError['code']) =>
             refuseExecutionAuthorizationMint(`external_action.handoff.${phase.kind}.${step}`, phase.actionId, code);
@@ -1255,7 +1255,7 @@ class AuthModule {
             ...(phase.kind === 'preflight'
                 ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest } }
                 : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
-                    handoffId: phase.handoffId } }) });
+                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}) } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
         return this.issueExternalActionExecutionAuthorization(binding);
     }

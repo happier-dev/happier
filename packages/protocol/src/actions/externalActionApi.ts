@@ -13,7 +13,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -899,6 +899,7 @@ export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.s
   rootRequestId: ExternalActionRequestIdV1Schema,
   rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   handoffId: ExternalActionTargetIdV1Schema,
+  holdTarget: z.optional(z.literal(true)),
 }));
 
 /** Bound once by the original Workflow caller and protected by the root envelope digest. */
@@ -1905,6 +1906,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.handoffContinuation.rootRequestId !== value.requestId)) {
     context.addIssue({ code: 'custom', path: ['handoffContinuation'], message: 'Handoff continuation retains its exact original root' });
   }
+  if (value.handoffContinuation?.holdTarget && (!value.handoffAdmission
+    || value.actionId !== SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+    || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.machineId !== value.handoffAdmission.targetMachineId
+    || value.installationId !== value.handoffAdmission.targetInstallationId)) {
+    context.addIssue({ code: 'custom', path: ['handoffContinuation'], message: 'A held handoff continuation names the exact target installation' });
+  }
   if (value.handoffPreflight && (!value.handoffAdmission || value.managedContinuation || value.handoffContinuation
     || value.actionId !== 'session.handoff' || value.handoffPreflight.rootRequestId !== value.requestId
     || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
@@ -2119,6 +2127,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   handoffContinuation: z.ZodMiniOptional<z.ZodMiniObject<{
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
     handoffId: typeof ExternalActionTargetIdV1Schema;
+    holdTarget: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   }, z.core.$strict>>;
   handoffPreflight: z.ZodMiniOptional<z.ZodMiniObject<{
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
@@ -2146,6 +2155,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   handoffContinuation: z.optional(z.strictObject({
     authorization: ExternalActionExecutionAuthorizationV1Schema,
     handoffId: ExternalActionTargetIdV1Schema,
+    holdTarget: z.optional(z.literal(true)),
   })),
   handoffPreflight: z.optional(z.strictObject({ authorization: ExternalActionExecutionAuthorizationV1Schema })),
 }).check(z.superRefine((value, context) => {

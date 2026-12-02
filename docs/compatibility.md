@@ -10173,6 +10173,13 @@ signed prepare retains its Home prepare authorization in the daemon's job
 record and acquires a fresh carrier on recovery. The carrier grant and proof
 private key stay out of job and Session records.
 
+For tracked V3 handoff in development, Home issues one signed continuation for
+the target installation and handoff. The source reuses it through target
+preparation, observation, resume, and settlement. Target readiness and failure
+arrive over the existing cancellable machine RPC observation. The source
+reattaches with the last observed status after a connection interruption.
+Use a Home and peers from the same development cut for this flow.
+
 A failed tracked Move can carry the optional `error.handoffRecovery` observation
 when the source reported that it stopped a running Session. The progress modal
 reuses the stopped-source explanation and offers the Session's ordinary Resume
@@ -10180,7 +10187,7 @@ entry point. The observation does not perform a restart or promise restoration
 of source metadata after target launch. Older Action operation readers ignore
 the extra diagnostic or receive the generic failure via the V1 projection.
 Without a diagnostic from an older daemon, the UI retains its generic failure
-display. The V3 peer messages are unchanged.
+display.
 
 ### Existing native session-state handoff (development)
 

@@ -68,12 +68,7 @@ function createDeps(overrides: Record<string, unknown> = {}) {
         calls.push('prepare');
         return prepared;
       }),
-      getPreparedTargetResult: vi.fn(async () => prepared),
-      getTargetStatus: vi.fn(async () => ({
-        handoffId: 'handoff-1',
-        transitionRevision: 1,
-        status: status('staging_target'),
-      })),
+      observePreparedTarget: vi.fn(async () => prepared),
       resumeTarget: vi.fn(async () => {
         calls.push('resume');
         return { ok: true as const };
@@ -92,7 +87,6 @@ function createDeps(overrides: Record<string, unknown> = {}) {
       }),
       abort: vi.fn(async () => undefined),
       publishOwnerUpdate: vi.fn(),
-      wait: vi.fn(async () => undefined),
       workspaceSyncAdapter,
       ...overrides,
     },
@@ -368,13 +362,9 @@ describe('tracked session handoff coordinator', () => {
     }), expect.any(AbortSignal));
   });
 
-  it('observes the canonical job status and fetches the prepared result only after readiness', async () => {
+  it('resumes when the target observation delivers readiness', async () => {
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: status('staging_target') })),
-      getPreparedTargetResult: vi.fn(async () => prepared),
-      getTargetStatus: vi.fn()
-        .mockResolvedValueOnce({ status: status('staging_target') })
-        .mockResolvedValueOnce({ status: prepared.status }),
     });
     const result = await coordinateTrackedSessionHandoff({
       input: { sessionId: 'session-1', targetMachineId: 'target-machine' },
@@ -382,25 +372,22 @@ describe('tracked session handoff coordinator', () => {
       ...deps,
     });
     expect(result.ok).toBe(true);
-    expect(deps.getTargetStatus).toHaveBeenCalledTimes(2);
-    expect(deps.getPreparedTargetResult).toHaveBeenCalledTimes(1);
-    expect(deps.wait).toHaveBeenCalledTimes(1);
+    expect(deps.observePreparedTarget).toHaveBeenCalledWith(
+      { handoffId: 'handoff-1', after: status('staging_target') }, expect.any(AbortSignal), expect.any(Function),
+    );
   });
 
   it('settles a terminal preparation failure with its producer code and zero further polls', async () => {
     const { deps } = createDeps({
       prepareTarget: async () => ({ handoffId: 'handoff-1', status: status('staging_target') }),
-      getTargetStatus: vi.fn(async () => ({ status: { ...status('staging_target'), status: 'awaiting_recovery' } })),
-      getPreparedTargetResult: vi.fn(async () => ({ ok: false, errorCode: 'source_export_failed', error: 'Source export failed' })),
+      observePreparedTarget: vi.fn(async () => ({ ok: false, errorCode: 'source_export_failed', error: 'Source export failed' })),
     });
     const result = await coordinateTrackedSessionHandoff({
       input: { sessionId: 'session-1', targetMachineId: 'target-machine' },
       signal: new AbortController().signal, ...deps,
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'source_export_failed' });
-    expect(deps.getTargetStatus).toHaveBeenCalledTimes(1);
-    expect(deps.getPreparedTargetResult).toHaveBeenCalledTimes(1);
-    expect(deps.wait).not.toHaveBeenCalled();
+    expect(deps.observePreparedTarget).toHaveBeenCalledTimes(1);
     expect(deps.resumeTarget).not.toHaveBeenCalled();
   });
 
@@ -418,10 +405,6 @@ describe('tracked session handoff coordinator', () => {
     };
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: transferStatus })),
-      getPreparedTargetResult: vi.fn(async () => prepared),
-      getTargetStatus: vi.fn()
-        .mockResolvedValueOnce({ status: transferStatus })
-        .mockResolvedValueOnce({ status: prepared.status }),
     });
 
     await coordinateTrackedSessionHandoff({
@@ -454,8 +437,6 @@ describe('tracked session handoff coordinator', () => {
     };
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: transferStatus })),
-      getPreparedTargetResult: vi.fn(async () => prepared),
-      getTargetStatus: vi.fn(async () => ({ status: prepared.status })),
     });
 
     await coordinateTrackedSessionHandoff({
@@ -479,23 +460,20 @@ describe('tracked session handoff coordinator', () => {
     const waitForResume = new Promise<void>((resolve) => {
       releaseWait = resolve;
     });
-    const getPreparedTargetResult = vi.fn(async () => prepared);
     const { deps, calls } = createDeps({
       prepareTarget: vi.fn(async () => ({
         handoffId: 'handoff-1',
         status: status('staging_target'),
       })),
-      getPreparedTargetResult,
-      getTargetStatus: vi.fn().mockResolvedValueOnce({
-        handoffId: 'handoff-1',
-        transitionRevision: 7,
-        status: {
+      observePreparedTarget: async (_request, _signal, onStatus) => {
+        onStatus({
           ...status('staging_target'),
           jobId: 'prepare_handoff-1',
           status: 'awaiting_user_resume',
-        },
-      }).mockResolvedValueOnce({ status: prepared.status }),
-      wait: vi.fn(async () => await waitForResume),
+        });
+        await waitForResume;
+        return prepared;
+      },
     });
 
     let settled = false;
@@ -523,7 +501,6 @@ describe('tracked session handoff coordinator', () => {
     const result = await resultPromise;
 
     expect(result.ok).toBe(true);
-    expect(getPreparedTargetResult).toHaveBeenCalledTimes(1);
     expect(calls).toEqual(['resume', 'confirm', 'commit-target', 'cleanup-source']);
     expect(deps.resumeTarget).toHaveBeenCalledTimes(1);
     expect(deps.confirmTarget).toHaveBeenCalledTimes(1);
@@ -531,11 +508,10 @@ describe('tracked session handoff coordinator', () => {
     expect(deps.cleanupSource).toHaveBeenCalledTimes(1);
   });
 
-  it('fails instead of polling forever when both prepare result and canonical target status are lost', async () => {
+  it('settles when the target prepare job is missing', async () => {
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ ok: false, errorCode: 'not_found', error: 'pending' })),
-      getPreparedTargetResult: vi.fn(async () => ({ ok: false, errorCode: 'not_found' })),
-      getTargetStatus: vi.fn(async () => ({ ok: false, errorCode: 'not_found' })),
+      observePreparedTarget: vi.fn(async () => ({ ok: false, errorCode: 'not_found' })),
     });
 
     const result = await coordinateTrackedSessionHandoff({
@@ -549,7 +525,7 @@ describe('tracked session handoff coordinator', () => {
       errorCode: 'not_found',
       error: 'not_found',
     });
-    expect(deps.wait).not.toHaveBeenCalled();
+    expect(deps.observePreparedTarget).toHaveBeenCalledTimes(1);
     expect(deps.resumeTarget).not.toHaveBeenCalled();
     expect(deps.abort).toHaveBeenCalledTimes(2);
   });
@@ -839,8 +815,7 @@ describe('tracked session handoff coordinator', () => {
     const controller = new AbortController();
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: status('staging_target') })),
-      getPreparedTargetResult: vi.fn(async () => ({ ok: false, errorCode: 'not_found' })),
-      wait: vi.fn(async (signal: AbortSignal) => await new Promise<void>((_resolve, reject) => {
+      observePreparedTarget: vi.fn(async (_request, signal: AbortSignal) => await new Promise<never>((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       })),
       abort: vi.fn(async () => ({
@@ -853,7 +828,7 @@ describe('tracked session handoff coordinator', () => {
       signal: controller.signal,
       ...deps,
     });
-    await vi.waitFor(() => expect(deps.wait).toHaveBeenCalled());
+    await vi.waitFor(() => expect(deps.observePreparedTarget).toHaveBeenCalled());
     const reason = new Error('cancel');
     reason.name = 'AbortError';
     controller.abort(reason);
@@ -872,8 +847,7 @@ describe('tracked session handoff coordinator', () => {
       .mockResolvedValueOnce({ ok: false, errorCode: 'not_found' });
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: status('staging_target') })),
-      getPreparedTargetResult: vi.fn(async () => ({ ok: false, errorCode: 'not_found' })),
-      wait: vi.fn(async (signal: AbortSignal) => await new Promise<void>((_resolve, reject) => {
+      observePreparedTarget: vi.fn(async (_request, signal: AbortSignal) => await new Promise<never>((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       })),
       abort,
@@ -883,7 +857,7 @@ describe('tracked session handoff coordinator', () => {
       signal: controller.signal,
       ...deps,
     });
-    await vi.waitFor(() => expect(deps.wait).toHaveBeenCalled());
+    await vi.waitFor(() => expect(deps.observePreparedTarget).toHaveBeenCalled());
     const reason = new Error('cancel');
     reason.name = 'AbortError';
     controller.abort(reason);

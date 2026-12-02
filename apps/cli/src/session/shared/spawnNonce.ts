@@ -24,6 +24,10 @@ export function createSessionCreationSpawnNonce(sessionCreationTag: SessionCreat
   return createStableSpawnNonce('session.spawn_new.creation', { sessionCreationTag });
 }
 
+export function createSessionHandoffTargetSpawnNonce(handoffId: string): string {
+  return createStableSpawnNonce('session.handoff.target', { handoffId });
+}
+
 export function createRandomSpawnNonce(namespace: string): string {
   const normalizedNamespace = namespace.trim();
   if (!normalizedNamespace) {

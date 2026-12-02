@@ -11558,6 +11558,34 @@ describe("external Action execution authorization", () => {
                         requestId: root.binding.requestId, method: 'POST', path, body: payload, privateKey: fixture.keyPair.secretKey }) } });
             const continuationResponse = await issue();
             expect(continuationResponse.statusCode, continuationResponse.body).toBe(200);
+            const heldResponse = await issue({ ...body, handoffContinuation: { ...body.handoffContinuation, holdTarget: true } });
+            expect(heldResponse.statusCode, heldResponse.body).toBe(200);
+            const held = ExternalActionExecutionAuthorizationV1Schema.parse(heldResponse.json());
+            expect(held.binding).toMatchObject({ machineId: child.id, installationId: child.installationId,
+                accountId: fixture.account.id, handoffContinuation: { handoffId, holdTarget: true } });
+            const signedPhase = (authorization: typeof held, machineId: string, rpcMethod: string,
+                params: object, secretKey = fixture.keyPair.secretKey) => {
+                const method = `${machineId}:${rpcMethod}`;
+                const requestId = crypto.randomUUID();
+                const { target, installationId, actionId: effectActionId } = authorization.binding;
+                const execution = { v: 1 as const, authorization, effectActionId, target, installationId,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        target, installationId, effectActionId, method, requestId, params, privateKey: secretKey }) };
+                return verifyExternalActionMachineRpcExecution(execution, { method, requestId, params, resolveCurrentSessionMachine: resolvePublisher });
+            };
+            const observe = RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3;
+            const observeInput = { handoffId, observe: {} };
+            await expect(signedPhase(held, child.id, observe, observeInput))
+                .resolves.toMatchObject({ binding: held.binding, principal: { accountId: fixture.account.id } });
+            await expect(signedPhase(held, child.id, RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3, { handoffId, mode: 'target' }))
+                .resolves.toMatchObject({ binding: held.binding });
+            await expect(signedPhase(held, child.id, RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId }))
+                .resolves.toBeNull();
+            await expect(signedPhase(held, parent.id, observe, observeInput)).resolves.toBeNull();
+            await expect(signedPhase(held, child.id, observe, observeInput, targetKey.secretKey)).resolves.toBeNull();
+            await expect(signedPhase({ ...held, binding: { ...held.binding, handoffContinuation: {
+                ...held.binding.handoffContinuation!, handoffId: 'other-handoff',
+            } } }, child.id, observe, observeInput)).resolves.toBeNull();
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(continuationResponse.json());
             expect(await verifyCurrentExternalActionPrincipal(authorization.binding)).toMatchObject({
                 accountId: fixture.account.id, credentialId: pat.tokenId, authority: 'account_automation' });
@@ -11574,12 +11602,12 @@ describe("external Action execution authorization", () => {
                 const targetToken = await auth.createToken(custodian.id, undefined,
                     { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
                 const carrierPublicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url');
-                const claim = { v: 1, kind: 'handoff_finite_carrier', authorization, carrierPublicKey };
+                const claim = { v: 1, kind: 'handoff_finite_carrier', authorization: held, carrierPublicKey };
                 const redeem = (payload: typeof claim, privateKey = targetKey.secretKey, bearer = targetToken) => app.inject({ method: 'POST', url: path,
                     headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders }, payload: { ...payload,
-                        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-                            effectActionId: 'session.handoff.prepare_target', target: authorization.binding.target,
-                            installationId: authorization.binding.installationId, requestId: authorization.binding.requestId,
+                        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: held.token,
+                            effectActionId: 'session.handoff.prepare_target', target: held.binding.target,
+                            installationId: held.binding.installationId, requestId: held.binding.requestId,
                             method: 'POST', path, body: payload, privateKey }) } });
                 const prepareExport = vi.fn(async ({ callParams, machineAdmission }: ServerOwnedRpcForwardRequest) => {
                     expect(SocketRpcMachineAdmissionContextV1Schema.parse(machineAdmission)).toEqual({
@@ -11612,8 +11640,8 @@ describe("external Action execution authorization", () => {
                         target: { machineId: fixture.machine.id, endpointId: exporterEndpoint.endpointId } } });
                 expect((await redeem(claim, fixture.keyPair.secretKey)).statusCode).toBe(401);
                 expect((await redeem(claim, targetKey.secretKey, accountToken)).statusCode).toBe(401);
-                expect((await redeem({ ...claim, authorization: { ...authorization, binding: { ...authorization.binding,
-                    handoffContinuation: { ...authorization.binding.handoffContinuation!, handoffId: 'wrong-handoff' } } } })).statusCode).toBe(401);
+                expect((await redeem({ ...claim, authorization: { ...held, binding: { ...held.binding,
+                    handoffContinuation: { ...held.binding.handoffContinuation!, handoffId: 'wrong-handoff' } } } })).statusCode).toBe(401);
                 await db.machine.update({ where: { id: child.id }, data: { operationProtocolCapabilities: {
                     requesterExecutionIsolation: { protocolVersions: [1] },
                 } } });

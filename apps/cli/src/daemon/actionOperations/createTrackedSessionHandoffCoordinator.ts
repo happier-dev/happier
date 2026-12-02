@@ -5,9 +5,10 @@ import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sess
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
-import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStatus, SessionHandoffStorageMode } from '@happier-dev/protocol';
+import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SessionHandoffCapabilityV3Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffCapabilityV3Schema, SessionHandoffPrepareTargetObservationV3Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { SessionHandoffWorkspaceCaptureResultV3Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
@@ -23,7 +24,7 @@ import { awaitSpawnedSessionId } from '@/session/services/awaitSpawnedSessionId'
 import { buildMachineResumeRequest } from '@/session/services/requestInactiveSessionResume';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
-import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
+import { createSessionHandoffTargetSpawnNonce } from '@/session/shared/spawnNonce';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -78,7 +79,6 @@ type CoordinatorDeps = Readonly<{
     spawnResult: unknown;
     signal: AbortSignal;
   }>) => Promise<Readonly<{ type: 'success'; sessionId: string } | { type: 'error'; errorCode: string; errorMessage: string }>>;
-  wait?: (signal: AbortSignal) => Promise<void>;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
   /** Actual installed Machine socket; context stays host-private and is never an Action field. */
   callWorkspaceSourcePhase?: (input: Parameters<NonNullable<PrepareWorkspaceSyncHandoffInput['callWorkspaceSourcePhase']>>[0],
@@ -91,12 +91,9 @@ type HostCoordinatorInput = Readonly<{
   operationId: string;
   actionInput: unknown;
   start: (privateActionInput: unknown) => Promise<ActionExecuteResult>;
+  settleSource?: (effect: 'abort' | 'cleanup', request: Readonly<{ handoffId: string; reason?: string }>) => Promise<unknown>;
   signal: AbortSignal;
   publishOwnerUpdate: (update: ActionOperationOwnerUpdate) => void;
-  localPreparation?: Readonly<{
-    machineId: string;
-    waitForChange: (status: SessionHandoffStatus, signal: AbortSignal) => Promise<void>;
-  }>;
   /** Preserved by the accepted Action owner, never read from author input. */
   context?: RpcActionExecutorContext;
 }>;
@@ -484,10 +481,10 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       handoffId: string;
       authorization: NonNullable<typeof root>;
     }> | null = null;
+    let targetAuthorization: NonNullable<typeof root> | null = null;
     const workspaceHandoffMethods = new Set<string>([
       RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
       RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3,
-      RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3,
       RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3,
       RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3,
     ]);
@@ -508,9 +505,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             ? await boundary.sourceExportStore.load(handoffId) : null;
           const signer = boundary?.readSourceInstallation();
           const admission = root.binding.handoffAdmission;
-          const actionId = resolveMachineRpcExternalActionEffectV1(method, root.binding,
-            { machineId, installationId: admission?.targetInstallationId ?? '' });
-          if (!boundary || !handoffId || !signer || !admission || !actionId
+          if (!boundary || !handoffId || !signer || !admission
             || signer.machineId !== admission.sourceMachineId || signer.installationId !== admission.sourceInstallationId
             || (admittedContinuation !== null && admittedContinuation.handoffId !== handoffId)) {
             return sessionControlUnavailable('session.handoff.continuation.custody');
@@ -526,16 +521,32 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             }
             admittedContinuation = { handoffId, authorization: custody.acceptedHandoffAuthorization };
           }
-          const childAuthorization = await prepareExternalActionHandoffContinuationAuthorization({ authorization: admittedContinuation.authorization,
-            handoffId, actionId, input: request, machineId, sourceMachineId: signer.machineId,
-            sourceInstallationId: signer.installationId, privateKey: signer.privateKey, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
-            ...(credentials.encryption ? { material: credentials.encryption } : {}), ...(signal ? { signal } : {}) });
-          const authorization = childAuthorization && requester
-            ? await requester.projectExternalActionAuthorization(childAuthorization,
-                childAuthorization.binding.serverIdentityId, signal) : childAuthorization;
-          const currentSigner = boundary.readSourceInstallation();
-          if (!authorization || !currentSigner || currentSigner.machineId !== signer.machineId
-            || currentSigner.installationId !== signer.installationId) {
+          const phaseMode = phaseInput && typeof phaseInput === 'object' ? Reflect.get(phaseInput, 'mode') : undefined;
+          if (machineId === source.sourceMachineId && (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3
+            || method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3 && phaseMode === 'source_cleanup')) {
+            const reason = phaseInput && typeof phaseInput === 'object' ? readNonEmptyString(Reflect.get(phaseInput, 'reason')) : null;
+            return hostInput.settleSource ? await hostInput.settleSource(
+              method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3 ? 'abort' : 'cleanup',
+              { handoffId, ...(reason ? { reason } : {}) },
+            ) : sessionControlUnavailable('session.handoff.continuation.custody');
+          }
+          if (!targetAuthorization && method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3 && machineId === targetMachineId) {
+            targetAuthorization = await prepareExternalActionHandoffContinuationAuthorization({
+              authorization: admittedContinuation.authorization, handoffId, holdTarget: true,
+              actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, input: request, machineId, sourceMachineId: signer.machineId,
+              sourceInstallationId: signer.installationId, privateKey: signer.privateKey, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
+              ...(credentials.encryption ? { material: credentials.encryption } : {}), ...(signal ? { signal } : {}),
+            });
+            const currentSigner = boundary.readSourceInstallation();
+            if (!currentSigner || currentSigner.machineId !== signer.machineId
+              || currentSigner.installationId !== signer.installationId) targetAuthorization = null;
+          }
+          const authorization = targetAuthorization && requester
+            ? await requester.projectExternalActionAuthorization(targetAuthorization, targetAuthorization.binding.serverIdentityId, signal)
+            : targetAuthorization;
+          const actionId = authorization && resolveMachineRpcExternalActionEffectV1(method, authorization.binding,
+            { machineId, installationId: admission.targetInstallationId });
+          if (!authorization || !actionId) {
             return sessionControlUnavailable('session.handoff.continuation.authorization');
           }
           externalAction = { context: { ...hostInput.context!, authority: 'account_automation',
@@ -618,20 +629,26 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         } : request,
         signal,
       ),
-      getPreparedTargetResult: async (request, signal) => await rpc(
-        targetMachineId,
-        RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3,
-        request,
-        signal,
-      ),
-      getTargetStatus: async (request, signal) => await rpc(
-        targetMachineId,
-        RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3,
-        request,
-        signal,
-      ),
+      observePreparedTarget: async ({ handoffId, after: initialStatus }, signal, onStatus) => {
+        let after = initialStatus;
+        const readRequest = () => ({ handoffId, observe: after ? { after } : {} });
+        return await rpc(targetMachineId, RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3,
+          readRequest(), signal, {
+            timeoutMs: null,
+            reattachOnReconnect: {
+              readRequest,
+              onResult: result => {
+                const update = SessionHandoffPrepareTargetObservationV3Schema.safeParse(result);
+                if (!update.success || update.data.handoffId !== handoffId || update.data.status.handoffId !== handoffId) return true;
+                after = update.data.status;
+                onStatus(after);
+                return false;
+              },
+            },
+          });
+      },
       resumeTarget: async ({ sessionId: resumeSessionId, prepared }, signal) => {
-        spawnNonce = createStableSpawnNonce('session.handoff.target', { handoffId: prepared.handoffId });
+        spawnNonce = createSessionHandoffTargetSpawnNonce(prepared.handoffId);
         const options = buildTrackedSessionHandoffSpawnOptions({
           targetMachineId,
           prepared: prepared as PreparedHandoffTarget,
@@ -733,10 +750,6 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             signal: hostInput.signal,
             localActionContext: { externalActionExecutionAuthorization: root },
           } } : {}),
-      ...(hostInput.localPreparation && targetMachineId === hostInput.localPreparation.machineId
-        && !hostInput.context?.externalActionExecutionAuthorization
-        ? { wait: (signal: AbortSignal, status: SessionHandoffStatus) => hostInput.localPreparation!.waitForChange(status, signal) }
-        : deps.wait ? { wait: deps.wait } : {}),
     });
     } finally {
       await releaseMemberCapture();

@@ -1,5 +1,6 @@
 import { SessionHandoffPrepareTargetResultGetRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 import {
   createSessionHandoffPrepareTargetJobStore,
@@ -23,30 +24,34 @@ export type RegisterSessionHandoffPrepareTargetResultGetRpcHandlerInput = Readon
 
 export function createSessionHandoffPrepareTargetResultGetActionHandler(
   params: RegisterSessionHandoffPrepareTargetResultGetRpcHandlerInput,
-): (raw: unknown) => Promise<unknown> {
+): (raw: unknown, context?: Pick<RpcHandlerContext, 'signal'>) => Promise<unknown> {
   const {
     prepareJobStore,
     readPersistedPrepareJob,
     isTerminalHandoffStatus,
     invalidRequest,
   } = params;
+  const canObserveChanges = (status: SessionHandoffStatus) =>
+    status.status === 'awaiting_user_resume' || !isTerminalHandoffStatus(status);
 
-  return async (raw: unknown) => {
+  return async (raw: unknown, context) => {
     const parsed = SessionHandoffPrepareTargetResultGetRequestSchema.safeParse(raw);
     if (!parsed.success) return invalidRequest();
+    const { handoffId, observe } = parsed.data;
+    if (observe && (!context || (observe.after && observe.after.handoffId !== handoffId))) return invalidRequest();
 
-    const persistedJob = await readPersistedPrepareJob({
-      handoffId: parsed.data.handoffId,
-      jobStore: prepareJobStore,
-    });
-    if (persistedJob?.prepareTargetResult) {
+    const readJob = () => readPersistedPrepareJob({ handoffId, jobStore: prepareJobStore });
+    let persistedJob = await readJob();
+    if (observe?.after && context && persistedJob && canObserveChanges(persistedJob.status)) {
+      await prepareJobStore.waitForChange({ jobId: persistedJob.jobId, observedStatus: observe.after, signal: context.signal });
+      persistedJob = await readJob();
+    }
+    if (persistedJob?.prepareTargetResult && (!observe || persistedJob.status.status === 'ready_for_cutover')) {
       return persistedJob.prepareTargetResult;
     }
     if (persistedJob) {
-      // Canonical contract: result-get returns the terminal ready payload. While the prepare
-      // job is still running, callers should poll `status.get` for progress. If the job has
-      // reached a terminal non-ready state (aborted/failed/awaiting_recovery), surface that
-      // explicitly so callers don't spin forever on `not_found`.
+      if (observe && canObserveChanges(persistedJob.status)) return { handoffId, status: persistedJob.status };
+      // Reuse the terminal projection for both standalone reads and live observation.
       if (isTerminalHandoffStatus(persistedJob.status)) {
         if (persistedJob.lastErrorCode) {
           return {

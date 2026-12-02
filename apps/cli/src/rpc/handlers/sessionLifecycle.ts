@@ -14,6 +14,7 @@ import {
 } from './actionSpecRpcRegistration';
 import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams } from './registerActionSpecRpcHandlers';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
+import { createSessionHandoffTargetSpawnNonce } from '@/session/shared/spawnNonce';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffPrepareTargetResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { logger } from '@/ui/logger';
@@ -333,6 +334,11 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
             const phaseInput = input && typeof input === 'object' && Reflect.get(input, 'kind') === 'targeted_action_rpc'
                 ? Reflect.get(input, 'input') : input;
             if (!isHandoffPhaseBound(phaseInput, context)) return { ok: false, errorCode: 'invalid_request' };
+            if (context?.callerInputAuthorization?.binding.handoffContinuation?.holdTarget
+                && method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3
+                && phaseInput && typeof phaseInput === 'object' && Reflect.get(phaseInput, 'mode') === 'source_cleanup') {
+                return { ok: false, errorCode: 'invalid_request' };
+            }
             // Custody gate is skipped when requesterSessionBootstrap is already set; only in-process code (invokeLocal rpcContext, an admitted sealed bootstrap) sets it today.
             if (!admission || admission.actorAccountId === admission.custodianAccountId || context.requesterSessionBootstrap) {
                 return await handler(input, context);
@@ -678,7 +684,10 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         }
         const binding = context?.callerInputAuthorization?.binding;
         if (binding?.handoffContinuation && (providerSafe || !binding.handoffAdmission
-            || binding.actionId !== 'session.spawn_new' || parsed.data.type !== 'resume-session'
+            || (binding.handoffContinuation.holdTarget
+                ? parsed.data.spawnNonce !== createSessionHandoffTargetSpawnNonce(binding.handoffContinuation.handoffId)
+                : binding.actionId !== 'session.spawn_new')
+            || parsed.data.type !== 'resume-session'
             || parsed.data.sessionId !== binding.handoffAdmission.sessionId
             || binding.machineId !== binding.handoffAdmission.targetMachineId
             || binding.installationId !== binding.handoffAdmission.targetInstallationId)) {

@@ -3278,6 +3278,7 @@ export async function prepareAdmittedExternalActionHandoffCarrier(input: Readonl
 export async function prepareExternalActionHandoffContinuationAuthorization(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   handoffId: string;
+  holdTarget?: true;
   actionId: string;
   input: unknown;
   machineId: string;
@@ -3337,7 +3338,8 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.machineId,
       envelope,
       ...(input.phase === 'preflight' ? { handoffPreflight: { authorization: root } }
-        : { handoffContinuation: { authorization: root, handoffId: input.handoffId } }),
+        : { handoffContinuation: { authorization: root, handoffId: input.handoffId,
+            ...(input.holdTarget ? { holdTarget: true as const } : {}) } }),
     });
     const path = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
     const response = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
@@ -3364,7 +3366,8 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
       || !sameStrictJsonValue(next.sessionActionOrigin, binding.sessionActionOrigin)
       || !sameStrictJsonValue(next.sessionActionSource, binding.sessionActionSource)
       || !sameStrictJsonValue(next.handoffContinuation, input.phase === 'preflight' ? undefined : {
-        rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest, handoffId: input.handoffId })
+        rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest, handoffId: input.handoffId,
+        ...(input.holdTarget ? { holdTarget: true as const } : {}) })
       || !sameStrictJsonValue(next.handoffPreflight, input.phase === 'preflight' ? {
         rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest } : undefined)
       || ('authentication' in binding ? !('authentication' in next)

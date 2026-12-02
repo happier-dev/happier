@@ -170,12 +170,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     operationId: string;
     actionInput: unknown;
     start: (privateActionInput: unknown) => Promise<import('@happier-dev/protocol/actions').ActionExecuteResult>;
+    settleSource: (effect: 'abort' | 'cleanup', request: Readonly<{ handoffId: string; reason?: string }>) => Promise<unknown>;
     signal: AbortSignal;
     publishOwnerUpdate: (update: import('@/daemon/actionOperations').ActionOperationOwnerUpdate) => void;
-    localPreparation?: Readonly<{
-      machineId: string;
-      waitForChange: (status: SessionHandoffStatus, signal: AbortSignal) => Promise<void>;
-    }>;
     context?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext;
   }>) => Promise<import('@happier-dev/protocol/actions').ActionExecuteResult>;
 }>): void {
@@ -542,14 +539,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
                 privateActionInput,
                 context,
               ),
+              settleSource: (effect, request) => effect === 'abort' ? abortHandler(request)
+                : commitHandler({ handoffId: request.handoffId, mode: 'source_cleanup' }),
               signal: context?.signal ?? new AbortController().signal,
-              ...(params.localMachineId ? { localPreparation: {
-                machineId: params.localMachineId,
-                waitForChange: async (status: SessionHandoffStatus, signal: AbortSignal) => {
-                  const jobId = status.jobId ?? (await readPersistedPrepareJob({ handoffId: status.handoffId, jobStore: prepareJobStore }))?.jobId;
-                  if (jobId) await prepareJobStore.waitForChange({ jobId, observedStatus: status, signal });
-                },
-              } } : {}),
               publishOwnerUpdate: (update) => {
                 context?.operationOwnerUpdate?.update(update);
               },

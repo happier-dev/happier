@@ -53,8 +53,8 @@ type CoordinatorInput = Readonly<{
   start: () => Promise<ActionExecuteResult>;
   resolveSource: (sessionId: string, signal: AbortSignal) => Promise<SourceContext>;
   prepareTarget: (request: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<RpcResult>;
-  getPreparedTargetResult: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
-  getTargetStatus: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
+  observePreparedTarget: (request: Readonly<{ handoffId: string; after?: SessionHandoffStatus }>,
+    signal: AbortSignal, onStatus: (status: SessionHandoffStatus) => void) => Promise<RpcResult>;
   resumeTarget: (request: Readonly<{
     sessionId: string;
     targetMachineId: string;
@@ -73,7 +73,6 @@ type CoordinatorInput = Readonly<{
   }>, signal: AbortSignal) => Promise<RpcResult>;
   abort: (request: Readonly<{ machineId: string; handoffId: string; reason: string }>) => Promise<unknown>;
   publishOwnerUpdate: (update: ActionOperationOwnerUpdate) => void;
-  wait?: (signal: AbortSignal, observedStatus: SessionHandoffStatus) => Promise<void>;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
   /** The ingress-admitted requester; workspace preparation observes the other endpoint with its custody. */
   workspaceSyncContext?: RpcHandlerContext;
@@ -131,39 +130,8 @@ function cleanupFailureMessage(error: unknown): string {
     : String(error);
 }
 
-function readTargetStatus(
-  value: unknown,
-): Readonly<{ ok: true; status: SessionHandoffStatus }> | Failure {
-  const failure = readFailure(value, 'session_handoff_status_failed');
-  if (failure) return failure;
-  const parsed = SessionHandoffStatusSchema.safeParse(asRecord(value)?.status);
-  return parsed.success
-    ? { ok: true, status: parsed.data }
-    : {
-        ok: false,
-        errorCode: 'session_handoff_status_invalid',
-        error: 'session_handoff_status_invalid',
-      };
-}
-
 function isPrepareObservationPending(errorCode: string): boolean {
   return errorCode === 'not_found' || errorCode === 'awaiting_user_resume';
-}
-
-function readTerminalPrepareStatusFailure(status: SessionHandoffStatus): Failure | null {
-  if (
-    status.status !== 'aborted'
-    && status.status !== 'failed'
-    && status.status !== 'awaiting_recovery'
-    && status.status !== 'reconciliation_required'
-  ) {
-    return null;
-  }
-  return {
-    ok: false,
-    errorCode: status.status,
-    error: status.failure?.message ?? `Prepare-target job is ${status.status}`,
-  };
 }
 
 function publishPhase(
@@ -229,22 +197,6 @@ async function abortBoth(
     if (response.status !== 'fulfilled') return false;
     const parsed = SessionHandoffAbortResponseSchema.safeParse(response.value);
     return parsed.success && parsed.data.status.status === 'aborted';
-  });
-}
-
-function defaultWait(signal: AbortSignal): Promise<void> {
-  // Remote and signed RPCs expose status snapshots, without the local writer's wakeup channel.
-  return new Promise((resolve, reject) => {
-    const finish = () => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    };
-    const timer = setTimeout(finish, 500);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason ?? new Error('Session handoff operation aborted'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -493,47 +445,27 @@ export async function coordinateTrackedSessionHandoff(
   }
 
   let prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(preparedRaw);
-  const wait = input.wait ?? defaultWait;
-  while (!prepared.success || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
+  if (!prepared.success || prepared.data.status.status !== 'ready_for_cutover'
+    || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
     input.signal.throwIfAborted();
-    if (prepared.success) {
-      input.publishOwnerUpdate({ progress: {
-        phase: 'preparing_target',
-        label: prepared.data.status.phase,
-      } });
-    }
-    const targetStatus = readTargetStatus(
-      await input.getTargetStatus({ handoffId }, input.signal),
-    );
-    if (!targetStatus.ok) {
-      return await settleFailedCutover(targetStatus);
-    }
-    const terminalFailure = readTerminalPrepareStatusFailure(targetStatus.status);
-    if (terminalFailure) {
-      const settledResult = await input.getPreparedTargetResult({ handoffId }, input.signal);
-      const failure = readFailure(settledResult, terminalFailure.errorCode) ?? terminalFailure;
-      return await settleFailedCutover(failure);
-    }
-    if (targetStatus.status.status === 'ready_for_cutover') {
-      const resultRaw = await input.getPreparedTargetResult({ handoffId }, input.signal);
-      const resultFailure = readFailure(resultRaw, 'session_handoff_prepare_failed');
-      if (resultFailure) {
-        return await settleFailedCutover(resultFailure);
+    const resultRaw = await input.observePreparedTarget({
+      handoffId, ...(prepared.success ? { after: prepared.data.status } : {}),
+    }, input.signal, status => {
+      if (!publishTargetStatusProgress(input.publishOwnerUpdate, status)) {
+        input.publishOwnerUpdate({
+          progress: status.status === 'awaiting_user_resume'
+            ? { phase: 'awaiting_user_resume', label: 'Waiting for Resume' }
+            : { phase: 'preparing_target', label: status.phase },
+        });
       }
-      const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.safeParse(resultRaw);
-      prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result.success ? result.data : resultRaw);
-      break;
-    }
-    if (!publishTargetStatusProgress(input.publishOwnerUpdate, targetStatus.status)) {
-      input.publishOwnerUpdate({
-        progress: targetStatus.status.status === 'awaiting_user_resume'
-          ? { phase: 'awaiting_user_resume', label: 'Waiting for Resume' }
-          : { phase: 'preparing_target', label: targetStatus.status.phase },
-      });
-    }
-    await wait(input.signal, targetStatus.status);
+    });
+    const resultFailure = readFailure(resultRaw, 'session_handoff_prepare_failed');
+    if (resultFailure) return await settleFailedCutover(resultFailure);
+    const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.safeParse(resultRaw);
+    prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result.success ? result.data : resultRaw);
   }
-  if (!prepared.success || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
+  if (!prepared.success || prepared.data.status.status !== 'ready_for_cutover'
+    || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
     return await settleFailedCutover({ ok: false, errorCode: 'session_handoff_prepare_invalid', error: 'session_handoff_prepare_invalid' });
   }
 

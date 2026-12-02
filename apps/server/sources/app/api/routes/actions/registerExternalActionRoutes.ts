@@ -427,6 +427,8 @@ async function readHandoffContinuation(request: FastifyRequest, actionId: string
         || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId
         || ![root.handoffAdmission.sourceMachineId, root.handoffAdmission.targetMachineId].includes(body.machineId)) return null;
     const handoff = root.handoffAdmission;
+    if (continuation.holdTarget && (actionId !== SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+        || body.machineId !== handoff.targetMachineId)) return null;
     const admission = body.envelope.handoffAdmission;
     if (!admission || admission.sessionId !== handoff.sessionId || admission.sourceMachineId !== handoff.sourceMachineId
         || admission.targetMachineId !== handoff.targetMachineId) return null;
@@ -450,7 +452,7 @@ async function readHandoffContinuation(request: FastifyRequest, actionId: string
         installationId: body.machineId === handoff.sourceMachineId ? handoff.sourceInstallationId : handoff.targetInstallationId,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
         handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
-            handoffId: continuation.handoffId } };
+            handoffId: continuation.handoffId, ...(continuation.holdTarget ? { holdTarget: true as const } : {}) } };
     // The original signed admission owns this phase; retain its requester and
     // selected installation without refreshing credential or Machine policy.
     const principal = await verifyCurrentExternalActionPrincipalInTx(db, child);
@@ -1039,7 +1041,8 @@ export function registerExternalActionRoutes(
                     handoffContinuation.originalAuthorization, { machineId: receivingMachineId, actionId: actionId.data,
                         kind: 'continuation',
                         requestEnvelopeDigest: mintInput.requestEnvelopeDigest,
-                        handoffId: handoffContinuation.binding.handoffContinuation.handoffId })
+                        handoffId: handoffContinuation.binding.handoffContinuation.handoffId,
+                        holdTarget: handoffContinuation.binding.handoffContinuation.holdTarget })
                     : handoffPreflight ? await auth.deriveExternalActionHandoffAuthorization(handoffPreflight.originalAuthorization,
                         { kind: 'preflight', machineId: receivingMachineId, actionId: actionId.data,
                             requestEnvelopeDigest: mintInput.requestEnvelopeDigest })

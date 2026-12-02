@@ -325,6 +325,7 @@ export const SessionHandoffPrepareTargetPrivateRequestV1Schema = lazyZodSchema((
 
 export const SessionHandoffPrepareTargetResultGetRequestSchema = lazyZodSchema(() => z.strictObject({
     handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+    observe: z.optional(z.strictObject({ after: z.optional(SessionHandoffStatusSchema) })),
   }));
 export type SessionHandoffPrepareTargetResultGetRequest = z.infer<typeof SessionHandoffPrepareTargetResultGetRequestSchema>;
 
@@ -434,9 +435,15 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
   }),
 ]));
 
+export const SessionHandoffPrepareTargetObservationV3Schema = lazyZodSchema(() => z.strictObject({
+  handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+  status: SessionHandoffStatusSchema,
+}));
+
 export const SessionHandoffPrepareTargetResultGetResponseSchema = lazyZodSchema(() => z.union([
   SessionHandoffPrepareTargetResultGetSuccessResponseSchema,
   SessionHandoffPrepareTargetResultGetFailureResponseSchema,
+  SessionHandoffPrepareTargetObservationV3Schema,
 ]));
 export type SessionHandoffPrepareTargetResultGetResponse = z.infer<typeof SessionHandoffPrepareTargetResultGetResponseSchema>;
 

@@ -107,7 +107,7 @@ describe('observed handoff recovery', () => {
           workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never, bootstrap: unexpected }),
           checkExistingTarget: unexpected,
           prepareTarget: phase === 'prepare' ? failTarget : async () => prepared,
-          getPreparedTargetResult: unexpected, getTargetStatus: unexpected,
+          observePreparedTarget: unexpected,
           resumeTarget: phase === 'resume' ? failTarget : unexpected,
           confirmTarget: unexpected, commitTarget: unexpected, cleanupSource: unexpected, abort,
         }),

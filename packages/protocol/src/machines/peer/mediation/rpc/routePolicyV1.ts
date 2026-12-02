@@ -1204,6 +1204,23 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (binding?.handoffContinuation?.holdTarget) {
+    // Every phase spends the same proof at its signed target installation.
+    // The target's handoff owner binds the decoded input to the admitted job.
+    if (selectedTarget && (selectedTarget.machineId !== binding.machineId
+      || selectedTarget.installationId !== binding.installationId)) return null;
+    switch (method) {
+      case RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3:
+      case RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3:
+      case RPC_METHODS.SPAWN_HAPPY_SESSION:
+      case RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE:
+      case RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3:
+      case RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3:
+        return binding.actionId;
+      default:
+        return null;
+    }
+  }
   if (isSignedSideQuestionSessionRpc(method)) {
     const actionId = resolveSocketRpcSessionAuthorization(method)?.actionId;
     return binding?.actionId === actionId && binding?.target.kind === 'machine' && binding.target.machineId === binding.machineId
