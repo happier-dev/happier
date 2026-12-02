@@ -225,6 +225,26 @@
         1880
       ],
       "scene": "Workflow run started by a database finding, with the original cause and interrupted agent step visible"
+    },
+    {
+      "path": "r11/media/databases/browse-phone-{dark,light}.webp",
+      "dimensions": [
+        780,
+        1688
+      ],
+      "scene": "Phone Workbench browsing named PostgreSQL invoice rows and filters",
+      "cut": 76,
+      "revision": "c08ac4c9a99"
+    },
+    {
+      "path": "r11/media/databases/sqlite-viewer-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Read-only analytics.db viewer opened from Worktree Files and showing invoice data, Structure, Filter and Export",
+      "cut": 76,
+      "revision": "c08ac4c9a99"
     }
   ]
 }
