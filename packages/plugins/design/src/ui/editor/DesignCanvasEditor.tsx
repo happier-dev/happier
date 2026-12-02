@@ -45,6 +45,7 @@ import {
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import {
   DESIGN_EDITOR_PARTS_CSS,
@@ -709,7 +710,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const threadOpen = Boolean(thread) && !sheet;
     return (
       <div className="dce dce-touch" data-appearance={props.appearance}>
-        <style>{DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS}</style>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
         <Canvas
           store={store}
           work={work}
@@ -773,7 +774,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   return (
     <div className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
-      <style>{DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS}</style>
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
       {studio && !focus ? (
         <header className="dce-band">
           <button

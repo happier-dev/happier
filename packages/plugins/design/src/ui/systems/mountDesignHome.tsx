@@ -8,6 +8,7 @@ import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { ProjectsListOutputV1Schema, type ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignSystemV1Schema } from '../../artifacts/designSystemV1.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
@@ -195,7 +196,7 @@ function DesignHome(props: HomeProps) {
         }
     }
     return <div className={`dce dss${props.phone ? ' ph' : ''}`}>
-        <style>{DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS}</style>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
         {systemId ? <OpenedSystem key={systemId} {...props} artifactId={systemId} onBack={() => void navigate(async () => {
             if (await replaceLocation('')) setSystemId(undefined);
         })} /> : <div className="dss-col">

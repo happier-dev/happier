@@ -9,6 +9,7 @@ import {
     designPanelVariantRevisionKey, type DesignPanelSummarySchema, type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DesignFramePreview, type DesignPanelVariant } from './designPanelCard.js';
+import { DesignStylesheet } from './DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
 
@@ -61,7 +62,7 @@ export function DesignJudgeBoard(props: {
     const ranked = props.view.entries.filter((entry) => entry.status === 'ranked').length;
     return (
         <section className="dce dpc djb" aria-label="Judge">
-            <style>{DESIGN_EDITOR_CSS + DESIGN_JUDGE_BOARD_CSS}</style>
+            <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_JUDGE_BOARD_CSS} />
             <header className="dpc-fold">
                 <DesignIcon name="check" size={15} />
                 <b>{props.view.judge === 'ranked' ? `${props.judgeName} ranked ${ranked} of ${props.view.entries.length}` : `${props.judgeName} could not rank these`}</b>

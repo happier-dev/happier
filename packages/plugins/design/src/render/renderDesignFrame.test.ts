@@ -125,8 +125,13 @@ describe('attachDesignFrameRenderer', () => {
 
     const shadow = host.shadowRoot;
     expect(shadow?.mode).toBe('open');
-    const isolation =
-      shadow?.querySelector('style[data-sc-isolation]')?.textContent ?? '';
+    const decodeLinkCss = (el: Element | null | undefined) => {
+      const href = el?.getAttribute('href') ?? '';
+      expect(href.startsWith('data:text/css;charset=utf-8,')).toBe(true);
+      return decodeURIComponent(href.slice('data:text/css;charset=utf-8,'.length));
+    };
+    expect(shadow?.querySelectorAll('style').length).toBe(0);
+    const isolation = decodeLinkCss(shadow?.querySelector('link[rel="stylesheet"][data-sc-isolation]'));
     for (const rule of [
       'all: initial',
       'contain: strict',
@@ -134,7 +139,7 @@ describe('attachDesignFrameRenderer', () => {
       'container-type: size',
     ])
       expect(isolation).toContain(rule);
-    expect(shadow?.querySelector('style[data-sc-frame-css]')?.textContent).toBe(
+    expect(decodeLinkCss(shadow?.querySelector('link[rel="stylesheet"][data-sc-frame-css]'))).toBe(
       '.tiers { display: flex }',
     );
 

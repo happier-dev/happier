@@ -9,6 +9,7 @@
  */
 import { useLayoutEffect, useRef, useState } from 'react';
 
+import { DesignStylesheet } from './DesignStylesheet.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import {
   attachDesignFrameRenderer,
@@ -255,7 +256,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   if (props.density === 'B') {
     return (
       <section className="dce dpc dpc-b" aria-label={props.title}>
-        <style>{DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS}</style>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS} />
         <header className="dpc-head">
           <div className="dpc-tabs" role="tablist" aria-label="Variants">
             {props.variants.map((variant) => (
@@ -369,7 +370,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
 
   return (
     <section className="dce dpc dpc-a" aria-label={props.title}>
-      <style>{DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS}</style>
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS} />
       <header className="dpc-fold">
         <DesignIcon name="component" size={15} />
         <b>{props.title}</b>

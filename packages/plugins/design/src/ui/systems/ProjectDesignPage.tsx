@@ -20,6 +20,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1, DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { readProjectDesignSystem } from '../../artifacts/projectDesignPrompt.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignRegistryBrowser, type DesignRegistryBrowserProps } from './DesignRegistryBrowser.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
@@ -265,7 +266,7 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
 
     return (
         <div className={`dce dss${phone ? ' ph' : ''}`}>
-            <style>{DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS}</style>
+            <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
             {view.kind === 'preview' ? (
                 <DesignSoulPreview key={view.saved ? 'saved' : 'proposed'} outcome={view.outcome} executeAction={executeAction} signal={signal} title={view.saved && system.state === 'ready' ? system.card.title : `${projectName} design system`} projectName={projectName}
                     phone={phone} initialMode={props.mode} {...(props.previewMenu ? { initialMenu: props.previewMenu } : {})}

@@ -14,6 +14,7 @@
  * reducer returns structured clones, so every node is compared by value; DOM work is O(changed layers).
  */
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 
@@ -159,11 +160,14 @@ export function attachDesignFrameRenderer(
         : null;
   const resolveAsset = options.resolveAsset ?? (() => null);
 
-  const isolation = doc.createElement('style');
+  const isolation = doc.createElement('link');
+  isolation.rel = 'stylesheet';
   isolation.setAttribute('data-sc-isolation', '');
-  isolation.textContent = DESIGN_FRAME_ISOLATION_CSS;
-  const frameCss = doc.createElement('style');
+  isolation.href = designStylesheetDataUri(DESIGN_FRAME_ISOLATION_CSS);
+  const frameCss = doc.createElement('link');
+  frameCss.rel = 'stylesheet';
   frameCss.setAttribute('data-sc-frame-css', '');
+  frameCss.href = designStylesheetDataUri('');
   const root = doc.createElement('div');
   root.setAttribute('data-sc-frame', '');
   shadow.replaceChildren(isolation, frameCss, root);
@@ -360,7 +364,7 @@ export function attachDesignFrameRenderer(
       if (before?.height !== input.height)
         root.style.height = `${input.height}px`;
       if (before?.frame.stylesheet !== input.frame.stylesheet)
-        frameCss.textContent = designFrameQueryCss(input.frame.stylesheet);
+        frameCss.href = designStylesheetDataUri(designFrameQueryCss(input.frame.stylesheet));
       patchRecord(
         before?.tokens ?? {},
         input.tokens ?? {},

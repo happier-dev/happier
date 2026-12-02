@@ -27,7 +27,7 @@ export const STORE_KIND_GLYPHS: Readonly<Record<StoreKind | 'bot', IconName>> =
   {
     app: 'rocket-launch',
     theme: 'palette',
-    designSystem: 'palette',
+    designSystem: 'stack',
     pet: 'paw-print',
     browserExtension: 'globe',
     mcpServer: 'plug',
