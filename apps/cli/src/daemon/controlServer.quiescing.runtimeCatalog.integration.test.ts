@@ -247,7 +247,7 @@ describe('daemon control server quiescing producer routes', () => {
       handleConnectedServiceTurnLifecycle,
       localServicesInventory,
       localServicesActions,
-      simulatorPreview,
+      resolveSimulatorPreview: () => simulatorPreview,
       sshTunnels,
     });
 
