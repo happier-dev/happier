@@ -7,6 +7,7 @@ import {
     TeamCredentialUsageLimitPeriodV1Schema,
     TeamCredentialUsageLimitSubjectKindV1Schema,
     TeamCredentialUsageQueryResultV1Schema,
+    canReadTeamCredentialUsageBreakdownV1,
     decodeTeamKeysetCursorV1,
     encodeTeamKeysetCursorV1,
     readTeamKeysetTextV1,
@@ -342,10 +343,9 @@ export async function queryTeamCredentialUsage(
         // Source-member and broker-Machine identities are administration
         // knowledge. Normal resource detail hides the broker from members, so
         // usage cannot become a side channel that reveals it.
-        const authorizedBreakdown = !auth.manager
-            && (input.breakdown === 'source_member' || input.breakdown === 'broker_machine')
-            ? undefined
-            : input.breakdown;
+        const authorizedBreakdown = input.breakdown !== undefined && canReadTeamCredentialUsageBreakdownV1(input.breakdown, auth.manager)
+            ? input.breakdown
+            : undefined;
         const needsReadableSessions = authorizedBreakdown === 'session'
             || (authorizedBreakdown === 'worker_machine' && !auth.manager);
         const readableSessionIds = new Set<string>();

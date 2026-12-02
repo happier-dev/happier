@@ -134,6 +134,14 @@ export const TeamCredentialUsageBreakdownDimensionV1Schema = lazyZodSchema(() =>
 ]));
 export type TeamCredentialUsageBreakdownDimensionV1 = z.infer<typeof TeamCredentialUsageBreakdownDimensionV1Schema>;
 
+/** Source and broker placement are visible only in the administration projection. */
+export function canReadTeamCredentialUsageBreakdownV1(
+  dimension: TeamCredentialUsageBreakdownDimensionV1,
+  administers: boolean,
+): boolean {
+  return administers || (dimension !== 'source_member' && dimension !== 'broker_machine');
+}
+
 export const TeamCredentialUsageQueryInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.optional(z.string().check(z.minLength(1))),
   subject: z.optional(z.discriminatedUnion('kind', [

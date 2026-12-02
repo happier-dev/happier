@@ -326,14 +326,9 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     }
 
     const result = usage.result;
-    /**
-     * Whether this viewer reads the administration projection. It mirrors the
-     * usage owner's own rule so the screen offers exactly the dimensions the
-     * Home will answer, rather than a control that silently returns nothing.
-     */
-    const administers = aggregate || (resource !== null
-        && (view?.viewer?.manageCredentials === true
-            || resource.custodianAccountId === scope.accountId));
+    // The Home already admitted an administration read for this resource.
+    // The independent recipient catalog only supplies the own-use projection.
+    const administers = aggregate || resource !== null;
     const dimensions = offeredTeamCredentialUsageBreakdowns(administers);
     // Independent completeness facts, stated separately because they have
     // different causes: material used outside Happier is never recorded, a

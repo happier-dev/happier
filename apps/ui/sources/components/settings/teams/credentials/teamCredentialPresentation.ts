@@ -14,7 +14,12 @@ import type {
     TeamCredentialUsageLimitV1,
 } from '@happier-dev/protocol/teams';
 
-import { TeamCredentialResourceErrorV1Schema, type TeamCredentialExternalApiUnavailableReasonV1 } from '@happier-dev/protocol/teams';
+import {
+    canReadTeamCredentialUsageBreakdownV1,
+    TeamCredentialResourceErrorV1Schema,
+    TeamCredentialUsageBreakdownDimensionV1Schema,
+    type TeamCredentialExternalApiUnavailableReasonV1,
+} from '@happier-dev/protocol/teams';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
@@ -672,38 +677,13 @@ export function usageBreakdownLabel(dimension: TeamCredentialUsageBreakdownDimen
     }
 }
 
-/**
- * Every usage dimension, and the two the usage owner answers only for an
- * administrator.
- *
- * The Home drops `source_member` and `broker_machine` for an ordinary recipient
- * rather than disclosing source identity or broker placement through analytics.
- * Offering those controls anyway would answer the question with an empty list,
- * which reads as "nothing was used" instead of "not shown to you", so this list
- * is the same decision the Home already makes.
- */
-const TEAM_CREDENTIAL_USAGE_BREAKDOWNS: readonly TeamCredentialUsageBreakdownDimensionV1[] = Object.freeze([
-    'member',
-    'model',
-    'session',
-    'source_member',
-    'worker_machine',
-    'broker_machine',
-    'delivery_mode',
-    'external_api_key',
-]);
-
-const TEAM_CREDENTIAL_ADMINISTRATION_BREAKDOWNS: ReadonlySet<TeamCredentialUsageBreakdownDimensionV1> = new Set([
-    'source_member',
-    'broker_machine',
-]);
-
 export function offeredTeamCredentialUsageBreakdowns(
     administers: boolean,
 ): readonly TeamCredentialUsageBreakdownDimensionV1[] {
-    return administers
-        ? TEAM_CREDENTIAL_USAGE_BREAKDOWNS
-        : TEAM_CREDENTIAL_USAGE_BREAKDOWNS.filter((dimension) => !TEAM_CREDENTIAL_ADMINISTRATION_BREAKDOWNS.has(dimension));
+    return TeamCredentialUsageBreakdownDimensionV1Schema.options
+        .filter(dimension => canReadTeamCredentialUsageBreakdownV1(dimension, administers))
+        // Keep the external API key after the internal dimensions.
+        .sort((left, right) => Number(left === 'external_api_key') - Number(right === 'external_api_key'));
 }
 
 /**
