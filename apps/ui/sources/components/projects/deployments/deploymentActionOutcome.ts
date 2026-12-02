@@ -93,7 +93,7 @@ export type DeploymentRefusalReason =
 
 type ReceiptResult =
   | Readonly<{ ok: true; deploymentId?: string }>
-  | Readonly<{ ok: false; error: string; deploymentId?: string; details?: unknown;
+  | Readonly<{ ok: false; error: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
 /** A typed refusal code and the way a person can act on it; the one classifier for every deployment press. */
@@ -119,16 +119,18 @@ export function readDeploymentActionResult(
     return typeof result.deploymentId === 'string'
       ? { kind: 'receipt', deploymentId: result.deploymentId }
       : { kind: 'started' };
+  const details = result.details !== undefined ? result.details
+    : result.diagnostic !== undefined ? { diagnostic: result.diagnostic } : undefined;
   const failure: ActionExecuteFailure = { ok: false, error: result.error, errorCode: result.error,
-    details: result.details, failureCause: result.failureCause, effectAttempted: result.effectAttempted };
+    details, failureCause: result.failureCause, effectAttempted: result.effectAttempted };
   // Deploy follows existing work; disposition must explain why nothing was removed.
   if (result.error === 'deployment_in_progress' && result.deploymentId) {
     if (inProgress === 'receipt') return { kind: 'receipt', deploymentId: result.deploymentId };
-    return { ...readDeploymentRefusal(result.error), failure: { ...failure, details: result.details ?? result } };
+    return { ...readDeploymentRefusal(result.error), failure: { ...failure, details: details ?? result } };
   }
   const progress = readDeploymentPartialResult(failure);
   return { ...readDeploymentRefusal(result.error), ...(progress ? { progress } : {}),
-    ...(result.details !== undefined || result.failureCause !== undefined || result.effectAttempted !== undefined ? { failure } : {}) };
+    ...(details !== undefined || result.failureCause !== undefined || result.effectAttempted !== undefined ? { failure } : {}) };
 }
 
 export function readDeploymentActionError(

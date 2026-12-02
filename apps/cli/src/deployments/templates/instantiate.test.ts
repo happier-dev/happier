@@ -1171,3 +1171,101 @@ it('keeps reserved template provenance behind its sole writer at the opened-cont
         contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 }, context: {} }))
         .toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
 });
+
+it('returns runtimeTargetLinkId from instantiateCreate and preserves source_machine_access_missing diagnostics on machine refusal', async () => {
+    const identity = await readOrCreateInstallationIdentity();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const descriptor = DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'App', compose: {
+        document: 'services:\n  web:\n    image: nginx:1\n', profiles: [], services: ['web'] },
+        variables: [], generatedSecrets: [], domains: [], volumes: [] });
+    const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],
+        url: 'https://apps.test/catalog.json', enabled: true, addedAt: 1, origin: { kind: 'user' }, removable: true };
+    const catalog = { schemaVersion: 1, apps: [{ itemId: 'app', app: descriptor }] };
+    const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: {
+        getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
+        getText: async () => { throw new Error('No text fetch'); }, getBytes: async () => { throw new Error('No binary fetch'); },
+    } });
+    const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
+        sourceId: source.id, kind: 'app', itemId: 'app' })).item;
+    if (selected.payload.kind !== 'app') throw new Error('Expected App');
+    const { origin: _origin, removable: _removable, ...sourceRow } = source;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+        if (url.endsWith('/v1/account/entity-rows/prompt-library')) return { status: 200,
+            data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+                key, revision: 1, content: key === 'registry-sources' ? { t: 'plain', v: { key,
+                    value: { v: 2, sources: [sourceRow], disabledSourceIds: [] } } } : null,
+            })) }) };
+        throw new Error(`Unexpected GET ${url}`);
+    });
+    const current = createDeploymentEnvironmentDetailV1();
+    const link = current.targetLinks[0]!.targetLink;
+    current.environment.projectSourceId = 'project';
+    current.environment.runtimeTargetLinkId = link.id;
+    link.machines = ['target'];
+    link.members = [{ machineId: 'target', installationId: identity.installationId, state: 'active' }];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const path = request.url ? new URL(request.url).pathname : '';
+        if (request.method === 'GET' && path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
+            source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'owner', audience: [] } } };
+        throw new Error(`Unexpected request ${request.method} ${path}`);
+    });
+    const scopeKey = runWithServerHttpBaseUrl('https://home.test', () => resolveAccountSettingsScopeKey(credentials));
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
+        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+            scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+    let refusePlacement = false;
+    const diagnostic = { reason: 'source_machine_access_missing' as const, requiredFact: 'source_machine_use' as const,
+        remedy: 'share_machine_with_source_owner' as const };
+    const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
+        readInstallation: async () => identity.installationId, serverHttpBaseUrl: 'https://home.test',
+        savedSecretOperationContext: operation, assertCurrent: async () => {}, headers: async () => ({ Authorization: `Bearer ${token}` }),
+        readEnvironment: async () => current, readCreationDefaultInputs: async () => ({}),
+        createContent: async () => ({ contentArtifactId: 'content-1', contentHeaderVersion: 1, contentBodyVersion: 1 }),
+        storage: async () => refusePlacement
+            ? { ok: false as const, error: 'machine_unavailable' as const, role: 'controller' as const,
+                machineIds: ['target'], nextActions: ['chooseAnother' as const], diagnostic, effectAttempted: false as const }
+            : { ok: true as const, environmentId: current.environment.id, revision: current.environment.revision,
+                projectSourceId: 'project', runtimeTargetLinkId: link.id },
+    });
+    const createInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: 'home', projectSourceId: 'project',
+        name: 'App', requestKey: 'catalog-create-runtime-link', mode: 'apply', protection: 'nonProduction',
+        purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'target',
+        firstTargetLink: { machines: [{ machineId: 'target', installationId: identity.installationId }] },
+        definition: { from: 'catalogApp', templateRef: { sourceId: source.id, itemId: 'app',
+            version: selected.summary.version!, ref: selected.payload.ref } }, bindings: [] });
+    const bindingsChild: HostReviewedChildPortV1 = { invoke: async () => ({ ok: true, result: { ok: true,
+        environmentId: current.environment.id, revision: current.environment.revision + 1 } }) };
+
+    const created = await templates.instantiateCreate(createInput, {
+        runtimeAccountId: 'owner', actionRequestId: 'create-ok', hostReviewedChild: bindingsChild,
+    });
+    expect(created).toMatchObject({ ok: true, environmentId: current.environment.id,
+        projectSourceId: 'project', runtimeTargetLinkId: link.id });
+
+    refusePlacement = true;
+    const refused = await templates.instantiateCreate(createInput, {
+        runtimeAccountId: 'owner', actionRequestId: 'create-refused', hostReviewedChild: bindingsChild,
+    });
+    expect(refused).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'machine_unavailable',
+        details: { diagnostic, remedy: expect.stringMatching(/share the machine with the team/i) } });
+    expect('details' in refused && refused.details && typeof refused.details === 'object' && 'kind' in refused.details).toBe(false);
+
+    // Also verify refuseActionFailure preserves errorCode + details + effectAttempted through bindings.set (child result).
+    refusePlacement = false;
+    const conflictBindingsChild: HostReviewedChildPortV1 = { invoke: async () => ({ ok: true, result: {
+        ok: false as const, errorCode: 'unsupported_action' as const, error: 'unsupported_action' as const,
+        effectAttempted: false as const,
+        details: { reason: 'deployment_teardown_action', requiredFact: 'deployment_teardown_action', remedy: 'Use the supported teardown action.' },
+        failureCause: { phase: 'deployment.bindings.set', errorClass: 'Error' as const, errorCode: 'unsupported_action', httpStatus: 400 },
+    } }) };
+    const childRefusal = await templates.instantiateCreate(createInput, {
+        runtimeAccountId: 'owner', actionRequestId: 'create-child-refusal', hostReviewedChild: conflictBindingsChild,
+    });
+    expect(childRefusal).toMatchObject({ ok: false, errorCode: 'unsupported_action',
+        failureCause: { phase: 'deployment.bindings.set', errorCode: 'unsupported_action' },
+        details: { kind: 'partial', phase: 'bindings', errorCode: 'unsupported_action', remedy: 'Use the supported teardown action.' } });
+});

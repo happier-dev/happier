@@ -64,7 +64,9 @@ export function DeploymentPartialProgress(props: Readonly<{
   return <ItemGroup testID={testID} header="none">
     <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error"
       title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
-        : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle' : 'projects.deployments.settingChangeFailedTitle')}
+        : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
+        : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
+        : 'projects.deployments.settingChangeFailedTitle')}
       reason={[remedy, saved].filter(Boolean).join(' ') || undefined}
       diagnosticCode={props.failure.errorCode ?? null}
       diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}

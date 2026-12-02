@@ -402,6 +402,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const refusedVariableKey = typeof refusedVariable === 'string' ? refusedVariable : undefined;
     const refusedDomainKey = catalogTemplate?.variables.find(variable => variable.key === refusedVariableKey)?.valueFrom?.domainKey;
     const partial = refusal?.kind === 'refused' ? refusal.progress : undefined;
+    const partialEnvironment = partial?.environmentId !== undefined;
     const createOutcomeUnknown = refusal?.kind === 'refused' && isActionOutcomeUnknownErrorCodeV1(refusal.code);
     // A retained dialog that steps aside for another destination comes back on Back or on its entry with the person's
     // writing (docs/app-shell-panes.md), never with an unconfirmed Create: that attempt and its spent invocation go,
@@ -603,7 +604,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         checkCreatedEnvironment();
         return;
       }
-      if (partial) {
+      if (partialEnvironment && partial) {
         if (openPlatformRecovery) openPlatformRecovery();
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
@@ -678,7 +679,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         const created = await run();
         if (!created.ok) {
-          setRefusal({ kind: 'refused', reason: 'other', code: created.error });
+          setRefusal(readDeploymentActionResult(created, 'refused'));
           return;
         }
         createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
@@ -710,7 +711,9 @@ export const DeploymentEnvironmentDraft = React.memo(
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
         const handoffTarget = stepped && createdEnvironment.projectSourceId
           ? { environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId } : null;
+        let dispatchedDeploy = false;
         if (stepped && actions.deploy && runtimeTargetLinkId) {
+          dispatchedDeploy = true;
           const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
@@ -736,7 +739,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (stepped && targetKey !== null) rememberDeployTargetLastUsed(props.lifetime.scope, targetKey);
         // Stepped, the dialog stays: it hands off in place to the Environment's own deploy card (lab dt8/dt10), whose
         // live steps and address the person watches here; the Environment page is one press away, never a jump.
-        if (handoffTarget) {
+        if (handoffTarget && dispatchedDeploy) {
           setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
           return;
         }
@@ -770,7 +773,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Stepped there is no Review: Setup's named press creates and deploys, and what it answers (the controller's own facts,
     // a refusal, what already exists) shows on Setup under its result (lab deploy-target-step-1129 dt8).
     const draftStep: DeploymentDraftStep = stepped ? handoffPhase ? 'deploying' : formStep
-      : stepReview || prepared || partial || createOutcomeUnknown ? 'review' : formStep;
+      : stepReview || prepared || partialEnvironment || createOutcomeUnknown ? 'review' : formStep;
     const whereScope = props.lifetime?.scope;
     const ownServerWhere = stepped && draftStep === 'where' && !props.copyFrom;
     const catalogProvidesCompose = ownServerWhere && props.catalogApp != null;
@@ -837,8 +840,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     const saveTitle = openPlatformRecovery ? t('projects.deployments.platformLink.finishLinking')
         : createOutcomeUnknown || recoveryEnvironmentId
         ? recoveryProjectSourceId && recoveryEnvironmentId ? t('projects.deployments.openEnvironment') : t('projects.deployments.createOutcomeCheck')
-        : partial
-        ? t('projects.deployments.openEnvironment')
         : props.copyFrom
         // On the review itself the primary says what it does, as Create does (PAGE-ACCEPT-176 R13-D8).
         ? stepReview || prepared ? t('projects.deployments.creationReview.createCopy') : t('newApp.deploy.review')
@@ -850,7 +851,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       onPress: () => {
         void save();
       },
-      disabled: stepReview ? false : createOutcomeUnknown ? saving : partial ? !partial.environmentId || saving : !valid || !actions || saving,
+      disabled: stepReview ? false : createOutcomeUnknown ? saving : partialEnvironment ? saving : !valid || !actions || saving,
       loading: saving && !stepReview,
       testID: 'project-deployments.draft.save',
     };
@@ -874,7 +875,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const configureWaitingFor = draftStep !== 'configure' ? null
       : checkoutLocation.request ? checkoutLocation.input ? null
         : checkoutLocation.destination.trim() ? t('errors.invalidFormat') : t('projects.open.destinationExists')
-      : setupWaitsForMachine && !partial && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
+      : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
       : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
@@ -902,7 +903,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (draftStep === 'configure') { setFormStep('where'); return; }
       if (draftStep === 'where') { props.steps?.onExit(); return; }
       if (createOutcomeUnknown) exitUnconfirmedDraft();
-      else if (partial) props.onDiscard();
+      else if (partialEnvironment) props.onDiscard();
       else if (stepReview) answerStepConfirmation(false);
       else setPrepared(null);
     });
@@ -928,10 +929,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
-        ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : createOutcomeUnknown || partial ? saveAction.title
+        ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : createOutcomeUnknown || partialEnvironment ? saveAction.title
             : platformSetup?.primary ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
-            : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partial && !createOutcomeUnknown && !stepReview),
+            : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
@@ -952,16 +953,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       waitingFor: whereWaitingFor ?? configureWaitingFor,
       source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
       appName,
-      refused: !partial && !createOutcomeUnknown && refusal?.kind === 'refused',
-      created: partial !== undefined || createOutcomeUnknown,
-      handedOff: handoffPhase !== null || (draftStep === 'configure' && partial !== undefined && refusal?.kind === 'refused'),
+      refused: !partialEnvironment && !createOutcomeUnknown && refusal?.kind === 'refused',
+      created: partialEnvironment || createOutcomeUnknown,
+      handedOff: handoffPhase !== null || (draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused'),
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
       // Live, the Environment page is the quieter way on (Done is the primary); while it deploys the card offers it.
       secondary: handoffPhase && handoffPhase.phase !== 'deploying' ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoffPhase, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoffPhase, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
@@ -982,7 +983,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               // A copy carries the Environment's own mark; a new one starts from "+" (R11-D7).
               <PageHeaderMarkIcon name={props.copyFrom ? 'copy' : 'plus'} />
             }
-            titleEditor={partial ? undefined : {
+            titleEditor={partialEnvironment ? undefined : {
               value: name,
               // The rail's draft row reads the same until a name is typed (one name for one draft).
               placeholder: t('projects.deployments.newEnvironment'),
@@ -990,12 +991,12 @@ export const DeploymentEnvironmentDraft = React.memo(
               onChangeText: setName,
               onCommit: () => setName((current) => current.trim()),
             }}
-            description={stepReview?.summary ?? t(partial ? 'projects.deployments.partialProgressBody' : props.copyFrom
+            description={stepReview?.summary ?? t(partialEnvironment ? 'projects.deployments.partialProgressBody' : props.copyFrom
               // Choose only where the copy offers a choice (PAGE-ACCEPT-176 R12-D6).
               ? copyChoices?.secrets.length || copyChoices?.data.length ? 'projects.deployments.copy.description' : 'projects.deployments.copy.descriptionNoChoice'
               : 'projects.deployments.draftDescription')}
             {...(props.phone ? {} : { primaryAction: saveAction })}
-            cancelAction={partial ? {
+            cancelAction={partialEnvironment ? {
               title: t('common.close'), onPress: props.onDiscard, testID: 'project-deployments.draft.close',
             } : prepared || stepReview ? {
               title: t('common.back'),
@@ -1033,7 +1034,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         title={machineName(awayMachine.id)} reason={t('errors.machineNotAnswering')} />
     ) : null;
     // Every stop after the press made the Environment names it as saved, by its name (R4 D4), as DeploymentPartialProgress does.
-    const savedEnvironment = partial !== undefined
+    const savedEnvironment = partialEnvironment
       ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() || t('projects.deployments.newEnvironment') }) : null;
     const withSaved = (reason: string | undefined) => [reason, savedEnvironment].filter(Boolean).join(' ') || undefined;
     const draftRefusal = refusal?.kind === 'refused' ? refusal : null;
@@ -1726,7 +1727,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
 
     // The press created the Environment (or more) and then something refused: Setup hands off like a deploy does.
-    const handedOffRefused = stepped && draftStep === 'configure' && partial !== undefined && refusal?.kind === 'refused';
+    const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {checkoutLocation.request ? <DeploymentCheckoutLocation request={checkoutLocation.request}

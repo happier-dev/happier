@@ -345,7 +345,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           if (machineReview && intent.mode !== 'preview' && context.invocation.presentUserConfirmation?.reviewDigest !== reviewDigest) {
             return { reviewInput: intent };
           }
-          if (intent.mode !== 'preview') return { ok: true, environmentId: 'created-catalog-app', revision: 1, projectSourceId: 'created-project' };
+          if (intent.mode !== 'preview') return { ok: true, environmentId: 'created-catalog-app', revision: 1, projectSourceId: 'created-project', runtimeTargetLinkId: 'runtime-link' };
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...intent, mode: 'apply', controllerMachineId: 'runtime' },
             review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
               sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
@@ -359,10 +359,16 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         } });
       await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const deployed: unknown[] = [];
+      const actions = { ...createDeploymentActions(account.accountLifetime),
+        deploy: async (input: Parameters<ReturnType<typeof createDeploymentActions>['deploy']>[0]) => {
+          deployed.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        } };
       function CatalogDraft() {
         const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true, initialNewProjectName: title });
         return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
-          catalogApp={catalogApp} phone={false} actions={createDeploymentActions(account.accountLifetime)}
+          catalogApp={catalogApp} phone={false} actions={actions}
           steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
       }
       const databaseField = 'project-deployments.draft.catalogChoices.variable.POSTGRES_DB';
@@ -412,6 +418,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         await act(async () => frame().press());
       }
       await settle(() => expect(frame().step).toBe('deploying'));
+      expect(deployed).toHaveLength(1);
       // The receiving Action prepares the exact pin and choices. Setup does not request another preview.
       expect(authored.map(intent => intent.mode === 'preview' ? 'preview' : 'create')).toEqual(umami || machineReview ? ['create', 'create'] : ['create']);
       const intent = authored.at(-1);
@@ -472,6 +479,104 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(line?.props.size).toBe('line');
       const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
       expect(readDeploymentRefusalRecoveryV1('invalid_parameters')?.nextAction.destination).not.toBe('review');
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('opens the saved Environment instead of entering deploying when Create omits runtimeTargetLinkId', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy no runtime link', serverUrl: 'https://draft-steps-no-link.test', accountId: 'alice',
+      serverIdentityId: `srv_${'8'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const saved: unknown[] = [];
+    const deployed: unknown[] = [];
+    const templateRef = { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } };
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
+          const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+          if (intent.mode !== 'preview') return { ok: true, environmentId: 'created-no-link', revision: 1, projectSourceId: 'created-project' };
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...intent, mode: 'apply', controllerMachineId: 'runtime' },
+            review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+              sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const actions = { ...createDeploymentActions(account.accountLifetime),
+        deploy: async (input: Parameters<ReturnType<typeof createDeploymentActions>['deploy']>[0]) => {
+          deployed.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'unexpected-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        } };
+      function CatalogDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true, initialNewProjectName: 'Plausible' });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          catalogApp={{ templateRef, title: 'Plausible', template: catalogTemplate('Plausible', []) }} phone={false} actions={actions}
+          steps={steps} onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<CatalogDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(saved).toEqual([['created-no-link', { projectSourceId: 'created-project' }]]));
+      expect(deployed).toHaveLength(0);
+      expect(frames.some(entry => entry.step === 'deploying')).toBe(false);
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('shows Team-sharing remedy and keeps Setup retryable on source_machine_access_missing refusal', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy team machine refused', serverUrl: 'https://draft-steps-team-machine.test', accountId: 'alice',
+      serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const templateRef = { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'d'.repeat(64)}` } };
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
+          const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+          if (intent.mode !== 'preview') {
+            return { ok: false, error: 'machine_unavailable', role: 'controller', machineIds: ['runtime'],
+              nextActions: ['chooseAnother'], effectAttempted: false,
+              diagnostic: { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use', remedy: 'share_machine_with_source_owner' } };
+          }
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...intent, mode: 'apply', controllerMachineId: 'runtime' },
+            review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+              sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      function CatalogDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true, initialNewProjectName: 'Plausible' });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          catalogApp={{ templateRef, title: 'Plausible', template: catalogTemplate('Plausible', []) }} phone={false}
+          actions={createDeploymentActions(account.accountLifetime)} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<CatalogDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.refused')).not.toBeNull());
+      const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused');
+      expect(String(line?.props.reason ?? '')).toMatch(/share the machine with the team/i);
+      expect(String(line?.props.reason ?? '')).not.toContain('Reconnect it or choose another machine');
+      expect(frame().step).toBe('configure');
+      expect(frame().created).toBe(false);
+      expect(frame().handedOff).toBe(false);
+      expect(frame().primary.disabled).toBe(false);
+      expect(screen.findAllByType(SessionMachineField).length).toBeGreaterThan(0);
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });

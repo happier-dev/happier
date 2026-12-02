@@ -1,5 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
+
+export const DeploymentMachinePlacementDiagnosticV1Schema = lazyZodSchema(() => z.union([
+    MachineAvailabilityDiagnosticV1Schema,
+    z.strictObject({ reason: z.literal('source_machine_access_missing'), requiredFact: z.literal('source_machine_use'),
+        remedy: z.literal('share_machine_with_source_owner') }),
+]));
+export type DeploymentMachinePlacementDiagnosticV1 = z.infer<typeof DeploymentMachinePlacementDiagnosticV1Schema>;
 
 export const DeploymentImageResolutionFailureV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('deploymentImageResolutionFailure'),

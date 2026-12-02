@@ -4,8 +4,9 @@ import { standardCleanup } from '@/dev/testkit';
 
 import { HappyError } from '@/utils/errors/errors';
 
-import { deploymentPartialRecoveryTab, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
+import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 afterEach(standardCleanup);
 
@@ -125,6 +126,19 @@ describe('deployment press outcome', () => {
       kind: 'refused',
       reason: 'other',
       code: 'deployment_conflict',
+    });
+  });
+
+  it('preserves placement diagnostics from non-ok results into failure.details for recovery', () => {
+    const diagnostic = { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use',
+      remedy: 'share_machine_with_source_owner' } as const;
+    const outcome = readDeploymentActionResult({ ok: false, error: 'machine_unavailable', diagnostic, effectAttempted: false }, 'refused');
+    expect(outcome).toMatchObject({ kind: 'refused', reason: 'machine', code: 'machine_unavailable',
+      failure: { errorCode: 'machine_unavailable', details: { diagnostic }, effectAttempted: false } });
+    if (outcome.kind !== 'refused') throw new Error('Expected refused outcome');
+    expect(readDeploymentRefusalRecoveryV1(outcome.code, outcome.failure?.details)).toMatchObject({
+      remedy: expect.stringMatching(/share the machine with the team/i),
+      nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
     });
   });
 });

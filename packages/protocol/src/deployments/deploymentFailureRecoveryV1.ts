@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
 import {
     DeploymentImageResolutionFailureV1Schema, DeploymentFailureRecoveryV1Schema,
-    DeploymentNativeActivationFailureV1Schema,
+    DeploymentMachinePlacementDiagnosticV1Schema, DeploymentNativeActivationFailureV1Schema,
 } from './deploymentFailureFactsV1.js';
 
 export {
@@ -110,6 +110,7 @@ const recoveries = {
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
     machine_unavailable: recovery('A required machine is unavailable. Reconnect it or choose another machine for this Environment.', 'machines', 'Check machines'),
+    source_machine_access_missing: recovery("This machine is not shared with this project's owner or Team. Share the machine with the Team or choose a machine shared with them.", 'machines', 'Check machines'),
     secret_missing: recovery('A required secret is missing. Add it to this Environment before deploying again.', 'variables', 'Add missing secret'),
     template_source_unavailable: recovery('The app template could not be loaded. Reconnect its registry or choose an available template.', 'store', 'Open app source'),
     template_changed: recovery('The template changed since you opened it. Reload the app listing and review the current version.', 'store', 'Reload app listing'),
@@ -415,8 +416,9 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
     const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details.diagnostic).data;
+    const placementDiagnostic = DeploymentMachinePlacementDiagnosticV1Schema.safeParse(details.diagnostic).data;
     const codes = [sourceAdmission?.reason, failure?.reason, failureCause?.errorCode, failure?.code,
-        diagnostic?.reason, details.reason, details.code, errorCode];
+        diagnostic?.reason, placementDiagnostic?.reason, details.reason, details.code, errorCode];
     const code = codes.find((candidate): candidate is keyof typeof recoveries =>
         typeof candidate === 'string' && Object.hasOwn(recoveries, candidate));
     if (code === 'stateful_service_multi_machine') {
@@ -538,6 +540,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
             : authored === 'run_from_authorized_host' ? 'This source is on a machine you cannot use for this request. Choose an authorized source machine.'
                 // The Machine's missing-tool resolution names its remedy as a code; the person reads this owner's sentence.
                 : authored === 'install_on_machine_and_add_to_daemon_path' ? recoveries.plugin_exec_system_tool_unavailable.remedy
+                : authored === 'share_machine_with_source_owner' ? recoveries.source_machine_access_missing.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy || selected === pullRequestHeadRecovery ? selected.remedy : authored,
         nextAction: selected.nextAction };

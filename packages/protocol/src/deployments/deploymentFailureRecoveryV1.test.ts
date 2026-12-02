@@ -89,6 +89,7 @@ const reachableFailures = [
     ['deployment_conflict', 'review'],
     ['deployment_access_denied', 'permissions'],
     ['machine_unavailable', 'machines'],
+    ['source_machine_access_missing', 'machines'],
     ['secret_missing', 'variables'],
     ['template_source_unavailable', 'store'],
     ['template_changed', 'store'],
@@ -485,4 +486,24 @@ it('routes a reinstalled runtime Machine to its reinstall review with the ordere
     const { actionIds: _actionIds, ...withoutActions } = details;
     expect(readDeploymentInstallationReplacementRefusalV1('credential_scope_denied', withoutActions)).toBeNull();
     expect(readDeploymentInstallationReplacementRefusalV1('machine_unavailable', details)).toBeNull();
+});
+
+it('explains Team machine sharing for source_machine_access_missing diagnostics instead of generic machine unavailability', () => {
+    const genericMachine = readDeploymentFailureRecoveryV1('machine_unavailable');
+    const fromUnavailable = readDeploymentRefusalRecoveryV1('machine_unavailable', {
+        diagnostic: { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use', remedy: 'share_machine_with_source_owner' },
+    });
+    const fromScopeDenied = readDeploymentRefusalRecoveryV1('credential_scope_denied', {
+        reason: 'source_machine_access_missing', remedy: 'share_machine_with_source_owner',
+    });
+    expect(fromUnavailable).toMatchObject({
+        remedy: expect.stringMatching(/share the machine with the team/i),
+        nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
+    });
+    expect(fromUnavailable?.remedy).not.toBe(genericMachine.remedy);
+    expect(fromUnavailable?.remedy).not.toContain('Reconnect it or choose another machine');
+    expect(fromScopeDenied).toMatchObject({
+        remedy: fromUnavailable?.remedy,
+        nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
+    });
 });

@@ -56,6 +56,23 @@ const refuse = (failure: string | ActionExecuteFailure): never => {
     throw Object.assign(createActionExecuteFailureError(typeof failure === 'string' ? { ok: false, errorCode: code, error: code } : failure),
         { message: code, code, ...(typeof failure === 'string' ? undefined : { cause: failure }) });
 };
+const refuseActionFailure = (parsed: Readonly<{ error: string; errorCode?: string; details?: unknown;
+    diagnostic?: unknown; effectAttempted?: boolean; failureCause?: ActionExecuteFailure['failureCause'] }>): never => {
+    const code = typeof parsed.errorCode === 'string' && parsed.errorCode ? parsed.errorCode : parsed.error;
+    const hasDetails = parsed.details !== undefined;
+    const hasDiagnostic = parsed.diagnostic !== undefined;
+    const hasExtras = hasDetails || hasDiagnostic || typeof parsed.effectAttempted === 'boolean'
+        || parsed.failureCause !== undefined || code !== parsed.error;
+    if (!hasExtras) return refuse(code);
+    const details = hasDiagnostic
+        ? (isRecord(parsed.details) ? { ...parsed.details, diagnostic: parsed.diagnostic }
+            : hasDetails ? parsed.details : { diagnostic: parsed.diagnostic })
+        : parsed.details;
+    return refuse({ ok: false, errorCode: code, error: parsed.error,
+        ...(details !== undefined ? { details } : {}),
+        ...(typeof parsed.effectAttempted === 'boolean' ? { effectAttempted: parsed.effectAttempted } : {}),
+        ...(parsed.failureCause !== undefined ? { failureCause: parsed.failureCause } : {}) });
+};
 const deploymentTemplateDomainChildRole = (key: string) => `template.domain:${key}`;
 const deploymentTemplateBindingsChildRole = 'template.bindings';
 function deploymentTemplateReviewedChildren(review: DeploymentTemplateInstantiationReviewV1): HostReviewedChildrenPreparationV1 {
@@ -415,7 +432,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const parsedOutput = DeploymentBindingsSetResultV1Schema.safeParse(applied.result);
                 if (!parsedOutput.success) return refuse(deploymentOutputValidationFailure('deployments.bindings.set', undefined, parsedOutput.error));
                 const parsed = parsedOutput.data;
-                if (!parsed.ok) return refuse(parsed.error);
+                if (!parsed.ok) return refuseActionFailure(parsed);
                 environmentId = parsed.environmentId; revision = parsed.revision;
             };
             // The bindings writer mints each new variable's grant reference and seals to it.
@@ -428,7 +445,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const parsedOutput = DeploymentEnvironmentCreateResultV1Schema.safeParse(result);
                 if (!parsedOutput.success) return refuse(deploymentOutputValidationFailure('deployments.environments.commit', undefined, parsedOutput.error));
                 const parsed = parsedOutput.data;
-                if (!parsed.ok) return refuse(parsed.error);
+                if (!parsed.ok) return refuseActionFailure(parsed);
                 environmentId = parsed.environmentId; revision = parsed.revision;
                 projectSourceId = parsed.projectSourceId;
             };
@@ -487,7 +504,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                     ...await createContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'runtimeLink') }, context);
                 if ('ok' in linked && !linked.ok && 'errorCode' in linked) return refuse(linked);
                 const result = DeploymentTargetLinkResultV1Schema.parse(linked);
-                if (!result.ok) return refuse(result.error);
+                if (!result.ok) return refuseActionFailure(result);
                 revision = result.revision; targetLinkId = result.targetLinkId;
             }
             if (environmentId === undefined) throw deploymentUnavailableError('deployment.template.instantiate.environment', 'incomplete');
@@ -565,7 +582,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                     if (!result.ok) return refuse(result);
                     const settled = DeploymentDomainMutationResultV1Schema.safeParse(result.result);
                     if (!settled.success) return refuse(deploymentOutputValidationFailure('deployments.domains.add', undefined, settled.error));
-                    if (!settled.data.ok) return refuse(settled.data.error);
+                    if (!settled.data.ok) return refuseActionFailure(settled.data);
                     revision = settled.data.revision;
                     if (settled.data.domain.state === 'failed') return refuse('native_route_unavailable');
                 }
@@ -581,6 +598,13 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const domainFailure = phase === 'domains' ? DeploymentDomainFailureDetailsV1Schema.safeParse(
                 projectDeploymentDomainFailureStorageDetailsV1(code, diagnostic.details)) : undefined;
             const recovery = projectDeploymentFailureRecoveryV1(isRecord(diagnostic.details) ? diagnostic.details : {}, code);
+            const preEffectRefusal = error !== null && typeof error === 'object'
+                && 'effectAttempted' in error && error.effectAttempted === false;
+            if (phase === 'environment' && environmentId === undefined && savedSecrets.length === 0 && preEffectRefusal) {
+                return carryActionFailureDiagnostic({ ...diagnostic, details: isRecord(diagnostic.details)
+                    ? { ...diagnostic.details, requiredFact: recovery.requiredFact, remedy: recovery.remedy }
+                    : { requiredFact: recovery.requiredFact, remedy: recovery.remedy } }, diagnostic);
+            }
             const partial: Extract<DeploymentTemplateInstantiateResultV1, { kind: 'partial' }> = { kind: 'partial', phase, errorCode: code, savedSecrets,
                 requiredFact: recovery.requiredFact, remedy: recovery.remedy,
                 ...(domainFailure?.success ? { failure: domainFailure.data } : {}),
@@ -609,14 +633,15 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             });
         const result = DeploymentEnvironmentCreateResultV1Schema.safeParse(response.data);
         if (!result.success) return refuse('outcome_unknown');
-        if (!result.data.ok) return refuse(result.data.error);
+        if (!result.data.ok) return refuseActionFailure(result.data);
         return result.data;
     }
     function projectCreateResult(result: TemplatePreparationResult) {
         if ('kind' in result && result.kind === 'partial') return { ok: false as const, effectAttempted: true,
             errorCode: result.errorCode, error: result.errorCode, details: result };
         return 'errorCode' in result ? result : result.kind === 'applied'
-            ? { ok: true as const, environmentId: result.environmentId, revision: result.revision, projectSourceId: result.projectSourceId }
+            ? { ok: true as const, environmentId: result.environmentId, revision: result.revision, projectSourceId: result.projectSourceId,
+                ...(result.targetLinkId ? { runtimeTargetLinkId: result.targetLinkId } : {}) }
             : deploymentOutputValidationFailure('templates/instantiate', undefined);
     }
     function admittedPreparation(plan: Awaited<ReturnType<typeof prepareInput>>, create: boolean): HostReviewedChildrenPreparationV1 {

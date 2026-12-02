@@ -72,7 +72,8 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
-import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
+import { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 } from './deploymentFailureFactsV1.js';
+export { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 };
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -389,12 +390,6 @@ export const DeploymentPromoteAdmissionInputV1Schema = lazyZodSchema(() => z.ext
 export type DeploymentPromoteAdmissionInputV1 = z.infer<typeof DeploymentPromoteAdmissionInputV1Schema>;
 export type DeploymentDeployAdmissionInputV1 = z.infer<typeof DeploymentDeployAdmissionInputV1Schema>;
 export type DeploymentRollbackAdmissionInputV1 = z.infer<typeof DeploymentRollbackAdmissionInputV1Schema>;
-export const DeploymentMachinePlacementDiagnosticV1Schema = lazyZodSchema(() => z.union([
-  MachineAvailabilityDiagnosticV1Schema,
-  z.strictObject({ reason: z.literal('source_machine_access_missing'), requiredFact: z.literal('source_machine_use'),
-    remedy: z.literal('share_machine_with_source_owner') }),
-]));
-export type DeploymentMachinePlacementDiagnosticV1 = z.infer<typeof DeploymentMachinePlacementDiagnosticV1Schema>;
 export const DeploymentMachineUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), error: z.literal('machine_unavailable'),
   role: z.enum(['controller', 'build', 'target', 'telemetry']), machineIds: z.array(DeploymentIdentifierV1Schema).check(z.minLength(1)),
