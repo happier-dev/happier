@@ -12,7 +12,8 @@ export function readRetainedSessionLayerKeepCount(): number {
 /**
  * The hidden Session layers to unmount: every hidden layer except the `keepCount` most recently presented.
  * A layer that was never presented has no order and is not mounted, so it is never selected. A revisit
- * remounts from the persisted draft and viewport. Used by the workspace tab host (`WorkspaceShell`).
+ * remounts from the persisted draft and viewport. Used by the workspace tab host (`WorkspaceShell`) and the
+ * phone Session stack (`PhoneRetainedSessionViews`).
  */
 export function selectUnmountedHiddenSessionLayers<K>(
     hiddenKeys: Iterable<K>,

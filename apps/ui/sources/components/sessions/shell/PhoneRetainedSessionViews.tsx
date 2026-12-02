@@ -6,6 +6,7 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import type { WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/components/sessions/shell/retainedSessionLayers';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
@@ -63,12 +64,14 @@ function sameTarget(left: DestinationRef, right: DestinationRef): boolean {
 }
 
 /**
- * The presented Session plus the Sessions presented before it that the phone's workspace still lists as tabs.
- * This is the retention rule web tabs follow (`SplitCanvasHost`): a layer from its first presentation while it
- * stays listed. Returns `previous` when nothing changed, so a render that changes nothing adjusts no state.
+ * The presented Session plus the Sessions presented before it that the phone's workspace still lists as tabs,
+ * bounded like web tabs (`retainedSessionLayers.ts`): only the `keepCount` most recently presented hidden ones
+ * stay mounted; a revisit remounts from the persisted draft and viewport. Returns `previous` when nothing
+ * changed, so a render that changes nothing adjusts no state.
  */
 function retainSessions(previous: RetainedSessions, current: RetainedSession,
-    tabs: Readonly<Record<string, WorkspaceTab>> | null): RetainedSessions {
+    tabs: Readonly<Record<string, WorkspaceTab>> | null,
+    presentedOrder: ReadonlyMap<string, number>, keepCount: number): RetainedSessions {
     let changed = false;
     const next = new Map<string, RetainedSession>();
     for (const [key, member] of previous) {
@@ -84,6 +87,11 @@ function retainSessions(previous: RetainedSessions, current: RetainedSession,
     }
     if (!next.has(current.key)) {
         next.set(current.key, current);
+        changed = true;
+    }
+    const hidden = [...next.keys()].filter(key => key !== current.key);
+    for (const key of selectUnmountedHiddenSessionLayers(hidden, presentedOrder, keepCount)) {
+        next.delete(key);
         changed = true;
     }
     return changed ? next : previous;
@@ -102,6 +110,14 @@ export function PhoneRetainedSessionViews(props: Readonly<{ address: SessionAddr
     const screenFocused = useOptionalScreenIsFocused();
     const tabs = useOptionalWorkspaceNavigation(selectPhoneTabs);
     const currentKey = sessionAddressKey(props.address);
+    // A mounted Session view keeps its transcript protected from retention eviction, so the hidden ones follow
+    // the web tabs' recent-view bound (`retainedSessionLayers.ts`).
+    const [keepCount] = React.useState(readRetainedSessionLayerKeepCount);
+    const presentedOrder = React.useRef(new Map<string, number>());
+    const presentationClock = React.useRef(0);
+    if (presentedOrder.current.get(currentKey) !== presentationClock.current) {
+        presentedOrder.current.set(currentKey, ++presentationClock.current);
+    }
     const [retained, setRetained] = React.useState<RetainedSessions>(() => new Map([[currentKey, {
         key: currentKey, address: props.address, target: readSessionTarget(params, props.address), pathname,
     }]]));
@@ -116,8 +132,11 @@ export function PhoneRetainedSessionViews(props: Readonly<{ address: SessionAddr
         target: readSessionTarget(params, props.address),
         pathname,
     };
-    const next = retainSessions(retained, current, tabs);
-    if (next !== retained) setRetained(next);
+    const next = retainSessions(retained, current, tabs, presentedOrder.current, keepCount);
+    if (next !== retained) {
+        for (const key of presentedOrder.current.keys()) if (!next.has(key)) presentedOrder.current.delete(key);
+        setRetained(next);
+    }
     return <>
         {[...next.values()].map(member => <PhoneRetainedSession key={member.key} member={member}
             active={member.key === currentKey} focused={member.key === currentKey && screenFocused} body={props.body} />)}

@@ -219,6 +219,26 @@ it('switching back to a recently opened Session on the phone stack mounts no Ses
         .toEqual({ mounts: ['session-1', 'session-2'], visible: { 'session-1': true, 'session-2': false } });
 });
 
+// R7 N02: the phone stack keeps hidden Session views by the same recent-view bound as web tabs
+// (`retainedSessionLayers.ts`, the transcript retention keep count). The count is read from the tuning
+// owner's app-config input (`extra.syncTuningJson`), set here to 0 so two listed Sessions show the bound.
+it('keeps hidden Session views only within the transcript retention keep count on the phone stack', async () => {
+    const { default: Constants } = await import('expo-constants');
+    const config = Object.getOwnPropertyDescriptor(Constants, 'expoConfig');
+    Object.defineProperty(Constants, 'expoConfig', { configurable: true, value: { ...Constants.expoConfig,
+        extra: { ...Constants.expoConfig?.extra, syncTuningJson: JSON.stringify({ sessionTranscriptRetentionRecentKeepCount: 0 }) } } });
+    try {
+        const open = await renderPhoneSessionScreen();
+        const mounted = () => open.screen.tree.root.findAll(node => node.type === 'SessionBody').map(node => String(node.props.id)).sort();
+        await open('session-2');
+        expect(mounted()).toEqual(['session-2']);
+        await open('session-1');
+        expect(mounted()).toEqual(['session-1']);
+    } finally {
+        if (config) Object.defineProperty(Constants, 'expoConfig', config);
+    }
+});
+
 it('a leaf route that moves before its layout does not re-target the retained Session views', async () => {
     const open = await renderPhoneSessionScreen();
 
