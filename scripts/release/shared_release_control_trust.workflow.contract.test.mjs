@@ -42,7 +42,7 @@ test('secret-bearing local release control is pinned to the called workflow repo
   assertTrustedControl(promote.promote, 'Promote branch (pipeline)');
   assertTrustedControl(deploy.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(deploy.deploy, 'Trigger deploy webhook(s)');
-  assert.equal(publish.release_actor_guard, undefined, 'publisher consumes ancestor actor admission');
+  assertTrustedControl(publish.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(publish.publish, 'Publish GitHub release (pipeline)');
 });
 
