@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol';
 import {
   defineProtocolObject,
   defineProtocolString,
@@ -12,6 +12,9 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { CLI_API_TOKEN_ENV } from '@/auth/cliApiToken';
+import { configuration } from '@/configuration';
+import { writeStoredCredentialsForServerId } from '@/persistence';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -26,7 +29,10 @@ import {
 } from '@/testkit/backends/sessionFixtures';
 
 const token = (accountId: string) =>
-  `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  `e30.${Buffer.from(JSON.stringify({
+    sub: accountId,
+    provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal },
+  })).toString('base64url')}.signature`;
 const installed = {
   token: token('installed-account'),
   encryption: null,
@@ -37,29 +43,28 @@ const requesterCredentials = {
 } as const;
 const machineId = 'sessions-requester-machine';
 const homeUrl = 'http://sessions-requester-home.test';
+const attachmentSource = join(configuration.happyHomeDir, 'note.txt');
 const sessionsByToken = new Map([
   [installed.token, 'c-installed-session-00000000'],
   [requesterCredentials.token, 'c-requester-session-00000000'],
 ]);
 
-// Stored credentials and Home HTTP are the system boundaries. Registry
-// service binding, plugin SDK services and the Session inventory stay real.
-vi.mock('@/persistence', async (original) => ({
-  ...(await original<typeof import('@/persistence')>()),
-  readStoredCredentials: async () => installed,
-}));
+beforeAll(async () => {
+  // The Vitest worker owns and cleans up this disposable CLI Home.
+  await writeStoredCredentialsForServerId(configuration.activeServerId, installed);
+  await writeFile(attachmentSource, 'note');
+});
 // The Account update socket is the push boundary for currentness observations.
 vi.mock('socket.io-client', async original => ({
   ...await original<typeof import('socket.io-client')>(),
   io: () => createApiSessionSocketStub({}),
 }));
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 const pluginId = 'example.sessions-requester';
-const attachmentSource = join(mkdtempSync(join(tmpdir(), 'sessions-requester-')), 'note.txt');
-writeFileSync(attachmentSource, 'note');
 const reader = definePlugin({
   id: pluginId,
   version: '1.0.0',
@@ -173,6 +178,8 @@ type Requester = 'none' | 'member' | 'agent' | 'foreign';
 type MachineWrite = Readonly<{ sessionId: string; requesterAccountId: string | null }>;
 
 async function setup(requester: Requester, options: Readonly<{ sharedWithRequester?: boolean }> = {}) {
+  vi.stubEnv(CLI_API_TOKEN_ENV, undefined);
+  vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
   const home = fastify();
   const sessionReads: string[] = [];
   const homeWrites: string[] = [];
@@ -372,6 +379,8 @@ it.each([
       } else {
         // Either refused, or written with the requester's admitted root; never
         // as the installed Account.
+        expect(subject.sessionReads).toContain(requesterCredentials.token);
+        expect(subject.sessionReads).not.toContain(installed.token);
         expect(subject.machineWrites.every(write => write.requesterAccountId === 'requester-account'),
           JSON.stringify({ result, writes: subject.machineWrites })).toBe(true);
       }
