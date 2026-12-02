@@ -1044,6 +1044,7 @@ export function DeploymentPlatformTargetEditor(
   const moreSettings = props.renderSetup && showFields
     ? visibleFields.filter(field => field.visibleWhenContextSlot === 'moreSettings') : [];
   function fieldTitle(field: EffectiveActionInputField): string {
+    if (newParent?.existingPath === field.path) return newParent.scopeLabel;
     const newName = create && resourceField?.namePath === field.path;
     return resourceField && (newName || (!create && resourceField.existingPath === field.path))
       ? resourceField.label : field.title ?? field.path;

@@ -519,6 +519,8 @@ describe('platform choice disclosure', () => {
     // Read with more than one account, it is a real choice and draws.
     const two = drawPlatformFields([scope], {}, () => ({ status: 'ready', options: [{ value: 'a' }, { value: 'b' }] }), () => false);
     expect(two.fields.map((entry: { path: string }) => entry.path)).toEqual(['account']);
+    expect(drawPlatformFields([scope], {}, loading, () => true).fields.map(entry => entry.path)).toEqual(['account']);
+    expect(drawPlatformFields([scope], { account: 'a' }, loading, () => false).fields.map(entry => entry.path)).toEqual(['account']);
   });
 
   // PAGE-ACCEPT-176 R8-D4 / R10-D6: a provider choice answered with its only option is not a second row of the same

@@ -485,7 +485,8 @@ export function drawPlatformFields<Field extends EffectiveActionInputField>(
     // while it is read it draws none either: a loading row would stand beside the connection's own account field and
     // then vanish (WIZARD-OWNER-FIX-1201 #9). Read with several options it is a real choice and draws.
     const connectionScope = isPlatformConnectionScopeField(field);
-    if (connectionScope && (choices.status === 'loading' || (autoSelectedPath === field.path && choices.options.length === 1))) continue;
+    if (connectionScope && ((choices.status === 'loading' && value === undefined && !paged(field))
+      || (autoSelectedPath === field.path && choices.options.length === 1))) continue;
     if (field.required && !field.allowCustomValue && (field.widget === 'select' || field.widget === 'multiselect')
       && value === undefined && choices.status === 'ready' && choices.options.length === 0
       && choices.nextCursor === undefined && !paged(field)) {
