@@ -19,6 +19,7 @@ test('expo ota fingerprint generation captures large EAS JSON output without ENO
 
   const envLogPath = path.join(dir, 'env.log');
   const npxLogPath = path.join(dir, 'npx.log');
+  const pnpmLogPath = path.join(dir, 'pnpm.log');
   const fingerprintJsonPath = path.join(dir, 'fingerprint.json');
   fs.writeFileSync(
     fingerprintJsonPath,
@@ -40,7 +41,10 @@ test('expo ota fingerprint generation captures large EAS JSON output without ENO
     [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'exit 0',
+      `echo "$*" >> ${JSON.stringify(pnpmLogPath)}`,
+      'if [[ "$*" == *"fingerprint:generate"* ]]; then',
+      `  cat ${JSON.stringify(fingerprintJsonPath)}`,
+      'fi',
       '',
     ].join('\n'),
   );
@@ -96,7 +100,9 @@ test('expo ota fingerprint generation captures large EAS JSON output without ENO
   const npxLog = fs.readFileSync(npxLogPath, 'utf8');
   const envLog = fs.readFileSync(envLogPath, 'utf8');
 
-  assert.match(npxLog, /fingerprint:generate/);
+  const pnpmLog = fs.readFileSync(pnpmLogPath, 'utf8');
+  assert.match(pnpmLog, /exec fingerprint fingerprint:generate --platform android/);
+  assert.doesNotMatch(npxLog, /fingerprint:generate/);
   assert.match(npxLog, /update --channel dev --platform android/);
   assert.match(envLog, new RegExp(`^HAPPIER_EXPO_RUNTIME_VERSION=${CANONICAL_EMPTY_FINGERPRINT_HASH}$`, 'm'));
 });
@@ -108,6 +114,7 @@ test('expo ota fingerprint generation tolerates noisy pretty-printed EAS JSON ou
 
   const envLogPath = path.join(dir, 'env.log');
   const npxLogPath = path.join(dir, 'npx.log');
+  const pnpmLogPath = path.join(dir, 'pnpm.log');
 
   writeExecutable(
     path.join(binDir, 'git'),
@@ -119,7 +126,11 @@ test('expo ota fingerprint generation tolerates noisy pretty-printed EAS JSON ou
     [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'exit 0',
+      `echo "$*" >> ${JSON.stringify(pnpmLogPath)}`,
+      'if [[ "$*" == *"fingerprint:generate"* ]]; then',
+      '  echo "Expo fingerprint cache hit"',
+      `  printf '{\\n  "hash": "${CANONICAL_EMPTY_FINGERPRINT_HASH}",\\n  "sources": []\\n}\\n'`,
+      'fi',
       '',
     ].join('\n'),
   );
@@ -176,7 +187,9 @@ test('expo ota fingerprint generation tolerates noisy pretty-printed EAS JSON ou
   const npxLog = fs.readFileSync(npxLogPath, 'utf8');
   const envLog = fs.readFileSync(envLogPath, 'utf8');
 
-  assert.match(npxLog, /fingerprint:generate/);
+  const pnpmLog = fs.readFileSync(pnpmLogPath, 'utf8');
+  assert.match(pnpmLog, /exec fingerprint fingerprint:generate --platform android/);
+  assert.doesNotMatch(npxLog, /fingerprint:generate/);
   assert.match(npxLog, /update --channel dev --platform android/);
   assert.match(envLog, new RegExp(`^HAPPIER_EXPO_RUNTIME_VERSION=${CANONICAL_EMPTY_FINGERPRINT_HASH}$`, 'm'));
 });

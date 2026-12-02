@@ -897,6 +897,22 @@ All available finalized platforms
 skip builds, signing, and notarization. This desktop-only recovery does not run
 mobile flows or change the failed parent operation's status.
 
+### Native compatibility and OTA targets
+
+The mobile runtime owner is `scripts/pipeline/expo/mobile-release-environments.mjs`.
+Stable OTA publishes to the current fixed `happierExpoRuntimeVersion` and any legacy
+store runtimes in the same native compatibility family. The installed 0.2.25 Play AAB,
+App Store IPA and GitHub APK runtimes belong to `0.2.14-native`; 0.3's newer native
+runtime does not receive those targets. Remove a legacy runtime only after EAS shows
+no launches on it following a new store build. An explicit `--runtime-version` targets
+only that runtime.
+
+Source CI compares canonical production iOS and Android fingerprints using independent
+base/head dependency installations and the current normalization on both sources.
+A native fingerprint change without a fixed runtime bump fails with
+`NATIVE_RUNTIME_BUMP_REQUIRED`. Release labels and build counters are excluded from
+native compatibility; unchanged native inputs require OTA only.
+
 ### Mobile and OTA current-origin recovery
 
 Standard release recovery can retain accepted OTA, native iOS/Android, and APK

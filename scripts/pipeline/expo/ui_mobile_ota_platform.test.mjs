@@ -22,7 +22,6 @@ test('ui-mobile OTA forwards platform and splits all-platform fingerprint runtim
   assert.match(runSrc, /if \(action === 'ota'\)[\s\S]*'--platform'[\s\S]*otaPlatform/);
 
   assert.match(otaSrc, /platform:\s*\{\s*type:\s*'string'/);
-  assert.match(otaSrc, /fingerprint:generate[\s\S]*'--platform'[\s\S]*platform[\s\S]*'--build-profile'/);
   assert.match(otaSrc, /HAPPIER_EXPO_RUNTIME_VERSION\s*=/);
   assert.match(otaSrc, /'update'[\s\S]*'--channel'[\s\S]*updateLane[\s\S]*'--platform'[\s\S]*platform/);
 });

@@ -229,7 +229,7 @@ const config = {
     // Avoid surprising local tooling: if APP_ENV is not set, do not canonicalize.
     if (!appEnv) return chunk;
 
-    if (src.type === 'contents' && contentsId === 'expoConfig') {
+    if (src.type === 'contents' && (contentsId === 'expoConfig' || /^(rncoreAutolinkingConfig|expoAutolinkingConfig)(:|$)/.test(contentsId))) {
       const key = `contents:${contentsId}`;
       if (chunk != null) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
@@ -242,6 +242,15 @@ const config = {
 
       try {
         const parsed = parseJsonBuffer(full);
+        // Autolinking discovers dependencies concurrently; insertion order is not native ABI.
+        if (contentsId !== 'expoConfig') return stableStringify(parsed);
+        // Release labels, counters and the compatibility label do not change native inputs.
+        delete parsed.version;
+        delete parsed.ios?.buildNumber;
+        delete parsed.android?.versionCode;
+        delete parsed.runtimeVersion;
+        delete parsed.ios?.runtimeVersion;
+        delete parsed.android?.runtimeVersion;
         const extra = parsed?.extra;
         const app = extra?.app;
         if (app && typeof app === 'object') {

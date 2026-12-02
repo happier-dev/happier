@@ -15,12 +15,11 @@ import { ensureStagedGitRepo } from '../git/ensure-staged-git-repo.mjs';
 import { shouldStageRepoForEasLocalBuild } from './should-stage-eas-local-build-repo.mjs';
 import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
-import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
+import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
   parseEasBuildFromCommandOutput,
   parseEasBuildListFromCommandOutput,
   parseEasBuildsFromCommandOutput,
-  parseExpoFingerprintFromCommandOutput,
 } from './parse-json-from-command-output.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import {
@@ -31,6 +30,8 @@ import {
   normalizeMobileReleaseEnvironment,
   normalizeMobileReleaseProfile,
   resolveMobileBuildNodeEnvironment,
+  resolveMobileRuntimeVersion,
+  usesMobileFingerprintRuntime,
 } from './mobile-release-environments.mjs';
 
 function fail(message) {
@@ -495,42 +496,19 @@ function fetchLatestCloudBuildForFingerprint({ opts, uiDir, easCliVersion, platf
  * @param {{
  *   opts: { dryRun: boolean };
  *   uiDir: string;
- *   easCliVersion: string;
  *   platform: string;
  *   profile: string;
  *   env: Record<string, string>;
  * }} params
- * @returns {string}
+ * @returns {Promise<string>}
  */
-async function generateCurrentProjectFingerprintHash({ opts, uiDir, easCliVersion, platform, profile, env }) {
-  const fpJson = (
-    await runCaptureWithHeartbeat(
-      opts,
-      'npx',
-      [
-        '--yes',
-        `eas-cli@${easCliVersion}`,
-        'fingerprint:generate',
-        '--platform',
-        platform,
-        '--build-profile',
-        profile,
-        '--json',
-        '--non-interactive',
-      ],
-      { cwd: uiDir, env, timeoutMs: 10 * 60_000, heartbeatLabel: `Expo fingerprint (${platform})`, echoOutput: false },
-    )
-  ).trim();
-  if (!fpJson) return '';
-  const parsed = parseExpoFingerprintFromCommandOutput(fpJson, `eas fingerprint:generate (${platform})`);
-  const canonical = createCanonicalFingerprintFromExpoFingerprint(parsed);
-  const rawHash = String(parsed?.hash ?? parsed?.fingerprintHash ?? '').trim();
-  if (canonical.hash && rawHash && canonical.hash !== rawHash) {
-    console.log(
-      `[pipeline] expo native fingerprint: platform=${platform} raw=${rawHash} canonical=${canonical.hash}`,
-    );
-  }
-  return String(canonical.hash || rawHash).trim();
+async function generateCurrentProjectFingerprintHash({ opts, uiDir, platform, profile, env }) {
+  return generateProjectFingerprintHash({
+    uiDir, platform, profile, env,
+    capture: (command, args, extra) => runCaptureWithHeartbeat(opts, command, args, {
+      ...extra, heartbeatLabel: `Expo fingerprint (${platform})`, echoOutput: false,
+    }),
+  });
 }
 
 /**
@@ -749,6 +727,10 @@ async function main() {
     ...easProfileEnv,
     ...expoWebModalEnv,
   });
+  if (!usesMobileFingerprintRuntime(profileAppEnv)) {
+    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv);
+    easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
+  }
 
   if (buildMode === 'local') {
     if (platform === 'all') {
@@ -874,15 +856,12 @@ async function main() {
     const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
       opts,
       uiDir,
-      easCliVersion,
       platform,
       profile,
       env: easCommandEnv,
     });
-    if (canonicalFingerprintHash) {
-      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = canonicalFingerprintHash;
-      buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = canonicalFingerprintHash;
-    }
+    buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = usesMobileFingerprintRuntime(profileAppEnv) ? canonicalFingerprintHash : '';
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
     if (platform === 'ios') {
       // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
       // Force a known UTF-8 locale for the local build subprocess tree.
@@ -1004,7 +983,6 @@ async function main() {
         const currentHash = await generateCurrentProjectFingerprintHash({
           opts,
           uiDir,
-          easCliVersion,
           platform: p,
           profile,
           env: easCommandEnv,

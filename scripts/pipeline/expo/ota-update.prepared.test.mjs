@@ -57,6 +57,9 @@ function createStubBin(root) {
     '  printf "%s\n" "prepared bundle" > "$out/bundle.js"',
     '  printf "%s\n" "prepared asset" > "$out/assets/a.txt"',
     'fi',
+    'if [[ " $* " == *" fingerprint:generate "* ]]; then',
+    '  printf \'{"hash":"%s","sources":[{"type":"contents","id":"runtime","hash":"%s"}]}\\n\' "${STUB_FINGERPRINT_SOURCE_HASH:-prepared}" "${STUB_FINGERPRINT_SOURCE_HASH:-prepared}"',
+    'fi',
     '',
   ].join('\n'));
   writeExecutable(path.join(binDir, 'npx'), [
@@ -100,7 +103,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
 
     assert.throws(() => run([
       '--phase', 'prepare',
-      '--environment', 'preview',
+      '--environment', 'internalpreview',
       '--platform', 'android',
       '--source-sha', 'b'.repeat(40),
       '--input-dir', preparedDir,
@@ -108,7 +111,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
 
     run([
       '--phase', 'prepare',
-      '--environment', 'preview',
+      '--environment', 'internalpreview',
       '--platform', 'android',
       '--source-sha', sourceSha,
       '--input-dir', preparedDir,
@@ -121,14 +124,14 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
 
     const prepared = JSON.parse(fs.readFileSync(path.join(preparedDir, 'happier-ota-prepared.json'), 'utf8'));
     assert.equal(prepared.sourceSha, sourceSha);
-    assert.equal(prepared.environment, 'preview');
+    assert.equal(prepared.environment, 'internalpreview');
     assert.equal(prepared.platform, 'android');
     assert.ok(Array.isArray(prepared.files) && prepared.files.length >= 2);
 
     const message = 'release $(touch /tmp/happier-ota-message-injection) `id`';
     run([
       '--phase', 'publish',
-      '--environment', 'preview',
+      '--environment', 'internalpreview',
       '--platform', 'android',
       '--message', message,
       '--expected-source-sha', sourceSha,
@@ -151,7 +154,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     fs.appendFileSync(path.join(preparedDir, 'bundle.js'), 'tampered\n');
     assert.throws(() => run([
       '--phase', 'publish',
-      '--environment', 'preview',
+      '--environment', 'internalpreview',
       '--platform', 'android',
       '--message', 'tamper test',
       '--expected-source-sha', sourceSha,
@@ -194,4 +197,21 @@ test('prepared public dev OTA publishes with the runtime bound at preparation, w
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('OTA preparation reuses admitted exact-SHA CI and keeps standalone typechecking', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-ota-ci-'));
+  try {
+    const stub = createStubBin(root);
+    const sourceSha = stub.sourceSha;
+    for (const result of ['', 'failure', 'success']) {
+      fs.writeFileSync(stub.logPath, '');
+      run(['--phase', 'prepare', '--environment', 'internalpreview', '--platform', 'android', '--source-sha', sourceSha, '--input-dir', path.join(root, 'prepared')], {
+        ...process.env, PATH: `${stub.binDir}:${process.env.PATH ?? ''}`, npm_execpath: path.join(stub.binDir, 'pnpm'), CI: 'true', EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '', HAPPIER_RELEASE_SOURCE_CI_RESULT: result,
+      });
+      const log = fs.readFileSync(stub.logPath, 'utf8');
+      assert.equal(/args=.*typecheck/.test(log), result !== 'success');
+      assert.match(log, /expo export/);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
