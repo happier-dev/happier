@@ -19,6 +19,7 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
     publish_docker_needed: 'true', publish_npm_needed: 'true', publish_homebrew_tap_needed: 'true',
     npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
   });
+  Object.assign(needs.verify_candidates.outputs, { cli_verified: 'true', stack_verified: 'true', server_verified: 'true' });
   needs.deploy_plan.outputs.deploy_ui_expo_action = 'native_submit';
   needs.publish_cli_binaries.outputs.version = '0.2.27';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
