@@ -159,6 +159,7 @@ describe('createCodexAppServerClient', () => {
             const facts = () => ({ native: process.env.NATIVE_MATERIAL === 'present',
                 lockHeld: fs.existsSync(process.env.STARTUP_LOCK) });
             if (process.argv.includes('features')) process.stdout.write('realtime_conversation under development false');
+            else if (process.argv.includes('--version')) process.stdout.write('codex-cli 0.162.1');
             else if (process.argv.includes('plain')) process.stdout.write(JSON.stringify(facts()));
             else {
                 let initialized;
@@ -186,7 +187,10 @@ describe('createCodexAppServerClient', () => {
             },
         });
         const nativeLaunch = issueAgentNativeLaunchQualifierForHost(exec);
-        const client = await createCodexNativeAppServerClient({ exec, nativeLaunch, cwd: osBoundary.home, processEnv: {} });
+        const client = await createCodexNativeAppServerClient({
+            exec, nativeLaunch, cwd: osBoundary.home,
+            processEnv: { CODEX_HOME: osBoundary.home, CODEX_SQLITE_HOME: osBoundary.home },
+        });
         try {
             expect(await client.request('fixture/inspect')).toEqual({ native: true, lockHeld: true });
             await expect(access(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -228,14 +232,22 @@ describe('createCodexAppServerClient', () => {
 
     it('preserves a member-runnable refusal through real native startup without retrying or private error data', async () => {
         const capture = createCapturingExec();
+        capture.exec.prepareNativeSocketDirectory = async () => {
+            throw new PluginError({ code: 'plugin_exec_native_socket_unavailable', message: 'Placed fixture' });
+        };
         const refusal = new PluginError({ code: 'agent_cli_not_runnable', retryable: false,
             message: 'PRIVATE_OWNER_HOME /private/agent', details: { agentId: 'codex', private: 'PRIVATE_TOKEN' } });
         vi.mocked(capture.exec.run).mockRejectedValue(refusal);
         // Exec is the genuine process boundary; shared server, native startup and sanitizers are real.
         const context = { signal: new AbortController().signal, services: { exec: capture.exec,
-            logger: { debug() {}, warn() {} }, sessions: { current: null } }, session: { id: 'member-startup', services: {} } } as unknown as AgentSessionRuntimeContext;
+            logger: { debug() {}, warn() {} }, sessions: { current: null } },
+            session: { id: 'member-startup', services: {} },
+            workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
+        } as unknown as AgentSessionRuntimeContext;
+        const guestHome = join(osBoundary.home, 'nonexistent-guest-home');
         const error: unknown = await openCodexNativeAppServerSession({ kind: 'create', sessionId: 'member-startup',
-            cwd: osBoundary.home }, context).then(async runtime => { await runtime.dispose(); return null; }, error => error);
+            cwd: osBoundary.home, launchEnvironment: { values: { CODEX_HOME: guestHome, CODEX_SQLITE_HOME: guestHome }, unset: [] },
+        }, context).then(async runtime => { await runtime.dispose(); return null; }, error => error);
         expect(error).toMatchObject({ code: 'agent_cli_not_runnable', retryable: false });
         expect(JSON.stringify(error)).not.toContain('PRIVATE_');
         expect((error as Error).message).toMatch(/install.*managed runtime/iu);
@@ -252,7 +264,9 @@ describe('createCodexAppServerClient', () => {
         // runtime initialization and error sanitization remain real.
         const context = { signal: new AbortController().signal, services: { exec: capture.exec,
             logger: { debug() {}, warn() {} }, sessions: { current: null } },
-            session: { id: 'restricted-startup', services: {} } } as unknown as AgentSessionRuntimeContext;
+            session: { id: 'restricted-startup', services: {} },
+            workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
+        } as unknown as AgentSessionRuntimeContext;
         const failure: unknown = await openCodexNativeAppServerSession({
             ...(kind === 'create' ? { kind: 'create' as const } : { kind: 'fork' as const,
                 source: { sessionId: 'source-session', providerSessionId: '11111111-1111-4111-8111-111111111111' } }),
@@ -438,6 +452,36 @@ describe('createCodexAppServerClient', () => {
             await first;
             await Promise.all(clients.map(client => client.dispose()));
         }
+    });
+
+    it.skipIf(process.platform !== 'linux')('starts both unrestricted stdio probes before native startup admission', async () => {
+        const capture = createCapturingExec();
+        const releaseFeatures = Promise.withResolvers<void>();
+        const probes: string[] = [];
+        const onStartupWaiting = vi.fn();
+        vi.mocked(capture.exec.run).mockImplementation(async request => {
+            probes.push(request.args.join(' '));
+            if (request.args.includes('--version')) return processResult('codex-cli 0.162.1');
+            await releaseFeatures.promise;
+            return processResult('realtime_conversation under development false');
+        });
+        const starting = createCodexNativeAppServerClient({
+            exec: capture.exec,
+            cwd: osBoundary.home,
+            processEnv: { CODEX_HOME: osBoundary.home, CODEX_SQLITE_HOME: osBoundary.home },
+            onStartupWaiting,
+        });
+        try {
+            await vi.waitFor(() => expect(probes.toSorted()).toEqual(['--version', 'features list']));
+            expect(capture.specs).toHaveLength(0);
+            await expect(access(join(osBoundary.home, '.happier-codex-native-startup.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            releaseFeatures.resolve();
+            await (await starting).dispose();
+        }
+        expect(probes.toSorted()).toEqual(['--version', 'features list']);
+        expect(onStartupWaiting).not.toHaveBeenCalledWith(true);
+        expect(capture.specs[0]?.launch.args).toEqual(expect.arrayContaining(['--enable', 'realtime_conversation']));
     });
 
     it.each([

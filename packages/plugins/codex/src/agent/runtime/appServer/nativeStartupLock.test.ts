@@ -34,6 +34,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
   });
   it('defers exclusion until the prepared native spawn and retains it through readiness', async () => {
     const root = join(osBoundary.home, 'deferred-sqlite');
+    await mkdir(root);
     const lockPath = join(osBoundary.home, '.happier-codex-native-startup.lock');
     let enter!: () => void;
     let resume!: () => void;
@@ -181,6 +182,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
       if (marker === 'git-directory') await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     }
     const root = join(osBoundary.home, 'sqlite');
+    await mkdir(root);
     await withCodexNativeStartupLock(async () => completeDatabase(root), undefined, undefined, startup(root));
     const bothEntered: string[] = [];
     let release = () => {};
@@ -288,6 +290,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
 
   it.skipIf(!process.env.HAPPIER_CODEX_NATIVE_TEST_BIN)('initializes two fresh native homes safely, then starts both against their warm shared database', async () => {
     const root = join(osBoundary.home, 'real-sqlite');
+    await mkdir(root);
     const debug = vi.fn();
     const start = async (name: string, beforeReady?: () => Promise<void>) => {
       const home = join(osBoundary.home, name);

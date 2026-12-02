@@ -485,32 +485,40 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
     const env = params.processEnv ?? process.env;
     const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
     const resolvedSystemTool = await launchPreparation.resolve('native');
-    const readVersion = async () => await launchPreparation.readVersion('native', env).catch(error => {
-        if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
-        return '';
-    });
-    // Refuse unsupported confinement before the native process sees overrides
-    // it may not understand. Run version and feature probes in one wave when
-    // both are required so placed sandboxes do not pay two sequential starts.
-    const probeRealtime = () => probeCodexRealtimeConversationFeature({
+    let realtimeConversation: Promise<boolean> | undefined;
+    const readRealtimeConversation = () => realtimeConversation ??= probeCodexRealtimeConversationFeature({
         exec: params.exec,
         executable: resolvedSystemTool.executable,
         env,
         ...(params.signal ? { signal: params.signal } : {}),
     });
-    const [versionOutput, realtimeConversationAdvertised] = params.toolRestrictionRequired
-        ? await Promise.all([readVersion(), probeRealtime()])
-        : [undefined, await probeRealtime()];
+    // Confinement and local store qualification can each require a version.
+    // When either needs it, discover both facts in one wave before admission.
+    const readVersion = async () => {
+        const [versionOutput] = await Promise.all([
+            launchPreparation.readVersion('native', env).catch(error => {
+                if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
+                return '';
+            }),
+            readRealtimeConversation(),
+        ]);
+        return versionOutput;
+    };
+    const versionOutput = params.toolRestrictionRequired ? await readVersion() : undefined;
     if (params.toolRestrictionRequired) {
         assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput ?? '')?.value);
     }
     const ready = await withCodexNativeStartupLock(
-        async (configOverrides, admit, store) => ({ configOverrides, store, client: await params.exec.withSpawnAdmission(admit, async exec =>
-            await createUnlockedCodexNativeAppServerClient({ ...params, exec, configOverrides,
-                processEnv: applyCodexRuntimeStoreEnvironment(env, store) }, {
-                executable: resolvedSystemTool.executable, executablePath: resolvedSystemTool.executablePath,
-                realtimeConversationAdvertised, requestedSqliteHome: store?.sqliteHome ?? null,
-            })) }),
+        async (configOverrides, admit, store) => {
+            const realtimeConversationAdvertised = await readRealtimeConversation();
+            const client = await params.exec.withSpawnAdmission(admit, async exec =>
+                await createUnlockedCodexNativeAppServerClient({ ...params, exec, configOverrides,
+                    processEnv: applyCodexRuntimeStoreEnvironment(env, store) }, {
+                    executable: resolvedSystemTool.executable, executablePath: resolvedSystemTool.executablePath,
+                    realtimeConversationAdvertised, requestedSqliteHome: store?.sqliteHome ?? null,
+                }));
+            return { configOverrides, store, client };
+        },
         params.initializeRequestOptions?.signal ?? params.signal,
         params.logger,
         { processEnv: env, readVersion, versionOutput, configOverrides: params.configOverrides, cwd: params.cwd,
