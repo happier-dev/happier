@@ -20,6 +20,7 @@ import { decodeBase64, decrypt } from '@/api/encryption';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { AgentStateRequestSettlementSchema, applyAgentStateRequestSettlement, buildAgentStateRequestSettlement } from './agentStateRequestSettlement';
 import { registerPluginCatalogSignal } from './client/registerPluginCatalogSignal';
+import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
@@ -751,6 +752,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly sessionHandlersRegistration: ReturnType<typeof registerSessionClientRuntimeHandlers>;
     private sessionAttachmentNativeRuntime: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentNativeRuntime | null = null;
     readonly subscribeDaemonPluginCatalogChanges: ReturnType<typeof registerPluginCatalogSignal>;
+    readonly readDaemonPluginToolCatalog: ReturnType<typeof createDaemonPluginToolCatalogReader>['read'];
 
     /** Bound only while the Session's admitted native Agent Exec is installed. */
     bindSessionAttachmentNativeRuntime(runtime: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentNativeRuntime): () => void {
@@ -1832,6 +1834,12 @@ export class ApiSessionClient extends EventEmitter {
             },
         });
         this.subscribeDaemonPluginCatalogChanges = registerPluginCatalogSignal({ rpcHandlerManager: this.rpcHandlerManager, events: this });
+        this.readDaemonPluginToolCatalog = createDaemonPluginToolCatalogReader({
+            subscribeChanges: this.subscribeDaemonPluginCatalogChanges,
+            getConnectionEpoch: () => this.getEphemeralStreamConnectionEpoch(),
+            isSignalReady: () => this.isDaemonPluginCatalogSignalReady(),
+            getLifetimeSignal: () => this.terminalPendingSettlementOperationAbortController.signal,
+        }).read;
         this.usageLimitRecoveryRuntime = createSessionUsageLimitRecoveryRuntime({
             sessionId: this.sessionId,
             currentMachineId: options.localMachineId ?? null,

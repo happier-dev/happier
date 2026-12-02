@@ -17,9 +17,7 @@ import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
 import { readCliLocalFeaturePolicySnapshot } from '@/features/featureLocalPolicy';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import { configuration } from '@/configuration';
-import { readDaemonPluginCatalog } from '@/daemon/controlClient';
-import { DaemonPluginToolCatalogUnavailableError } from '../pluginToolCatalogError';
-import { DaemonPluginCatalogProjectionSchema, type DaemonPluginCatalogProjection } from '@/plugins/daemon/catalogProjection';
+import { createDaemonPluginToolCatalogReader } from './daemonPluginToolCatalogReader';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 
@@ -167,48 +165,18 @@ export function createSessionMcpToolInventory(params: Readonly<{
         return localPolicy;
     };
     const surface = params.client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' : 'agent';
-    let latestProjection: DaemonPluginCatalogProjection | undefined;
-    let catalog: Readonly<{ tools: readonly ProjectedPluginToolCatalogEntry[];
-        projection: DaemonPluginCatalogProjection | undefined; connectionEpoch: number | undefined; signalReady: boolean }> | undefined;
-    let readingCatalog: Promise<void> | undefined;
-    let unsubscribe: (() => void) | undefined;
-    let lifetime: AbortSignal | null | undefined;
-    let disposed = false;
-    const dispose = () => {
-        disposed = true;
-        unsubscribe?.();
-        lifetime?.removeEventListener('abort', dispose);
-    };
-    const subscribe = () => {
-        if (unsubscribe || disposed) return;
-        unsubscribe = params.client.subscribeDaemonPluginCatalogChanges?.(projection => {
-            if (latestProjection?.runtimeId === projection.runtimeId
-                && latestProjection.contributionRegistryProjectionRevision >= projection.contributionRegistryProjectionRevision) return;
-            latestProjection = projection;
+    const daemonCatalog: Readonly<{
+        read: NonNullable<HappyMcpSessionClient['readDaemonPluginToolCatalog']>;
+        dispose?: () => void;
+    }> = params.client.readDaemonPluginToolCatalog
+        ? { read: params.client.readDaemonPluginToolCatalog }
+        : createDaemonPluginToolCatalogReader({
+            subscribeChanges: listener => params.client.subscribeDaemonPluginCatalogChanges?.(listener),
+            getConnectionEpoch: params.client.getEphemeralStreamConnectionEpoch
+                ? () => params.client.getEphemeralStreamConnectionEpoch?.() : undefined,
+            isSignalReady: () => params.client.isDaemonPluginCatalogSignalReady?.(),
+            getLifetimeSignal: () => params.lifetimeSignal ?? params.client.getRuntimeLifetimeSignal?.(),
         });
-        // Native handlers are registered before their runtime exists. Bind its
-        // existing lifetime at first use, not during that earlier registration.
-        lifetime = params.lifetimeSignal ?? params.client.getRuntimeLifetimeSignal?.();
-        if (lifetime?.aborted) dispose();
-        else lifetime?.addEventListener('abort', dispose, { once: true });
-    };
-    const canRetainCatalog = () => !disposed && Boolean(unsubscribe && params.client.getEphemeralStreamConnectionEpoch);
-    const isCatalogCurrent = () => catalog?.projection !== undefined && canRetainCatalog()
-        && catalog.signalReady && params.client.isDaemonPluginCatalogSignalReady?.() === true
-        && catalog.connectionEpoch === params.client.getEphemeralStreamConnectionEpoch?.()
-        && (catalog.projection === latestProjection || isDeepStrictEqual(catalog.projection, latestProjection));
-    const awaitCatalogRead = (pending: Promise<void>, signal?: AbortSignal) => {
-        if (!signal) return pending;
-        return new Promise<void>((resolve, reject) => {
-            const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
-            signal.addEventListener('abort', abort, { once: true });
-            void pending.then(
-                () => { signal.removeEventListener('abort', abort); resolve(); },
-                (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
-            );
-            if (signal.aborted) abort();
-        });
-    };
     const readPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
         signal?.throwIfAborted();
         if (resolveSessionApprovalProfileReferenceV1(params.client.getMetadataSnapshot?.() ?? {})) {
@@ -218,41 +186,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
         if (params.pluginRuntimeRegistryLease) {
             return projectOccurrenceBoundExecutablePluginToolCatalog(params.pluginRuntimeRegistryLease.registry);
         }
-        subscribe();
-        while (!isCatalogCurrent()) {
-            signal?.throwIfAborted();
-            if (!readingCatalog) {
-                const hintAtStart = latestProjection;
-                const connectionEpoch = params.client.getEphemeralStreamConnectionEpoch?.();
-                const signalReady = params.client.isDaemonPluginCatalogSignalReady?.() === true;
-                // Catalog work is shared by concurrent RPC callers. Only the
-                // containing lifetime can cancel its producer. A cancelled turn must not
-                // retire discovery or another caller's shared catalog work;
-                // each request's signal cancels that request's wait below.
-                const producerSignal = params.lifetimeSignal ?? params.client.getRuntimeLifetimeSignal?.() ?? undefined;
-                readingCatalog = (async () => {
-                    const response = await readDaemonPluginCatalog({ selection: 'tools', ...(producerSignal ? { signal: producerSignal } : {}) }).catch(() => ({ kind: 'unavailable' as const }));
-                    if (response.kind !== 'available') throw new DaemonPluginToolCatalogUnavailableError();
-                    const parsed = DaemonPluginCatalogProjectionSchema.safeParse(response.projection);
-                    const projection = parsed.success ? parsed.data : undefined;
-                    catalog = { tools: response.tools, projection, connectionEpoch, signalReady };
-                    // A read supersedes a hint observed before it, not one that
-                    // arrived while it was pending. The latter needs a fresh read.
-                    if (latestProjection === hintAtStart || projection?.runtimeId === latestProjection?.runtimeId
-                        && projection !== undefined && latestProjection !== undefined
-                        && projection.contributionRegistryProjectionRevision >= latestProjection.contributionRegistryProjectionRevision) {
-                        latestProjection = projection;
-                    }
-                })().finally(() => { readingCatalog = undefined; });
-            }
-            await awaitCatalogRead(readingCatalog, signal);
-            signal?.throwIfAborted();
-            // Incumbent daemons without this signal contract retain the original
-            // per-request freshness behavior. No guessed revision or TTL.
-            if (!canRetainCatalog() || !catalog?.projection || !catalog.signalReady) break;
-        }
-        if (!catalog) throw new DaemonPluginToolCatalogUnavailableError();
-        return catalog.tools;
+        return daemonCatalog.read(signal);
     };
     const sessionActionSettings = createSessionActionSettingsView(params.actionSettingsProvider,
         () => params.client.getMetadataSnapshot?.(), surface);
@@ -466,5 +400,5 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         return inventory;
     };
-    return Object.assign(readInventory, { readPluginToolCatalog, dispose });
+    return Object.assign(readInventory, { readPluginToolCatalog, dispose: () => daemonCatalog.dispose?.() });
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { listVoiceActionBlockSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -13,12 +14,16 @@ import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/r
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { startHappyServer } from '@/mcp/startHappyServer';
 import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
 
 // The daemon's HTTP catalog is an external boundary; composition and the Session
 // MCP server, credential selection and Action dispatch remain real.
+const daemonCatalog = vi.hoisted(() => vi.fn(async () => ({ kind: 'available', plugins: [], tools: [],
+  projection: { runtimeId: 'voice-catalog-daemon', contributionRegistryProjectionRevision: 1 },
+})));
 vi.mock('@/daemon/controlClient', async original => ({ ...await original<typeof import('@/daemon/controlClient')>(),
-  readDaemonPluginCatalog: async () => ({ kind: 'available', plugins: [], tools: [] }),
+  readDaemonPluginCatalog: daemonCatalog,
   requestDaemonPluginActionExecution: async () => ({ matched: false }),
 }));
 
@@ -34,8 +39,12 @@ it('uses the admitted Voice Run authority for Session discovery, Brief and Stop 
   const invocation = { caller: { kind: 'host' as const }, surface: 'voice' as const, authority: 'account_automation' as const };
   const witness = { inputId: 'voice-input', turnId: 'voice-turn', userMessageSeq: null, userMessageSeqs: [] };
   const effects: string[] = [];
+  const actionDiscovery = createActionExecutor({});
   const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: async operation => {
     expect(operation).toMatchObject({ executionRun: { runId, occurrenceId: 'voice-occurrence' } });
+    if (operation.actionId === 'action.spec.search' || operation.actionId === 'action.spec.get') {
+      return actionDiscovery.execute(operation.actionId, operation.input, { surface: 'voice' });
+    }
     effects.push(operation.actionId);
     return { ok: true, result: { actionId: operation.actionId } };
   } });
@@ -65,7 +74,11 @@ it('uses the admitted Voice Run authority for Session discovery, Brief and Stop 
     persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
   });
   let native: ReturnType<typeof createVoiceSessionRuntimeThroughNativeFactory> | undefined;
+  let carrier: Awaited<ReturnType<typeof startHappyServer>> | undefined;
   try {
+    daemonCatalog.mockClear();
+    carrier = await startHappyServer(session, { happierToolsEnabled: true });
+    expect(daemonCatalog).toHaveBeenCalledTimes(1);
     if (!host?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
     const agentId = 'acme.voice/agent';
     const catalogEntry = createManifestAgentCatalogEntry({ agentId, pluginId: 'acme.voice', provenance: 'external', cli: null,
@@ -87,6 +100,7 @@ it('uses the admitted Voice Run authority for Session discovery, Brief and Stop 
             runtimeLifetimeSignal: lifetime.signal, isCurrent: () => true, readActiveTurnAdmissionWitness: () => witness } : null },
       } });
     await native.provisionRuntime({});
+    expect(daemonCatalog).toHaveBeenCalledTimes(1);
     await native.deliverInput(runId, { text: 'Read my Sessions and Brief, then stop the coding Session.' }, { localId: 'voice-input' });
     const credentialReadsAtAdmission = readOwnerAccountCredentials.mock.calls.length;
     if (!native.executeAction) throw new Error('Missing native Voice Action transport');
@@ -103,8 +117,13 @@ it('uses the admitted Voice Run authority for Session discovery, Brief and Stop 
       expect(effects).toContain(spec.id);
     }
     expect(readOwnerAccountCredentials.mock.calls.length).toBe(credentialReadsAtAdmission);
+    await native.dispose();
+    native = undefined;
+    expect(await carrier.readToolNames()).toContain('action_execute');
+    expect(daemonCatalog).toHaveBeenCalledTimes(1);
   } finally {
     await native?.dispose();
+    carrier?.stop();
     await registration.disposeExecutionRuns();
     await registration.dispose();
     await daemon.close();

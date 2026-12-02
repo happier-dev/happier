@@ -105,6 +105,7 @@ export type HappyMcpSessionClient = {
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;
+    readDaemonPluginToolCatalog?: import('@/api/session/sessionClient').ApiSessionClient['readDaemonPluginToolCatalog'];
     getEphemeralStreamConnectionEpoch?: import('@/api/session/sessionClient').ApiSessionClient['getEphemeralStreamConnectionEpoch'];
     subscribeDaemonPluginCatalogChanges?: import('@/api/session/sessionClient').ApiSessionClient['subscribeDaemonPluginCatalogChanges'];
     isDaemonPluginCatalogSignalReady?: import('@/api/session/sessionClient').ApiSessionClient['isDaemonPluginCatalogSignalReady'];

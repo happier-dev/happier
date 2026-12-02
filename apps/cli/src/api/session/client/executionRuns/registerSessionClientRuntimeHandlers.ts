@@ -576,6 +576,7 @@ export function registerSessionClientRuntimeHandlers(
                     getBackendTarget: () => parentSessionForTools.getBackendTarget?.() ?? null,
                     getPluginMcpRuntimeRegistry: () => parentSessionForTools.getPluginMcpRuntimeRegistry?.() ?? null,
                     getMcpRequestAuthPort: () => parentSessionForTools.getMcpRequestAuthPort?.(),
+                    readDaemonPluginToolCatalog: parentSessionForTools.readDaemonPluginToolCatalog,
                     getServerBinding: () => ({
                         serverId: approvalServerId,
                         serverUrl: approvalServerApiUrl,

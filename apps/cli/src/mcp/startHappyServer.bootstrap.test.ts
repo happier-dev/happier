@@ -254,7 +254,7 @@ it('keeps per-request reads until the existing relay acknowledges the signal han
         transportEvents.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: `${session.sessionId}:${method}` });
         await call(); await call();
         expect(daemonCatalogBoundary.read).toHaveBeenCalledTimes(3);
-        expect(daemonCatalogBoundary.read).toHaveBeenLastCalledWith({ selection: 'tools' });
+        expect(daemonCatalogBoundary.read).toHaveBeenLastCalledWith(expect.objectContaining({ selection: 'tools' }));
         projection.contributionRegistryProjectionRevision += 1;
         await session.rpcHandlerManager.invokeLocal(method, projection);
         await call(); await call();
@@ -267,6 +267,10 @@ it('keeps per-request reads until the existing relay acknowledges the signal han
         transportEvents.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: `${session.sessionId}:${method}` });
         await call(); await call();
         expect(daemonCatalogBoundary.read).toHaveBeenCalledTimes(7);
+        const signal = daemonCatalogBoundary.read.mock.lastCall?.[0]?.signal;
+        expect(signal?.aborted).toBe(false);
+        await session.close();
+        expect(signal?.aborted).toBe(true);
     } finally {
         session.rpcHandlerManager.onSocketDisconnect();
         transportEvents.removeAllListeners();

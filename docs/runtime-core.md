@@ -3736,14 +3736,16 @@ durable mutation admission before releasing Session custody. The issue uses
 `dependency_failure` and static daemon-connection remediation; it does not imply
 missing Agent credentials. Once startup is admitted, the standalone GET
 notification stream uses the startup registrations without a fresh catalog read:
-the MCP transport cannot dispatch tools from GET. POST requests and native tool
-RPCs reuse the admitted inventory's catalog while the daemon projection fact and
-Session connection epoch are unchanged. The [plugin projection signal](plugin-platform.md)
-invalidates it; the next request reads once and an unavailable refresh fails
-closed, rather than dispatching stale tools. Replies without that signal contract
-retain per-request reads. Daemonless runtimes retain their explicitly supplied
-registry lease; effect-time contributor occurrence admission is unchanged.
-These are development-source contracts, not completed live proof.
+the MCP transport cannot dispatch tools from GET. The admitted Session client
+shares one raw daemon tool projection across its MCP bootstrap, POST requests,
+native tool RPCs, and attached Run bridges. Each consumer applies its own surface
+and turn policy. The [plugin projection signal](plugin-platform.md) or a changed
+Session connection epoch requires a fresh read. Requests share that read and an
+unavailable refresh fails closed. A cancelled request ends its own wait, and
+Session shutdown cancels the shared read. Replies without an acknowledged signal
+contract retain per-request freshness. Daemonless runtimes retain their explicit
+registry lease. Effects still require the current contributor occurrence.
+These are 0.3 development-source contracts.
 
 Accepted spawn nonce observation uses the daemon Session startup budget by default. Explicit finite observation durations are not reduced by phase-local caps; detached abandoned-spawn stop/archive observation retains its separate ten-minute default. The CLI nonce observer, daemon nonce endpoint, target RPC handler and shared acknowledgement race re-arm long deadlines in Node-supported timer chunks. Relay forwarding retains Socket.IO's native signed-timer boundary (about 24.8 days), so these local owners do not establish unbounded end-to-end relay observation.
 
