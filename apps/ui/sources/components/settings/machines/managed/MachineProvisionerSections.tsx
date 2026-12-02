@@ -396,17 +396,22 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: 'stretch',
     gap: theme.space.s10,
   },
+  // A state word is never cut ("Not ins…", DESIGN-ACCEPT-OWNED-1202 §3): when it and the step don't fit side by side in a
+  // narrow card, the step wraps under it, still at the trailing edge.
   footerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: theme.space.s8,
   },
   statusGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s6,
-    flex: 1,
-    minWidth: 0,
+    flexGrow: 1,
+    flexShrink: 0,
+    maxWidth: '100%',
   },
   statusDot: {
     height: happierPageTextMetrics('meta').lineHeight,

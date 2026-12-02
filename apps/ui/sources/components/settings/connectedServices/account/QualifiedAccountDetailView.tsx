@@ -52,6 +52,8 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     account: QualifiedConnectedAccountRef;
     /** Resolved service display name (already translated by the caller). */
     serviceLabel: string;
+    /** The brand alone ("Vercel" where the service is "Vercel account"), for copy that says "account" itself. */
+    serviceBrand?: string;
     /** Released built-in service id, used only to show the service's brand mark. */
     legacyServiceId?: string | null;
     /** Canonical qualified-target presentation from the current service owner. */
@@ -565,7 +567,7 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                         {memberships.length > 0
                             ? t('connectedServicesSettings.detailRemovePooledNote', { pool: poolLabel(memberships[0]!) })
                             : isKey ? t('connectedServicesSettings.detailRemoveKeyNote')
-                            : t('connectedServicesSettings.detailRemoveNote', { service: serviceLabel })}
+                            : t('connectedServicesSettings.detailRemoveNote', { service: props.serviceBrand ?? serviceLabel })}
                     </Text>
                 </ItemGroup>
             ) : null}

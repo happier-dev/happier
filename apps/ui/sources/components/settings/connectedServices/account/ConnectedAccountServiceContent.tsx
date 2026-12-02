@@ -119,6 +119,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     teamCredentialResourcesEnabled?: boolean;
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string;
     title: string;
+    /** The service's brand alone, for copy that says "account" itself. */
+    brand?: string;
     quotaResetSupported?: boolean;
     service: QualifiedConnectedAccountRef['service'];
     legacyServiceId?: ConnectedServiceId | null;
@@ -474,6 +476,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 account={account.ref}
                 providerUsageProfile={accountIsRevisioned && account.kind && account.configurationReady ? account : undefined}
                 serviceLabel={props.title}
+                serviceBrand={props.brand}
                 legacyServiceId={props.legacyServiceId ?? null}
                 presentation={resolveAccountIdentity(account)}
                 labelsByKey={labelsByKey}

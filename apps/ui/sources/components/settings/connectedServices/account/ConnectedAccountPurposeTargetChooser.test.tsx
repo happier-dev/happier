@@ -306,6 +306,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(trigger?.props).toEqual(expect.objectContaining({
       title: 'localized:managed.openaiPurpose',
       accessibilityLabel: 'localized:managed.openaiPurpose · Choose an account or group',
+      // One message per state: the value says what to do, the row does not repeat it (DESIGN-ACCEPT-OWNED-1202 §3 Vercel a).
+      detail: 'Choose an account or group',
+      subtitle: undefined,
     }));
     expect(localizationSpies.resolve).toHaveBeenCalledWith('acme.provider.author', props.declaration.title);
     expect(trigger?.props.title).not.toContain('openai-upstream');
@@ -505,7 +508,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     expect(findItemByTestId(screen, 'provider-connection-managed-purpose-chooser:legacy')?.props).toEqual(
       expect.objectContaining({
-        subtitle: t('connectedServices.purposeTargets.legacyUnavailable'),
+        subtitle: undefined,
         detail: t('connectedServices.purposeTargets.legacyUnavailable'),
       }),
     );

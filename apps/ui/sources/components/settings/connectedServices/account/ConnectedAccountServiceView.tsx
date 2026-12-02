@@ -1454,6 +1454,8 @@ const ConnectedAccountServiceController = React.memo(
         || (registryEntry
             ? resolveConnectedServiceRegistryEntryDisplayName(registryEntry, t, controllerProps.localizePluginText)
             : t('connectedServices.fallbackName'));
+    // The brand alone ("Vercel"), for copy that already says "account" or names the provider's own site.
+    const brand = description?.descriptor.ui?.shortName ?? registryEntry?.shortName ?? title;
 
     /** One removal decision precedes the shared Action; managed resources retain their review. */
     const revokeAccount = React.useCallback(async (
@@ -1492,7 +1494,7 @@ const ConnectedAccountServiceController = React.memo(
         try {
             const confirmed = await Modal.confirm(t('connectedServicesSettings.detailRemoveAccount'),
                 [question, t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                    t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: title })].join('\n\n'), {
+                    t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand })].join('\n\n'), {
                     confirmText: t('connectedServicesSettings.detailRemoveAccount'),
                     cancelText: t('common.cancel'), destructive: true,
                 });
@@ -1543,6 +1545,7 @@ const ConnectedAccountServiceController = React.memo(
         labelsByKey,
         presentAccountIdentity,
         title,
+        brand,
     ]);
 
     // A browser mode's own-client guide sits with its client ID field and offers the attempt's callback to copy:
@@ -2069,7 +2072,7 @@ const ConnectedAccountServiceController = React.memo(
                     primary={{
                         ...startPrimary,
                         label: offersFreshOAuth ? resolveConnectedAccountModeTitle(startableMode, localizeServiceText) : t('connectedServicesSettings.setupContinueOn', {
-                            service: description?.descriptor.ui?.shortName ?? registryEntry?.shortName ?? title,
+                            service: brand,
                         }),
                         opensOutside: true,
                     }} />
@@ -2169,6 +2172,7 @@ const ConnectedAccountServiceController = React.memo(
                     teamCredentialResourcesEnabled={teamCredentialResourcesEnabled}
                     localize={localizeServiceText}
                     title={title}
+                    brand={brand}
                     quotaResetSupported={description?.descriptor.recoveryCredits?.supported === true}
                     service={service}
                     legacyServiceId={legacyServiceId}

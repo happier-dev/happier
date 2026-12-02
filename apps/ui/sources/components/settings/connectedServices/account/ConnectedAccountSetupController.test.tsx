@@ -4162,7 +4162,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         });
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1 });
         const bindings = await seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
-        installDescription({ ...described, accounts: [targetAccount, otherAccount] });
+        // A declared brand names the provider's own site ("sign out at Vercel", not "at Vercel account").
+        installDescription({ ...described, descriptor: { ...described.descriptor, ui: { shortName: 'Acme' } }, accounts: [targetAccount, otherAccount] });
         const credentialRead = () => Response.json({
             ref: targetAccount.ref, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
             authenticationModeId: 'manual', content: { t: 'plain', v: {} }, metadata: { scopes: [] },
@@ -4209,7 +4210,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 : poolCount > 0 ? t('connectedServicesSettings.detailRemovePooledConfirm')
                     : t('connectedServicesSettings.detailRemoveAccountConfirm', { name: 'Work account' }),
                 t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme Work' })].join('\n\n'),
+                t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
             { confirmText: 'connectedServicesSettings.detailRemoveAccount', cancelText: 'common.cancel', destructive: true },
         );
         expect(controlCommands.filter((command) => command.operation === 'revokeAccount')).toEqual(

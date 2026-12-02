@@ -20,7 +20,6 @@ import { projectManagedProvisionerFailure, type ManagedProvisionerFailure } from
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { type QualifiedConnectedAccountRef, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputPath } from '@happier-dev/protocol/inputs';
@@ -1057,13 +1056,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const refusalTarget = error?.repairTarget;
     const currentRefusal = refusalTarget && isRepairTargetCurrent(refusalTarget) ? error : null;
     const repairAccount = currentRefusal?.repairAccount;
-    const accountRepairRoute = repairAccount && buildConnectedAccountSettingsRoute(repairAccount.service,
-        { kind: 'account', accountId: repairAccount.accountId }, { configure: true });
-    const openRepairAccount = accountRepairRoute && refusalTarget ? () => {
-        if (isRepairTargetCurrent(refusalTarget)
-            && areServerAccountScopesEqual(refusalTarget.binding.scope, captureActiveServerAccountScopeLifetime()?.scope)) {
-            router.push(accountRepairRoute);
-        }
+    // The account is repaired in front of this page, in the shared Connect sheet signing that exact account in again
+    // (where its scope, such as a Vercel project, is chosen); a route pushed under a modal page opened out of sight
+    // (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c). The refused read is retried once the account settles.
+    const openRepairAccount = repairAccount && refusalTarget ? () => {
+        if (!isRepairTargetCurrent(refusalTarget)
+            || !areServerAccountScopesEqual(refusalTarget.binding.scope, captureActiveServerAccountScopeLifetime()?.scope)) return;
+        void presentConnectSheet({ intent: 'reconnect', service: repairAccount.service, account: repairAccount,
+            scope: refusalTarget.binding.scope }).then((result) => {
+            if (result.kind !== 'dismissed' && isRepairTargetCurrent(refusalTarget)) retry();
+        });
     } : undefined;
     const repairRows = (prerequisites: readonly ManagedPrerequisiteV1[], target?: ProvisionerRepairTarget, openAccount?: () => void) => {
         const rows: { id: string; title: string; subtitle?: string; onPress?: () => void; disabled?: boolean }[] = [
@@ -1315,11 +1317,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     </>;
     // A failed check is the cause: its own words say why and what to do ("Not installed · get it from …"), ahead of the option
     // reads that fail because of it. The generic line only fills the gap when the check named nothing.
+    // A refusal the page's failure line already names, with its repair, is not said a second time here
+    // (DESIGN-ACCEPT-OWNED-1202 §3: "Choose a Vercel project" three times).
+    const checkRefusalShown = currentRefusal?.repairAccount !== undefined && currentRefusal.code === draft?.check?.code;
     const choiceState = props.presetOnly || !draft || choicesBlocked ? null
         : launchFormUnreadable ? <SurfaceStateCard kind="warning" size="line" testID="managed-config.form-unavailable"
             title={t('managedMachines.options.error')}
             action={{ label: t('common.retry'), onPress: retry, testID: 'managed-config.form-unavailable:action' }} />
-        : draft.check?.available === false ? <SurfaceStateCard kind="warning" size="line" testID="managed-config.unavailable" title={t('managedMachines.providers.unavailable')}
+        : draft.check?.available === false ? checkRefusalShown ? null : <SurfaceStateCard kind="warning" size="line" testID="managed-config.unavailable" title={t('managedMachines.providers.unavailable')}
             diagnosticCode={draft.check.nativeCause ? describeManagedNativeFailureDiagnostic(draft.check.code ?? 'provider_unavailable', draft.check.nativeCause) : undefined}
             reason={draft.check.status ? localized(provisioner.contribution.pluginId, draft.check.status) : undefined} />
         : facts?.optionStatus === 'unavailable' && !refusalOnField ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} />
@@ -1385,8 +1390,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         managedConfiguratorCredentialSelections({ credentials: selections }, catalogProvisioner)) : current);
                 }} /></SectionContentRow> : null}
             {credentialPurposes?.map(({ purpose }) => <Item key={qualifiedPurposeKey(purpose)}
+                // With an account chosen above, this opens the same sheet to pick or add another one: never "Reconnect"
+                // beside an account that was just connected (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c).
                 testID={`managed-config.connect:${purpose.purpose}`} title={t(credentialSelections.some(entry =>
-                    'account' in entry && qualifiedPurposeKey(entry.purpose) === qualifiedPurposeKey(purpose)) ? 'connectedServices.detail.actions.reconnect' : 'managedMachines.add.action.connect')}
+                    'account' in entry && qualifiedPurposeKey(entry.purpose) === qualifiedPurposeKey(purpose)) ? 'connectedServicesPool.useAnotherAccount' : 'managedMachines.add.action.connect')}
                 subtitle={purposeAccountTitle(purpose.purpose)}
                 // It opens the Connect sheet: the service's own mark, or Connect's plug while the service is not named.
                 icon={purposeService(purpose.purpose) ? <ConnectedServiceMark legacyServiceId={null}

@@ -394,8 +394,9 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     [pageField, selected?.presentation.unavailableReasonCode, theme],
   );
   const statusSubtitle = triggerStatus ?? selected?.presentation.summaryLabel ?? props.description;
-  // The field already says what the row's status says (the unset prompt, a disabled reason); the row does not repeat it.
-  const baseSubtitle = fieldColors && statusSubtitle === triggerDetail ? props.description : statusSubtitle;
+  // The value (a field or the row's detail) already says what the row's status says (the unset prompt, a disabled
+  // reason); the row does not repeat it under its title (DESIGN-ACCEPT-OWNED-1202 §3: "Choose an account or group" twice).
+  const baseSubtitle = statusSubtitle === triggerDetail ? props.description : statusSubtitle;
   const subtitle = props.restriction
     ? [baseSubtitle, props.restriction.summary].filter(Boolean).join(' · ')
     : baseSubtitle;

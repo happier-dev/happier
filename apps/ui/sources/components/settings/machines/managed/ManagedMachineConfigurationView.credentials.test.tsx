@@ -955,7 +955,7 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
-    it.each(['options', 'acquire'] as const)('opens the exact selected Connected Account from an authored provisioning refusal during %s', async phase => {
+    it.each(['options', 'acquire'] as const)('signs the exact selected Connected Account in again, in front, from an authored provisioning refusal during %s', async phase => {
         const serverId = await setupHome();
         const { PluginError } = await import('@happier-dev/plugin-sdk/errors');
         const reason = 'Choose a Vercel project for Sandboxes';
@@ -975,7 +975,7 @@ describe('managed provisioner credential purposes', () => {
             ...controller, actionId: 'machines.managed.acquire', tokenEpoch: 0,
             execute: () => ({ refused: true }), failure: refuse,
         });
-        const { buildConnectedAccountSettingsRoute } = await import('@/sync/domains/connectedServices/connectedAccountSettingsRoute');
+        const { Modal } = await import('@/modal');
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
             initialController={controller} />);
@@ -989,9 +989,18 @@ describe('managed provisioner credential purposes', () => {
             await pressCredentialOption(screen, 'computer-access', 'Computer access');
         }
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+        // Beside the account just chosen, the purpose row offers another account, never "Reconnect".
+        expect(screen.tree.findAll(node => node.props.testID === 'managed-config.connect:cloud-account'
+            && typeof node.props.onPress === 'function')[0]?.props.title).toBe('Use another account');
+        vi.mocked(Modal.show).mockClear();
         await screen.pressByTestIdAsync('managed-config.account-repair');
-        expect(route.push).toHaveBeenCalledWith(buildConnectedAccountSettingsRoute(cloud.service,
-            { kind: 'account', accountId: cloud.accountId }, { configure: true }));
+        // The account is signed in again in front of this page, never on a settings route pushed under it
+        // (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c).
+        await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.some(([config]) => config.chrome?.testID === 'connect-sheet')).toBe(true));
+        const sheet = [...vi.mocked(Modal.show).mock.calls].reverse().find(([config]) => config.chrome?.testID === 'connect-sheet')![0];
+        expect(sheet.props?.request).toMatchObject({ intent: 'reconnect', service: cloud.service, account: cloud });
+        expect(route.push).not.toHaveBeenCalled();
+        await act(async () => { sheet.onRequestClose?.(); });
         await screen.unmount();
     });
 
