@@ -914,14 +914,6 @@ export function DeploymentPlatformTargetEditor(
   // In Setup's card an existing resource is read as soon as it is chosen (lab dt10-cf-switch): no Check press, the
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
-  const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready || recoveryReady) ? null
-    : connectLabel ?? (connectionPending || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
-      : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
-      : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
-      : !account ? t('projects.deployments.platformLink.onPlatformBody')
-      : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
-      : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
-        : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
   const autoCheckKey = autoCheck && draft && account && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
     ? JSON.stringify(draft) : null;
   const autoChecked = React.useRef<string | null>(null);
@@ -932,14 +924,12 @@ export function DeploymentPlatformTargetEditor(
     autoChecked.current = autoCheckKey;
     runAutoCheck();
   }, [autoCheckKey, busy, runAutoCheck]);
-  React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
   const { onCreatingChange } = props;
   const creating = Boolean(create);
   React.useEffect(() => { onCreatingChange?.(creating); }, [onCreatingChange, creating]);
   React.useEffect(() => () => onWaitingForChange?.(null), [onWaitingForChange]);
-  // Before Create, the platform's inspect says what making this resource means (deploy auto-mode U8): read once per
-  // platform, account and source method, through the target's own inspect with no resource named.
-  // The create draft's own choices name how it deploys and which provider environment; the notice is read for those.
+  // Read the platform's consequences for the selected delivery and native target before Setup offers Create.
+  const controllerMachineId = props.environment.controllerMachineId;
   const draftMethod = DeploymentSourceMethodV1Schema.safeParse(draft?.sourceMethod);
   const createSourceMethod = draftMethod.success ? draftMethod.data : sourceMethod;
   const providerEnvironment = draft?.providerEnvironment;
@@ -947,7 +937,7 @@ export function DeploymentPlatformTargetEditor(
   // Branch-head deploy providers also disclose what Send builds (Pages source mode is fixed at creation).
   const needsProviderNotice = !gitCreateReview || target?.gitSource?.guarantee === 'branchHead';
   const noticeKey = needsProviderNotice && onPrepared && create && createIntentReady && target && account
-    ? JSON.stringify([target.key, account, createSourceMethod ?? null, providerEnvironment ?? null]) : null;
+    ? JSON.stringify([target.key, account, createSourceMethod ?? null, providerEnvironment ?? null, controllerMachineId ?? null]) : null;
   const [createNotice, setCreateNotice] = React.useState<Readonly<{
     key: string;
     notice: string | null;
@@ -963,9 +953,13 @@ export function DeploymentPlatformTargetEditor(
       repository: null, values: providerEnvironment === undefined ? {} : { providerEnvironment },
       ...(createSourceMethod ? { sourceMethod: createSourceMethod } : {}) });
     if (target.inspectInputSchema
-      && !isValidPluginJsonSchemaValue(compilePluginJsonSchema(target.inspectInputSchema), input)) return;
+      && !isValidPluginJsonSchemaValue(compilePluginJsonSchema(target.inspectInputSchema), input)) {
+      // Some inspect declarations only accept existing resources.
+      setCreateNotice({ key, notice: null, runtime: null });
+      return;
+    }
     void actions.inspectPlatformTarget(target.inspectActionId, input,
-      props.environment.controllerMachineId ? { externalActionTarget: { kind: 'machine', machineId: props.environment.controllerMachineId } } : undefined)
+      controllerMachineId ? { externalActionTarget: { kind: 'machine', machineId: controllerMachineId } } : undefined)
       .then(result => {
         if (!isCurrent()) return;
         const value = result.ok ? result.value : null;
@@ -979,6 +973,16 @@ export function DeploymentPlatformTargetEditor(
     return () => { current = false; };
   }, [noticeKey, readCreateNotice]);
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
+  const awaitingNotice = props.presentation === 'card' && noticeKey !== null && currentNotice === null;
+  const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
+    : connectLabel ?? (connectionPending || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
+      : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
+      : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
+      : !account ? t('projects.deployments.platformLink.onPlatformBody')
+      : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
+      : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
+        : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
+  React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
   const parentName = newParent ? getValueAtPath(values, newParent.namePath) : null;
   const parentScope = newParent ? fields.find(field => field.path === newParent.existingPath) : undefined;
   const selectedParentScope = parentScope ? readActionInputOptionValue(getValueAtPath(values, parentScope.path)) : undefined;
@@ -989,13 +993,13 @@ export function DeploymentPlatformTargetEditor(
   const reviewNotice = [parentReview, gitCreateReview, currentNotice?.notice].filter(Boolean).join(' ') || null;
   React.useEffect(() => {
     if (!onPrepared || !create) return;
-    if (!createIntentReady || !draft) { onPrepared(null); return; }
+    if (!createIntentReady || awaitingNotice || !draft) { onPrepared(null); return; }
     preparedCreateKey.current ??= randomUUID();
     onPrepared({ kind: 'create', requestKey: preparedCreateKey.current, providerCreate: readProviderCreate(draft),
       reviewNotice,
       ...(currentNotice?.runtime && controllerLabel ? { reviewRuntime: { ...currentNotice.runtime, machineName: controllerLabel } } : {}),
     });
-  }, [onPrepared, create, createIntentReady, draft, reviewNotice, currentNotice, controllerLabel]);
+  }, [onPrepared, create, createIntentReady, awaitingNotice, draft, reviewNotice, currentNotice, controllerLabel]);
   // The declared recovery prepares the same reviewed Create once its fields are answered; its approval says the rest.
   const recoveryKey = React.useRef<string | null>(null);
   React.useEffect(() => {

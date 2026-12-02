@@ -517,6 +517,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       explicitTarget: targetKey !== null && targetKey !== OWN_SERVER_TARGET ? { id: targetKey, targetClass: 'platform' } : undefined });
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
     const onPlatform = targetKey !== null && recommendation.target?.targetClass === 'platform';
+    const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;
     const railpackBuilder = railpack ? machines.find(machine => machine.id === (railpackBuilderId ?? chosen?.id)) ?? null : null;
@@ -743,7 +744,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           const deployRef = !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null;
           let sentDeploy = false;
           const setupFacts = { environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, machineId: chosen.id,
-            sourceMethod, ref: deployRef };
+            sourceMethod, ref: deployRef,
+            ...(detailsOpen && setupProviderNotice ? { renderedProviderNotice: setupProviderNotice } : {}) };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
@@ -1707,9 +1709,9 @@ export const DeploymentEnvironmentDraft = React.memo(
         platform: resolveQualifiedConnectedServiceRegistryDisplayName(serviceRegistry, platformTarget.service, t, localizePluginText) }),
         value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
       // The platform's own words on what making this resource means (a Pages source is final at creation).
-      ...(onPlatform && platformProvider?.reviewNotice && platformTarget ? [{ key: 'notice', label: platformTarget.title,
+      ...(setupProviderNotice && platformTarget ? [{ key: 'notice', label: platformTarget.title,
         value: <FieldValue mark={<PluginMark title={platformTarget.title} pluginId={platformTarget.pluginId} size="glyph" />}
-          value={platformProvider.reviewNotice} /> }] : []),
+          value={setupProviderNotice} /> }] : []),
     ];
     // What the hand-off's card is about (lab dt10): the app, who builds it (the platform; the Machine an upload is built on,
     // as Details says; the Machine that runs it), and the branch Setup named.

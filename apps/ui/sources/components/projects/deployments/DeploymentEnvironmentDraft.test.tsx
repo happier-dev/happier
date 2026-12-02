@@ -1652,7 +1652,7 @@ describe('Environment draft Machine Home', () => {
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
-      | 'useExisting') {
+      | 'useExisting' | 'providerNotice') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
@@ -1660,6 +1660,7 @@ describe('Environment draft Machine Home', () => {
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
+    const reviewNotice = continuation === 'providerNotice' ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1675,7 +1676,7 @@ describe('Environment draft Machine Home', () => {
     } as const;
     const pluginId = 'com.example.draft-platform-taken';
     const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, {
-      create: true, ...(checkout ? { createSourceMethod: 'gitIntegration' } : {}),
+      create: true, ...(checkout ? { createSourceMethod: 'gitIntegration' } : {}), ...(reviewNotice ? { reviewNotice, upload: true } : {}),
     });
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authoredPlugin.manifest,
       activate: api => authoredPlugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
@@ -1691,6 +1692,10 @@ describe('Environment draft Machine Home', () => {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      if (reviewNotice) homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: [{ id: 'checkout', serverId, machineId: 'runtime', rootPath: '/work/app', createdAtMs: 1,
+          source: { sourceId: 'source-app', revision: 3 } }],
+      }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0,
         execute: input => {
@@ -1738,8 +1743,8 @@ describe('Environment draft Machine Home', () => {
       homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: { ok: true,
         environment: createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'source-app',
           serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime',
-          ...(checkout ? { runtimeTargetLinkId: 'railway-link' } : {}) }),
-        targetLinks: checkout ? [createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: 'created-environment',
+          ...(checkout || reviewNotice ? { runtimeTargetLinkId: 'railway-link' } : {}) }),
+        targetLinks: checkout || reviewNotice ? [createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: 'created-environment',
           targetKind: 'beta', source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
           machines: [], members: [], machineId: undefined, installationId: undefined,
         })] : [] } });
@@ -1768,7 +1773,7 @@ describe('Environment draft Machine Home', () => {
               provisioned: true, provider: { providerIdentity: { providerResourceId: 'acknowledged-id' } } });
             return { ok: true, targetLinkId: 'linked', targetLinkRevision: 1, environmentId: 'created-environment', revision: 2 };
           }
-          return checkout ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1,
+          return checkout || reviewNotice ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1,
             environmentId: 'created-environment', revision: 2, createdResourceName: 'acknowledged-service' }
             : { refused: true };
         },
@@ -1833,7 +1838,27 @@ describe('Environment draft Machine Home', () => {
       const realActions = createDeploymentActions(account.accountLifetime, 'source-app');
       // Use <Environment>: that Environment's Deploy carries a review whose facts even match the Setup Machine.
       const deployedExisting: unknown[] = [];
-      const actions = continuation === 'useExisting' ? { ...realActions,
+      const actions = reviewNotice ? { ...realActions,
+        deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
+          expect(input).toMatchObject({ sourceMethod: 'upload' });
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { deploymentReview: {
+              sourceIntent: { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 3, sha: 'a'.repeat(40) },
+              sourceMethod: 'upload', controllerMachineId: 'runtime',
+              platform: {
+                targetLinkRevision: 1,
+                credentialPrincipal: { kind: 'account', accountId: 'alice', purpose: { consumer: { pluginId, localId: 'beta' }, purpose: 'manage' },
+                  target: { kind: 'account', account: { service: { pluginId, localId: 'beta' }, accountId: 'credential' } } },
+                providerIdentity: { providerAccountId: 'organization', providerResourceId: 'created-beta', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                preparedNative: { projectName: 'taken-project', reviewNotice },
+              },
+            } },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          attempts.push('deploy');
+          return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        } } as typeof realActions : continuation === 'useExisting' ? { ...realActions,
         deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
           const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
             preview: { hostReviewedChildren: { children: [{ action: { pluginId, localId: 'beta' }, role: 'deploy.source',
@@ -1881,6 +1906,11 @@ describe('Environment draft Machine Home', () => {
       const mode = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
       await settle(() => expect(mode(), screen.getTextContent()).toBeDefined());
       await act(async () => mode()!.props.onChange('create'));
+      if (reviewNotice) {
+        const delivery = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.draft.delivery');
+        expect(delivery).toBeDefined();
+        await act(async () => delivery!.props.onChange('upload'));
+      }
       const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
       await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
@@ -1891,6 +1921,18 @@ describe('Environment draft Machine Home', () => {
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
       await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
       expect(frame().waitingFor).toBeNull();
+      if (reviewNotice) {
+        await screen.pressByTestIdAsync('project-deployments.draft.result.details');
+        await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
+        expect(creates).toBe(0);
+        await act(async () => { void frame().press(); });
+        await settle(() => expect(attempts, screen.getTextContent()).toEqual(['deploy']));
+        expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
+        expect(creates).toBe(1);
+        expect(links).toBe(1);
+        await screen.unmount();
+        return;
+      }
       if (continuation === 'useExisting') {
         // Use <Environment> deploys an Environment whose ref, controller, delivery and credential Setup never showed: its
         // carried review always asks in place, and only the next press deploys (SEC-BATCH-6 M1).
@@ -2039,6 +2081,11 @@ describe('Environment draft Machine Home', () => {
       storage.setState(previous);
     }
   }
+
+  it('shows the provider notice before Create and deploys on that press after it was rendered', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-rendered-notice',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'providerNotice');
+  });
 
   it('creates a new Environment when an unlinked draft was intended for a different platform', async () => {
     await refusePlatformCreateAfterSave('draft-platform-other-intended',

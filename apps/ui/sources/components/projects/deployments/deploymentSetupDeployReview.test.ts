@@ -90,6 +90,18 @@ const ask = (preview: unknown, actionInput: unknown = input) =>
   );
 
 describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', () => {
+  it('accepts only the exact provider notice rendered before this press', () => {
+    const notice = 'Uploads build on the controller using the pinned toolchain.';
+    const preview = (reviewNotice: string) => platformPreview({
+      platform: { preparedNative: { projectName: 'field-guide-site', reviewNotice } },
+    });
+    const request = (reviewNotice: string) => ({ actionId: 'deployments.deploy', input, preview: preview(reviewNotice) });
+    const shown = { ...SHOWN, renderedProviderNotice: notice };
+    expect(setupShowedDeployReview(request(notice), shown)).toBe(true);
+    expect(setupShowedDeployReview(request(notice), SHOWN)).toBe(false);
+    expect(setupShowedDeployReview(request(`${notice} New provider conditions apply.`), shown)).toBe(false);
+  });
+
   it('Setup’s press answers a platform deploy whose every fact was on Setup: the link it made, its Machine, delivery and branch', () => {
     expect(ask(platformPreview())).toBe(true);
     // Steps alone, all on the Machine Setup named, read the same.

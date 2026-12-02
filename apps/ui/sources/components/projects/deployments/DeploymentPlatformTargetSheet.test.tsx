@@ -1435,9 +1435,11 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
   const settings = fixture === 'workers-settings';
-  const provider = settings ? 'workers' : fixture;
+  const uploadCard = fixture === 'workers-upload-card';
+  const card = settings || uploadCard;
+  const provider = fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
@@ -1477,7 +1479,9 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
   });
   receiverRpc.call.mockResolvedValue({ protocolVersion: 1, projection });
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+  const noticeReply = createDeferred<void>();
   const inspectPlatformTarget = vi.fn<ReturnType<typeof createDeploymentActions>['inspectPlatformTarget']>(async (_id, input) => {
+    if (uploadCard) await noticeReply.promise;
     try { return { ok: true, value: await kit.invokeAction(target.actions.inspect, input as JsonValue) }; }
     catch { return { ok: false, code: 'invalid_parameters' }; }
   });
@@ -1501,7 +1505,7 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
       environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
       ownerAccountId={accountId} lifetime={context.accountLifetime} initialTargetKey={qualified(target.id)}
       actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId), inspectPlatformTarget }}
-      {...(settings ? { sourceMethod: 'gitIntegration' as const, presentation: 'card' as const,
+      {...(card ? { sourceMethod: settings ? 'gitIntegration' as const : 'upload' as const, presentation: 'card' as const,
         renderSetup: (content: React.ReactNode, moreSettings: React.ReactNode) => <>
           <View testID="regular-setup">{content}</View><View testID="more-settings">{moreSettings}</View>
         </>,
@@ -1509,14 +1513,14 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
       onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
-    if (settings) {
+    if (card) {
       // The account has no Worker to pick, so Setup's card opens on New by itself (R3 D8); nothing to press.
     } else {
       const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
       if (!mode) throw new Error('Expected the provider creation mode');
       await act(async () => mode.props.onChange('create'));
     }
-    if (settings) {
+    if (card) {
       // Setup's card draws the new name as one field holding the mark, the name and its New badge.
       const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
       const newName = () => screen.root.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.platform.field:resourceName');
@@ -1526,6 +1530,14 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
       const nameField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'resourceName');
       await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
       await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
+    }
+    if (uploadCard) {
+      try {
+        await waitForHomeGovernance(() => expect(inspectPlatformTarget).toHaveBeenCalledOnce());
+        expect(prepared).toHaveBeenLastCalledWith(null);
+      } finally {
+        await act(async () => noticeReply.resolve());
+      }
     }
     if (settings) {
       const path = 'providerEnvironment.selection.builds.buildTokenChoice';

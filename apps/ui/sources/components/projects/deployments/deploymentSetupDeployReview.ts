@@ -21,6 +21,8 @@ export type DeploySetupFacts = Readonly<{
   sourceMethod: DeploymentSourceMethodV1 | undefined;
   /** The branch Setup named ("then deploys main"); null for a definition that carries its own. */
   ref: string | null;
+  /** The full provider notice rendered in Details before this press. */
+  renderedProviderNotice?: string;
 }>;
 
 /**
@@ -56,7 +58,7 @@ const DEPLOY_PREVIEW_KEYS: ReadonlySet<string> = new Set(['actionId', 'actionArg
  * Deploy an app (R6 D4, ORCH-TOP ruling 12-02): Setup is the review, so the deploy its press dispatches after Create is
  * answered by that same press when everything its carried review names was on Setup: the Environment and link the
  * press just made, the Machine Setup named, its delivery and branch, and steps that run only on that Machine. A fact
- * Setup never showed (a Compose inspection's services and risks, a provider's own notice, a production branch it kept,
+ * Setup never showed (a Compose inspection's services and risks, a new provider notice, a production branch it kept,
  * missing Git access, a step on another Machine) is new, and the review asks inline. The Deploy's credential
  * (`platform.credentialPrincipal`) is the connected account Setup's Account field showed, because the link this press
  * made was built from that choice. Only the after-Create Deploy uses this rule; any other Deploy asks.
@@ -114,7 +116,8 @@ export function setupShowedDeployReview(
   )
     return false;
   const native = review.platform.preparedNative;
-  if (native?.reviewNotice) return false;
+  if (native?.reviewNotice && native.reviewNotice !== shown.renderedProviderNotice)
+    return false;
   const branch = native?.productionBranchOutcome;
   if (
     branch &&
