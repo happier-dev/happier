@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { AccessibilityInfo, findNodeHandle, Platform } from 'react-native';
 import { listWebFocusableElements } from './webFocusableElements';
+import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
 
 type FocusableFocusReturnTarget = Readonly<{
     focus?: (options?: Readonly<{ preventScroll?: boolean }>) => void;
@@ -166,14 +167,15 @@ export function restoreFocusToBestTarget(
 
 /** A changed selection takes its first control, or the focusable empty list itself. */
 export function usePrimaryFocusReturn(selection: string | number | null, enabled = true) {
+    const modalEligible = useModalFocusEligibility();
     const targetRef = React.useRef<FocusableFocusReturnTarget | null>(null);
     const focus = React.useCallback(() => {
-        if (!enabled) return;
+        if (!enabled || !modalEligible) return;
         const target = targetRef.current;
         const primary = Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && target instanceof HTMLElement
             ? listWebFocusableElements(target)[0] : null;
         restoreFocusToBestTarget({ current: primary }, { current: target });
-    }, [enabled]);
+    }, [enabled, modalEligible]);
     React.useEffect(focus, [focus, selection]);
     return React.useCallback((target: FocusableFocusReturnTarget | null) => {
         targetRef.current = target;

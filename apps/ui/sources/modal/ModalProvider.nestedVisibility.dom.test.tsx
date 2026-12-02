@@ -26,6 +26,40 @@ vi.mock('react-native-keyboard-controller', async () => {
 const { ModalProvider, useVisibleModalId, useVisibleModalKind, useModalContentId } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
 const { motionTokens } = await import('@/components/ui/motion/motionTokens');
+const { usePrimaryFocusReturn } = await import('@/keyboard/focusReturn');
+const { requestInboxEmptyFocus, useInboxEmptyFocusRequest } = await import('@/activity/source/pendingNavigationRuntime');
+
+it('keeps focus in the visible dialog when presenting the last Inbox item mounts the empty heading', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function EmptyInbox() {
+        const ref = usePrimaryFocusReturn(useInboxEmptyFocusRequest());
+        return <h1 ref={ref} tabIndex={-1}>Nothing needs you</h1>;
+    }
+    function Detail() {
+        const ref = usePrimaryFocusReturn('failed-operation');
+        return <div ref={ref} tabIndex={-1}><button data-testid="detail-primary">Done</button></div>;
+    }
+    const app = (seen: boolean) => <ModalProvider>{seen ? <EmptyInbox /> : <button>Failed Create session</button>}</ModalProvider>;
+    try {
+        await act(async () => root.render(app(false)));
+        let id = '';
+        await act(async () => { id = Modal.show({ component: Detail }); });
+        const primary = document.querySelector('[data-testid="detail-primary"]');
+        expect(document.activeElement).toBe(primary);
+        // Opening an operation marks it seen and removes the last Inbox row.
+        await act(async () => root.render(app(true)));
+        expect(document.activeElement).toBe(primary);
+        await act(async () => { requestInboxEmptyFocus(); });
+        expect(document.activeElement).toBe(primary);
+        await act(async () => { Modal.hide(id); });
+        expect(document.activeElement).toBe(container.querySelector('h1'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
 
 /**
  * A route that presents modally (Settings) hosts its own ModalProvider inside the app's root one. The

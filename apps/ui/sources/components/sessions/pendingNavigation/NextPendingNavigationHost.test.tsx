@@ -18,6 +18,8 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
+// React-test-renderer has no DOM; exercise the real modal host above its Radix platform leaf.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -36,6 +38,7 @@ const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost'
 const { usePrimaryFocusReturn } = await import('@/keyboard/focusReturn');
 const { useInboxEmptyFocusRequest } = await import('@/activity/source/pendingNavigationRuntime');
 const { View } = await import('react-native');
+await import('@/components/inbox/actionOperations/ActionOperationDetailModal');
 const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 beforeEach(() => {
@@ -56,6 +59,39 @@ afterEach(async () => {
 });
 
 describe('mounted app-shell Next navigation', () => {
+    it('advances an answered request to the failed operation dialog, whose seen row then leaves the Inbox empty', async () => {
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
+        const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+        const serverId = await homes.addHome({ name: 'Failed operation Home', serverUrl: 'https://failed-next.test', accountId: 'next-owner' });
+        await homes.selectHomes([serverId]);
+        getStorage().setState({ isDataReady: true, profileScope: { serverId, accountId: 'next-owner' },
+            sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {} });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'failed-create', revision: 1,
+            actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'next-owner', machineId: 'machine' },
+            title: 'Create session', createdAt: Date.now(), settledAt: Date.now(), cancellation: 'unsupported',
+            error: { errorCode: 'agent_signed_out', error: 'Agent signed out' } }], snapshotComplete: true });
+        let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        function Observe() { modals = useModal().state.modals; return null; }
+        try {
+            await renderScreen(<ModalProvider><Observe /><KeyboardShortcutProvider handlers={{}}>
+                <NextPendingNavigationHost />
+            </KeyboardShortcutProvider></ModalProvider>);
+            await act(async () => { markSessionPendingAnswer({ serverId, sessionId: 'answered' }, 'write'); });
+            await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(modals).toMatchObject([{ type: 'custom', props: { serverId, operationId: 'failed-create' } }]);
+            expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(true);
+            let next!: ReturnType<typeof invokeNextPendingRequest>;
+            await act(async () => { next = invokeNextPendingRequest(); });
+            await act(async () => { expect(await next).toEqual({ status: 'none' }); });
+            expect(navigation.routes.at(-1)).toBe('/inbox');
+            expect(modals.some(modal => modal.visible)).toBe(true);
+        } finally {
+            actionOperationStore.reset();
+            actionOperationPresentationCoordinator.reset();
+        }
+    });
     it('navigates a real pending request through the mounted runtime and keyboard seam, and retires on unmount', async () => {
         const serverId = await homes.addHome({ name: 'Next Home', serverUrl: 'https://next-home.test', accountId: 'next-owner' });
         await homes.selectHomes([serverId]);
