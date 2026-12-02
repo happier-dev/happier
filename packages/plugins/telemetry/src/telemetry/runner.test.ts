@@ -11,7 +11,8 @@ import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { runTelemetryCollector, telemetryCollectorRunner } from './runner.js';
 import { createCaptureRuntime } from '../runtime.js';
-import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './databaseFindings.js';
+import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects, startDatabaseFindingProjection } from './databaseFindings.js';
+import { telemetryPartition } from './assignments.js';
 
 it('projects worktree findings in one summary read across healthy traces with no wire evidence', async () => {
     const fixture = createCaptureSqliteFixture();
@@ -388,7 +389,8 @@ it('groups armed production findings and consumes a recurrence after Clear befor
             await vi.waitFor(() => expect(selectedBindingReads).toBe(1));
             const findingReads = fixture.statements.slice(scanStart).filter(sql =>
                 /WITH (?:candidates|databaseTraces) AS MATERIALIZED/.test(sql));
-            expect(findingReads).toHaveLength(1);
+            // Evidence is scanned only once the armed binding read has answered.
+            expect(findingReads).toHaveLength(0);
             await sendTrace(neighborToken);
             expect(databaseFindings).toHaveLength(0);
         } finally {
@@ -516,3 +518,43 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         finally { fixture.close(); }
     }
 }, 60_000);
+
+describe('production database finding demand', () => {
+    async function observeBatches(armed: boolean, batches: number) {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const environmentId = 'assigned';
+            const partition = telemetryPartition(environmentId);
+            const subject = { kind: 'database', serverId: 'home', target: { kind: 'binding', bindingId: 'orders-link' } } as const;
+            let reads = 0;
+            const source = {
+                async read() { reads++; return armed ? [{ engine: 'postgresql', hostname: 'orders-db.test', port: 5432, database: 'orders', subject }] : []; },
+                subscribeChanged() { return () => {}; },
+            } as unknown as Parameters<typeof startDatabaseFindingProjection>[0]['source'];
+            const context = { signal: new AbortController().signal, services: { logger: { warn() {} }, events: { plugin: { async emit() {} } } } } as unknown as BackgroundServiceContext;
+            const projection = startDatabaseFindingProjection({ context, runtime, source, serverId: 'home', machineId: 'collector' });
+            projection.assignmentsChanged([environmentId]);
+            const start = fixture.statements.length;
+            for (let batch = 0; batch < batches; batch++) {
+                const traceId = batch.toString(16).padStart(32, '0');
+                await runtime.store.write([{ id: traceId, worktree: partition, kind: 'span', source: 'otlp', traceId, spanId: '0000000000000001', spanKind: 2, at: batch }]);
+                projection.tracesCommitted(partition, [traceId]);
+            }
+            await new Promise<void>(resolve => setImmediate(resolve));
+            await projection.stop();
+            return { reads, evidenceReads: fixture.statements.slice(start).filter(sql => /SELECT[\s\S]+FROM captureSummaries/.test(sql)).length };
+        } finally { fixture.close(); }
+    }
+
+    it('reads no capture evidence for batches while no database finding automation is armed', async () => {
+        expect(await observeBatches(false, 5)).toEqual({ reads: 1, evidenceReads: 0 });
+    });
+
+    it('still scans every batch for an armed database finding automation and reads the bindings once', async () => {
+        const { reads, evidenceReads } = await observeBatches(true, 5);
+        expect(reads).toBe(1);
+        expect(evidenceReads).toBeGreaterThanOrEqual(5);
+    });
+});

@@ -11,8 +11,8 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
     const schema='relation' in selection&&selection.relation?selection.relation.schema:'schema' in selection?selection.schema:'main';
     const qualified=quoteSqliteIdentifier(schema);
     const page=()=> 'page' in selection?` LIMIT ${bind(selection.page.rows+1)} OFFSET ${bind(selection.page.offset??0)}`:'';
-    const predicate=()=> 'relation' in selection&&selection.relation?`t.name=${bind(selection.relation.name)}`:
-        'search' in selection&&selection.search!==undefined?`instr(t.name,${bind(selection.search)})>0`:'TRUE';
+    const predicate=(column='t.name')=> 'relation' in selection&&selection.relation?`${column}=${bind(selection.relation.name)}`:
+        'search' in selection&&selection.search!==undefined?`instr(${column},${bind(selection.search)})>0`:'TRUE';
     if(operation.group==='size') {
         if(operation.selection.relation) {
             if(!capabilities.dbstat)return {status:'unavailable',reason:'dbstat_unavailable'};
@@ -25,12 +25,15 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
         rows=>statsSize(rows[0]??{},'page_allocation'));
     }
     if(operation.group==='tables') {
+        // The page is ordered by allocation, so every candidate's size is needed: one dbstat pass, not a probe per table and sort key.
+        const sized=capabilities.dbstat?`WITH sizes AS (SELECT name,SUM(pgsize) AS bytes FROM ${qualified}.dbstat WHERE ${predicate('name')} GROUP BY name) `:'';
         const where=predicate();
-        const sizes=capabilities.dbstat?`,CAST((SELECT COALESCE(SUM(pgsize),0) FROM ${qualified}.dbstat WHERE name=t.name) AS TEXT) AS size_bytes`:'';
-        const order=capabilities.dbstat?'CAST(size_bytes AS INTEGER) DESC,t.name':'t.name';
+        const sizes=capabilities.dbstat?',CAST(COALESCE(s.bytes,0) AS TEXT) AS size_bytes':'';
+        const join=capabilities.dbstat?'LEFT JOIN sizes s ON s.name=t.name':'';
+        const order=capabilities.dbstat?'COALESCE(s.bytes,0) DESC,t.name':'t.name';
         const pagination=page();
-        return statsSqlPlan('sqlite',operation,{sql:`SELECT t.name AS key,${bind(schema)} AS schema_name,t.name AS relation_name${sizes}
-            FROM ${qualified}.sqlite_schema t WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
+        return statsSqlPlan('sqlite',operation,{sql:`${sized}SELECT t.name AS key,${bind(schema)} AS schema_name,t.name AS relation_name${sizes}
+            FROM ${qualified}.sqlite_schema t ${join} WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
             ORDER BY ${order}${pagination}`,parameters},rows=>rows.map(row=>({relation:statsRelation(row),
             ...(row.size_bytes===undefined?{}:{size:statsSize(row,'page_allocation')})})),capabilities.dbstat?[]:['dbstat_unavailable']);
     }

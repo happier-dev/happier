@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { compilePostgresqlStatsV1 } from './postgresql/stats.js';
 import { compileMysqlStatsV1 } from './mysql/stats.js';
@@ -15,9 +16,11 @@ function compiled(plan: DatabaseStatsSqlPlanV1) {
 function executeSqlite(plan: DatabaseStatsSqlPlanV1, setup = 'CREATE TABLE selected(first TEXT, second TEXT); CREATE INDEX selected_reverse ON selected(second,first); CREATE TABLE neighbor(private TEXT);') {
     const operation = compiled(plan);
     const statement = operation.statements[0]!;
-    const bindings = statement.parameters.flatMap((value, index) => ['-cmd', `.parameter set ?${index + 1} '${String(value).replaceAll("'", "''")}'`]);
-    const rows = JSON.parse(execFileSync('sqlite3', [...bindings, ':memory:', '-json', `${setup} ${statement.sql}`], { encoding: 'utf8' })) as DatabaseStatsNativeRowV1[];
-    return operation.decode([rows], context);
+    const database = new DatabaseSync(':memory:');
+    database.exec(setup);
+    const rows = database.prepare(statement.sql).all(...statement.parameters) as DatabaseStatsNativeRowV1[];
+    database.close();
+    return operation.decode([rows.map(row => ({ ...row }))], context);
 }
 describe('shared stats dialects', () => {
     it('pages SQLite tables by numeric allocation with dbstat and by name without it', () => {
@@ -31,6 +34,29 @@ describe('shared stats dialects', () => {
         }
         expect(read(0, false)).toMatchObject({ status: 'available', coverage: { status: 'partial' },
             data: [{ relation: { name: 'alpha' } }] });
+    });
+    it('reads SQLite table allocation in one dbstat pass however many tables the page orders', () => {
+        const database = new DatabaseSync(':memory:');
+        database.exec('CREATE TABLE alpha(payload BLOB); CREATE TABLE beta(payload BLOB); CREATE TABLE zeta(payload BLOB); INSERT INTO zeta VALUES (zeroblob(16000));');
+        const statementFor = (selection: Parameters<typeof compileSqliteStatsV1>[0]['selection']) =>
+            compiled(compileSqliteStatsV1({ kind: 'stats.read', group: 'tables', selection }, { dbstat: true })).statements[0]!;
+        const dbstatScans = (selection: Parameters<typeof compileSqliteStatsV1>[0]['selection']) => {
+            const statement = statementFor(selection);
+            const plan = database.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.parameters) as { detail: string }[];
+            return plan.filter(row => row.detail.includes('dbstat')).length;
+        };
+        expect(dbstatScans({ schema: 'main', page: { rows: 50 } })).toBe(1);
+        expect(dbstatScans({ schema: 'main', search: 'et', page: { rows: 50 } })).toBe(1);
+        expect(dbstatScans({ relation: { schema: 'main', name: 'beta' } })).toBe(1);
+        const read = (selection: Parameters<typeof compileSqliteStatsV1>[0]['selection']) => {
+            const statement = statementFor(selection);
+            return (database.prepare(statement.sql).all(...statement.parameters) as { relation_name: string; size_bytes: string }[])
+                .map(row => row.relation_name);
+        };
+        expect(read({ schema: 'main', page: { rows: 50 } })).toEqual(['zeta', 'alpha', 'beta']);
+        expect(read({ schema: 'main', search: 'et', page: { rows: 50 } })).toEqual(['zeta', 'beta']);
+        expect(read({ relation: { schema: 'main', name: 'beta' } })).toEqual(['beta']);
+        database.close();
     });
     it('retains PostgreSQL automatic maintenance timestamps independently from manual maintenance', () => {
         const plan = compiled(compilePostgresqlStatsV1({ kind: 'stats.read', group: 'tables', selection: { relation: { schema: 'public', name: 'items' } } }));

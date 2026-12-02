@@ -606,6 +606,7 @@ describe('Database workbench surfaces', () => {
     let running = stage !== 'open';
     let readsAvailable = stage === 'refresh';
     let serviceChanged: (() => void) | undefined;
+    let observedService = false;
     const refusal = failure === 'stopped'
       ? new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' })
       : new PluginError({ code: failure === 'removed' ? 'database_target_unavailable' : 'saved_secret_unavailable' });
@@ -628,7 +629,7 @@ describe('Database workbench surfaces', () => {
           databaseWorkbench: {
             activityResource: () => { throw new Error('Unexpected Activity demand'); },
             lastLook: () => { throw new Error('Unexpected Activity counters'); },
-            useWorktreeTargetChanges: (selected, onChanged) => { if (selected) serviceChanged = onChanged; },
+            useWorktreeTargetChanges: (selected, onChanged) => { if (selected) { observedService = true; serviceChanged = onChanged; } },
             renderWorktreeServiceStart: input => {
               expect(input).toEqual(target);
               return <Button title="Start" onPress={() => { running = true; readsAvailable = true; }} />;
@@ -656,6 +657,8 @@ describe('Database workbench surfaces', () => {
       if (stage === 'refresh') {
         await settle(20);
         expect(await fixture.getByText('48212')).toBeTruthy();
+        // A healthy service-backed table observes nothing; the membership watch starts with the stopped refusal.
+        expect(observedService).toBe(false);
         readsAvailable = false;
         await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
       }
@@ -668,6 +671,7 @@ describe('Database workbench surfaces', () => {
       const title = failure === 'stopped' ? 'The dev server is stopped'
         : failure === 'removed' ? 'The database isn’t answering' : 'The Saved Secret for this database is unavailable';
       const button = await fixture.findByRole('button', { name: recovery });
+      expect(observedService).toBe(failure === 'stopped');
       expect(await fixture.getByText(title)).toBeTruthy();
       expect(document.body.textContent).not.toContain(refusal.code);
       expect(document.body.textContent).not.toContain('Something went wrong');

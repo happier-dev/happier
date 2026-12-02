@@ -430,10 +430,9 @@ FROM selected ORDER BY at DESC,id DESC`;
     if (input.since !== undefined) { predicates.push('at >= ?'); params.push(input.since); }
     if (input.until !== undefined) { predicates.push('at < ?'); params.push(input.until); }
     const endpoint = input.endpoint;
-    const keys: string[] = [];
-    if (endpoint) { keys.push('serviceName = ?', 'method = ?', 'route = ?'); params.push(endpoint.serviceName, endpoint.method, endpoint.route); }
-    if (input.route) { keys.push('method = ?', 'route = ?'); params.push(input.route.method, input.route.route); }
-    const selectedKey = keys.length ? `WHERE ${keys.join(' AND ')}` : '';
+    // A selected endpoint or route decides its candidates before they are materialized and attributed.
+    if (endpoint) { predicates.push("COALESCE(serviceName,'') = ?", 'endpointMethod = ?', 'endpointRoute = ?'); params.push(endpoint.serviceName, endpoint.method, endpoint.route); }
+    if (input.route) { predicates.push('endpointMethod = ?', 'endpointRoute = ?'); params.push(input.route.method, input.route.route); }
     const after = cursor ? 'WHERE (serviceName,method,route) > (?,?,?)' : '';
     if (cursor) params.push(cursor.serviceName, cursor.method, cursor.route);
     const order = input.orderBy ? '1.0 * totalDurationMs / requestCount DESC, serviceName,method,route' : 'serviceName,method,route';
@@ -446,7 +445,7 @@ endpointCandidates AS MATERIALIZED (SELECT id,at,traceId,spanId,COALESCE(service
 endpointGroups AS (
  SELECT serviceName,method,route,COUNT(*) AS requestCount,
  SUM(CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END) AS errorCount,
- SUM(COALESCE(durationMs,0)) AS totalDurationMs FROM endpointCandidates ${selectedKey} GROUP BY serviceName,method,route
+ SUM(COALESCE(durationMs,0)) AS totalDurationMs FROM endpointCandidates GROUP BY serviceName,method,route
 ),
 selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?${rankedOffset}),
 endpointRequestVersions AS (

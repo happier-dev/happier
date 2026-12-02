@@ -141,13 +141,13 @@ export function startDatabaseFindingProjection(input: Readonly<{
             const environmentId = partition.slice(TELEMETRY_PARTITION_PREFIX.length);
             const snapshot = bindings.get(environmentId);
             if (!snapshot || partition !== telemetryPartition(environmentId)) return;
-            if (snapshot.matches instanceof Map && snapshot.matches.size === 0) return;
-            retain(publish({ source: { kind: 'environment', environmentId, serverId }, sourceScope: { serverId, machineId },
+            // The binding owner answers an unarmed Account with no rows: no automation consumes evidence, so none is read.
+            retain(Promise.resolve(readMatches(environmentId, snapshot)).then(matches => matches.size === 0 ? undefined : publish({
+                source: { kind: 'environment', environmentId, serverId }, sourceScope: { serverId, machineId },
                 partition, traceIds, isCurrent: () => bindings.get(environmentId) === snapshot,
                 async selectSubjects(trace, endpointKeys) {
                     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
-                    if (!endpointKeys || !trace.repeatedQueries.some(repetition => endpointKeys.has(repetition.observationIds[0]))) return selected;
-                    const matches = await readMatches(environmentId, snapshot);
+                    if (!endpointKeys) return selected;
                     for (const repetition of trace.repeatedQueries) {
                         const key = endpointKeys.get(repetition.observationIds[0]);
                         const subject = key === undefined ? undefined : matches.get(key);
@@ -157,7 +157,7 @@ export function startDatabaseFindingProjection(input: Readonly<{
                     }
                     return selected;
                 },
-            }));
+            })));
         },
         async stop() {
             unsubscribe();

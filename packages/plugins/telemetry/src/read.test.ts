@@ -110,6 +110,26 @@ describe('selected capture reads through SQLite', () => {
         } finally { f.close(); }
     });
 
+    it('reads a selected route or endpoint alone, with its own database time, while other routes share the Environment', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const store = createCaptureStore(f.db, () => {});
+            await store.write([
+                root('request-a', 'trace-a', 10),
+                { ...root('request-b', 'trace-b', 20), endpointRoute: '/widgets/:id', durationMs: 40 },
+                { ...root('request-c', 'trace-c', 30), serviceName: 'worker' },
+                query('query-a', 'a'), { ...query('query-b', 'b'), traceId: 'trace-b', parentSpanId: 'request-b', durationMs: 7 },
+            ]);
+            const read = createCaptureReader(store);
+            const byRoute = await read.endpoints({ worktree, limit: 10, pageSize: 10, route: { method: 'GET', route: '/widgets/:id' } });
+            expect(byRoute).toEqual([expect.objectContaining({ serviceName: 'api', route: '/widgets/:id', requestCount: 1, databaseTimeMs: 7 })]);
+            const byEndpoint = await read.endpoints({ worktree, limit: 10, pageSize: 10, endpoint: { serviceName: 'worker', method: 'GET', route: '/users/:id' } });
+            expect(byEndpoint).toEqual([expect.objectContaining({ serviceName: 'worker', route: '/users/:id', requestCount: 1 })]);
+            expect(await read.endpoints({ worktree, limit: 10, pageSize: 10, endpoint: { serviceName: 'api', method: 'GET', route: '/missing' } })).toEqual([]);
+        } finally { f.close(); }
+    });
+
     it('attributes database time to the nearest server request when one trace crosses several endpoints', async () => {
         const f = createCaptureSqliteFixture();
         try {

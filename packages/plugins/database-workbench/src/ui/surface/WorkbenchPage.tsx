@@ -153,7 +153,7 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
   const failure = linked.status === 'unavailable' ? linked : null;
   const recovery = useWorkbenchReadRecovery(target, workbenchReadRefusalCode(failure?.error),
-    () => failure?.retry(), linked.status !== 'ready');
+    () => failure?.retry());
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
     // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content

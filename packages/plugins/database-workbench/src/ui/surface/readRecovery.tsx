@@ -12,7 +12,7 @@ export function workbenchReadRefusalCode(error: unknown): string | undefined {
 }
 
 /** Present the same recovery when an initial read or a held connection's reopen is refused. */
-export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string | undefined, retry: () => void, observeService = true) {
+export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string | undefined, retry: () => void) {
   const host = useHostDatabaseWorkbench();
   const t = usePluginTranslation();
   const worktreeService = target.kind === 'worktree' && target.source.kind === 'service' ? target : null;
@@ -21,10 +21,11 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string 
     const { source: _source, ...scope } = worktreeService;
     return scope;
   }, [worktreeService]);
-  const retryOnServiceChange = useRef<(() => void) | null>(null);
-  retryOnServiceChange.current = code === 'database_service_stopped' ? retry : null;
-  const serviceChanged = useCallback(() => retryOnServiceChange.current?.(), []);
-  host?.useWorktreeTargetChanges?.(observeService ? serviceScope : null, serviceChanged);
+  const latestRetry = useRef(retry);
+  latestRetry.current = retry;
+  const serviceChanged = useCallback(() => latestRetry.current(), []);
+  // Only a stopped service waits on membership; a subscribing host reports a service already running, so nothing is missed.
+  host?.useWorktreeTargetChanges?.(code === 'database_service_stopped' ? serviceScope : null, serviceChanged);
 
   const fullPage = code === 'read_role_setup_required' && target.kind === 'managed_deployment';
   return { fullPage, render({ display, railNamesIt = false, size = 'page', retryLabel }: Readonly<{
