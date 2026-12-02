@@ -44,7 +44,9 @@ const { HeaderHeightContext } = await import('@react-navigation/elements');
 const { View, Text, TextInput } = await import('react-native');
 const { SessionCockpitChromeRegistryProvider, useSessionCockpitPageBottomClearance } =
     await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
-const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+const { KeyboardShortcutProvider, useKeyboardCommand, useKeyboardShortcutHandlers } = await import('@/keyboard/KeyboardShortcutProvider');
+const { TabBarNewSessionButton } = await import('@/components/ui/navigation/TabBarNewSessionButton');
+const { usePaneRegionFocusBoundary } = await import('@/components/appShell/panes/paneRegion');
 await import('../NewSessionScreen');
 
 afterEach(async () => { await account.reset(); });
@@ -141,6 +143,66 @@ it.each([1440, 390])('preserves the RN Web Session under the dock at %i px', asy
         expectSamePage();
         expect(document.activeElement).toBe(pageInput);
         expect(host.querySelector('[data-testid="new-session-docked-retained"]')?.hasAttribute('inert')).toBe(true);
+    } finally {
+        await React.act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+function FocusReturnPage(props: Readonly<{ fallback: 'composer' | 'list' | null }>) {
+    const composer = React.useRef<React.ElementRef<typeof TextInput>>(null);
+    const focusList = usePaneRegionFocusBoundary('sessionList', props.fallback === 'list', undefined, 'region');
+    useKeyboardShortcutHandlers(props.fallback === 'composer' ? { 'composer.focus': () => { composer.current?.focus(); } } : {});
+    return props.fallback === 'composer'
+        ? <TextInput testID="page-composer" ref={composer} />
+        : <div ref={focusList.ref} onFocusCapture={focusList.onFocusCapture} tabIndex={0}>
+            <button type="button" data-testid="first-session">First session</button>
+            <button type="button">Second session</button>
+        </div>;
+}
+
+it.each([
+    { width: 390, placement: 'tabBar', fallback: null, target: 'tabbar-start-new-session' },
+    { width: 1440, placement: 'sidebar', fallback: null, target: 'sidebar-start-new-session' },
+    { width: 390, placement: 'tabBar', fallback: 'composer', target: 'page-composer' },
+    { width: 390, placement: 'tabBar', fallback: 'list', target: 'first-session' },
+] as const)('returns focus to $target when the RN Web dock closes at $width px', async ({ width, placement, fallback, target }) => {
+    viewport.width = width;
+    await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+    const host = document.createElement('div');
+    host.style.cssText = `display: flex; width: ${width}px; height: 900px;`;
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const render = (showOpener: boolean) => React.act(async () => root.render(
+        <NavigationContext.Provider value={createNavigationPropMock()}>
+            <HeaderHeightContext.Provider value={0}>
+                <KeyboardShortcutProvider handlers={{}}>
+                    <NewSessionShellHostProvider>
+                        <SessionCockpitChromeRegistryProvider>
+                            <NewSessionDockedHost>
+                                <FocusReturnPage fallback={fallback} />
+                                {showOpener ? <TabBarNewSessionButton placement={placement} /> : null}
+                            </NewSessionDockedHost>
+                        </SessionCockpitChromeRegistryProvider>
+                    </NewSessionShellHostProvider>
+                </KeyboardShortcutProvider>
+            </HeaderHeightContext.Provider>
+        </NavigationContext.Provider>,
+    ));
+    try {
+        await render(true);
+        const opener = byId(placement === 'tabBar' ? 'tabbar-start-new-session' : 'sidebar-start-new-session')!;
+        expect(document.activeElement).toBe(document.body);
+        await React.act(async () => opener.click());
+        await vi.waitFor(() => expect(byId('new-session-composer-input')?.contains(document.activeElement)).toBe(true));
+        if (fallback) {
+            await render(false);
+            expect(opener.isConnected).toBe(false);
+        }
+        await React.act(async () => byId('new-session-composer-close')!.click());
+        expect(byId('new-session-docked-retained')?.hasAttribute('inert')).toBe(true);
+        expect(document.activeElement).toBe(byId(target));
     } finally {
         await React.act(async () => root.unmount());
         host.remove();

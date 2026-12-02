@@ -47,14 +47,15 @@ export function usePaneRegionFocusBoundary(
                         ? (root instanceof HTMLElement && root.contains(document.activeElement))
                             || (additionalRoot instanceof HTMLElement && additionalRoot.contains(document.activeElement))
                         : lastFocusedRegion === region,
-                    focus: () => {
-                        // Landmarks enter their current control; semantic keyboard zones own
-                        // navigation themselves and enter through their existing root handlers.
-                        const entryTarget = entry === 'region' ? root : [root, additionalRoot].flatMap(candidate => (
+                    focus: (requestedEntry) => {
+                        // Keyboard cycling enters a semantic zone through its root. A return to
+                        // the first control skips previously focused rows and uses the same zone.
+                        const first = requestedEntry === 'first';
+                        const entryTarget = entry === 'region' && !first ? root : [root, additionalRoot].flatMap(candidate => (
                             typeof HTMLElement !== 'undefined' && candidate instanceof HTMLElement
                                 ? listWebFocusableElements(candidate) : []
                         ))[0] ?? root;
-                        const restored = restoreFocusToBestTarget(lastTarget, { current: entryTarget });
+                        const restored = restoreFocusToBestTarget(first ? null : lastTarget, { current: entryTarget });
                         if (restored) lastFocusedRegion = region;
                         return restored;
                     },

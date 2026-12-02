@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { focusNamedPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
 import { useFloatingBackdropPicture } from '@/components/atmosphere/atmosphereBackdrop';
 import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { useAtmosphereStageSnapshot } from '@/components/atmosphere/atmosphereStage';
@@ -20,7 +21,9 @@ import { requestRegisteredComposerBlur } from '@/components/sessions/presentatio
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
 import { PopoverScope } from '@/components/ui/popover';
 import { EscapeLayerProvider, ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
-import { readDocumentFocusReturnTarget, restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+import { readDocumentFocusReturnTarget, readFocusReturnTarget, restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
+import { isEligibleFocusTarget } from '@/keyboard/webFocusableElements';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import { SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
@@ -182,18 +185,23 @@ function NewSessionDockedRuntime() {
     const shown = shell?.visible === true && !shell.collapsed;
     const active = shell?.interactive === true;
     const pathname = usePathname();
-    const current = React.useRef({ active, pathname });
-    current.current = { active, pathname };
+    const executeKeyboardCommand = useKeyboardCommand();
+    const presentation = { active, pathname, origin: shell?.origin, executeKeyboardCommand };
+    const current = React.useRef(presentation);
+    current.current = presentation;
     React.useLayoutEffect(() => {
         if (!active) return;
-        const previousFocus = Platform.OS === 'web' && typeof document !== 'undefined'
+        const web = Platform.OS === 'web' && typeof document !== 'undefined';
+        const returnTarget = readFocusReturnTarget(current.current.origin) ?? (web
             ? readDocumentFocusReturnTarget(document)
-            : TextInput.State?.currentlyFocusedInput?.();
+            : TextInput.State?.currentlyFocusedInput?.());
         return () => queueMicrotask(() => {
             // Let the retained input blur and React finish restoring selection before returning focus.
-            if (!current.current.active && current.current.pathname === pathname) {
-                restoreFocusToBestTarget({ current: previousFocus });
-            }
+            if (current.current.active || current.current.pathname !== pathname) return;
+            if (restoreFocusToBestTarget({ current: returnTarget })) return;
+            if (current.current.executeKeyboardCommand('composer.focus')
+                && (!web || isEligibleFocusTarget(readDocumentFocusReturnTarget(document)))) return;
+            if (!focusNamedPaneRegion('sessionList', 'first')) focusNamedPaneRegion('main');
         });
     }, [active, pathname]);
     const setRetainedView = React.useCallback((view: View | null) => {

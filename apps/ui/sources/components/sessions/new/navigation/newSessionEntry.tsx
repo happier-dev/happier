@@ -6,6 +6,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSetting, useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
+import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntryRoute';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
@@ -39,7 +40,7 @@ export type NewSessionShellHost = Readonly<{
     focusRequest: number;
     /**
      * The control that opened the dock, for this open only: the dock seats in the page pane that holds it. Entries
-     * from outside a page pane (the sidebar's New, the shortcut, Home) carry none and keep the page's main column.
+     * from outside a page pane keep the page's main column even when a control supplied a focus origin.
      */
     origin: unknown;
     open: (params?: NewSessionHostParams, forceFresh?: boolean, origin?: unknown) => void;
@@ -198,12 +199,12 @@ export function useNewSessionEntryRouter(): ReturnType<typeof useRouter> {
     }), [router, shell?.open]);
 }
 
-export function useOpenNewSession(): (options?: Readonly<{ forceFresh?: boolean }>) => void {
+export function useOpenNewSession(): (options?: Readonly<{ forceFresh?: boolean; opener?: FocusReturnTarget }>) => void {
     const shell = React.useContext(ShellHostContext);
     const router = useRouter();
     const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     return React.useCallback((options) => {
-        if (shell?.enabled) { shell.open(undefined, options?.forceFresh); return; }
+        if (shell?.enabled) { shell.open(undefined, options?.forceFresh, options?.opener); return; }
         const { draftId, draftOrigin } = resolveOrdinaryEntry(options);
         router.push({ pathname: '/new', params: { draftId, draftOrigin } });
     }, [resolveOrdinaryEntry, router, shell]);

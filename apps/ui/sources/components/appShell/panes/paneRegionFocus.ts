@@ -1,6 +1,7 @@
 export const PANE_KEYBOARD_REGION_ORDER = ['rail', 'navigation', 'right', 'details', 'main', 'bottom'] as const;
 export type PaneKeyboardRegion = typeof PANE_KEYBOARD_REGION_ORDER[number] | 'sessionList' | 'rightTabs';
-type PaneRegionFocusOwner = Readonly<{ visible: boolean; containsFocus: boolean; focus(): boolean }>;
+type PaneRegionFocusEntry = 'first';
+type PaneRegionFocusOwner = Readonly<{ visible: boolean; containsFocus: boolean; focus(entry?: PaneRegionFocusEntry): boolean }>;
 
 /** Geometry owners publish visibility; cycling never guesses presentation from retained content. */
 export function createPaneRegionFocusModel() {
@@ -16,9 +17,9 @@ export function createPaneRegionFocusModel() {
             entries.set(read, fallback);
             return () => { entries.delete(read); if (entries.size === 0) owners.delete(region); };
         },
-        focusRegion(region: PaneKeyboardRegion): boolean {
+        focusRegion(region: PaneKeyboardRegion, entry?: PaneRegionFocusEntry): boolean {
             const owner = readOwner(region);
-            return owner?.visible === true && owner.focus();
+            return owner?.visible === true && owner.focus(entry);
         },
         focus(direction: 'next' | 'previous'): boolean {
             const visible = PANE_KEYBOARD_REGION_ORDER.flatMap(region => {
@@ -40,4 +41,6 @@ export function createPaneRegionFocusModel() {
 
 export const paneRegionFocus = createPaneRegionFocusModel();
 export function focusPaneRegion(direction: 'next' | 'previous'): boolean { return paneRegionFocus.focus(direction); }
-export function focusNamedPaneRegion(region: PaneKeyboardRegion): boolean { return paneRegionFocus.focusRegion(region); }
+export function focusNamedPaneRegion(region: PaneKeyboardRegion, entry?: PaneRegionFocusEntry): boolean {
+    return paneRegionFocus.focusRegion(region, entry);
+}

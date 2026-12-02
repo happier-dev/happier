@@ -46,8 +46,13 @@ function isCurrentFocusTarget(target: FocusReturnTarget): target is FocusableFoc
     return typeof target === 'object' && target !== null && target.isConnected !== false;
 }
 
-function isNativeFocusTarget(target: FocusReturnTarget): target is NativeFocusReturnTarget {
+function isNativeFocusTarget(target: unknown): target is NativeFocusReturnTarget {
     return typeof target === 'number' && Number.isInteger(target) && target > 0;
+}
+
+/** Reads a screen's existing origin as a focus target without substituting current document focus. */
+export function readFocusReturnTarget(target: unknown): FocusReturnTarget {
+    return canFocusTarget(target) || isNativeFocusTarget(target) ? target : null;
 }
 
 function isRestorableFocusTarget(target: FocusReturnTarget): target is NonNullable<FocusReturnTarget> {
@@ -139,7 +144,7 @@ export function readPressFocusReturnTarget(event: unknown): FocusReturnTarget {
         : null;
     if (canFocusTarget(press?.currentTarget)) return press.currentTarget;
     const nativeTag = press?.nativeEvent?.target;
-    if (isNativeFocusTarget(nativeTag as FocusReturnTarget)) return nativeTag as NativeFocusReturnTarget;
+    if (isNativeFocusTarget(nativeTag)) return nativeTag;
     return typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
 }
 

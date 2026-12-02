@@ -8,6 +8,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { readPressFocusReturnTarget } from '@/keyboard/focusReturn';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useSetting } from '@/sync/store/settingsReadHooks';
@@ -77,6 +78,7 @@ export function useTabBarNewSessionPress() {
     return React.useCallback((event?: unknown) => {
         openNewSession({
             forceFresh: shouldForceFreshNewSessionEntryFromPressEvent(event),
+            opener: readPressFocusReturnTarget(event),
         });
     }, [openNewSession]);
 }
