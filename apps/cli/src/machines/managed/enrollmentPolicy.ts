@@ -35,17 +35,17 @@ async function dispatchEnrollmentPolicyChild<TInput extends Readonly<{ machineId
         isCurrent: async () => !options.signal?.aborted });
 }
 
-async function recordEnrollmentAdministratorAccess(input: ManagedMachineAcquisitionDriverInput, machine: ManagedMachineFullV1, options: ManagedMachineExecutionOptions): Promise<void> {
+async function recordEnrollmentAdministratorAccess(input: ManagedMachineAcquisitionDriverInput, machine: ManagedMachineFullV1,
+    options: ManagedMachineExecutionOptions, comparison: 'field' | 'initial'): Promise<void> {
     const policy = resolveManagedMachineEnrollmentAdminAccessV1(machine.enrollmentIdentity);
     if (!policy) return;
     options.context?.operationProgress?.update({ phase: 'machines.setup.adminAccess.set', label: 'Configuring administrator access' });
     if (!options.context || !machine.enrolledMachineId) throw new ManagedMachineControllerError('enrollment_retired');
-    // The initial field is None; field comparison may rebase unrelated
-    // metadata versions but never replaces an independently changed policy.
-    // The continuation retains the original creation even when the public
-    // retry carrying this first enrollment has a new request identity.
+    // Recovery requires an initial-only comparison, so an older guest
+    // rejects it before reaching the CAS. Its signed continuation still
+    // refers to the original creation even if Retry has a new request ID.
     const request = { serverId: machine.homeId, machineId: machine.enrolledMachineId, expectedMetadataVersion: 0,
-        expectedAdminAccess: { version: 1 as const, mode: 'none' as const }, adminAccess: policy, comparison: 'field' as const };
+        expectedAdminAccess: { version: 1 as const, mode: 'none' as const }, adminAccess: policy, comparison };
     const execution = await dispatchEnrollmentPolicyChild(input, machine, options, request,
         { remote: dispatchManagedMachineAdminAccess, local: dispatchLocalManagedMachineAdminAccess });
     if (!execution.ok) throw ManagedMachineControllerError.fromActionFailure(execution, 'machines.setup.adminAccess.set');
@@ -61,7 +61,7 @@ async function recordEnrollmentAdministratorAccess(input: ManagedMachineAcquisit
 }
 
 export async function initializeManagedMachineEnrollmentPolicies(input: ManagedMachineAcquisitionDriverInput,
-    machine: ManagedMachineFullV1, options: ManagedMachineExecutionOptions): Promise<void> {
-    await recordEnrollmentAdministratorAccess(input, machine, options);
+    machine: ManagedMachineFullV1, options: ManagedMachineExecutionOptions, resumeCreation?: boolean): Promise<void> {
+    await recordEnrollmentAdministratorAccess(input, machine, options, resumeCreation ? 'initial' : 'field');
     await initializeManagedMachineEnrollmentIsolation(machine, input, options);
 }

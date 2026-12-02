@@ -635,16 +635,21 @@ describe('creation environment stage', () => {
         { action: 'machines.managed.inspect', outcome: 'applied', storedEnabled: false },
         { action: 'machines.managed.inspect', outcome: 'applied', storedEnabled: true },
         { action: 'machines.managed.bootstrap.retry', outcome: 'applied', storedEnabled: false, freshEnrollment: true },
+        { action: 'machines.managed.bootstrap.retry', outcome: 'applied', storedEnabled: true, homeUnavailable: true },
+        { action: 'machines.managed.inspect', outcome: 'applied', storedEnabled: true, homeUnavailable: true },
     ] as const)('records the reviewed administrator policy and isolation through the enrolled guest Action ($action/$outcome/$storedEnabled)', async (scenario) => {
         const { action, outcome, storedEnabled } = scenario;
         const freshEnrollment = 'freshEnrollment' in scenario && scenario.freshEnrollment;
+        const homeUnavailable = 'homeUnavailable' in scenario && scenario.homeUnavailable;
+        const recoveringPolicy = action === 'machines.managed.bootstrap.retry' && homeUnavailable;
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
-            role: 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const };
+            role: homeUnavailable ? 'server' as const : 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const };
         const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
-        if (action === 'machines.managed.inspect') retained.observation = { observedAt: 0, availability: 'unavailable', reason: 'bootstrap.approval_canceled' };
+        if (homeUnavailable || action === 'machines.managed.inspect') retained.observation = { observedAt: 0, availability: 'unavailable',
+            reason: homeUnavailable ? 'bootstrap.project_requester_home_unavailable' : 'bootstrap.approval_canceled' };
         const isRetry = action !== 'machines.managed.acquire';
-        const initializesPolicy = !isRetry || freshEnrollment;
+        const initializesPolicy = !isRetry || freshEnrollment || recoveringPolicy;
         const childRequestId = isRetry ? 'retry-policy' : 'creation-policy';
         const original = originAuthorization('srv_bootstrap_policy', childRequestId);
         const wire = { ...original, binding: { ...original.binding, actionId: action } };
@@ -659,7 +664,7 @@ describe('creation environment stage', () => {
                 expect(request.managedContinuation).toEqual({ managedId: retained.id, creationRequestId: 'creation-policy', expectedIntentRevision: 0 });
                 expect(request.envelope).toMatchObject({ v: 1, requestId: childRequestId, target: { kind: 'machine', machineId: 'guest' },
                     input: { machineId: 'guest', serverId: 'srv_bootstrap_policy', expectedAdminAccess: { version: 1, mode: 'none' },
-                        adminAccess: { version: 1, mode: 'preauthorized' }, comparison: 'field' } });
+                        adminAccess: { version: 1, mode: 'preauthorized' }, comparison: recoveringPolicy ? 'initial' : 'field' } });
                 policyWritten = true;
                 return { status: 200, data: { v: 1, actionId: 'machines.setup.adminAccess.set', requestId: childRequestId,
                     execution: { ok: true, result: outcome === 'adminApproval'
@@ -669,7 +674,7 @@ describe('creation environment stage', () => {
                         : { status: 'applied', policy: { version: 1, mode: 'preauthorized' }, metadataVersion: 2 } } } };
             }
             if (String(url).endsWith('/v1/actions/machines.agentIsolation.preview')) {
-                expect(policyWritten).toBe(!isRetry || freshEnrollment);
+                expect(policyWritten).toBe(initializesPolicy);
                 const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(carrier.envelope).toMatchObject({ requestId: childRequestId, input: { serverId: 'srv_bootstrap_policy', machineId: 'guest', enabled: true } });
                 if (carrier.envelope.v === 1) isolationInputs.push(carrier.envelope.input);
@@ -704,6 +709,12 @@ describe('creation environment stage', () => {
                         } } } };
             }
             if (String(url).endsWith('/actions/get')) return { status: 200, data: retained };
+            if (homeUnavailable && String(url).endsWith('/controller/report')) {
+                const report = ManagedControllerReportV1Schema.parse(body);
+                expect(report.observation).toMatchObject({ availability: 'present', power: 'running' });
+                expect(report.observation?.reason).toBe(action === 'machines.managed.inspect' ? 'bootstrap.project_requester_home_unavailable' : undefined);
+                return { status: 200, data: { machine: { ...retained, observation: report.observation } } };
+            }
             // Enrollment completes before the next bootstrap boundary; the
             // original recovery row still owns first-enrollment policy setup.
             return { status: 200, data: { machine: freshEnrollment && String(url).endsWith('/context')
@@ -715,12 +726,12 @@ describe('creation environment stage', () => {
             serverId: 'daemon-local-profile', serverIdentityId: 'srv_bootstrap_policy', serverHttpBaseUrl: 'https://home.example',
             target: wire.binding.target, installationId: controller.installationId, privateKey: keys.secretKey, isCurrent: async () => true });
         if (!authorization) throw new Error('Requester authority was not established');
-        const native = nativeFixture({ privateNative: true, nativeTransport: false, credentialPurposes: [],
+        const native = nativeFixture({ privateNative: true, nativeTransport: homeUnavailable, credentialPurposes: [],
             nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running' },
                 bootstrap: { kind: 'ssh', address: 'guest.example', user: 'happier',
                     credentialRef: { kind: 'shared_resource', resourceId: '00000000-0000-4000-8000-000000000001' } } },
             onNativeRole: role => {
-                if (action === 'machines.managed.inspect' && role === 'inspect') return;
+                if ((action === 'machines.managed.inspect' || recoveringPolicy) && role === 'inspect') return;
                 if (!freshEnrollment || role !== 'bootstrap') throw new Error(`Enrollment policy recovery must not repeat ${role}`);
             } });
         const enrolledDriver = createManagedMachineAcquisitionDriver({ ...accountInputs, token: 'token', serverUrl: 'https://home.example',
@@ -736,7 +747,7 @@ describe('creation environment stage', () => {
                 operationAcceptance: { operationId: 'creation-operation', accept() {} } },
         });
         if (action === 'machines.managed.inspect') await expect(execution).resolves.toMatchObject({ machine: { id: retained.id } });
-        else if (action === 'machines.managed.bootstrap.retry' && !freshEnrollment) {
+        else if (action === 'machines.managed.bootstrap.retry' && !initializesPolicy) {
             await expect(execution).rejects.toMatchObject({ code: 'guest_update_not_supported' });
         }
         else if (outcome === 'applied' || outcome === 'isolationUnavailable') await expect(execution).resolves.toMatchObject({ managedId: 'managed', operation: { operationId: 'creation-operation' } });
@@ -761,7 +772,7 @@ describe('creation environment stage', () => {
                 },
             });
         }
-        expect(policyWritten).toBe(!isRetry || freshEnrollment);
+        expect(policyWritten).toBe(initializesPolicy);
         expect(post.mock.calls.some(([url]) => String(url).endsWith('/v1/actions/machines.roles.set'))).toBe(false);
         // ISO-UPDATE-1111: retained Update/Inspect must not replay creation policy.
         if (!initializesPolicy) expect(isolationInputs).toEqual([]);

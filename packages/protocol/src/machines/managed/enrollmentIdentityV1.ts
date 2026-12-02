@@ -59,6 +59,6 @@ export function matchesManagedMachineEnrollmentAdminAccessV1(target: Readonly<{
   const policy = resolveManagedMachineEnrollmentAdminAccessV1(target.enrollmentIdentity);
   return policy !== null && request.machineId === target.machineId
     && (request.serverId === undefined || request.serverId === target.homeId)
-    && request.comparison === 'field' && request.expectedAdminAccess.mode === 'none'
+    && (request.comparison === 'initial' || request.comparison === 'field') && request.expectedAdminAccess.mode === 'none'
     && MachineAdminAccessFieldV1.equal(policy, request.adminAccess);
 }

@@ -4693,10 +4693,15 @@ existing credential. Plans, argv, environment and retained events contain no pas
 After Join, the creation driver records the reviewed mode through the ordinary
 `machines.setup.adminAccess.set` Action on that exact guest. It extends the
 existing managed-creation continuation, keeps its request correlation, and uses
-field comparison against initial None. Home checks plaintext policy against the
-retained review; the receiving daemon checks opened E2EE input against the same
-row before metadata CAS. Desired publication does not prove a host grant or
-native launch readiness.
+field comparison against the absent field, whose effective mode is None. A
+stored policy takes precedence, including an explicit None. Home checks
+plaintext policy against the retained review. The receiving daemon opens E2EE
+input under the signed admission for the exact guest before metadata CAS. Desired publication
+does not prove a host grant or native launch readiness. If requester Home becomes
+unavailable during this handoff, Check now preserves the failure after the guest
+comes online. Retry install resumes the reviewed policy on the same enrollment.
+The signed recovery request uses the initial-only comparison. Older receivers
+reject that comparison before updating the policy.
 
 Administrator and isolation children can require ordinary Action approval.
 Creation observes the exact child's recorded execution through the existing

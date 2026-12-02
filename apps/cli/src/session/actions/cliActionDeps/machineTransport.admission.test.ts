@@ -59,7 +59,13 @@ describe('isolation and admin-access Machine admission', () => {
       request, context, exactMachine: true })).toMatchObject({ kind: 'ready' });
     expect(native.mutations).toEqual([]);
   });
-  it('settles an admitted administrator Action at its receiving operation owner and persists its policy', async () => {
+  it.each([
+    { kind: 'ordinary', comparison: 'field', storedNone: false, status: 'applied', mode: 'preauthorized' },
+    { kind: 'creation', comparison: 'field', storedNone: false, status: 'applied', mode: 'preauthorized' },
+    { kind: 'creation', comparison: 'field', storedNone: true, status: 'conflict', mode: 'none' },
+    { kind: 'creation', comparison: 'initial', storedNone: false, status: 'applied', mode: 'preauthorized' },
+    { kind: 'creation', comparison: 'initial', storedNone: true, status: 'conflict', mode: 'none' },
+  ] as const)('settles a receiving administrator Action ($kind/$comparison, stored None: $storedNone)', async scenario => {
     const actionId = 'machines.setup.adminAccess.set';
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
     const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
@@ -68,10 +74,15 @@ describe('isolation and admin-access Machine admission', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'receiving-admission',
       binding: { accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'e2ee', serverIdentityId: 'home', actionId, requestId: 'enrollment-admin',
-        machineId: 'machine', installationId: 'installation', target: externalTarget, requestEnvelopeDigest: 'a'.repeat(43) } });
+        machineId: 'machine', installationId: 'installation', target: externalTarget, requestEnvelopeDigest: 'a'.repeat(43),
+        ...(scenario.kind === 'creation' ? { managedContinuation: {
+          managedId: 'managed', creationRequestId: 'creation', expectedIntentRevision: 0,
+          controller: { machineId: 'controller', installationId: 'controller-installation' }, acquireRequestEnvelopeDigest: 'a'.repeat(43),
+        } } : {}) } });
     const request = { serverId: 'home', machineId: 'machine', expectedMetadataVersion: 0, expectedAdminAccess: { version: 1, mode: 'none' },
-      adminAccess: { version: 1, mode: 'preauthorized' }, comparison: 'field' };
-    let metadata: Record<string, unknown> = {}, metadataVersion = 0;
+      adminAccess: { version: 1, mode: 'preauthorized' }, comparison: scenario.comparison };
+    let metadata: Record<string, unknown> = scenario.storedNone ? { adminAccess: { version: 1, mode: 'none' } } : {};
+    let metadataVersion = scenario.storedNone ? 3 : 0;
     // Opened Machine metadata is the storage boundary; mutation and operation logic remain real.
     const port: MachineMetadataFieldPortV1 = { read: async () => ({ status: 'ready', metadata, metadataVersion }),
       compareAndSwap: async input => {
@@ -105,8 +116,9 @@ describe('isolation and admin-access Machine admission', () => {
     const result = await operations.runActionOperation({ actionId, input: request, context,
       execute: async context => ({ ok: true, result: await transport.callMachineAction({ machineId: 'machine',
         method: actionId, effectActionId: actionId, request, context, exactMachine: true }) }) });
-    expect(result).toMatchObject({ ok: true, result: { status: 'applied', policy: { version: 1, mode: 'preauthorized' } } });
-    expect(readMachineAdminAccessV1(metadata)).toMatchObject({ status: 'ready', source: 'stored', policy: { mode: 'preauthorized' } });
+    expect(result).toMatchObject({ ok: true, result: { status: scenario.status, policy: { version: 1, mode: scenario.mode } } });
+    expect(readMachineAdminAccessV1(metadata)).toMatchObject({ status: 'ready', source: 'stored', policy: { mode: scenario.mode } });
+    if (scenario.storedNone) expect(metadataVersion).toBe(3);
   });
   describe('signed Guard Undo way back on its own Machine', () => {
     const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',

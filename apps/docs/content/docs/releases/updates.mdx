@@ -51,8 +51,8 @@ The table below covers all user-facing released assets and how updates work.
 
 ## Provisioned guest machines (0.3 development)
 
-Update and Retry install use the guest CLI supplied by the connected Home, through
-the same installer used when creating the machine. To update a guest that has
+Update and Retry install use the same installer as machine creation when they
+need a new guest CLI. To update a guest that has
 already enrolled, its provider must offer a native bootstrap transport. With
 other providers, Happier reports `guest_update_not_supported` and keeps the
 installed CLI. Development Homes use their own guest payload. Released Homes
@@ -62,6 +62,10 @@ Homes use stable releases; preview and dev Homes use only their own channel.
 Updates refuse to cross release lines or replace an installed CLI with an older version.
 If initial setup failed after an SSH guest registered, Retry resumes service setup
 on the same guest using its installed CLI and existing enrollment.
+If the guest is online and the installation still reports that the requester’s
+Home is unavailable, wait for Home to recover and select **Retry install**. Retry
+uses the installed CLI to finish the reviewed creation policies. Any
+administrator policy you saved on the guest takes precedence.
 If a development Home's guest payload is unavailable, choose a connected
 controller with that payload, then retry. An older Home that does not advertise
 its guest CLI source must be updated before managed installation can continue.

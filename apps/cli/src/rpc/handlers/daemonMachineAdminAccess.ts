@@ -43,6 +43,9 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
       if (actionId === 'machines.setup.adminAccess.set') {
         const mutation = request as ReturnType<typeof MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS['machines.setup.adminAccess.set']['parse']>;
         const port = options.captureMetadataPort();
+        // A signed creation child fills the initial field. A later Security edit owns any stored policy.
+        const initializeIfAbsent = Boolean(context.localActionContext?.externalActionExecutionAuthorization?.binding.managedContinuation
+          || context.callerInputAuthorization?.binding.managedContinuation);
         const captured: { previousPolicy: MachineAdminAccessV1 | null } = { previousPolicy: null };
         const result = await mutateMachineAdminAccessV1({ expectedMetadataVersion: mutation.expectedMetadataVersion,
           expectedAdminAccess: mutation.expectedAdminAccess, adminAccess: mutation.adminAccess, comparison: mutation.comparison }, {
@@ -55,13 +58,14 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
             return snapshot;
           },
           compareAndSwap: input => port.compareAndSwap(input),
-        }, { signal: context?.signal });
+        }, { signal: context.signal, initializeIfAbsent });
         const operation = context?.localActionContext;
         const accepted = operation?.operationAcceptance;
         const operationId = (accepted?.actionId === actionId ? accepted.operationId : undefined)
           ?? operation?.actionRequestId ?? context?.transportRequestId;
         const previousPolicy = captured.previousPolicy;
-        if (previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none') {
+        if (initializeIfAbsent && result.status !== 'applied'
+          || previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none') {
           return MachineAdminAccessMutationResultV1Schema.parse(result);
         }
         if (target && previousPolicy && operationId

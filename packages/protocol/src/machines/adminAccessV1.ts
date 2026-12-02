@@ -164,7 +164,7 @@ export type MachineAdminAccessMutationResultV1 = z.infer<typeof MachineAdminAcce
 export const MachineAdminAccessMutationV1Schema = lazyZodSchema(() => z.strictObject({
   expectedMetadataVersion: z.number().check(z.int(), z.nonnegative()),
   expectedAdminAccess: MachineAdminAccessV1Schema, adminAccess: MachineAdminAccessV1Schema,
-  comparison: z.enum(['field', 'revision']),
+  comparison: z.enum(['field', 'revision', 'initial']),
 }));
 export type MachineAdminAccessMutationV1 = z.infer<typeof MachineAdminAccessMutationV1Schema>;
 
@@ -181,10 +181,13 @@ export function getMachineAdminAccessV1(port: MachineMetadataFieldPortV1) {
   return getMachineMetadataFieldV1(port, MachineAdminAccessFieldV1);
 }
 export async function mutateMachineAdminAccessV1(input: unknown, port: MachineMetadataFieldPortV1,
-  options?: Readonly<{ signal?: AbortSignal }>) {
+  options?: Readonly<{ signal?: AbortSignal; initializeIfAbsent?: boolean }>) {
   const parsed = MachineAdminAccessMutationV1Schema.safeParse(input);
   if (!parsed.success) return { status: 'invalid' as const };
-  const { expectedAdminAccess, adminAccess, ...comparison } = parsed.data;
-  return mutateMachineMetadataFieldV1({ ...comparison, expectedPolicy: expectedAdminAccess, policy: adminAccess },
-    port, MachineAdminAccessFieldV1, options);
+  const { expectedAdminAccess, adminAccess, expectedMetadataVersion, comparison } = parsed.data;
+  if (comparison === 'initial' && !options?.initializeIfAbsent) return { status: 'invalid' as const };
+  return mutateMachineMetadataFieldV1({ expectedMetadataVersion, comparison: comparison === 'initial' ? 'field' : comparison,
+    expectedPolicy: expectedAdminAccess, policy: adminAccess },
+    port, MachineAdminAccessFieldV1, { signal: options?.signal,
+      ...(options?.initializeIfAbsent ? { seed: { field: MachineAdminAccessFieldV1.field, value: adminAccess } } : {}) });
 }

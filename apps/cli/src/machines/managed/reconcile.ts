@@ -845,10 +845,10 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                 });
             },
             enroll: enrollment => runManagedEnrollment(params, enrollment, native),
-            complete: async (row, resumeSetup) => {
-                // Creation and setup retries initialize policy. Updates preserve it.
-                if (params.action === 'machines.managed.acquire' || !params.machine.enrolledMachineId || resumeSetup) {
-                    await initializeManagedMachineEnrollmentPolicies(params.input, row, params.options);
+            complete: async (row, resumeCreation) => {
+                // Creation and its retries initialize policy. Updates preserve it.
+                if (params.action === 'machines.managed.acquire' || !params.machine.enrolledMachineId || resumeCreation) {
+                    await initializeManagedMachineEnrollmentPolicies(params.input, row, params.options, resumeCreation);
                 }
             },
         },
