@@ -11,6 +11,7 @@ import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
+import { editDesignWorkLayers, type DesignLayerEditV1 } from '../../artifacts/designWorkV1.js';
 import { parseDesignCssLines } from './designEditorParts.js';
 
 beforeAll(() => {
@@ -732,4 +733,166 @@ describe('Studio canvas tools', () => {
     expect(editor.container.querySelector('[role=menu][aria-label=Share]')).toBeNull();
     await editor.unmount();
   });
+});
+
+function studioPointer(target: Element, type: string, x: number, y: number, shiftKey = false) {
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+    clientX: x, clientY: y, shiftKey, altKey: true }));
+}
+
+it('toggles a shared Canvas/Layers selection and marquee-selects only the frame under the press', async () => {
+  const work = createPricingWork();
+  const id = 'pricing-page';
+  const frame = work.frames[id]!;
+  const other = 'other-frame';
+  const leaf = layerIdByName(work, id, 'Start a Team');
+  const sibling = layerIdByName(work, id, 'Get started');
+  for (const layerId of [leaf, sibling]) {
+    const node = frame.layerTree.nodes[layerId]!;
+    if (node.kind !== 'element') throw new Error('Expected element');
+    frame.layerTree.nodes[layerId] = { ...node, children: [] };
+  }
+  frame.layerTree = { roots: [leaf, sibling], nodes: { [leaf]: frame.layerTree.nodes[leaf]!, [sibling]: frame.layerTree.nodes[sibling]! } };
+  work.frames[other] = { ...frame, frameId: other };
+  const page = Object.values(work.nodes).find(node => node.children.includes(id))!;
+  page.children.push(other);
+  work.nodes[other] = { ...work.nodes[id]!, title: 'Other' };
+  const editor = await mount({ work, chrome: 'studio', canEdit: true });
+  try {
+    const places = [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')];
+    const [first, second] = [places[0]!, places.find(place => place.dataset.dcePlacement?.includes(other))!];
+    const layer = (host: HTMLElement, layerId: string) => host.shadowRoot!.querySelector(`[data-sc-layer="${layerId}"]`)!;
+    for (const [host, x] of [[first, 0], [second, 500]] as const) {
+      host.getBoundingClientRect = () => new DOMRect(x, 0, 400, 400);
+      for (const node of host.shadowRoot!.querySelectorAll('[data-sc-layer]')) node.getBoundingClientRect = () => new DOMRect(x, 300, 10, 10);
+      layer(host, leaf).getBoundingClientRect = () => new DOMRect(x + 25, 30, 20, 20);
+      layer(host, sibling).getBoundingClientRect = () => new DOMRect(x + 60, 30, 20, 20);
+    }
+    const click = async (target: Element, shift = false) => act(async () => {
+      studioPointer(target, 'pointerdown', 30, 40, shift);
+      studioPointer(target, 'pointerup', 30, 40, shift);
+    });
+    const boxes = () => [...editor.container.querySelectorAll<HTMLElement>('.dce-selbox:not(.twin)')].filter(box => box.style.display === 'block');
+    await click(layer(first, leaf));
+    await click(layer(first, sibling), true);
+    expect(boxes()).toHaveLength(2);
+    const leafRow = [...editor.container.querySelectorAll('[role=treeitem]')].find(row => row.textContent?.includes('Start a Team'))!;
+    await act(async () => { leafRow.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+    expect(boxes()).toHaveLength(1);
+    await act(async () => {
+      studioPointer(second, 'pointerdown', 510, 20);
+      studioPointer(second, 'pointermove', 590, 75);
+      studioPointer(second, 'pointerup', 590, 75);
+    });
+    expect(boxes()).toHaveLength(2);
+    expect(boxes().every(box => parseFloat(box.style.left) > 500)).toBe(true);
+    expect([...editor.container.querySelectorAll('[aria-selected=true][role=treeitem]')].map(row => row.textContent)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Start a Team'), expect.stringContaining('Get started')]),
+    );
+    await act(async () => {
+      studioPointer(layer(second, leaf), 'pointerdown', 530, 40);
+      studioPointer(second, 'pointermove', 545, 50);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      studioPointer(second, 'pointerup', 545, 50);
+    });
+    expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith(other, [
+      expect.objectContaining({ op: 'set_styles', nodeId: leaf }),
+      expect.objectContaining({ op: 'set_styles', nodeId: sibling }),
+    ]);
+  } finally { await editor.unmount(); }
+});
+
+it.each([true, false])('accumulates authored position and anchors NW/SE releases (editable %s)', async (canEdit) => {
+  const element = document.createElement('div');
+  document.body.append(element);
+  containers.push(element);
+  const root = createRoot(element);
+  const frameId = 'pricing-page';
+  let work = createPricingWork();
+  const layerId = layerIdByName(work, frameId, 'Start a Team');
+  const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+  if (layer.kind !== 'element') throw new Error('Expected element');
+  layer.styles = { position: 'absolute', left: '100px', top: '100px', width: '200px', height: '120px', transform: 'rotate(15deg) scale(1.2)' };
+  let version = 1;
+  const onEdit = vi.fn((id: string, operations: DesignLayerEditV1[]) => {
+    work = editDesignWorkLayers(work, id, operations, ++version).work;
+    render();
+  });
+  const render = () => root.render(<DesignCanvasEditor work={work} title="Studio" chrome="studio" canEdit={canEdit}
+    initialCamera={{ x: 0, y: 0, zoom: 1 }} initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
+  const styles = () => {
+    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    return layer.styles;
+  };
+  const host = () => element.querySelector<HTMLElement>('[data-dce-placement]')!;
+  const node = () => host().shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)!;
+  const gesture = async (target: Element, x: number, y: number, dx: number, dy: number) => {
+    node().getBoundingClientRect = () => {
+      const current = styles();
+      return new DOMRect(parseFloat(current.left!), parseFloat(current.top!), parseFloat(current.width!), parseFloat(current.height!));
+    };
+    await act(async () => {
+      studioPointer(target, 'pointerdown', x, y);
+      studioPointer(target, 'pointermove', x + dx, y + dy);
+      studioPointer(target, 'pointerup', x + dx, y + dy);
+    });
+  };
+  try {
+    await act(async () => render());
+    await gesture(node(), 110, 110, 10, 15);
+    await gesture(node(), 120, 125, 10, 15);
+    if (!canEdit) {
+      expect(onEdit).not.toHaveBeenCalled();
+      expect(element.querySelector('.dce-canvas')?.hasAttribute('data-readonly')).toBe(true);
+      return;
+    }
+    expect(styles()).toMatchObject({ left: '120px', top: '130px', transform: 'rotate(15deg) scale(1.2)' });
+    await gesture(element.querySelector('[data-design-handle=nw]')!, 120, 130, 20, 10);
+    expect(styles()).toMatchObject({ left: '140px', top: '140px', width: '180px', height: '110px' });
+    await gesture(element.querySelector('[data-design-handle=se]')!, 320, 250, 40, 30);
+    expect(styles()).toMatchObject({ left: '140px', top: '140px', width: '220px', height: '140px' });
+    expect(onEdit).toHaveBeenCalledTimes(4);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('reorders and reparents against the unfiltered tree and leaves cycle rejection to the layer reducer', async () => {
+  const work = createPricingWork();
+  const frameId = 'pricing-page';
+  const frame = work.frames[frameId]!;
+  frame.layerTree = { roots: ['a', 'hidden', 'b', 'container'], nodes: Object.fromEntries([
+    ['a', 'Find first', []], ['hidden', 'Hidden', []], ['b', 'Find last', []],
+    ['container', 'Find container', ['child']], ['child', 'Find child', []],
+  ].map(([id, name, children]) => [String(id), {
+    kind: 'element', namespace: 'html', tag: 'div', styles: {}, attributes: { 'data-name': String(name) }, children: children as string[],
+  }])) };
+  const editor = await mount({ work, chrome: 'studio', canEdit: true });
+  const row = (name: string) => [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')]
+    .find(element => element.querySelector('.t')?.textContent === name)!;
+  const drag = (source: string, target: string, y: number) => {
+    const dataTransfer = { setData() {}, effectAllowed: '', dropEffect: '' };
+    for (const [type, element] of [['dragstart', row(source)], ['dragover', row(target)], ['drop', row(target)]] as const) {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: y });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      element.dispatchEvent(event);
+    }
+  };
+  try {
+    await act(async () => editor.button('Find a layer')?.click());
+    const search = editor.container.querySelector<HTMLInputElement>('input[placeholder*="Find"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Find');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(row('Hidden')).toBeUndefined();
+    await act(async () => drag('Find first', 'Find last', 2));
+    const operation = editor.onEdit.mock.calls.at(-1)?.[1];
+    const moved = editDesignWorkLayers(work, frameId, operation ?? [], 2).work.frames[frameId]!.layerTree;
+    expect(moved.roots).toEqual(['hidden', 'a', 'b', 'container']);
+    await act(async () => drag('Find first', 'Find container', 12));
+    const reparented = editDesignWorkLayers(work, frameId, editor.onEdit.mock.calls.at(-1)?.[1] ?? [], 2).work.frames[frameId]!.layerTree;
+    expect(reparented.nodes.container).toMatchObject({ children: ['child', 'a'] });
+    await act(async () => drag('Find container', 'Find child', 12));
+    expect(() => editDesignWorkLayers(work, frameId, editor.onEdit.mock.calls.at(-1)?.[1] ?? [], 2)).toThrow('A layer cannot move inside itself.');
+  } finally { await editor.unmount(); }
 });

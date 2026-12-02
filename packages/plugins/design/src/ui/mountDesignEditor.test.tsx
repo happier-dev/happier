@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 
+import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -793,4 +794,203 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.host.querySelector('[role=treeitem][aria-selected=true]')?.textContent).toContain('Text');
         expect(studio.tool()).toBe('Select');
     });
+});
+
+describe('Studio editing commands', () => {
+    async function studio(raster = false) {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const frameId = 'pricing-page';
+        const work = createPricingWork();
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+        if (layer.kind !== 'element') throw new Error('Expected element');
+        layer.styles = { ...layer.styles, translate: '12px 3px', transform: 'rotate(15deg) scale(1.2)' };
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true };
+        let head = opened;
+        let rejectEdit = false;
+        const status = vi.fn();
+        let packageBytes: Uint8Array | undefined;
+        let media: ReturnType<typeof decodeDesignPackageV1> | undefined;
+        const binary: NonNullable<Parameters<typeof mountDesignEditor>[0]['binary']> = {
+            async withStagedUpload(input, save) {
+                packageBytes = input.bytes;
+                return save('upload');
+            },
+            async releaseRead() {},
+        };
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (raster && id === 'artifact.get') return { artifact: {
+                artifactId: 'work', header: { kind: work.kind, title: 'Pricing' },
+                ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(head.work),
+                revision: head.revision, seq: 1, createdAt: 1, updatedAt: 1,
+            } };
+            if (raster && id === 'artifact.update') {
+                media = decodeDesignPackageV1(packageBytes!);
+                const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
+                head = { ...head, work: JSON.parse(media.snapshot), revision };
+                return { artifactId: 'work', revision };
+            }
+            if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+            if (rejectEdit) throw new Error('The Design work changed.');
+            expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
+            const operations = DesignLayerEditBatchV1Schema.parse((value as { operations: unknown }).operations);
+            const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
+            const result = editDesignWorkLayers(head.work, frameId, operations, revision.bodyVersion);
+            head = { ...head, work: result.work, revision };
+            return { revision, rebased: false, frameRevision: head.work.frames[frameId]!.frameRevision, result: { inverse: result.inverse } };
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
+            opened, reopen: async () => head, ...(raster ? { binary } : {}), editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+        }); });
+        const key = (key: string, modifiers: KeyboardEventInit = {}, target: EventTarget = host.querySelector('.dce')!) => {
+            const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
+            target.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        const clipboard = (type: 'copy' | 'paste', data: Map<string, string>, files: File[] = [], target: EventTarget = host.querySelector('.dce')!) => {
+            const event = new Event(type, { bubbles: true, composed: true, cancelable: true });
+            Object.defineProperty(event, 'clipboardData', { value: {
+                files, getData: (format: string) => data.get(format) ?? '',
+                setData: (format: string, text: string) => data.set(format, text),
+            } });
+            target.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        return { host, layerId, key, clipboard, status, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+            media: () => media, scene: () => head.work,
+            conflict: () => { rejectEdit = true; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
+    }
+
+    it('duplicates a subtree with stable IDs, deletes that selection, and replays acknowledged undo and redo', async () => {
+        const f = await studio();
+        const original = Object.keys(f.nodes());
+        await act(async () => { expect(f.key('d', { metaKey: true })).toBe(true); });
+        const duplicated = Object.keys(f.nodes());
+        expect(duplicated.length).toBeGreaterThan(original.length);
+        await act(async () => { f.key('Backspace'); });
+        expect(Object.keys(f.nodes())).toEqual(original);
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(Object.keys(f.nodes()).sort()).toEqual(duplicated.sort());
+        await act(async () => { f.key('z', { ctrlKey: true, shiftKey: true }); });
+        expect(Object.keys(f.nodes())).toEqual(original);
+        expect(f.writes()).toHaveLength(4);
+    });
+
+    it('keeps flow offsets cumulative and undoes and redoes the resulting style batch', async () => {
+        const f = await studio();
+        const layer = () => [...f.host.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+            .map(host => host.shadowRoot?.querySelector(`[data-sc-layer="${f.layerId}"]`))
+            .find(Boolean)!;
+        const drag = () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        };
+        await act(async () => drag());
+        const afterFirst = f.nodes()[f.layerId]!;
+        await act(async () => drag());
+        const afterSecond = f.nodes()[f.layerId]!;
+        expect(afterSecond).toMatchObject({ styles: { transform: 'rotate(15deg) scale(1.2)' } });
+        expect(afterSecond).not.toEqual(afterFirst);
+        const firstStyles = (afterFirst.kind === 'element' ? afterFirst.styles.translate : '')!.split(' ').map(value => parseFloat(value));
+        const secondStyles = (afterSecond.kind === 'element' ? afterSecond.styles.translate : '')!.split(' ').map(value => parseFloat(value));
+        expect(secondStyles[0]! - firstStyles[0]!).toBeCloseTo(firstStyles[0]! - 12);
+        expect(secondStyles[1]! - firstStyles[1]!).toBeCloseTo(firstStyles[1]! - 3);
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(f.nodes()[f.layerId]).toEqual(afterFirst);
+        await act(async () => { f.key('y', { ctrlKey: true }); });
+        expect(f.nodes()[f.layerId]).toEqual(afterSecond);
+    });
+
+    it('invalidates history on conflict and clears redo after a fresh edit', async () => {
+        const f = await studio();
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        await act(async () => { f.key('Delete'); });
+        await act(async () => { f.key('y', { ctrlKey: true }); });
+        expect(f.writes()).toHaveLength(3);
+        f.conflict();
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(f.status).toHaveBeenLastCalledWith('The Design work changed.');
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(f.writes()).toHaveLength(4);
+    });
+
+    it('copies and pastes layers, imports HTML/SVG/plain text, and refuses an unsafe fragment', async () => {
+        const f = await studio();
+        const copied = new Map<string, string>();
+        expect(f.clipboard('copy', copied)).toBe(true);
+        expect(copied.get('text/html')).toContain('Start a Team');
+        const original = Object.keys(f.nodes()).length;
+        await act(async () => { f.clipboard('paste', copied); });
+        expect(Object.keys(f.nodes()).length).toBeGreaterThan(original);
+        for (const [format, value] of [
+            ['text/html', '<html><body><!--StartFragment--><section><p>Imported</p></section><!--EndFragment--></body></html>'],
+            ['text/plain', '<svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg>'],
+            ['text/plain', '2 < 3'],
+        ] as const) {
+            await act(async () => { f.clipboard('paste', new Map([[format, value]])); });
+        }
+        expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([
+            expect.objectContaining({ tag: 'section' }), expect.objectContaining({ namespace: 'svg', tag: 'path' }),
+            expect.objectContaining({ kind: 'text', text: '2 < 3' }),
+        ]));
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
+        expect(f.writes()).toHaveLength(4);
+        expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it('leaves shortcuts and clipboard native inside a shadow-root editable control', async () => {
+        const f = await studio();
+        const host = f.host.querySelector('.dce')!.appendChild(document.createElement('div'));
+        const input = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('textarea'));
+        expect(f.key('d', { ctrlKey: true }, input)).toBe(false);
+        expect(f.key('Backspace', {}, input)).toBe(false);
+        expect(f.clipboard('copy', new Map(), [], input)).toBe(false);
+        expect(f.clipboard('paste', new Map([['text/plain', 'Native']]), [], input)).toBe(false);
+        expect(f.writes()).toHaveLength(0);
+    });
+
+    it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {
+        const f = await studio();
+        const svg = '<svg viewBox="0 0 10 10"><circle r="4"/></svg>';
+        const file = new File([svg], 'shape.svg', { type: 'image/svg+xml' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+        await act(async () => { f.clipboard('paste', new Map(), [file]); });
+        expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'circle')).toBe(true);
+        expect(f.writes()).toHaveLength(1);
+    });
+    it('stages and verifies raster bytes in the existing Work package before inserting the img layer', async () => {
+        const f = await studio(true);
+        const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+        const file = (bytes: Uint8Array<ArrayBuffer>) => {
+            const image = new File([bytes], 'image.png', { type: 'image/png' });
+            Object.defineProperty(image, 'arrayBuffer', { value: async () => bytes.buffer });
+            return image;
+        };
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image',
+            revokeObjectURL: () => {},
+        }));
+        await act(async () => { f.clipboard('paste', new Map(), [file(png)]); });
+        const asset = [...f.media()!.assets.values()][0]!;
+        expect(asset.bytes).toEqual(png);
+        expect(f.scene().assets).toContain(asset.assetId);
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ tag: 'img', assetId: asset.assetId }));
+        await act(async () => { f.clipboard('paste', new Map(), [file(Uint8Array.of(1, 2, 3))]); });
+        expect(f.writes()).toHaveLength(1);
+        expect(f.status).toHaveBeenLastCalledWith('The image does not match its file type.');
+    });
+
 });

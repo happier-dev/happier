@@ -29,6 +29,7 @@ function pointer(
     button?: number;
     pointerType?: string;
     target?: Element;
+    altKey?: boolean;
   },
 ) {
   const event = new MouseEvent(type, {
@@ -39,6 +40,7 @@ function pointer(
     clientY: init.y,
     buttons: init.buttons ?? (type === 'pointerup' ? 0 : 1),
     button: init.button ?? 0,
+    altKey: init.altKey,
   });
   Object.defineProperty(event, 'pointerId', { value: init.id ?? 1 });
   Object.defineProperty(event, 'pointerType', {
@@ -89,7 +91,7 @@ function LayerRow({
 }
 
 /** A minimal editor: the React tree mounts the canvas once; every gesture runs on refs and the store. */
-async function mountEditor(): Promise<Fixture> {
+async function mountEditor(siblings: HTMLElement[] = []): Promise<Fixture> {
   const container = document.createElement('div');
   document.body.append(container);
   containers.push(container);
@@ -138,6 +140,7 @@ async function mountEditor(): Promise<Fixture> {
             .closest('[data-layer]')
             ?.getAttribute('data-layer') ?? null,
         layerElement: (id) => (id === 'card' ? c : null),
+        snapSiblings: () => siblings,
         layersInRect: (rect) =>
           rect.width > 50 && rect.height > 50 ? ['card'] : [],
         onSelect: (ids) => {
@@ -358,7 +361,7 @@ describe('design canvas gestures', () => {
       pointer('pointerup', { x: 290, y: 290, target: f.card });
     });
     expect(f.commits).toEqual([
-      { kind: 'move', layerId: 'card', dx: 20, dy: 20 },
+      { changes: [{ layerId: 'card', styles: { translate: '20px 20px' } }] },
     ]);
     expect(f.card.style.translate).toBe('');
     expect(f.store.geometry()).toEqual({
@@ -390,7 +393,7 @@ describe('design canvas gestures', () => {
     expect(f.readout.textContent).toBe('X 100  Y 100  W 230  H 140');
     pointer('pointerup', { x: 330, y: 240, target: handle });
     expect(f.commits).toEqual([
-      { kind: 'resize', layerId: 'card', width: 230, height: 140 },
+      { changes: [{ layerId: 'card', styles: { width: '230px', height: '140px' } }] },
     ]);
     expect(f.card.style.width).toBe('200px');
     expect(f.card.style.height).toBe('');
@@ -469,4 +472,32 @@ describe('design canvas gestures', () => {
     expect(captured).toEqual([1]);
     detach();
   });
+});
+
+it('snaps a move and a resize to sibling edges, with transient guides and Alt bypass', async () => {
+    const sibling = document.createElement('div');
+    sibling.getBoundingClientRect = () => new DOMRect(310, 100, 50, 120);
+    const f = await mountEditor([sibling]);
+    await act(async () => { pointer('pointerdown', { x: 110, y: 120, target: f.card }); });
+    const before = f.renders.count;
+    pointer('pointermove', { x: 118, y: 120, target: f.card });
+    expect(f.card.style.translate).toBe('10px 0px');
+    expect(f.store.guides()).toContainEqual(expect.objectContaining({ axis: 'x', at: 310 }));
+    expect(f.renders.count).toBe(before);
+    pointer('pointermove', { x: 118, y: 120, target: f.card, altKey: true });
+    expect(f.card.style.translate).toBe('8px 0px');
+    expect(f.store.guides()).toEqual([]);
+    pointer('pointerup', { x: 118, y: 120, target: f.card, altKey: true });
+    expect(f.commits.at(-1)).toEqual({ changes: [{ layerId: 'card', styles: { translate: '8px 0px' } }] });
+
+    const handle = document.createElement('i');
+    handle.dataset.designHandle = 'se';
+    f.viewport.append(handle);
+    pointer('pointerdown', { x: 300, y: 220, target: handle });
+    pointer('pointermove', { x: 308, y: 220, target: handle });
+    expect(f.card.style.width).toBe('210px');
+    pointer('pointerup', { x: 308, y: 220, target: handle });
+    expect(f.commits.at(-1)).toEqual({ changes: [{ layerId: 'card', styles: { width: '210px' } }] });
+    expect(f.store.guides()).toEqual([]);
+    await act(async () => f.root.unmount());
 });

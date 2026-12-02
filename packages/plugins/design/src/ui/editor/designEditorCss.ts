@@ -187,6 +187,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 /* overlays: viewport pixels, painted from the store without React */
 .dce-ov{position:absolute;left:0;top:0;pointer-events:none;z-index:5}
 .dce-selbox{position:absolute;left:0;top:0;border:1.5px solid var(--dce-sel);border-radius:2px;pointer-events:none;display:none}
+.dce-snap-guide{display:none;position:absolute;pointer-events:none;background:var(--dce-sel)}
 .dce-selbox.twin{border-style:dashed;border-color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
 .dce-selbox .h{position:absolute;width:7px;height:7px;background:var(--dce-handle);border:1.5px solid var(--dce-sel);border-radius:1px;pointer-events:auto}
 .dce-canvas[data-readonly] .dce-selbox .h{display:none}

@@ -10,21 +10,15 @@
  * Select, a press selects, a drag from a layer moves it, a drag from a handle resizes it, and a drag from empty
  * canvas draws a marquee.
  */
+import { designPositionPatch, designSelectionBounds, snapDesignBox, type DesignBox as Box } from './designGestureGeometry.js';
 import type {
   DesignCanvasStore,
   DesignViewportRect,
 } from './designCanvasStore.js';
 
-export type DesignCanvasCommit =
-  | Readonly<{ kind: 'move'; layerId: string; dx: number; dy: number }>
-  | Readonly<{
-      kind: 'resize';
-      layerId: string;
-      width: number;
-      height: number;
-      dx?: number;
-      dy?: number;
-    }>;
+export type DesignCanvasCommit = Readonly<{
+  changes: readonly Readonly<{ layerId: string; styles: Record<string, string> }>[];
+}>;
 
 export type DesignResizeHandle =
   | 'n'
@@ -44,9 +38,15 @@ export type DesignCanvasGestureOptions = Readonly<{
   hitTest: (event: Event) => string | null;
   /** The node drawn for a layer (to preview a move or resize on). */
   layerElement: (layerId: string) => HTMLElement | SVGElement | null;
+  /** Effective authored styles for the pressed placement. */
+  beginResize?: () => void;
+  selectionMatchesHit?: () => boolean;
+  layerStyles?: (layerId: string) => Readonly<Record<string, string>>;
+  snapSiblings?: (nodes: readonly Element[]) => readonly Element[];
+  canWrite?: () => boolean;
   /** Layers inside a marquee, given in viewport pixels. */
   layersInRect: (rect: DesignViewportRect) => readonly string[];
-  onSelect: (layerIds: readonly string[], additive: boolean) => void;
+  onSelect: (layerIds: readonly string[], intent: 'replace' | 'toggle' | 'add') => void;
   onCommit: (commit: DesignCanvasCommit) => void;
   /**
    * Chrome floating over the canvas (the tool pill, menus, panels, popovers): a press there is that chrome's, so the
@@ -66,43 +66,35 @@ export type DesignCanvasGestureOptions = Readonly<{
 
 /** Screen pixels a pointer travels before a press becomes a drag. */
 const DRAG_SLOP = 3;
+/** Screen pixels within which a sibling edge or center attracts the pointer. */
+const SNAP_DISTANCE = 5;
 /** Wheel delta → zoom: one notch (100) is about ×1.105, matching a trackpad pinch step. */
 const WHEEL_ZOOM_RATE = 0.001;
 
 type Gesture =
   | { kind: 'pan'; lastX: number; lastY: number }
   | { kind: 'pinch'; distance: number; midX: number; midY: number }
-  | {
-      kind: 'press';
-      layerId: string;
-      startX: number;
-      startY: number;
-      additive: boolean;
-    }
-  | {
-      kind: 'move';
-      layerId: string;
-      startX: number;
-      startY: number;
-      node: HTMLElement | SVGElement;
-      base: Box;
-      translate: string;
-    }
-  | {
-      kind: 'resize';
-      layerId: string;
-      handle: DesignResizeHandle;
-      startX: number;
-      startY: number;
-      node: HTMLElement | SVGElement;
-      base: Box;
-      width: string;
-      height: string;
-      translate: string;
-    }
-  | { kind: 'marquee'; startX: number; startY: number; moved: boolean };
+  | { kind: 'press'; layerId: string; startX: number; startY: number; replaceOnRelease: boolean }
+  | (Manipulation & { kind: 'move' })
+  | (Manipulation & { kind: 'resize'; handle: DesignResizeHandle; contentWidth: number; contentHeight: number })
+  | { kind: 'marquee'; startX: number; startY: number; moved: boolean; additive: boolean };
 
-type Box = { x: number; y: number; width: number; height: number };
+type Target = {
+  layerId: string;
+  node: HTMLElement | SVGElement;
+  base: Box;
+  styles: Readonly<Record<string, string>>;
+  important: Set<string>;
+  original: Map<string, { value: string; priority: string }>;
+};
+
+type Manipulation = {
+  startX: number;
+  startY: number;
+  targets: Target[];
+  base: Box;
+  siblings: Box[];
+};
 
 export function attachDesignCanvasGestures(
   options: DesignCanvasGestureOptions,
@@ -121,7 +113,7 @@ export function attachDesignCanvasGestures(
     (event as PointerEvent).pointerType === 'touch';
 
   /** A layer's box in design pixels, measured from its drawn node. */
-  function measure(layerId: string, node: Element): Box {
+  function measure(node: Element): Box {
     const viewportRect = viewport.getBoundingClientRect();
     const rect = node.getBoundingClientRect();
     const { x, y, zoom } = store.camera();
@@ -135,6 +127,62 @@ export function attachDesignCanvasGestures(
 
   function publishGeometry(layerId: string, box: Box) {
     store.setGeometry({ layerId, ...box });
+  }
+
+  const canWrite = () => options.canWrite?.() ?? true;
+
+  function manipulation(layerIds: readonly string[], startX: number, startY: number): Manipulation | null {
+    const drawn = layerIds.flatMap(layerId => {
+      const node = options.layerElement(layerId);
+      return node ? [{ layerId, node }] : [];
+    });
+    const targets = drawn.filter(({ node }) => !drawn.some(other => other.node !== node && other.node.contains(node)))
+      .map(({ layerId, node }): Target => ({
+        layerId, node, base: measure(node), styles: options.layerStyles?.(layerId) ?? { translate: node.style.translate },
+        important: new Set(Array.from(node.style).filter(property => node.style.getPropertyPriority(property) === 'important')),
+        original: new Map(),
+      }));
+    if (!targets.length) return null;
+    return {
+      startX, startY, targets, base: designSelectionBounds(targets.map(target => target.base)),
+      siblings: (options.snapSiblings?.(targets.map(target => target.node)) ?? []).map(measure),
+    };
+  }
+
+  function paintChange(target: Target, styles: Record<string, string>) {
+    restoreTarget(target);
+    for (const [property, value] of Object.entries(styles)) {
+      target.original.set(property, {
+        value: target.node.style.getPropertyValue(property), priority: target.node.style.getPropertyPriority(property),
+      });
+      target.node.style.setProperty(property, value, 'important');
+    }
+  }
+
+  function restoreTarget(target: Target) {
+    for (const [property, { value, priority }] of target.original) {
+      target.node.style.setProperty(property, value, priority);
+    }
+    target.original.clear();
+  }
+
+  function resolve(change: Extract<Gesture, { kind: 'move' | 'resize' }>, dx: number, dy: number, bypass: boolean) {
+    const handle = change.kind === 'resize' ? change.handle : undefined;
+    const draft = handle ? resizedBox(change.base, handle, dx, dy) : { ...change.base, x: change.base.x + dx, y: change.base.y + dy };
+    const snap = bypass ? { x: 0, y: 0, guides: [] } : snapDesignBox(draft, change.siblings, SNAP_DISTANCE / store.camera().zoom, handle);
+    const box = handle ? resizedBox(change.base, handle, dx + snap.x, dy + snap.y)
+      : { ...draft, x: draft.x + snap.x, y: draft.y + snap.y };
+    const x = box.x - change.base.x;
+    const y = box.y - change.base.y;
+    const changes = change.targets.map(target => {
+      const styles = designPositionPatch(target.styles, x, y);
+      if (change.kind === 'resize') {
+        if (box.width !== change.base.width) styles.width = `${Math.max(1, change.contentWidth + box.width - change.base.width)}px`;
+        if (box.height !== change.base.height) styles.height = `${Math.max(1, change.contentHeight + box.height - change.base.height)}px`;
+      }
+      return { layerId: target.layerId, styles };
+    });
+    return { changes, guides: snap.guides, box, x, y };
   }
 
   function startPinch() {
@@ -160,7 +208,7 @@ export function attachDesignCanvasGestures(
   }
 
   function onPointerDown(event: MouseEvent) {
-    if (options.isChrome?.(event)) return;
+    if (options.isChrome?.(event) || (event.button !== 0 && event.button !== 1)) return;
     const point = local(event);
     pointers.set(pointerId(event), point);
     capture(event);
@@ -196,42 +244,29 @@ export function attachDesignCanvasGestures(
       return;
     }
     const selected = store.selection();
-    if (handle && selected.length === 1) {
-      const target = selected[0]!;
-      const node = options.layerElement(target);
-      if (!node) return;
+    if (handle && selected.length === 1 && canWrite()) {
+      options.beginResize?.();
+      const target = manipulation(selected, point.x, point.y);
+      if (!target) return;
+      const style = viewport.ownerDocument.defaultView?.getComputedStyle(target.targets[0]!.node);
       gesture = {
-        kind: 'resize',
-        layerId: target,
-        handle,
-        startX: point.x,
-        startY: point.y,
-        node,
-        base: measure(target, node),
-        width: node.style.width,
-        height: node.style.height,
-        translate: node.style.translate,
+        kind: 'resize', ...target, handle,
+        contentWidth: parseFloat(style?.width ?? '') || target.base.width,
+        contentHeight: parseFloat(style?.height ?? '') || target.base.height,
       };
       return;
     }
     if (layerId !== null) {
-      const additive = event.shiftKey || event.metaKey;
-      if (!selected.includes(layerId)) options.onSelect([layerId], additive);
-      gesture = {
-        kind: 'press',
-        layerId,
-        startX: point.x,
-        startY: point.y,
-        additive,
-      };
+      if (event.shiftKey || event.metaKey) {
+        options.onSelect([layerId], 'toggle');
+        return;
+      }
+      const alreadySelected = selected.includes(layerId) && (options.selectionMatchesHit?.() ?? true);
+      if (!alreadySelected) options.onSelect([layerId], 'replace');
+      gesture = { kind: 'press', layerId, startX: point.x, startY: point.y, replaceOnRelease: alreadySelected && selected.length > 1 };
       return;
     }
-    gesture = {
-      kind: 'marquee',
-      startX: point.x,
-      startY: point.y,
-      moved: false,
-    };
+    gesture = { kind: 'marquee', startX: point.x, startY: point.y, moved: false, additive: event.shiftKey };
   }
 
   function onPointerMove(event: MouseEvent) {
@@ -242,7 +277,6 @@ export function attachDesignCanvasGestures(
       if (event.buttons === 0) store.setHover(options.hitTest(event));
       return;
     }
-    const { zoom } = store.camera();
     switch (gesture.kind) {
       case 'pan':
         store.panBy(point.x - gesture.lastX, point.y - gesture.lastY);
@@ -263,53 +297,19 @@ export function attachDesignCanvasGestures(
         return;
       }
       case 'press': {
-        if (
-          Math.hypot(point.x - gesture.startX, point.y - gesture.startY) <
-          DRAG_SLOP
-        )
-          return;
-        const node = options.layerElement(gesture.layerId);
-        if (!node) return;
-        gesture = {
-          kind: 'move',
-          layerId: gesture.layerId,
-          startX: gesture.startX,
-          startY: gesture.startY,
-          node,
-          base: measure(gesture.layerId, node),
-          translate: node.style.translate,
-        };
-        // fall through to paint the first move frame
-      }
-      // eslint-disable-next-line no-fallthrough
-      case 'move': {
-        if (gesture.kind !== 'move') return;
-        const dx = (point.x - gesture.startX) / zoom;
-        const dy = (point.y - gesture.startY) / zoom;
-        gesture.node.style.translate = `${dx}px ${dy}px`;
-        publishGeometry(gesture.layerId, {
-          ...gesture.base,
-          x: gesture.base.x + dx,
-          y: gesture.base.y + dy,
-        });
+        if (!canWrite() || Math.hypot(point.x - gesture.startX, point.y - gesture.startY) < DRAG_SLOP) return;
+        const selection = store.selection();
+        const move = manipulation(selection.includes(gesture.layerId) ? selection : [gesture.layerId], gesture.startX, gesture.startY);
+        if (!move) return;
+        gesture = { kind: 'move', ...move };
+        paintManipulation(gesture, point, event.altKey);
         return;
       }
-      case 'resize': {
-        const box = resizedBox(
-          gesture.base,
-          gesture.handle,
-          (point.x - gesture.startX) / zoom,
-          (point.y - gesture.startY) / zoom,
-        );
-        gesture.node.style.width = `${box.width}px`;
-        gesture.node.style.height = `${box.height}px`;
-        const shiftX = box.x - gesture.base.x;
-        const shiftY = box.y - gesture.base.y;
-        gesture.node.style.translate =
-          shiftX || shiftY ? `${shiftX}px ${shiftY}px` : gesture.translate;
-        publishGeometry(gesture.layerId, box);
+      case 'move':
+      case 'resize':
+        if (canWrite()) paintManipulation(gesture, point, event.altKey);
+        else restorePreview();
         return;
-      }
       case 'marquee': {
         const rect = normalizedRect(
           gesture.startX,
@@ -326,69 +326,60 @@ export function attachDesignCanvasGestures(
     }
   }
 
+  function paintManipulation(change: Extract<Gesture, { kind: 'move' | 'resize' }>, point: { x: number; y: number }, bypass: boolean) {
+    const { zoom } = store.camera();
+    const next = resolve(change, (point.x - change.startX) / zoom, (point.y - change.startY) / zoom, bypass);
+    for (const [index, target] of change.targets.entries()) paintChange(target, next.changes[index]!.styles);
+    store.setGuides(next.guides);
+    const primary = change.targets[0]!;
+    publishGeometry(primary.layerId, change.kind === 'resize' ? next.box : {
+      ...primary.base, x: primary.base.x + next.x, y: primary.base.y + next.y,
+    });
+  }
+
   function restorePreview() {
-    if (gesture?.kind === 'move')
-      gesture.node.style.translate = gesture.translate;
-    if (gesture?.kind === 'resize') {
-      gesture.node.style.width = gesture.width;
-      gesture.node.style.height = gesture.height;
-      gesture.node.style.translate = gesture.translate;
+    if (gesture?.kind === 'move' || gesture?.kind === 'resize') {
+      for (const target of gesture.targets) restoreTarget(target);
+      const primary = gesture.targets[0]!;
+      publishGeometry(primary.layerId, measure(primary.node));
     }
+    store.setGuides([]);
   }
 
   function onPointerUp(event: MouseEvent) {
-    pointers.delete(pointerId(event));
+    if (!pointers.delete(pointerId(event))) return;
     const ended = gesture;
     if (ended?.kind === 'pinch') {
       gesture = pointers.size === 1 ? { kind: 'pan', ...lastPointer() } : null;
       return;
     }
     if (pointers.size > 0) return;
+    restorePreview();
     gesture = null;
     if (!ended) return;
     const { zoom } = store.camera();
     const point = local(event);
     switch (ended.kind) {
       case 'press':
+        if (ended.replaceOnRelease) options.onSelect([ended.layerId], 'replace');
         return;
-      case 'move': {
-        ended.node.style.translate = ended.translate;
-        const dx = (point.x - ended.startX) / zoom;
-        const dy = (point.y - ended.startY) / zoom;
-        if (dx !== 0 || dy !== 0)
-          options.onCommit({ kind: 'move', layerId: ended.layerId, dx, dy });
-        publishGeometry(ended.layerId, measure(ended.layerId, ended.node));
-        return;
-      }
+      case 'move':
       case 'resize': {
-        const box = resizedBox(
-          ended.base,
-          ended.handle,
-          (point.x - ended.startX) / zoom,
-          (point.y - ended.startY) / zoom,
-        );
-        ended.node.style.width = ended.width;
-        ended.node.style.height = ended.height;
-        ended.node.style.translate = ended.translate;
-        const dx = box.x - ended.base.x;
-        const dy = box.y - ended.base.y;
-        options.onCommit({
-          kind: 'resize',
-          layerId: ended.layerId,
-          width: box.width,
-          height: box.height,
-          ...(dx || dy ? { dx, dy } : {}),
-        });
-        publishGeometry(ended.layerId, measure(ended.layerId, ended.node));
+        if (!canWrite() || (point.x === ended.startX && point.y === ended.startY)) return;
+        const { changes } = resolve(ended, (point.x - ended.startX) / zoom, (point.y - ended.startY) / zoom, event.altKey);
+        const edited = changes.map(({ layerId, styles }, index) => {
+          const { important } = ended.targets[index]!;
+          return { layerId, styles: Object.fromEntries(Object.entries(styles).map(([property, value]) => [
+            property, important.has(property) ? `${value} !important` : value,
+          ])) };
+        }).filter(({ styles }) => Object.keys(styles).length > 0);
+        if (edited.length) options.onCommit({ changes: edited });
         return;
       }
       case 'marquee': {
-        const rect = store.marquee();
         store.setMarquee(null);
-        options.onSelect(
-          ended.moved && rect ? options.layersInRect(rect) : [],
-          event.shiftKey,
-        );
+        const rect = normalizedRect(ended.startX, ended.startY, point.x, point.y);
+        options.onSelect(ended.moved ? options.layersInRect(rect) : [], ended.additive ? 'add' : 'replace');
         return;
       }
       case 'pan':

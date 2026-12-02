@@ -143,24 +143,40 @@ export const DesignLayerTreeV1Schema = z.strictObject({ ...CanvasLayerTreeV1Sche
 export type DesignLayerTreeV1 = z.infer<typeof DesignLayerTreeV1Schema>;
 export type DesignLayerV1 = z.infer<typeof DesignLayerV1Schema>;
 
-export function importDesignHtml(html: string): DesignLayerTreeV1 {
+export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe?: boolean }>): DesignLayerTreeV1 {
+    const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const document = parseDocument(html);
     const tree: DesignLayerTreeV1 = { roots: [], nodes: {} };
     const pending = [{ siblings: document.children, output: tree.roots, namespace: 'html' as 'html' | 'svg' }];
     while (pending.length) {
         const { siblings, output, namespace } = pending.pop()!;
-        for (const node of siblings) {
+        const remaining = [...siblings].reverse();
+        while (remaining.length) {
+            const node = remaining.pop()!;
+            if (options?.rejectUnsafe && node.type === 'script') refuse();
             if (node.type !== 'text' && node.type !== 'tag') continue;
+            if (options?.rejectUnsafe && node.type === 'tag' && (node.name === 'html' || node.name === 'body')) {
+                // Clipboard transports may wrap the fragment in a full HTML document.
+                for (let index = node.children.length - 1; index >= 0; index--) {
+                    const child = node.children[index]!;
+                    if (child.type !== 'tag' || child.name !== 'head') remaining.push(child);
+                }
+                continue;
+            }
             const id = globalThis.crypto.randomUUID();
             if (node.type === 'text') {
                 tree.nodes[id] = { kind: 'text', text: node.data };
             } else {
                 const childNamespace = node.name === 'svg' ? 'svg' : namespace;
                 const tag = childNamespace === 'svg' ? svgTagNames.get(node.name) : node.name;
-                if (!tag || !(childNamespace === 'svg' ? svgTags : htmlTags).has(tag)) continue;
+                if (!tag || !(childNamespace === 'svg' ? svgTags : htmlTags).has(tag)) {
+                    if (options?.rejectUnsafe && (childNamespace === 'svg' || /^(?:iframe|object|embed|form|link|base)$/u.test(node.name))) refuse();
+                    continue;
+                }
                 const attributes: Record<string, string> = {};
                 const styles: DesignStylesV1 = {};
                 if (node.attribs.style) {
+                    if (options?.rejectUnsafe && !parseDesignCssDeclarations(node.attribs.style)) refuse();
                     const rules = sanitizeDesignCss(`x {${node.attribs.style}}`);
                     rules?.walkDecls(declaration => {
                         if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
@@ -169,6 +185,8 @@ export function importDesignHtml(html: string): DesignLayerTreeV1 {
                 for (const [name, value] of Object.entries(node.attribs)) {
                     const key = childNamespace === 'svg' ? svgAttributeNames.get(name) ?? name : name;
                     if (allowedAttribute(childNamespace, key, value)) attributes[key] = value;
+                    else if (options?.rejectUnsafe && (/^(?:on|src|href|xlink:href)/iu.test(name)
+                        || childNamespace === 'svg' && presentationAttributes.has(key))) refuse();
                 }
                 const children: string[] = [];
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children };

@@ -89,6 +89,17 @@ function invalidEdit(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
 
+export function designLayerLocation(tree: DesignLayerTreeV1, nodeId: string): { parentId: string | null; index: number } | null {
+    const root = tree.roots.indexOf(nodeId);
+    if (root >= 0) return { parentId: null, index: root };
+    for (const [parentId, parent] of Object.entries(tree.nodes)) {
+        if (parent.kind !== 'element') continue;
+        const index = parent.children.indexOf(nodeId);
+        if (index >= 0) return { parentId, index };
+    }
+    return null;
+}
+
 export function collectDesignLayerSubtree(tree: DesignLayerTreeV1, root: string): DesignLayerTreeV1 {
     const pending = [root];
     const nodes: DesignLayerTreeV1['nodes'] = {};
@@ -162,14 +173,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     }
     function location(id: string) {
         node(id);
-        const index = tree.roots.indexOf(id);
-        if (index >= 0) return { parentId: null, index };
-        for (const [parentId, parent] of Object.entries(tree.nodes)) {
-            if (parent.kind !== 'element') continue;
-            const index = parent.children.indexOf(id);
-            if (index >= 0) return { parentId, index };
-        }
-        return invalidEdit('The selected layer has no parent.');
+        return designLayerLocation(tree, id) ?? invalidEdit('The selected layer has no parent.');
     }
     function remove(id: string) {
         const source = location(id);

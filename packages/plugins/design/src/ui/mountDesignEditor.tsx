@@ -11,7 +11,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { ArtifactDocumentV1Schema, ArtifactRevisionV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -24,8 +25,14 @@ import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
-import type { decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import {
+  createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, mergeDesignWorkMedia,
+} from '../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignLayerHistory, designHistoryOverlaps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
+import type { DesignLayerInsertTarget } from './editor/designLayerCommands.js';
+import {
+  DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   editDesignWorkLayers,
   type DesignLayerEditV1,
@@ -54,6 +61,8 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   signal: AbortSignal;
+  /** The hosted page's existing Artifact byte carrier for PNG, JPEG, and WebP insertion. */
+  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload' | 'releaseRead'>;
   serverId: string;
   /** The `work/read` result: artifact id, revision, header and the decoded Work. */
   opened: Readonly<{
@@ -152,6 +161,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let root: Root | null = createRoot(input.element);
   let pending = Promise.resolve();
   let writes = 0;
+  const layerHistory = createDesignLayerHistory();
+  const editable = () => canEdit && !input.readOnly && !input.frozenPreview;
   const presence = createDesignPresenceStore();
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
@@ -583,7 +594,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             resolveAsset={resolveAsset}
             fonts={fonts}
             {...(input.mountedRender ? { onPresentedFrames: present } : {})}
-            onEdit={(frameId, operations) => edit(frameId, operations)}
+            onEdit={edit}
+            onEditError={input.onStatus}
             readCode={readCode}
             {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
             exportRevision={revision.bodyVersion}
@@ -591,9 +603,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             comments={projected.comments}
             proposals={projected.proposals}
             {...(shareChoices.length ? { share: shareChoices } : {})}
-            canEdit={canEdit && !input.readOnly}
-            {...(canEdit && !input.readOnly ? {
+            canEdit={editable()}
+            {...(editable() ? {
               history,
+              canUndo: Boolean(layerHistory.peek('undo')),
+              canRedo: Boolean(layerHistory.peek('redo')),
+              onUndo: () => replay('undo'),
+              onRedo: () => replay('redo'),
+              onInsertImage: insertImage,
               onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
                 decideProposal(proposal.ref, decision),
               onCreatePage: addPage,
@@ -619,8 +636,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reopen(error?: unknown) {
+  async function reopen(error?: unknown, accepted?: { frameId: string; frameRevision: number }) {
+    const previous = committed;
     committed = undefined;
+    function accept(snapshot: DesignWorkV1) {
+      const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
+      layerHistory.invalidate(entry => designHistoryOverlaps(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+      committed = snapshot;
+    }
     if (!root || input.signal.aborted) return;
     if (error)
       input.onStatus(
@@ -629,7 +652,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (input.reopen) {
       const opened = await input.reopen();
       if (!root || input.signal.aborted) return;
-      committed = opened.work;
+      accept(opened.work);
       revision = opened.revision;
       media = opened.media;
       breakpointProjection = opened.breakpointProjection;
@@ -649,7 +672,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!isRecord(result)) return;
     const snapshot = DesignWorkV1Schema.parse(result.work);
     revision = readRevision(result);
-    committed = snapshot;
+    accept(snapshot);
     if (isRecord(result.header)) {
       if (typeof result.header.title === 'string') title = result.header.title;
       projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
@@ -695,9 +718,47 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return pending;
   }
 
+  async function writeLayers(snapshot: DesignWorkV1, frameId: string, expectedFrameRevision: number,
+    operations: DesignLayerEditV1[], replaying?: { direction: DesignHistoryDirection; entry: DesignLayerHistoryEntry },
+    optimistic?: DesignWorkV1) {
+    if (!editable()) return false;
+    try {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
+        ref, expectedRevision: revision, frameId, expectedFrameRevision,
+        mutationId: globalThis.crypto.randomUUID(), operations: operations as unknown as JsonValue,
+      }, options);
+      if (!root || input.signal.aborted) return false;
+      if (awaitingApproval(result, 'layer edit')) {
+        await reopen();
+        return false;
+      }
+      if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The saved layer edit could not be read.');
+      const nextRevision = readRevision(result);
+      if (result.rebased === false) {
+        committed = optimistic ?? editDesignWorkLayers(snapshot, frameId, operations, nextRevision.bodyVersion).work;
+        revision = nextRevision;
+      } else {
+        await reopen(undefined, { frameId, frameRevision: result.frameRevision });
+        if (committed?.frames[frameId]?.frameRevision !== result.frameRevision) return false;
+      }
+      // Only the acknowledged inverse is replayable, including IDs materialized by the Action.
+      const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
+      if (inverse.success && inverse.data.length) {
+        layerHistory.record({ frameId, inverse: inverse.data }, replaying);
+      } else {
+        layerHistory.invalidate(entry => entry.frameId === frameId);
+      }
+      input.onStatus('');
+      return true;
+    } catch (error) {
+      layerHistory.invalidate(entry => entry.frameId === frameId);
+      throw error;
+    }
+  }
+
   function edit(frameId: string, operations: DesignLayerEditV1[]) {
     const frame = work.frames[frameId];
-    if (!frame || input.readOnly || !canEdit) return;
+    if (!frame || !editable()) return;
     const draftBasis = work;
     const draftVersion = revision.bodyVersion + 1;
     let local: DesignWorkV1;
@@ -708,30 +769,102 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     enqueue(async snapshot => {
-      const current = snapshot.frames[frameId];
-      if (!current) return reopen();
-      const result = await input.executeAction(
-        DESIGN_ACTION_IDS.edit,
-        {
-          ref,
-          expectedRevision: revision,
-          frameId,
-          expectedFrameRevision: frame.frameRevision,
-          mutationId: globalThis.crypto.randomUUID(),
-          operations: operations as unknown as JsonValue,
-        },
-        options,
-      );
-      if (!isRecord(result) || result.rebased !== false || typeof result.frameRevision !== 'number') return reopen();
-      const nextRevision = readRevision(result);
-      committed = snapshot === draftBasis && nextRevision.bodyVersion === draftVersion
-        ? local
-        : editDesignWorkLayers(snapshot, frameId, operations, nextRevision.bodyVersion).work;
-      revision = nextRevision;
-      if (root && !input.signal.aborted) input.onStatus('');
+      if (!snapshot.frames[frameId]) return reopen();
+      const optimistic = snapshot === draftBasis && revision.bodyVersion + 1 === draftVersion ? local : undefined;
+      await writeLayers(snapshot, frameId, frame.frameRevision, operations, undefined, optimistic);
     });
     work = local;
     render();
+  }
+
+  function replay(direction: DesignHistoryDirection) {
+    if (!editable() || !layerHistory.peek(direction)) return;
+    return enqueue(async snapshot => {
+      const entry = layerHistory.peek(direction);
+      if (!entry || !editable()) return;
+      const frame = snapshot.frames[entry.frameId];
+      if (!frame) return reopen();
+      await writeLayers(snapshot, entry.frameId, frame.frameRevision, entry.inverse, { direction, entry });
+    });
+  }
+
+  async function insertImage(file: File, target?: DesignLayerInsertTarget): Promise<readonly string[] | undefined> {
+    if (!editable()) return;
+    const frameId = target?.frameId ?? Object.keys(work.frames)[0];
+    if (!frameId) {
+      input.onStatus('Open a frame to insert an image.');
+      return;
+    }
+    let inserted: readonly string[] | undefined;
+    try {
+      const mime = file.type;
+      if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp' && mime !== 'image/svg+xml') {
+        throw new Error('Choose a PNG, JPEG, WebP, or SVG image.');
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!root || input.signal.aborted) return;
+      let layerTree: DesignLayerTreeV1;
+      const raster = mime !== 'image/svg+xml';
+      const asset = raster ? createDesignPackageAssetV1(mime, bytes) : undefined;
+      if (asset) {
+        if (!isStudioRasterImage(mime, bytes)) throw new Error('The image does not match its file type.');
+        const id = globalThis.crypto.randomUUID();
+        layerTree = { roots: [id], nodes: { [id]: {
+          kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: file.name }, styles: {}, assetId: asset.assetId,
+        } } };
+      } else {
+        layerTree = importDesignHtml(new TextDecoder('utf-8', { fatal: true }).decode(bytes), { rejectUnsafe: true });
+        const content = layerTree.roots.filter(id => {
+          const node = layerTree.nodes[id]!;
+          return node.kind !== 'text' || node.text.trim();
+        });
+        const [svg] = content;
+        const node = svg ? layerTree.nodes[svg] : undefined;
+        if (!svg || node?.kind !== 'element' || node.namespace !== 'svg' || node.tag !== 'svg' || content.length !== 1) {
+          throw new Error('Choose a safe SVG image.');
+        }
+        for (const id of layerTree.roots) if (id !== svg) delete layerTree.nodes[id];
+        layerTree.roots = [svg];
+      }
+      const operations: DesignLayerEditV1[] = [{ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }];
+      await enqueue(async snapshot => {
+        if (!editable()) return;
+        const frame = snapshot.frames[frameId];
+        if (!frame) throw new Error('The selected frame is missing.');
+        // Verify the tree insertion before retaining binary media in the Work.
+        editDesignWorkLayers(snapshot, frameId, operations, revision.bodyVersion + 1);
+        const withAsset = asset && !snapshot.assets.includes(asset.assetId)
+          ? await storeImageAsset(snapshot, asset) : snapshot;
+        if (withAsset && await writeLayers(withAsset, frameId, frame.frameRevision, operations)) inserted = layerTree.roots;
+      });
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The image could not be inserted.');
+    }
+    return inserted;
+  }
+
+  async function storeImageAsset(snapshot: DesignWorkV1, asset: ReturnType<typeof createDesignPackageAssetV1>) {
+    const binary = input.binary;
+    if (!binary) throw new Error('Image transfer is unavailable on this Design surface.');
+    // The host binds a staged upload to the Artifact revision opened in this guest.
+    const opened = await input.executeAction('artifact.get', { artifactId: ref.artifactId }, options);
+    const artifact = ArtifactDocumentV1Schema.parse(isRecord(opened) ? opened.artifact : undefined);
+    const expectedRevision = artifact.revision;
+    if (artifact.artifactId !== ref.artifactId || artifact.header.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 || expectedRevision.bodyVersion !== revision.bodyVersion ||
+        expectedRevision.headerVersion !== revision.headerVersion) throw new Error('The Design work changed. Open the latest version to continue.');
+    if (media) void binary.releaseRead({ artifactId: ref.artifactId, revision: expectedRevision }).catch(() => undefined);
+    const merged = mergeDesignWorkMedia(snapshot, media, { assets: [asset], faces: [] });
+    const { bytes, snapshot: withAsset } = merged;
+    const result = await binary.withStagedUpload({ artifactId: ref.artifactId, expectedRevision, bytes, mime: DESIGN_PACKAGE_MIME_V1 },
+      uploadHandle => input.executeAction('artifact.update', {
+        artifactId: ref.artifactId, expectedRevision, header: artifact.header, uploadHandle,
+      }, options), options);
+    if (awaitingApproval(result, 'image')) return undefined;
+    revision = readRevision(result);
+    media = { snapshot: JSON.stringify(withAsset), assets: merged.assets, fontFaces: merged.fontFaces,
+      mimeByAssetId: new Map([...merged.assets].map(([id, asset]) => [id, asset.mime])) };
+    committed = withAsset;
+    return withAsset;
   }
 
   render();
@@ -745,6 +878,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     root = null;
     releaseImages();
   };
+}
+
+function isStudioRasterImage(mime: string, bytes: Uint8Array): boolean {
+  const matches = (signature: readonly number[], offset = 0) => signature.every((byte, index) => bytes[index + offset] === byte);
+  if (mime === 'image/png') return matches([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (mime === 'image/jpeg') return matches([255, 216, 255]);
+  return mime === 'image/webp' && matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8);
 }
 
 function safeLocalStorage(): Storage | null {

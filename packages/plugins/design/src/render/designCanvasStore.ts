@@ -32,12 +32,15 @@ export type DesignViewportRect = Readonly<{
   height: number;
 }>;
 
+export type DesignSnapGuide = Readonly<{ axis: 'x' | 'y'; at: number; from: number; to: number }>;
+
 type Channel =
   | 'camera'
   | 'tool'
   | 'selection'
   | 'geometry'
   | 'marquee'
+  | 'guides'
   | 'hover';
 
 /** The canvas zoom range: 10%–800%. */
@@ -65,6 +68,8 @@ export type DesignCanvasStore = Readonly<{
   setGeometry: (geometry: DesignLiveGeometry | null) => void;
   marquee: () => DesignViewportRect | null;
   setMarquee: (rect: DesignViewportRect | null) => void;
+  guides: () => readonly DesignSnapGuide[];
+  setGuides: (guides: readonly DesignSnapGuide[]) => void;
   hover: () => string | null;
   setHover: (layerId: string | null) => void;
   subscribe: (channel: Channel, listener: () => void) => () => void;
@@ -80,6 +85,7 @@ export function createDesignCanvasStore(
   let selection: readonly string[] = [];
   let geometry: DesignLiveGeometry | null = null;
   let marquee: DesignViewportRect | null = null;
+  let guides: readonly DesignSnapGuide[] = [];
   let hover: string | null = null;
   const listeners = new Map<Channel, Set<() => void>>();
   const hoverListeners = new Map<string, Set<() => void>>();
@@ -142,6 +148,12 @@ export function createDesignCanvasStore(
       if (next === marquee) return;
       marquee = next;
       emit('marquee');
+    },
+    guides: () => guides,
+    setGuides(next) {
+      if (!guides.length && !next.length) return;
+      guides = next;
+      emit('guides');
     },
     hover: () => hover,
     setHover(next) {

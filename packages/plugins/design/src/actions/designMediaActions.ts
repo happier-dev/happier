@@ -6,7 +6,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { WorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import {
-    decodeDesignPackageV1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
+    decodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import { readDesignWorkspaceImage, readGoogleFontAssets } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -31,19 +31,8 @@ export async function addDesignPackageMedia<T>(input: Readonly<{
 }>) {
     if (!pluginJsonValuesEqual(input.revision, input.expectedRevision)) conflict(input.expectedRevision, input.revision);
     const work = DesignWorkV1Schema.parse(JSON.parse(input.snapshot.snapshot));
-    const added = await input.acquire();
-    const assets = new Map(input.snapshot.assets);
-    for (const asset of added.assets) assets.set(asset.assetId, asset);
-    if (work.assets.some(id => !assets.has(id))) {
-        throw new PluginError({ code: 'design_invalid_snapshot', message: 'Import the missing Design assets before saving the package.' });
-    }
-    const faces = [...input.snapshot.fontFaces];
-    for (const face of added.faces) {
-        if (!faces.some(existing => pluginJsonValuesEqual(existing, face))) faces.push(face);
-    }
-    const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
-    const snapshot = JSON.stringify({ ...work, assets: [...new Set([...work.assets, ...assetIds])] });
-    const result = await input.save(encodeDesignPackageV1({ snapshot, assets: [...assets.values()], fontFaces: faces }));
+    const { bytes, assetIds } = mergeDesignWorkMedia(work, input.snapshot, await input.acquire());
+    const result = await input.save(bytes);
     return { ...result, assetIds };
 }
 

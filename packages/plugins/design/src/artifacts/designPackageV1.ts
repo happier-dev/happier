@@ -1,6 +1,8 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
+import type { DesignWorkV1 } from './designWorkV1.js';
 
 export const DESIGN_PACKAGE_MIME_V1 = 'application/vnd.happier.design-package.v1';
 
@@ -63,6 +65,29 @@ export function createDesignPackageAssetV1(mime: string, bytes: Uint8Array): Des
     checkMedia(mime, bytes);
     const assetId = `asset-${computeSha256HexDigest(`${mime}:${computeSha256HexDigest(bytes)}`)}`;
     return { assetId, mime, bytes };
+}
+
+/** Add content-addressed media while preserving the Work snapshot and existing package members. */
+export function mergeDesignWorkMedia(
+    work: DesignWorkV1,
+    existing: Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'fontFaces'> | undefined,
+    added: Readonly<{ assets: readonly DesignPackageAssetV1[]; faces: readonly DesignPackageFontFaceV1[] }>,
+) {
+    const assets = new Map(existing?.assets);
+    for (const asset of added.assets) assets.set(asset.assetId, asset);
+    if (work.assets.some(id => !assets.has(id))) {
+        throw new PluginError({ code: 'design_invalid_snapshot', message: 'Import the missing Design assets before saving the package.' });
+    }
+    const fontFaces = [...(existing?.fontFaces ?? [])];
+    for (const face of added.faces) {
+        if (!fontFaces.some(existing => pluginJsonValuesEqual(existing, face))) fontFaces.push(face);
+    }
+    const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
+    const snapshot = { ...work, assets: [...new Set([...work.assets, ...assetIds])] };
+    return {
+        snapshot, assetIds, assets, fontFaces,
+        bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [...assets.values()], fontFaces }),
+    };
 }
 
 function hasKeys<K extends string>(value: unknown, keys: readonly K[]): value is Record<K, unknown> {

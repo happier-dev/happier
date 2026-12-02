@@ -28,6 +28,11 @@ import type {
   DesignLayerTreeV1,
   DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
+import { serializeDesignMarkup } from '../../artifacts/designCode.js';
+import {
+  DESIGN_LAYER_CLIPBOARD_TYPE, designInsertionParent, duplicateDesignLayers, isDesignEditableEvent,
+  moveDesignLayer, readDesignLayerClipboard, selectedDesignSubtrees, type DesignLayerInsertTarget, type DesignLayerMove,
+} from './designLayerCommands.js';
 import {
   attachDesignCanvasGestures,
   type DesignCanvasCommit,
@@ -42,6 +47,7 @@ import {
 } from '../../render/designCanvasStore.js';
 import {
   attachDesignFrameRenderer,
+  DESIGN_LAYER_ATTRIBUTE,
   type DesignFontFace,
   type DesignFrameRenderer,
 } from '../../render/renderDesignFrame.js';
@@ -197,6 +203,12 @@ export type DesignCanvasEditorProps = Readonly<{
   frozenPreview?: Readonly<{ revision: number }> | null;
   /** One gesture's edits to one frame, as a single batch for `design.layers.edit`. */
   onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void | Promise<void>;
+  onRedo?: () => void | Promise<void>;
+  onEditError?: (message: string) => void;
+  onInsertImage?: (file: File, target?: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>;
   onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
   onExpandToStudio?: () => void;
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
@@ -275,6 +287,7 @@ const DETAILS_TOOLS = new Set<DesignCanvasTool>([
   'draw',
 ]);
 /** A frozen preview is looked at, never changed: select to inspect, hand to move around. */
+const VIEWER_TOOLS = new Set<DesignCanvasTool>(['select', 'hand', 'comment']);
 const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
 const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
 const NO_EDIT = () => undefined;
@@ -348,9 +361,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const { work, chrome } = props;
   // A frozen public preview is outside the live room and read-only: decided once here, consumed by every piece below.
   const live = !props.frozenPreview;
+  const editable = live && props.canEdit !== false;
+  const editorScope = useRef<HTMLDivElement>(null);
   const agent = live ? (props.agent ?? null) : null;
   const linkedSession = live ? (props.linkedSession ?? null) : null;
-  const tools = live ? null : FROZEN_TOOLS;
+  const tools = editable ? null : live ? VIEWER_TOOLS : FROZEN_TOOLS;
   const store = useMemo(() => {
     const created = createDesignCanvasStore({
       camera: props.initialCamera ?? { x: 48, y: 120, zoom: 0.28 },
@@ -368,7 +383,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // A page that is gone (or a fresh work's first page) falls back to the work's first page.
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
   // The owner resolves with the page it added once the Work shows it: the editor opens that page.
-  const createPage = props.onCreatePage && live ? () => {
+  const createPage = props.onCreatePage && editable ? () => {
     void Promise.resolve(props.onCreatePage?.()).then((added) => {
       if (added) setPageId(added);
     });
@@ -398,6 +413,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     { layers: false, inspector: Boolean(props.initialSelection) },
   );
   const [frameMenu, setFrameMenu] = useState(false);
+  const viewportRef = useRef<{ frameId: string; id: string }>(undefined);
   const [selectedViewport, setSelectedViewport] = useState<{ frameId: string; id: string }>();
   const canvasPaintRef = useRef<() => void>(() => undefined);
   const requestCanvasPaint = useCallback(() => canvasPaintRef.current(), []);
@@ -465,10 +481,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (!frameId) return;
     const parent = Object.entries(work.nodes).find(([, node]) => node.children.includes(frameId))?.[0] ?? null;
     const screen = parent ? Object.entries(work.nodes).find(([, node]) => node.children.includes(parent))?.[0] ?? null : null;
-    activeFrameRef.current = frameId;
-    setActiveFrameId(frameId);
+    if (frameId !== activeFrameRef.current) {
+      activeFrameRef.current = frameId;
+      setActiveFrameId(frameId);
+      viewportRef.current = undefined;
+      setSelectedViewport(undefined);
+      store.setSelection([]);
+    }
     setNodeId(all && screen ? screen : parent);
-  }, [work]);
+  }, [work, store]);
   const variantIndexOf = useCallback((frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index
     ?? Math.max(1, placements.findIndex((placement) => placement.frameId === frameId) + 1), [nav, placements]);
   const onPress = useCallback((press: CanvasPress) => {
@@ -497,7 +518,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setEditCount((count) => count + 1);
     sendEdit.current(frameId, operations);
   }, []);
-  const onEdit = live ? countedEdit : NO_EDIT;
+  const onEdit = editable ? countedEdit : NO_EDIT;
   const makeToken = useCallback((frameId: string, layerId: string, value: string, name: string) => {
     if (modeId === null) return;
     onEdit(frameId, [{ op: 'make_token', nodeId: layerId, modeId, token: `--sc-${name}`, value }]);
@@ -506,35 +527,151 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ? (work.frames[activeFrameId] ?? null)
     : null;
 
-  // Open the selection's ancestors in Layers when it is picked on the canvas.
+  // All selected layers stay visible in the shared Layers tree.
   useEffect(() => {
-    if (!selectedFrame || !selectedId) return;
-    const path = designLayerPath(selectedFrame, selectedId).slice(0, -1);
-    setExpanded((current) =>
-      path.every((id) => current.has(id))
-        ? current
-        : new Set([...current, ...path]),
-    );
-  }, [selectedFrame, selectedId]);
+    if (!selectedFrame || !selection.length) return;
+    const ancestors = selection.flatMap(id => designLayerPath(selectedFrame, id).slice(0, -1));
+    setExpanded(current => ancestors.every(id => current.has(id)) ? current : new Set([...current, ...ancestors]));
+  }, [selectedFrame, selection]);
 
   useEffect(() => {
     if (props.initialSelection)
       store.setSelection([props.initialSelection.layerId]);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const select = useCallback(
-    (frameId: string | null, layerIds: readonly string[], viewportId?: string) => {
-      if (frameId) {
-        activeFrameRef.current = frameId;
-        setActiveFrameId(frameId);
-        setSelectedViewport(viewportId ? { frameId, id: viewportId } : undefined);
+  const select = useCallback((
+    frameId: string | null, layerIds: readonly string[], viewportId?: string, intent: 'replace' | 'toggle' | 'add' = 'replace',
+  ) => {
+    const current = frameId === activeFrameRef.current ? store.selection() : [];
+    if (!layerIds.length && intent === 'add') return;
+    if (frameId) {
+      activeFrameRef.current = frameId;
+      setActiveFrameId(frameId);
+      viewportRef.current = viewportId ? { frameId, id: viewportId } : undefined;
+      setSelectedViewport(viewportRef.current);
+    }
+    const ids = intent === 'replace' ? layerIds : intent === 'toggle'
+      ? [...current.filter(id => !layerIds.includes(id)), ...layerIds.filter(id => !current.includes(id))]
+      : [...new Set([...current, ...layerIds])];
+    store.setSelection(ids);
+    if (ids.length && chrome === 'details') setDrawer(current => ({ ...current, inspector: true }));
+  }, [store, chrome]);
+
+  useLayoutEffect(() => {
+    const frameId = activeFrameRef.current;
+    const tree = frameId && placements.some(placement => placement.frameId === frameId) ? work.frames[frameId]?.layerTree : undefined;
+    if (frameId && !tree) {
+      activeFrameRef.current = null;
+      setActiveFrameId(null);
+      viewportRef.current = undefined;
+      setSelectedViewport(undefined);
+    }
+    store.setSelection(store.selection().filter(id => tree && Object.hasOwn(tree.nodes, id)));
+  }, [work, placements, store]);
+
+  function commandFrame() {
+    const frameId = activeFrameRef.current;
+    return (frameId && placements.some(placement => placement.frameId === frameId) ? frameId : placements[0]?.frameId) ?? null;
+  }
+
+  function currentInsertionTarget(): DesignLayerInsertTarget | undefined {
+    const frameId = commandFrame();
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!frameId || !frame) return;
+    return { frameId, parentId: designInsertionParent(frame.layerTree,
+      frameId === activeFrameRef.current ? store.selection()[0] : undefined) };
+  }
+
+  const onDuplicateLayers = () => {
+    const frameId = activeFrameRef.current;
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!editable || !frameId || !frame) return;
+    const { operations, ids } = duplicateDesignLayers(frame.layerTree, store.selection());
+    if (!operations.length) return;
+    onEdit(frameId, operations);
+    select(frameId, ids, viewportRef.current?.id);
+    return true;
+  };
+
+  const onDeleteLayers = () => {
+    const frameId = activeFrameRef.current;
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!editable || !frameId || !frame) return;
+    const { roots } = selectedDesignSubtrees(frame.layerTree, store.selection());
+    if (!roots.length) return;
+    onEdit(frameId, roots.map(nodeId => ({ op: 'delete', nodeId })));
+    select(frameId, [], viewportRef.current?.id);
+    return true;
+  };
+
+  const onMoveLayer = (move: DesignLayerMove) => {
+    const frame = work.frames[move.frameId];
+    if (!editable || !frame) return;
+    const operation = moveDesignLayer(frame.layerTree, move);
+    if (operation) onEdit(move.frameId, [operation]);
+  };
+
+  const onInsertImage = async (file: File, target = currentInsertionTarget()): Promise<void> => {
+    if (!editable || !props.onInsertImage) return;
+    if (!target) {
+      props.onEditError?.('Open a frame to insert an image.');
+      return;
+    }
+    const viewport = viewportRef.current;
+    const ids = await props.onInsertImage(file, target);
+    if (ids?.length) select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
+  };
+
+  const editorCommands = useRef<{
+    duplicate: typeof onDuplicateLayers;
+    deleteSelection: typeof onDeleteLayers;
+    undo?: () => void | Promise<void>;
+    redo?: () => void | Promise<void>;
+    copy(event: ClipboardEvent): void;
+    paste(event: ClipboardEvent): void;
+  }>(null);
+  editorCommands.current = {
+    duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers,
+    undo: editable && props.canUndo ? props.onUndo : undefined,
+    redo: editable && props.canRedo ? props.onRedo : undefined,
+    copy(event) {
+      const frameId = activeFrameRef.current;
+      const frame = frameId ? work.frames[frameId] : undefined;
+      if (!frame || !event.clipboardData) return;
+      const tree = selectedDesignSubtrees(frame.layerTree, store.selection());
+      if (!tree.roots.length) return;
+      try {
+        const html = serializeDesignMarkup(tree);
+        event.clipboardData.setData('text/html', html);
+        event.clipboardData.setData('text/plain', html);
+        event.clipboardData.setData(DESIGN_LAYER_CLIPBOARD_TYPE, JSON.stringify(tree));
+        event.preventDefault();
+      } catch {
+        props.onEditError?.('The selected layers could not be copied.');
       }
-      store.setSelection(layerIds);
-      if (layerIds.length && chrome === 'details')
-        setDrawer((current) => ({ ...current, inspector: true }));
     },
-    [store, chrome],
-  );
+    paste(event) {
+      if (!editable || !event.clipboardData) return;
+      const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
+      if (image && props.onInsertImage) {
+        event.preventDefault();
+        void onInsertImage(image);
+        return;
+      }
+      const target = currentInsertionTarget();
+      if (!target) return;
+      try {
+        const layerTree = readDesignLayerClipboard(event.clipboardData, work.assets);
+        if (!layerTree) return;
+        event.preventDefault();
+        onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
+        select(target.frameId, layerTree.roots, viewportRef.current?.id);
+      } catch (error) {
+        event.preventDefault();
+        props.onEditError?.(error instanceof Error ? error.message : 'These layers could not be pasted.');
+      }
+    },
+  };
 
   // Frame and Text make what they name, select it, and hand the canvas back to Select.
   const putToolDown = () => {
@@ -544,14 +681,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const framePage = work.nodes[pageId] ? pageId : null;
   createFrame.current = () => {
     putToolDown();
-    if (!live || !props.onCreateFrame) return;
+    if (!editable || !props.onCreateFrame) return;
     void Promise.resolve(props.onCreateFrame(framePage)).then((frameId) => {
       if (frameId) select(frameId, []);
     });
   };
   addText.current = (hit) => {
     putToolDown();
-    if (!live) return;
+    if (!editable) return;
     const inView = activeFrameRef.current !== null && placements.some((placement) => placement.frameId === activeFrameRef.current)
       ? activeFrameRef.current
       : (placements[0]?.frameId ?? null);
@@ -577,15 +714,32 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   useEffect(() => {
     let spaceTool: DesignCanvasTool | null = null;
     const onKey = (event: KeyboardEvent) => {
-      // The innermost target: an inline text edit sits in a frame's shadow root, retargeted to its host out here.
-      const origin = event.composedPath()[0] ?? event.target;
-      const editing = origin instanceof Element && origin.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])');
+      if (event.defaultPrevented || isDesignEditableEvent(event)) return;
+      const command = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      const commands = editorCommands.current;
+      if (commands && inEditor(event) && !event.altKey) {
+        const replay = command && key === 'z' ? (event.shiftKey ? commands.redo : commands.undo)
+          : event.ctrlKey && !event.metaKey && key === 'y' ? commands.redo : undefined;
+        if (replay) {
+          event.preventDefault();
+          void replay();
+          return;
+        }
+        if (command && key === 'd' && !event.shiftKey && commands.duplicate()) {
+          event.preventDefault();
+          return;
+        }
+        if (!command && (key === 'delete' || key === 'backspace') && commands.deleteSelection()) {
+          event.preventDefault();
+          return;
+        }
+      }
       if (event.key === '.' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setPrefs((current) => ({ ...current, focus: !current.focus }));
         return;
       }
-      if (editing) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey) {
         const zoom = event.key === '=' || event.key === '+' ? DESIGN_ZOOM_STEP
           : event.key === '-' || event.key === '_' ? 1 / DESIGN_ZOOM_STEP : null;
@@ -627,9 +781,20 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         spaceTool = null;
       }
     };
+    const inEditor = (event: Event) => {
+      const scope = editorScope.current;
+      return Boolean(scope && (event.composedPath().includes(scope)
+        || (event.target === scope.ownerDocument.body && scope.contains(scope.ownerDocument.activeElement))));
+    };
+    const copy = (event: ClipboardEvent) => { if (!event.defaultPrevented && inEditor(event) && !isDesignEditableEvent(event)) editorCommands.current?.copy(event); };
+    const paste = (event: ClipboardEvent) => { if (!event.defaultPrevented && inEditor(event) && !isDesignEditableEvent(event)) editorCommands.current?.paste(event); };
+    window.addEventListener('copy', copy);
+    window.addEventListener('paste', paste);
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
     return () => {
+      window.removeEventListener('copy', copy);
+      window.removeEventListener('paste', paste);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
@@ -685,8 +850,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       stylesOf={stylesOf}
       store={store}
       agentLayerId={agent?.layerId ?? null}
-      onSelect={(frameId, id, viewportId) => {
-        select(frameId, [id], viewportId);
+      onMoveLayer={editable ? onMoveLayer : undefined}
+      onSelect={(frameId, id, viewportId, additive) => {
+        select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
         if (chrome === 'touch') {
           setInspectorTab('style');
           setSheet('inspector');
@@ -720,7 +886,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onTokenView={setTokenView}
       selectedToken={selectedToken}
       onSelectToken={setSelectedToken}
-      onMakeToken={modeId === null || !live ? null : makeToken}
+      onMakeToken={modeId === null || !editable ? null : makeToken}
       onSetTokens={live && props.onSetTokens && modeId !== null ? (tokens) => props.onSetTokens?.(modeId, tokens) : undefined}
       work={work}
       frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
@@ -730,7 +896,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onTab={setInspectorTab}
       modeId={modeId}
       onMode={setModeId}
-      onEdit={live ? countedEdit : null}
+      onEdit={editable ? countedEdit : null}
       readCode={live ? props.readCode : undefined}
       exportRevision={props.exportRevision}
       viewportId={exportPlacement?.viewport.id}
@@ -858,7 +1024,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
     }
     return (
-      <div className="dce dce-touch" data-appearance={props.appearance}>
+      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
         {figmaInput}
         <Canvas
@@ -873,13 +1039,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           resolveAsset={props.resolveAsset}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
+          selectedViewportRef={viewportRef}
+          stylesOf={stylesOf}
           paintRequestRef={canvasPaintRef}
           commandsRef={canvasCommands}
           frameMenu={false}
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!live}
+          readOnly={!editable}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
           comments={comments}
@@ -891,7 +1059,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
           insets={{ left: 0, right: 0, top: 150, bottom: 170 }}
           sheetCover={sheet || threadOpen ? 0.74 : 0}
-          selectionKey={selection.join('|')}
+          selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
         >
           {markupLayer}
           {strokes.length && !sheet ? markupBar : null}
@@ -938,7 +1106,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }
 
   return (
-    <div className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
+    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
       {figmaInput}
       {studio && !focus ? (
@@ -1142,13 +1310,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           resolveAsset={props.resolveAsset}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
+          selectedViewportRef={viewportRef}
+          stylesOf={stylesOf}
           paintRequestRef={canvasPaintRef}
           commandsRef={canvasCommands}
           frameMenu={frameMenu}
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!live}
+          readOnly={!editable}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
           comments={comments}
@@ -1158,7 +1328,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           variantIndexOf={variantNumber}
           fit="page"
           insets={canvasInsets}
-          selectionKey={selection.join('|')}
+          selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame ? { onNewFrame: newFrame } : {})}
           {...(addViewport ? { onAddViewport: addViewport } : {})}
         >
@@ -1481,7 +1651,9 @@ type CanvasProps = {
   paintRequestRef: React.MutableRefObject<() => void>;
   frameMenu: boolean;
   onFrameMenu: (open: boolean) => void;
-  onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string) => void;
+  selectedViewportRef: React.MutableRefObject<{ frameId: string; id: string } | undefined>;
+  stylesOf: (frameId: string) => DesignStylesOf;
+  onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string, intent?: 'replace' | 'toggle' | 'add') => void;
   onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
   mixParts: readonly DesignMixPart[];
   onPress: (press: CanvasPress) => void;
@@ -1599,6 +1771,9 @@ function Canvas(props: CanvasProps) {
     selBoxes[0]!.innerHTML =
       '<i class="h nw" data-design-handle="nw"></i><i class="h ne" data-design-handle="ne"></i><i class="h sw" data-design-handle="sw"></i><i class="h se" data-design-handle="se"></i><em></em>';
     selBoxes[1]!.className = 'dce-selbox twin';
+    const extraSelections = document.createElement('div');
+    const guideNodes = [document.createElement('div'), document.createElement('div')];
+    for (const guide of guideNodes) guide.className = 'dce-snap-guide';
     const marquee = document.createElement('div');
     marquee.className = 'dce-marq';
     const ring = document.createElement('div');
@@ -1614,7 +1789,7 @@ function Canvas(props: CanvasProps) {
     let comments: readonly DesignCommentThread[] | undefined;
     let mixParts: readonly DesignMixPart[] | undefined;
     overlay.append(pinLayer);
-    overlay.append(selBoxes[0]!, selBoxes[1]!, marquee, ring, hand, mixLayer);
+    overlay.append(selBoxes[0]!, selBoxes[1]!, extraSelections, ...guideNodes, marquee, ring, hand, mixLayer);
 
     const stopPinGesture = (event: Event) => event.stopPropagation();
     const openPin = (event: MouseEvent) => {
@@ -1668,16 +1843,18 @@ function Canvas(props: CanvasProps) {
     };
     const entry = (key: string | null) =>
       key ? (renderers.current.get(key) ?? null) : null;
-    let active: string | null = null;
-    const activeEntry = () =>
-      entry(active) ??
-      preferredEntry(latest.current.activeFrameRef.current) ??
-      null;
-    // On a phone the selection lives on the phone-width viewport in view, not on its desktop twin off screen.
+    type RenderEntry = NonNullable<ReturnType<typeof entry>>;
+    let pressed: RenderEntry | null = null;
+    let gestureEntry: RenderEntry | null = null;
+    let hitMatchesSelection = false;
     const preferredEntry = (frameId: string | null) => {
       const candidates = [...renderers.current.values()].filter(({ placement }) => placement.frameId === frameId);
-      return candidates.find(({ placement }) => latest.current.fit === 'phone' && placement.viewport.width <= 480) ?? candidates[0];
+      const selectedViewport = latest.current.selectedViewportRef.current;
+      return candidates.find(({ placement }) => selectedViewport?.frameId === frameId && placement.viewport.id === selectedViewport.id)
+        ?? candidates.find(({ placement }) => latest.current.fit === 'phone' && placement.viewport.width <= 480)
+        ?? candidates[0];
     };
+    const activeEntry = () => preferredEntry(latest.current.activeFrameRef.current) ?? null;
     const viewportBox = () => viewport.getBoundingClientRect();
     const boxOf = (element: Element, v = viewportBox()) => {
       const r = element.getBoundingClientRect();
@@ -1714,7 +1891,7 @@ function Canvas(props: CanvasProps) {
     const paint = () => {
       let viewportRect: DOMRect | undefined;
       const measure = (element: Element) => boxOf(element, viewportRect ??= viewportBox());
-      const [layerId] = store.selection();
+      const [layerId, ...additional] = store.selection();
       const current = activeEntry();
       const node =
         layerId && current ? current.renderer.layerElement(layerId) : null;
@@ -1747,6 +1924,29 @@ function Canvas(props: CanvasProps) {
         selBoxes[0]!.style.display = 'none';
         selBoxes[1]!.style.display = 'none';
         paintResolved(null, null);
+      }
+      for (const handle of selBoxes[0]!.querySelectorAll<HTMLElement>('[data-design-handle]')) {
+        handle.hidden = additional.length > 0;
+      }
+      const extraNodes = current ? additional.flatMap(id => {
+        const node = current.renderer.layerElement(id);
+        const twins = [...renderers.current.values()].filter(({ placement }) =>
+          placement.frameId === current.placement.frameId && placement.key !== current.placement.key);
+        return node ? [{ node, twin: false }, ...twins.flatMap(({ renderer }) => {
+          const twin = renderer.layerElement(id);
+          if (!twin) return [];
+          const host = (twin.getRootNode() as ShadowRoot).host;
+          const clip = measure(host);
+          const box = measure(twin);
+          return box.y < clip.y + clip.height && box.y + box.height > clip.y ? [{ node: twin, twin: true }] : [];
+        })] : [];
+      }) : [];
+      while (extraSelections.children.length > extraNodes.length) extraSelections.lastElementChild?.remove();
+      for (const [index, { node, twin }] of extraNodes.entries()) {
+        const outline = extraSelections.children[index] as HTMLElement | undefined ?? document.createElement('div');
+        outline.className = twin ? 'dce-selbox twin' : 'dce-selbox';
+        if (!outline.parentElement) extraSelections.append(outline);
+        place(outline, measure(node), 3);
       }
       const rect = store.marquee();
       if (rect) place(marquee, rect);
@@ -1804,105 +2004,118 @@ function Canvas(props: CanvasProps) {
     paintRef.current = paint;
     latest.current.paintRequestRef.current = paint;
 
-    const unbindWorld = bindWorldTransform(world, store);
-    const unsubscribers = (
-      ['camera', 'selection', 'geometry', 'marquee'] as const
-    ).map((channel) => store.subscribe(channel, paint));
-
-    const commit = (change: DesignCanvasCommit) => {
-      const current = activeEntry();
-      if (!current) return;
-      const frame = latest.current.work.frames[current.placement.frameId];
-      const layer = frame?.layerTree.nodes[change.layerId];
-      if (!frame || layer?.kind !== 'element') return;
-      const round = (value: number) => `${Math.round(value)}px`;
-      if (change.kind === 'resize') {
-        latest.current.onEdit(current.placement.frameId, [
-          {
-            op: 'set_styles',
-            nodeId: change.layerId,
-            styles: {
-              width: round(change.width),
-              height: round(change.height),
-            },
-          },
-        ]);
-        return;
+    const paintGuides = () => {
+      const { x, y, zoom } = store.camera();
+      const guides = store.guides();
+      for (const [index, node] of guideNodes.entries()) {
+        const guide = guides[index];
+        if (!guide) {
+          node.style.display = 'none';
+          continue;
+        }
+        const vertical = guide.axis === 'x';
+        const length = (guide.to - guide.from) * zoom;
+        place(node, {
+          x: x + (vertical ? guide.at : guide.from) * zoom,
+          y: y + (vertical ? guide.from : guide.at) * zoom,
+          width: vertical ? 1 : length, height: vertical ? length : 1,
+        });
       }
-      const absolute = layer.styles.position === 'absolute';
-      const styles: Record<string, string> = absolute
-        ? {
-            left: round(parseFloat(layer.styles.left ?? '0') + change.dx),
-            top: round(parseFloat(layer.styles.top ?? '0') + change.dy),
-          }
-        : { transform: `translate(${round(change.dx)}, ${round(change.dy)})` };
-      latest.current.onEdit(current.placement.frameId, [
-        { op: 'set_styles', nodeId: change.layerId, styles },
-      ]);
     };
+    const unbindWorld = bindWorldTransform(world, store);
+    const unsubscribers = [
+      ...(['camera', 'selection', 'geometry', 'marquee'] as const).map(channel => store.subscribe(channel, paint)),
+      store.subscribe('guides', paintGuides), store.subscribe('camera', paintGuides),
+    ];
+
+    function selectPlacement(current: RenderEntry | null, ids: readonly string[], intent: 'replace' | 'toggle' | 'add') {
+      latest.current.onSelect(current?.placement.frameId ?? null, ids, current?.placement.viewport.id, intent);
+    }
 
     const detachGestures = attachDesignCanvasGestures({
       viewport,
       store,
-      // Floating chrome (tool pill, menus, panels, drawers, popovers, the empty-page invite) owns its own presses.
-      isChrome: (event) => event.composedPath().some((target) => target instanceof Element && target.matches('.dce-flt, .dce-canvas-empty')),
-      hitTest: (event) => {
-        const key = placementOf(event);
-        const found = entry(key)?.renderer.layerIdAt(event) ?? null;
-        if (found && event.type === 'pointerdown') active = key;
+      isChrome: event => isDesignEditableEvent(event) || event.composedPath().some(target =>
+        target instanceof Element && target.matches('.dce-flt, .dce-canvas-empty')),
+      hitTest: event => {
+        const hit = entry(placementOf(event));
+        const found = hit?.renderer.layerIdAt(event) ?? null;
+        if (event.type === 'pointerdown') {
+          pressed = hit;
+          gestureEntry = hit;
+          const current = activeEntry();
+          hitMatchesSelection = Boolean(found && hit && current?.placement.frameId === hit.placement.frameId);
+          if (found && hit && hitMatchesSelection && current !== hit && store.selection().includes(found)) {
+            selectPlacement(hit, store.selection(), 'replace');
+            paint();
+          }
+        }
         return found;
       },
-      // Move and resize start from a layer's element; a read-only canvas selects without offering either.
-      layerElement: (layerId) =>
-        latest.current.readOnly ? null : (activeEntry()?.renderer.layerElement(layerId) ?? null),
-      layersInRect: (rect) => {
-        const picked: string[] = [];
+      beginResize: () => { gestureEntry = activeEntry(); },
+      selectionMatchesHit: () => hitMatchesSelection,
+      canWrite: () => !latest.current.readOnly,
+      layerElement: layerId => (gestureEntry ??= activeEntry())?.renderer.layerElement(layerId) ?? null,
+      layerStyles: layerId => {
+        const current = gestureEntry;
+        if (!current) return {};
+        const frameId = current.placement.frameId;
+        const layer = latest.current.work.frames[frameId]?.layerTree.nodes[layerId];
+        const node = current.renderer.layerElement(layerId);
+        if (!node || layer?.kind !== 'element') return {};
+        const authored = latest.current.stylesOf(frameId)(layerId, layer);
+        const computed = node.ownerDocument.defaultView?.getComputedStyle(node);
+        return Object.fromEntries(['position', 'left', 'top', 'right', 'bottom', 'translate'].map(property => [
+          property, computed?.getPropertyValue(property) || authored[property]?.replace(/\s*!important\s*$/iu, '') || '',
+        ]));
+      },
+      snapSiblings: nodes => {
+        const parents = new Set(nodes.map(node => node.parentElement));
+        const selected = new Set(nodes);
+        return Array.from(parents).flatMap(parent => [...(parent?.children ?? [])].filter(node =>
+          node.hasAttribute(DESIGN_LAYER_ATTRIBUTE) && !selected.has(node) && !nodes.some(other => other.contains(node))));
+      },
+      layersInRect: rect => {
         const viewportRect = viewportBox();
-        for (const { renderer } of renderers.current.values()) {
-          for (const child of renderer
-            .frameRoot()
-            .querySelectorAll('[data-sc-layer]')) {
+        const candidates = pressed ? [pressed] : [...renderers.current.values()];
+        for (const current of candidates) {
+          const picked: Element[] = [];
+          for (const child of current.renderer.frameRoot().querySelectorAll(`[${DESIGN_LAYER_ATTRIBUTE}]`)) {
             const box = boxOf(child, viewportRect);
-            if (
-              box.x >= rect.x &&
-              box.y >= rect.y &&
-              box.x + box.width <= rect.x + rect.width &&
-              box.y + box.height <= rect.y + rect.height
-            ) {
-              const id = child.getAttribute('data-sc-layer')!;
-              if (
-                !picked.some((other) =>
-                  renderer.layerElement(other)?.contains(child),
-                )
-              )
-                picked.push(id);
-            }
+            if (box.width > 0 && box.height > 0 && box.x >= rect.x && box.y >= rect.y
+                && box.x + box.width <= rect.x + rect.width && box.y + box.height <= rect.y + rect.height
+                && !picked.some(parent => parent.contains(child))) picked.push(child);
           }
-          if (picked.length) break;
+          if (picked.length) {
+            pressed = current;
+            return picked.map(node => node.getAttribute(DESIGN_LAYER_ATTRIBUTE)!);
+          }
         }
-        return picked;
+        return [];
       },
-      onSelect: (layerIds) => {
-        const key = active;
-        latest.current.onSelect(
-          key ? (entry(key)?.placement.frameId ?? null) : null,
-          layerIds,
-          activeEntry()?.placement.viewport.id,
-        );
+      onSelect: (ids, intent) => {
+        selectPlacement(pressed, ids, intent);
+        paint();
       },
-      onCommit: commit,
+      onCommit: (change: DesignCanvasCommit) => {
+        const current = gestureEntry;
+        gestureEntry = null;
+        if (!current || latest.current.readOnly) return;
+        latest.current.onEdit(current.placement.frameId, change.changes.map(({ layerId, styles }) => ({
+          op: 'set_styles', nodeId: layerId, styles,
+        })));
+      },
       onToolPress: ({ tool, layerId, x, y }) => {
-        const pressed = layerId ? activeEntry()?.renderer.layerElement(layerId) : null;
-        const pressedBox = pressed ? boxOf(pressed) : null;
-        if (tool === 'comment' && layerId && pressedBox) {
-          latest.current.onPress({ tool, frameId: activeEntry()?.placement.frameId ?? null, layerId, at: { x: pressedBox.x + pressedBox.width, y: pressedBox.y } });
+        const node = layerId ? pressed?.renderer.layerElement(layerId) : null;
+        const box = node ? boxOf(node) : null;
+        if (tool === 'comment' && layerId && box) {
+          latest.current.onPress({ tool, frameId: pressed?.placement.frameId ?? null, layerId, at: { x: box.x + box.width, y: box.y } });
           return;
         }
-        // The frame under the press (in its own design pixels), so Text lands where it was pressed.
-        const under = latest.current.placements.find((placement) => x >= placement.x && x <= placement.x + placement.viewport.width
-          && y >= placement.y && y <= placement.y + placement.viewport.height);
+        const under = pressed?.placement ?? latest.current.placements.find(placement =>
+          x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
         latest.current.onPress({
-          tool, frameId: activeEntry()?.placement.frameId ?? null, layerId,
+          tool, frameId: pressed?.placement.frameId ?? null, layerId,
           hit: under ? { frameId: under.frameId, x: x - under.x, y: y - under.y } : null,
         });
       },
@@ -1974,6 +2187,7 @@ function Canvas(props: CanvasProps) {
     latest.current.commandsRef.current = commands;
     // A press on the bare canvas takes keyboard focus, so V / F / T / P / C / Esc and ⌘± reach the editor in the frame.
     const takeFocus = (event: PointerEvent) => {
+      if (isDesignEditableEvent(event)) return;
       if (event.composedPath().some((target) => target instanceof Element && target.matches('.dce-flt, input, textarea, [contenteditable]'))) return;
       const active = viewport.ownerDocument.activeElement;
       if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
@@ -1998,6 +2212,8 @@ function Canvas(props: CanvasProps) {
     };
   }, [store]);
 
+  useLayoutEffect(() => paintRef.current(), [props.selectionKey]);
+
   /**
    * The selection in design pixels, cut to the part its frame shows. Measured against the frame's host, so it holds
    * whatever transform the world carries right now (a first fit runs before the world transform is bound).
@@ -2007,7 +2223,8 @@ function Canvas(props: CanvasProps) {
     if (!selected) return null;
     const frameId = props.activeFrameRef.current;
     const entries = [...renderers.current.values()].filter(({ placement }) => placement.frameId === frameId);
-    const entry = entries.find(({ placement }) => props.fit === 'phone' && placement.viewport.width <= 480) ?? entries[0];
+    const entry = entries.find(({ placement }) => placement.viewport.id === props.selectedViewportRef.current?.id)
+      ?? entries.find(({ placement }) => props.fit === 'phone' && placement.viewport.width <= 480) ?? entries[0];
     const node = entry?.renderer.layerElement(selected);
     const host = node ? (node.getRootNode() as ShadowRoot).host : null;
     if (!entry || !node || !host) return null;
@@ -2304,7 +2521,8 @@ type LayersBodyProps = {
   stylesOf: (frameId: string) => DesignStylesOf;
   store: DesignCanvasStore;
   agentLayerId: string | null;
-  onSelect: (frameId: string, layerId: string, viewportId: string) => void;
+  onSelect: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
+  onMoveLayer?: (move: DesignLayerMove) => void;
   headerAction: ReactNode;
 };
 
@@ -2438,6 +2656,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
   const rowHeight = props.variant === 'sheet' ? 30 : ROW_HEIGHT;
   const { work, store } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const dragged = useRef<{ frameId: string; nodeId: string } | null>(null);
   const [windowRange, setWindowRange] = useState({ start: 0, count: 40 });
   const selection = useSyncExternalStore(
     useCallback((listener) => store.subscribe('selection', listener), [store]),
@@ -2547,10 +2766,34 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
             }
             agent={row.id !== null && row.id === props.agentLayerId}
             onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
-            onSelect={() => {
+            move={props.onMoveLayer && row.id ? {
+              start: event => {
+                dragged.current = { frameId: row.frameId, nodeId: row.id! };
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', row.name);
+              },
+              end: () => { dragged.current = null; },
+              over: event => {
+                if (dragged.current?.frameId === row.frameId && dragged.current.nodeId !== row.id) {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                }
+              },
+              drop: event => {
+                const source = dragged.current;
+                dragged.current = null;
+                if (source?.frameId !== row.frameId || !row.id || source.nodeId === row.id) return;
+                event.preventDefault();
+                const box = event.currentTarget.getBoundingClientRect();
+                const fraction = (event.clientY - box.top) / (box.height || rowHeight);
+                props.onMoveLayer?.({ ...source, targetId: row.id,
+                  placement: fraction < 1 / 3 ? 'before' : fraction > 2 / 3 ? 'after' : 'inside' });
+              },
+            } : undefined}
+            onSelect={(additive) => {
               const layerId = row.id ?? work.frames[row.frameId]?.layerTree.roots[0];
               if (!row.id && !row.expanded) props.onToggle(row.key, false);
-              if (layerId) props.onSelect(row.frameId, layerId, row.viewportId);
+              if (layerId) props.onSelect(row.frameId, layerId, row.viewportId, additive);
             }}
           />
         ))}
@@ -2573,7 +2816,13 @@ function LayerRow(props: {
   selected: boolean;
   agent: boolean;
   onToggle: () => void;
-  onSelect: () => void;
+  onSelect: (additive: boolean) => void;
+  move?: {
+    start: React.DragEventHandler<HTMLDivElement>;
+    end: React.DragEventHandler<HTMLDivElement>;
+    over: React.DragEventHandler<HTMLDivElement>;
+    drop: React.DragEventHandler<HTMLDivElement>;
+  };
 }) {
   const { row, store } = props;
   // Per-row hover: only the rows whose hovered state flips re-render.
@@ -2588,6 +2837,7 @@ function LayerRow(props: {
   return (
     <div
       role="treeitem"
+      tabIndex={props.selected ? 0 : -1}
       aria-selected={props.selected}
       aria-expanded={row.expandable ? row.expanded : undefined}
       className={`dce-lr${props.selected ? ' on' : ''}${hovered ? ' hov' : ''}`}
@@ -2598,7 +2848,12 @@ function LayerRow(props: {
         right: 0,
         ['--d' as string]: row.depth,
       }}
-      onClick={props.onSelect}
+      onClick={event => props.onSelect(event.shiftKey)}
+      draggable={Boolean(props.move)}
+      onDragStart={props.move?.start}
+      onDragEnd={props.move?.end}
+      onDragOver={props.move?.over}
+      onDrop={props.move?.drop}
       onPointerEnter={() => row.id && store.setHover(row.id)}
       onPointerLeave={() =>
         row.id && store.hover() === row.id && store.setHover(null)
@@ -2609,7 +2864,7 @@ function LayerRow(props: {
         onClick={(event) => {
           event.stopPropagation();
           if (row.expandable) props.onToggle();
-          else props.onSelect();
+          else props.onSelect(event.shiftKey);
         }}
       >
         {row.expandable ? <DesignIcon name="chevR" /> : null}
