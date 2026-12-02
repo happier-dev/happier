@@ -2163,6 +2163,13 @@ jobs:
     name: Self-Host E2E (Windows schtasks)
     runs-on: windows-2022
     timeout-minutes: 120
+    outputs:
+      source_suite: self-host-schtasks
+      source_profile: integrated
+      source_policy: preview
+      source_sha: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: preview
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
