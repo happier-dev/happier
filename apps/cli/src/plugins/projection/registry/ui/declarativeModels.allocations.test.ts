@@ -59,7 +59,9 @@ it('allocates for each renderer own Action inventory rather than multiplying the
             });
             for (let index = 0; index < 10; index++) project(registry);
             const { profile } = await session.post('HeapProfiler.stopSampling');
-            return { count: profile.samples.length, bytes: profile.samples.reduce((sum, sample) => sum + sample.size, 0) };
+            // The Inspector protocol includes samples, which the installed Node type omits.
+            const { samples } = profile as typeof profile & { samples: readonly { size: number }[] };
+            return { count: samples.length, bytes: samples.reduce((sum, sample) => sum + sample.size, 0) };
         };
         let smallCount = Infinity;
         let largeCount = Infinity;
