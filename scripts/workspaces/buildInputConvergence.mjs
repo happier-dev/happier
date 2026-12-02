@@ -209,9 +209,16 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
       }
       continue;
     }
-    if (info.isDirectory()) await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
-    // Files such as .modules.yaml need no shared writes or Windows symlink privilege.
-    else await copyFile(source, target);
+    if (info.isDirectory()) {
+      await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+    } else if (entry.isSymbolicLink() && basename(targetModules) === '.bin') {
+      // The executable can import relative to its installed package. A copy
+      // would make Node resolve those imports from the captured .bin directory.
+      await symlink(source, target, 'file');
+    } else {
+      // Keep mutable metadata files such as .modules.yaml private.
+      await copyFile(source, target);
+    }
   }
 }
 

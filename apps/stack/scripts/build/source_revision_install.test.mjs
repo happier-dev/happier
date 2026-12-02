@@ -178,7 +178,13 @@ test('a finite source view links an unbuilt workspace bin into its own replica',
   const bin = join('node_modules', '.bin', 'workspace-tool');
   const output = join(owner, 'dist', 'tool.js');
   const workspaceLinks = { [bin]: output };
-  await mkdir(join(sourceDir, 'node_modules'), { recursive: true });
+  const installedBin = join(sourceDir, 'node_modules', '.bin');
+  const installedTool = join(sourceDir, 'node_modules', 'installed-tool');
+  await mkdir(installedBin, { recursive: true });
+  await mkdir(join(installedTool, 'dist'), { recursive: true });
+  await writeFile(join(installedTool, 'entry.mjs'), "import './dist/cli.mjs';");
+  await writeFile(join(installedTool, 'dist', 'cli.mjs'), "console.log('installed tool ran');");
+  await symlink('../installed-tool/entry.mjs', join(installedBin, 'installed-tool'), 'file');
   await mkdir(join(captureDir, owner), { recursive: true });
   await writeFile(join(captureDir, owner, 'package.json'), '{}');
   const options = { sourceDir, captureDir, modulesViewDir, workspaceDirs: [owner], workspaceLinks };
@@ -189,6 +195,8 @@ test('a finite source view links an unbuilt workspace bin into its own replica',
   await mkdir(dirname(join(captureDir, output)));
   await writeFile(join(captureDir, output), 'built by this replica');
   assert.equal(await readFile(join(modulesViewDir, bin), 'utf8'), 'built by this replica');
+  assert.equal(execFileSync(process.execPath, [join(modulesViewDir, 'node_modules', '.bin', 'installed-tool')],
+    { encoding: 'utf8' }).trim(), 'installed tool ran');
 });
 
 test('a broken retained dependency prevents publication of the revision install', async t => {
