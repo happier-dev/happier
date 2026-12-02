@@ -1,7 +1,7 @@
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
-import { projectAgentIsolationSessionBootstrap } from '../agentIsolation/agentIsolationSessionContext';
+import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { join } from 'node:path';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import {
@@ -1115,7 +1115,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ?? effectiveConnectedServices;
       const childEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
-          managedHappierBinaryPath: dependencies.agentIsolation?.managedHappierBinaryPath, signal: dependencies.signal }),
+          managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
+              agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: dependencies.signal }),
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: lease.registry,
         resolvedAgentId: request.agentId,
@@ -1687,7 +1688,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               providerUnset: providerUnsetEnvironmentVariableNames,
             });
             const memberAgentCliLaunch = createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
-              managedHappierBinaryPath: dependencies.agentIsolation?.managedHappierBinaryPath, signal: registration.retirementSignal });
+              managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
+                agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
             const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
               ? activeProviderLaunch.selection
               : request.selection?.ref;

@@ -83,7 +83,7 @@ import { seedManagedSessionDirectory } from '@/session/creation/seedManagedSessi
 import { prepareDaemonAgentIsolationIdentity } from '../spawn/prepareDaemonAgentIsolationIdentity';
 import { projectPluginCodeRefusal } from '../spawn/pluginCodeRefusal';
 import { projectAgentIsolationLaunchMaterialFailure } from '../agentIsolation/agentIsolationLaunchMaterialFailure';
-import { projectAgentIsolationSessionBootstrap } from '../agentIsolation/agentIsolationSessionContext';
+import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
@@ -1523,7 +1523,8 @@ export async function executeSpawnSessionRequest(
             }
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connectedServices.agentLaunchMaterials,
-                    managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath, signal: params.signal }),
+                    managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
+                        connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath), signal: params.signal }),
                 savedSecretOperationContext: acpOperationContext,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 options: effectiveOptionsForSpawn,

@@ -776,7 +776,11 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
         canonicalCwd = await realpath(launchCwd).catch(() => null);
         if (!canonicalCwd) return workspaceNotReady('cwd_unavailable');
     }
-    if (snapshot.workspaceRoots.length === 0) return workspaceNotReady('workspace_roots_empty');
+    if (snapshot.workspaceRoots.length === 0) {
+        return requesterLaunch || input.hostNativeLaunch === 'managedProvider'
+            ? workspaceNotReady('workspace_roots_empty')
+            : undefined;
+    }
     let workspaceExec = false;
     let resolvedRootCount = 0;
     let firstMissingRoot: string | undefined;

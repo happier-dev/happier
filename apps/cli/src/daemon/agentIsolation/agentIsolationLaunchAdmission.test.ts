@@ -139,6 +139,30 @@ it.skipIf(process.platform !== 'linux')('identifies the exact workspace admissio
     });
 });
 
+it('allows anonymous host work with an explicit cwd and no enrolled workspace roots', async () => {
+    await withTempDir('host-exec-no-enrolled-roots-', async cwd => {
+        const context = { read: () => ({ ...snapshot(cwd), memberProvisioning: 'linuxUsersV1' as const, workspaceRoots: [] }) };
+        await expect(admitAgentIsolationLaunchForHost({ context, cwd, requestedCwd: cwd })).resolves.toBeUndefined();
+    });
+});
+
+it.skipIf(process.platform !== 'linux').each([
+    ['requester identity', { requesterIdentity: requester }, 'agent_isolation_unavailable'],
+    ['Agent native launch', { agentNativeLaunch: true }, 'agent_isolation_unavailable'],
+    ['explicit launch kind', { agentLaunchKind: 'workspaceExec' as const }, 'workspace_exec_isolation_unavailable'],
+    ['managed Provider', { hostNativeLaunch: 'managedProvider' as const }, 'workspace_exec_isolation_unavailable'],
+] as const)('refuses %s with an explicit cwd and no enrolled workspace roots', async (_label, qualification, code) => {
+    await withTempDir('qualified-exec-no-enrolled-roots-', async cwd => {
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const context = { read: () => ({ ...snapshot(cwd), workspaceRoots: [] }) };
+        await expect(admitAgentIsolationLaunchForHost({ context, cwd, ...qualification }))
+            .rejects.toMatchObject({ code, details: { reason: 'workspace_not_ready' } });
+        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
+            branch: 'workspace_roots_empty',
+        }));
+    });
+});
+
 it.skipIf(process.platform !== 'linux')('walks member roots only after preparation creates the admitted workspace', async () => {
     await withTempDir('member-admitted-roots-', async root => {
         const cwd = join(root, 'workspace');

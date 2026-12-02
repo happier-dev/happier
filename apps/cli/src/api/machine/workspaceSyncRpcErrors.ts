@@ -112,10 +112,10 @@ export function projectWorkspaceSyncRpcError(error: unknown, method: string, req
           : typeof error === 'string' ? error : 'Unknown Workspace Sync error'),
       };
       const failureCause = { ...diagnostic, errorCode: cause.code };
-      const projected = Object.assign(new RpcError(code === undefined || code === 'machine_manage_required'
+      const projected = Object.assign(new RpcError(code === undefined
         ? `Workspace linking could not complete. ${cause.name}${cause.code ? ` (${cause.code})` : ''}: ${cause.message}`
-        : cause.message, code === undefined || code === 'machine_manage_required' ? 'workspace_sync_unavailable' : code, failureCause),
-      { ...(code === undefined || code === 'machine_manage_required' ? {} : { code }), cause, failureCause });
+        : cause.message, code ?? 'workspace_sync_unavailable', failureCause),
+      { ...(code === undefined ? {} : { code }), cause, failureCause });
       logger.warnLocalFile('[Workspace Sync] Relationship create failed', {
         method, requestId, cause, failureCause,
         ...(error instanceof AggregateError ? { errors: projectAggregateCauses(error) } : {}),

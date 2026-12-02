@@ -27,7 +27,7 @@ import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 import type { ResolveInactiveSessionControlLaunchScope, InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
-import { createAgentIsolationOperationContext } from '../agentIsolation/agentIsolationSessionContext';
+import { createAgentIsolationOperationContext, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { projectMemberNativeOperationSnapshot } from '../agentIsolation/agentIsolationLaunchPolicy';
 import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
 
@@ -156,7 +156,8 @@ export async function prepareInactiveSessionControlLaunchScope(
     }
     const child = await prepareDaemonSpawnChildEnvironment({
       memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connected.agentLaunchMaterials,
-        managedHappierBinaryPath: admission.agentIsolation?.managedHappierBinaryPath, signal }),
+        managedHappierBinaryPath: selectManagedHappierBinaryPath(admission.agentIsolation,
+          connected.agentLaunchMaterials?.memberIdentity, admission.agentIsolation?.managedHappierBinaryPath), signal }),
       savedSecretOperationContext: admission.savedSecretOperationContext,
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
@@ -200,14 +201,16 @@ export async function prepareInactiveSessionControlLaunchScope(
       const preparedIdentity = nativeIdentity;
       const machine = admission.agentIsolation;
       const target = connected.agentLaunchMaterials;
-      if (!machine?.managedHappierBinaryPath || !target) unavailable();
+      const managedHappierBinaryPath = selectManagedHappierBinaryPath(machine,
+        preparedIdentity.kind === 'member' ? preparedIdentity.identity : undefined, machine?.managedHappierBinaryPath);
+      if (!machine || !managedHappierBinaryPath || !target) unavailable();
       const material = { materializationKey: connected.materializationKey, environment,
         selectedMaterials: target.selectedMaterials,
         ...(target.accountSettingsApplication ? { accountSettingsApplication: target.accountSettingsApplication } : {}) };
       const operation = { machine: { ...machine, read: () => preparedIdentity.kind === 'member'
           ? projectMemberNativeOperationSnapshot(preparedIdentity.snapshot)
           : preparedIdentity.snapshot },
-        managedHappierBinaryPath: machine.managedHappierBinaryPath,
+        managedHappierBinaryPath,
         requesterIdentity: nativeIdentity.requesterIdentity, signal, readMaterial: () => material, readTarget: () => target };
       nativeOperation = createAgentIsolationOperationContext(nativeIdentity.kind === 'member'
         ? { ...operation, memberIdentity: nativeIdentity.identity, daemonObservation: nativeIdentity.daemonObservation }

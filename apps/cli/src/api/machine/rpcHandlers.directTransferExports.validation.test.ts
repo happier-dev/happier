@@ -34,6 +34,16 @@ function createRpcHandlerRegistrar(): {
 }
 
 describe('direct transfer export request validation', () => {
+    it('preserves the Manage access refusal at the relationship.create RPC boundary', () => {
+        const code = 'machine_manage_required';
+        const failureCause = { phase: 'workspace.target.prepare', errorClass: 'Error', errorCode: code, httpStatus: null };
+        const refusal = Object.assign(new Error('Writing outside your own folder needs Manage access to this Machine'),
+            { code, failureCause });
+        const projected = projectWorkspaceSyncRpcError(refusal, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE);
+        expect(readRpcErrorCode(projected)).toBe(code);
+        expect(projectActionFailureCauseV1(projected)).toEqual(failureCause);
+    });
+
     it.each(['git_selection_unavailable', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE] as const)('keeps the member %s seed refusal and its preparation phase through relationship.create', async code => {
         const registrar = createRpcHandlerRegistrar();
         const failureCause = { phase: 'workspace.seed.export', errorClass: 'Error', errorCode: code, httpStatus: null };

@@ -96,8 +96,12 @@ describe('foreground Agent CLI launch admission', () => {
       const identity = { ...deriveAgentIsolationMemberIdentity({ requester, homeServerIdentityId: 'fixture-home' }),
         home, agentUid: process.getuid!(), agentGid: process.getgid!() };
       const spec = { source: 'managed', resolvedPath: join(home, 'claude'), command: join(home, 'claude'), args: [] };
+      const memberBinary = join(fixture.home, 'published', 'happier');
       const memberEffect = vi.mocked(runMemberAgentEffect);
       memberEffect.mockImplementationOnce(async input => {
+        expect(input.launch).toMatchObject({
+          command: 'sudo', args: ['-n', '-u', identity.username, '--', memberBinary, 'agent-launch'],
+        });
         expect(input.request).toMatchObject({ kind: 'resolve' });
         const result = input.readRecord({ t: 'resolved', launch: spec });
         if (result === undefined) throw new Error('Expected the member resolution record to settle');
@@ -117,7 +121,8 @@ describe('foreground Agent CLI launch admission', () => {
           connectedServices: { v: 2, bindingsByServiceId: {} },
         }, {
           prepareAgentIsolationMember: async () => ({ kind: 'member', identity, requesterIdentity: requester, snapshot: undefined }),
-          agentIsolation: { managedHappierBinaryPath: join(fixture.home, 'happier'), read: () => undefined },
+          agentIsolation: { managedHappierBinaryPath: join(fixture.home, 'happier'),
+            memberManagedHappierBinaryPath: memberBinary, read: () => undefined },
           connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
           connectedAccountsOwner: owner,
           activateSessionPurposeBindings: owner.activateSessionPurposeBindings,

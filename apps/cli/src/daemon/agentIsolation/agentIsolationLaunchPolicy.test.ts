@@ -3,7 +3,7 @@ import { logger } from '@/ui/logger';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAgentIsolationOperationContext, createAgentIsolationSessionContext } from './agentIsolationSessionContext';
-import { admitAgentIsolationLaunchForHost, resolveHostRequesterAgentPlacementForHost, resolveHostRequesterTerminalIdentityForHost, resolveHostRequesterTerminalPlacementForHost, isHostRequesterUnrestrictedOwner, retainVerifiedExternalActionRequester, selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchSnapshot } from './agentIsolationLaunchPolicy';
+import { readHostAgentIsolationLaunchBinary, admitAgentIsolationLaunchForHost, resolveHostRequesterAgentPlacementForHost, resolveHostRequesterTerminalIdentityForHost, resolveHostRequesterTerminalPlacementForHost, isHostRequesterUnrestrictedOwner, retainVerifiedExternalActionRequester, selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchSnapshot } from './agentIsolationLaunchPolicy';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createActionExecutor } from '@happier-dev/protocol';
@@ -87,13 +87,15 @@ describe('held Agent isolation launch admission', () => {
                     environment: { SELECTED: accountId }, selectedMaterials: [] };
                 let held: typeof material | undefined = material;
                 const context = createAgentIsolationSessionContext({
-                    machine: { read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+                    machine: { memberManagedHappierBinaryPath: '/var/lib/happier/cli/current/happier',
+                        read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
                         status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [cwd] }) },
                     managedHappierBinaryPath: '/opt/happier/current/happier',
                     sessionRequester: requester, sessionRequesterHomeServerIdentityId: identity.homeServerIdentityId,
                     hostHomeServerIdentityId: identity.homeServerIdentityId, sessionCustodianAccountId: 'owner',
                     resolveRequesterIdentity: async () => identity, readMaterial: () => held,
                 });
+                expect(readHostAgentIsolationLaunchBinary(context)).toBe('/var/lib/happier/cli/current/happier');
                 const signal = new AbortController().signal;
                 const probe = await context.prepareLaunch!({ requesterIdentity: identity, signal });
                 expect(probe.read()).toMatchObject({ memberIdentity: member,

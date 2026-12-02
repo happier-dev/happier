@@ -13,7 +13,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { AgentRuntimeRunnerBootstrapLaunchV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 
-function selectManagedHappierBinaryPath<SharedPath extends string | undefined>(machine: HostAgentIsolationLaunchContext | undefined,
+export function selectManagedHappierBinaryPath<SharedPath extends string | undefined>(machine: HostAgentIsolationLaunchContext | undefined,
   member: AgentIsolationMemberNativeIdentity | undefined, sharedPath: SharedPath): string | SharedPath {
   return (member ? machine?.memberManagedHappierBinaryPath : undefined) ?? sharedPath;
 }
@@ -73,7 +73,9 @@ export function createAgentIsolationSessionContext(input: Readonly<{
     sessionCustodianAccountId: input.sessionCustodianAccountId, hostHomeServerIdentityId: input.hostHomeServerIdentityId });
   const home = input.sessionRequesterHomeServerIdentityId ?? input.hostHomeServerIdentityId;
   return {
-    ...(input.managedHappierBinaryPath ? { managedHappierBinaryPath: input.managedHappierBinaryPath } : {}),
+    get managedHappierBinaryPath() {
+      return selectManagedHappierBinaryPath(input.machine, input.readMaterial()?.memberIdentity, input.managedHappierBinaryPath);
+    },
     ...(input.resolveRequesterIdentity ? { resolveRequesterIdentity: input.resolveRequesterIdentity } : {}),
     requesterIdentity,
     ...(input.machine?.qualifyNativeReadiness ? { qualifyNativeReadiness: input.machine.qualifyNativeReadiness } : {}),
