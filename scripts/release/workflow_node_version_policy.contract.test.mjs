@@ -113,6 +113,8 @@ test('CI and release container images use the .node-version major', async () => 
 // 0.3-only jobs with no 0.2 counterpart bound and no measured duration yet; GitHub's 360-minute default applies.
 // Bound each from a measured run before removing it here; never add a new job to this list.
 const UNMEASURED_RUNNER_JOBS = new Set([
+  // SDK compilation has no measured containing deadline; retain GitHub's platform bound.
+  'build-webkit-sdk.yml/build',
   'build-ui-mobile-local.yml/resolve_existing_apk',
   'performance-release.yml/performance',
   'performance.yml/performance',

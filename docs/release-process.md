@@ -266,6 +266,10 @@ separately while preserving each product's published, pending, or failed outcome
 These workflow changes apply to the next release dispatch; they do not alter
 already-published releases.
 
+A verified resume origin with no built immutable candidates restarts builds under
+the same prepared operation, with one message from the resume resolver. Origins
+with candidates continue reusing those candidates.
+
 Linux Tauri jobs acquire prerequisites through
 `.github/actions/install-tauri-linux-dependencies`. Bundled WebKit downloads the
 exact content-addressed SDK release asset and verifies its SHA-256 before
