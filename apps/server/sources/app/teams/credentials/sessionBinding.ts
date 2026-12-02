@@ -762,7 +762,7 @@ export async function validateRequiredTeamVisibilityInTx(
     const session = await admitSessionBindingOwnerInTx(tx, input);
     if (!session.ok) return session;
     const admitted = await resolveRequiredTeamVisibilityInTx(tx, input, session.primaryTeamId);
-    return admitted.ok ? { ok: true } : admitted;
+    return admitted.ok ? { ok: true } : { ok: false, reason: admitted.reason };
 }
 
 async function resolveRequiredTeamVisibilityInTx(
@@ -776,15 +776,6 @@ async function resolveRequiredTeamVisibilityInTx(
     }>,
     primaryTeamId: string | null,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.requiredTeamCredential.resourceId },
-        select: { teamId: true, revision: true, sessionUsePolicy: true },
-    });
-    if (!resource) return { ok: false, reason: "resource_missing" };
-    if (resource.revision !== input.requiredTeamCredential.expectedResourceRevision) return { ok: false, reason: "resource_changed" };
-    if (resource.teamId !== input.consentTeamId || resource.sessionUsePolicy !== "team_visibility_required") {
-        return { ok: false, reason: "invalid_input" };
-    }
     return validateSessionTeamCredentialResourceForContextInTx(tx, {
         accountId: input.accountId,
         ...input.requiredTeamCredential,
@@ -792,6 +783,7 @@ async function resolveRequiredTeamVisibilityInTx(
         policy: {
             primaryTeamId,
             isVisibleToTeam: async (teamId) => teamId === input.consentTeamId,
+            requiredVisibilityConsentTeamId: input.consentTeamId,
         },
     });
 }
@@ -835,6 +827,9 @@ export interface PlannedSessionTeamCredentialContext {
 type SessionTeamCredentialPolicyContext = Readonly<{
     primaryTeamId: string | null;
     isVisibleToTeam: (teamId: string) => Promise<boolean>;
+    /** Explicit consent to grant this Team visibility: the resource must be
+     * that Team's and require visibility, decided after entitlement. */
+    requiredVisibilityConsentTeamId?: string;
 }>;
 
 async function validateSessionTeamCredentialResourceForContextInTx(
@@ -871,13 +866,20 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
             team: { select: { authenticationPolicy: true } },
         },
     });
-    if (!resource) return { ok: false, reason: "resource_missing" };
+    // An unknown id and a resource this caller is not entitled to answer
+    // alike, as the entitlement owner does, so no refusal reveals existence.
+    if (!resource) return { ok: false, reason: "access_removed" };
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.accountId });
     if (!entitlement.ok) return entitlement;
     if (input.deliveryMode === "brokered" && !entitlement.mayBroker) return { ok: false, reason: "access_removed" };
     if (input.expectedResourceRevision !== undefined && resource.revision !== input.expectedResourceRevision) {
         return { ok: false, reason: "resource_changed",
             revisionComparison: { expectedRevision: input.expectedResourceRevision, observedRevision: resource.revision } };
+    }
+    const consentTeamId = input.policy.requiredVisibilityConsentTeamId;
+    if (consentTeamId !== undefined
+        && (resource.teamId !== consentTeamId || resource.sessionUsePolicy !== "team_visibility_required")) {
+        return { ok: false, reason: "invalid_input" };
     }
     // The presented credential's current qualification, decided at each
     // admission (open, grant refresh, turn begin). An already-admitted
@@ -1066,7 +1068,7 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
         where: { id: input.resourceId },
         select: { custodianAccountId: true, brokerMachineId: true, brokerPoolId: true },
     });
-    if (!resource) return { ok: false, reason: "resource_missing" };
+    if (!resource) return { ok: false, reason: "access_removed" };
     const placement = readTeamCredentialBrokerPlacement(resource);
     if (!placement.ok) return { ok: false, reason: "resource_corrupt" };
     if (placement.placement === null) return { ok: false, reason: "broker_unavailable" };

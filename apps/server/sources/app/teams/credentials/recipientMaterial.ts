@@ -93,6 +93,19 @@ type TeamCredentialCensusInput = Readonly<{
     authentication?: TeamOperationAuthenticationContext;
 }>;
 
+/**
+ * Only the source custodian reads or withdraws direct material. A caller
+ * outside the resource's Team cannot tell it from a missing resource; a Team
+ * member learns that the custodian is required.
+ */
+async function nonCustodianRefusalInTx(tx: Tx, input: Readonly<{ teamId: string; actorAccountId: string }>) {
+    const membership = await tx.teamMembership.findUnique({
+        where: { teamId_accountId: { teamId: input.teamId, accountId: input.actorAccountId } },
+        select: { id: true },
+    });
+    return membership ? "source_owner_required" as const : "resource_not_found" as const;
+}
+
 async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCensusInput) {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
@@ -107,7 +120,7 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
         },
     });
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: "resource_not_found" as const };
-    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: "source_owner_required" as const };
+    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
     const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
     if (!qualification.ok) return qualification;
     if (!resource.enabled) return { ok: false as const, reason: "disabled" as const };
@@ -306,7 +319,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         },
     });
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: "resource_not_found" as const };
-    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: "source_owner_required" as const };
+    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
     const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
     if (!qualification.ok) return qualification;
     if (!resource.enabled) return { ok: false as const, reason: "disabled" as const };
@@ -419,7 +432,7 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
 ) {
     const resource = await admitTeamCredentialWithdrawalInTx(tx, input);
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: 'resource_not_found' as const };
-    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: 'source_owner_required' as const };
+    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
     const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
     if (!qualification.ok) return qualification;
     if (resource.revision !== input.expectedResourceRevision) return { ok: false as const, reason: 'resource_changed' as const };

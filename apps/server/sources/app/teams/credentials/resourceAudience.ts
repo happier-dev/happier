@@ -5,6 +5,7 @@ import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { AccountStatus } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
+import { isTeamCredentialResourceOutsider } from "./resourceAccess";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { resolveTeamMembershipContextsInTx } from "../memberships/effectiveMembership";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -189,7 +190,11 @@ export async function setTeamCredentialAudienceInTx(
         ? await tx.account.findUnique({ where: { id: params.actorAccountId }, select: { status: true } })
         : null;
     const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
-    if (!canManageStructurally && !isActiveCustodian) return { ok: false, error: "resource_forbidden" };
+    if (!canManageStructurally && !isActiveCustodian) {
+        return { ok: false, error: isTeamCredentialResourceOutsider({
+            actor, custodianAccountId: resource.custodianAccountId, actorAccountId: params.actorAccountId,
+        }) ? "resource_not_found" : "resource_forbidden" };
+    }
     const qualification = canManageStructurally && actor
         ? await qualifyTeamCredentialOperationInTx(tx, actor, params.authentication)
         : { ok: false as const, error: "team_authentication_required" as const };

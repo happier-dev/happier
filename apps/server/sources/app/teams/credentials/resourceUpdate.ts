@@ -8,6 +8,7 @@ import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { AccountStatus } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
+import { isTeamCredentialResourceOutsider } from "./resourceAccess";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { publishNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from "./nativePolicyChanges";
@@ -114,7 +115,9 @@ async function resolveTeamCredentialUpdateAuthorityInTx(
         ? Promise.resolve({ ok: true })
         : requireManager();
     if (!canManageStructurally && !isActiveCustodian) {
-        return { ok: false as const, error: "resource_forbidden" as const };
+        return { ok: false as const, error: isTeamCredentialResourceOutsider({
+            actor, custodianAccountId: input.resource.custodianAccountId, actorAccountId: input.actorAccountId,
+        }) ? "resource_not_found" as const : "resource_forbidden" as const };
     }
     // An actor admitted only as a manager qualifies before any stored-row
     // state is disclosed; the active custodian may read its own resource.

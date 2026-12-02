@@ -1450,7 +1450,12 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     if (!row) return { ok: false, error: "artifact_not_found" };
     const publicationReaders = input.projectSourceId ? await readArtifactSourcePublicationReadersInTx(tx, {
         ...input, artifact: row, projectSourceId: input.projectSourceId }) : [];
-    if (!publicationReaders) return { ok: false, error: 'artifact_access_forbidden' };
+    if (!publicationReaders) {
+        // A caller with no access to this artifact cannot tell it from a missing one.
+        const visible = resolveArtifactAccessFromFacts((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId,
+            input.projectSourceId))[0]!, input.actorAccountId);
+        return { ok: false, error: visible ? 'artifact_access_forbidden' : 'artifact_not_found' };
+    }
     const candidateAdmission = mutationGuard
         ? await mutationGuard.admitInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.artifactId })
         : null;

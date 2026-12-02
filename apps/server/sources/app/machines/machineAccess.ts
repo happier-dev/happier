@@ -1249,12 +1249,15 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
 export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; leave?: boolean }>): Promise<MachineAccessMutationResultV1> {
     await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     const row = await readFactsInTx(tx, input.machineId);
-    if (!row) return refusal('access_denied');
     const principal = input.principal;
     const self = principal.kind === 'account' && principal.accountId === input.actorAccountId;
     if (input.leave && !self) return refusal('access_denied');
-    if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
+    // Unknown and not-yours answer alike: a non-manager is refused before any
+    // Machine fact, and leaving a Machine one cannot reach is the same no-op
+    // whether or not it exists.
+    if (!row) return self ? { kind: 'left', effectiveAccess: 'none' } : refusal('access_denied');
     if (!self && !await isManagerFromFactsInTx(tx, row, input.actorAccountId)) return refusal('access_denied');
+    if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
     if (principal.kind === 'group') {
         const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId }, select: { teamId: true } });
         if (!group || group.teamId !== principal.teamId) return refusal('principal_not_found');

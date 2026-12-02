@@ -23,7 +23,7 @@ import { AccountStatus } from "@/storage/enums.generated";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
+import { isTeamCredentialResourceOutsider, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
 import {
     recordTeamCredentialExternalApiKeyActivityInTx,
     type TeamCredentialActivityActor,
@@ -177,7 +177,9 @@ async function resolveManagedResourceInTx(tx: Tx, input: Readonly<{
     if (!resource) return { status: "missing" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
     if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
-        return { status: "forbidden" };
+        return { status: isTeamCredentialResourceOutsider({
+            actor, custodianAccountId: resource.custodianAccountId, actorAccountId: input.actorAccountId,
+        }) ? "missing" : "forbidden" };
     }
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
     if (!qualification.ok) return { status: "unqualified", error: qualification.error };
@@ -299,7 +301,10 @@ export async function listTeamCredentialExternalApiKeysInTx(
     if (!manager) {
         entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
         if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, error: managerQualification?.ok === false
-            ? managerQualification.error : "resource_forbidden" };
+            ? managerQualification.error
+            : isTeamCredentialResourceOutsider({
+                actor, custodianAccountId: resource.custodianAccountId, actorAccountId: input.actorAccountId,
+            }) ? "resource_not_found" : "resource_forbidden" };
     }
     const rows = await tx.teamCredentialExternalApiKey.findMany({
         where: { resourceId: input.resourceId, ...(manager ? {} : { membership: { accountId: input.actorAccountId } }) },

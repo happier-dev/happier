@@ -1151,9 +1151,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
             headers: { "x-test-user-id": accountId },
             payload: { sourceMemberKey, expectedResourceRevision: resource.revision, expectedPublishedSourceVersion },
         });
+        // A non-member cannot tell this resource from a missing one.
         const refused = await withdraw(outsider.id, "version-2");
-        expect(refused.statusCode, refused.body).toBe(400);
-        expect(refused.json()).toEqual({ error: "source_owner_required" });
+        expect(refused.statusCode, refused.body).toBe(404);
+        expect(refused.json()).toEqual({ error: "resource_not_found" });
         const stale = await withdraw(owner.id, "version-1");
         expect(stale.statusCode, stale.body).toBe(400);
         expect(stale.json()).toEqual({ error: "source_replaced_or_missing" });

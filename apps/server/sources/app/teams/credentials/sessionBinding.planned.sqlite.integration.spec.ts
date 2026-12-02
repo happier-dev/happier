@@ -1711,7 +1711,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         })).resolves.toMatchObject({
             ok: false,
             error: "session_team_credential_binding_rejected",
-            reason: "resource_missing",
+            reason: "access_removed",
         });
         await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(2);
         await expect(db.session.findUniqueOrThrow({

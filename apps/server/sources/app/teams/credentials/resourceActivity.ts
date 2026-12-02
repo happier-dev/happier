@@ -14,6 +14,7 @@ import { TeamCredentialExternalApiKeyIdV1Schema } from '@happier-dev/protocol/te
 import type { Tx } from "@/storage/inTx";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
+import { isTeamCredentialResourceOutsider } from "./resourceAccess";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { admitSavedSecretDisclosureInTx as admitSavedSecretResourceDisclosureInTx,
@@ -115,7 +116,7 @@ export async function readTeamCredentialActivityInTx(
     }
     const live = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
-        select: { teamId: true },
+        select: { teamId: true, custodianAccountId: true },
     });
     const historical = live ? null : await tx.teamCredentialActivityEvent.findFirst({
         where: { subjectKind: 'team_credential', resourceId: input.resourceId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -125,7 +126,9 @@ export async function readTeamCredentialActivityInTx(
     if (!teamId) return { ok: false, error: "resource_not_found" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: input.actorAccountId });
     if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
-        return { ok: false, error: "resource_forbidden" };
+        return { ok: false, error: isTeamCredentialResourceOutsider({
+            actor, custodianAccountId: live?.custodianAccountId ?? null, actorAccountId: input.actorAccountId,
+        }) ? "resource_not_found" : "resource_forbidden" };
     }
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
     if (!qualification.ok) return qualification;

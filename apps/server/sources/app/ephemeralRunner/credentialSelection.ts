@@ -110,7 +110,7 @@ async function readFrozenSelection(input: Readonly<{
                 if (!admitted.ok) {
                     return {
                         status: "unavailable",
-                        reason: admitted.reason === "resource_missing" || admitted.reason === "resource_changed"
+                        reason: admitted.reason === "resource_changed"
                             ? "access_removed"
                             : admitted.reason,
                     } as const;

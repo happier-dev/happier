@@ -520,7 +520,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
             return bindingFailure(admitted.reason, admitted.reason);
         }
         if (borrowed && admitted.reason === 'disabled') return bindingFailure('disabled', admitted.reason);
-        if (borrowed && (admitted.reason === 'access_removed' || admitted.reason === 'resource_missing')) {
+        if (borrowed && admitted.reason === 'access_removed') {
             return bindingFailure('access_removed', admitted.reason);
         }
         if (consumer.kind === 'execution_run' && consumer.parentSessionId === null) {

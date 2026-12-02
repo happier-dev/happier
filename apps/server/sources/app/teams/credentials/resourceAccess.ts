@@ -9,6 +9,19 @@ import { resourceGrantMembershipSqlPredicate, resolveTeamResourceGrantMatchedCon
 
 export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal;
 
+/**
+ * A caller who is neither in the resource's Team nor its custodian cannot tell
+ * the resource from a missing one, so its refusal is `resource_not_found`.
+ * Team members and the custodian keep the precise refusal.
+ */
+export function isTeamCredentialResourceOutsider(input: Readonly<{
+    actor: Readonly<{ membership: unknown }> | null;
+    custodianAccountId: string | null;
+    actorAccountId: string;
+}>): boolean {
+    return input.custodianAccountId !== input.actorAccountId && !input.actor?.membership;
+}
+
 export type TeamCredentialEntitlementInput = Readonly<{
     resource: Readonly<{
         id: string;

@@ -256,7 +256,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
 }
 
 function reportableBindingFailure(reason: Parameters<typeof brokerFailureForBindingRejection>[0]) {
-    // A publisher who cannot use a resource must get the same answer for an unknown id.
-    if (reason === 'resource_missing') return forbidden;
+    // The binding owner already answers an unknown id as it answers a resource
+    // this publisher cannot use.
     return { ok: false as const, reasonCode: brokerFailureForBindingRejection(reason), refusalReason: reason };
 }

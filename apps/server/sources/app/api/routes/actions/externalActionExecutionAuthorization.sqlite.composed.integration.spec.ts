@@ -2649,7 +2649,7 @@ describe("external Action execution authorization", () => {
                     // the required resource decision. Neither control creates a grant.
                     expect(response.statusCode, response.body).toBe(relationship === 'owner' ? 409 : 403);
                     expect(response.json()).toMatchObject(relationship === 'owner'
-                        ? { error: 'session_team_credential_binding_rejected', reason: 'resource_missing' }
+                        ? { error: 'session_team_credential_binding_rejected', reason: 'access_removed' }
                         : { error: 'session_access_forbidden' });
                     return { ok: true as const, result: null };
                 } });
