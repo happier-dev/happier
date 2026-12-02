@@ -4,10 +4,10 @@ import { areServerProfileIdentifiersEquivalent } from '../../features/payload/ca
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { normalizeAdmittedHomeServerIdV1 } from './deploymentHomeAdmission.js';
 import { readCommittedDiscussionMessage } from './docCollaborationActions.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
-const sameHome = areServerProfileIdentifiersEquivalent;
 const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 
 export function isCanvasEditDecisionPerson(context: ActionExecutorContext): boolean {
@@ -24,6 +24,8 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
   if (!isCanvasEditDecisionPerson(context)) {
     return refuse('doc_edit_proposal_present_person_required');
   }
+  const sameHome = (left: string | null | undefined, right: string | null | undefined) =>
+    areServerProfileIdentifiersEquivalent(left, right, id => normalizeAdmittedHomeServerIdV1(id, context));
   const { proposalRef } = input;
   if (!context.serverId || !sameHome(proposalRef.discussion.serverId, context.serverId)) return refuse('server_target_mismatch');
   context.signal?.throwIfAborted();
@@ -32,7 +34,7 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
     result = await ports.decline({ proposalRef });
   } else {
     const request = { proposalRef, expectedRevision: input.expectedRevision };
-    const read = await readCommittedDiscussionMessage(proposalRef, context, ports.readDiscussion);
+    const read = await readCommittedDiscussionMessage(proposalRef, context, ports.readDiscussion, undefined, sameHome);
     if (!read.ok) return read;
     const { message } = read;
     if (!message.docEditProposalDispositionV1) return refuse('doc_edit_proposal_disposition_unavailable');

@@ -70,6 +70,7 @@ type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CL
 type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>;
 type AdapterOptions = Readonly<{
     scope: ServerAccountScope;
+    serverIdentityId?: string;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     accountMode?: 'plain' | 'e2ee';
     encryption: Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null;
@@ -155,7 +156,7 @@ async function openTitle(key: ResourceDataKey | null, titleContent: DiscussionSu
     const title = opened.status === 'ready' ? DiscussionTitleV1StoredSchema.safeParse(opened.value) : null;
     return title?.success ? title.data.title : null;
 }
-async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, context: Parameters<DiscussionAction>[0]['context'],
+async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, serverId: string, context: Parameters<DiscussionAction>[0]['context'],
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
     const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
     const storedContext = resourceStoredContentContext(key);
@@ -166,15 +167,15 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, co
     const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, ...projection } = row;
     return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title,
         ...(firstMessage === undefined ? {} : { firstMessage: firstMessage === null || key === null
-            ? null : await openMessage(options, key, firstMessage) }),
+            ? null : await openMessage(serverId, key, firstMessage) }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
 }
-async function openMessage(options: AdapterOptions, key: ResourceDataKey | null, row: DiscussionMessageV1) {
+async function openMessage(serverId: string, key: ResourceDataKey | null, row: DiscussionMessageV1) {
     const opened = await openSessionStoredContent(resourceStoredContentContext(key), row.content);
     const content = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
     return DiscussionOpenedMessageV1Schema.parse({ ...row, content: content?.success ? content.data : null,
-        messageRef: createDiscussionMessageRefV1({ serverId: options.scope.serverId, discussionId: row.discussionId }, row) });
+        messageRef: createDiscussionMessageRefV1({ serverId, discussionId: row.discussionId }, row) });
 }
 async function getRawDiscussion(options: AdapterOptions, discussionId: string, signal?: AbortSignal) {
     const value = DiscussionDetailsResponseV1Schema.parse(await readJson(options, 'discussion.get', { discussionId }, signal));
@@ -213,7 +214,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
         try {
             const assertCurrent = () => { signal?.throwIfAborted(); options.assertCurrent?.(); };
             assertCurrent();
-            const envelope = { v: 1 as const, serverId: options.scope.serverId };
+            // Plugin Actions compose portable references with other Account resources.
+            const serverId = (context.surface === 'plugin' ? options.serverIdentityId : undefined) ?? options.scope.serverId;
+            const envelope = { v: 1 as const, serverId };
             let taskThread: DiscussionSummaryV1 | null = null;
             if (actionId === 'discussion.get' || actionId === 'discussion.read' || actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const targeted = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -247,7 +250,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     discussionId: args.discussionId, messageId: args.messageId, ...(args.throughSeq === undefined ? {} : { throughSeq: args.throughSeq }) }, signal));
                 const row = page.messages.find(message => message.id === args.messageId && message.discussionId === args.discussionId);
                 if (!row) return failure('discussion_content_unavailable');
-                const opened = await openMessage(options, key, row);
+                const opened = await openMessage(serverId, key, row);
                 const reference = opened.content === null ? undefined : readDiscussionAttachmentReferencesV1(opened.content).find(file => file.blobId === args.blobId);
                 if (!reference) return failure('discussion_content_unavailable');
                 const stored = await readDiscussionAttachmentStoredContent({ ...args, request: options.request, assertCurrent }, signal);
@@ -411,7 +414,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             }
             if (actionId === 'discussion.list') {
                 const value = DiscussionListResponseV1Schema.parse(payload);
-                const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, context, 'bulk')));
+                const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, serverId, context, 'bulk')));
                 return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
                     ...(value.hasArchived === undefined ? {} : { hasArchived: value.hasArchived }),
                     incomplete: discussions.some(row => row.title === null || row.latestMessage.content === null) });
@@ -419,7 +422,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             if (actionId === 'discussion.get' || actionId === 'discussion.rename' || actionId === 'discussion.archive' || actionId === 'discussion.restore') {
                 const value = DiscussionDetailsResponseV1Schema.parse(payload);
                 const key = actionId === 'discussion.get' ? await resourceKey(options, value.discussion) : undefined;
-                const discussion = await openSummary(options, value.discussion, context, 'interactive', key);
+                const discussion = await openSummary(options, value.discussion, serverId, context, 'interactive', key);
                 if (actionId === 'discussion.get' && key?.mode === 'e2ee'
                     && value.discussion.recipientKeyPreparationRequired === true) {
                     // Home projects demand from the current audience, bindings and envelopes.
@@ -435,7 +438,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (value.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
                 const key = value.messages.length === 0 ? null : await resourceKey(options,
                     value.keyContext ?? taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
-                const messages = await Promise.all(value.messages.map(row => openMessage(options, key, row)));
+                const messages = await Promise.all(value.messages.map(row => openMessage(serverId, key, row)));
                 return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
                     hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
             }
@@ -449,13 +452,13 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     await prepareDiscussionRecipients(options, value.discussion, signal);
                     preparingRecipients = false;
                 }
-                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, context, 'interactive', mutationKey), firstMessage: await openMessage(options, mutationKey, value.firstMessage) });
+                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, serverId, context, 'interactive', mutationKey), firstMessage: await openMessage(serverId, mutationKey, value.firstMessage) });
             }
             if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
                 const value = DiscussionPostResponseV1Schema.parse(payload);
                 if (value.message.discussionId !== args.discussionId) throw refusal('outcome_unknown');
-                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(options, mutationKey, value.message), messageSeq: value.messageSeq });
+                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(serverId, mutationKey, value.message), messageSeq: value.messageSeq });
             }
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
@@ -491,7 +494,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
     account.assertCurrent();
     const scope = { serverId: account.serverId, accountId: account.accountId };
     const request = (path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' });
-    return createDiscussionActionAdapter({ scope, request, encryption: null, availability, attachmentSources,
+    return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources,
         assertCurrent: () => account.assertCurrent(),
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
@@ -548,9 +551,9 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
             const workClass = input.discussionId ? 'interactive' : 'bulk';
             const key = await resourceKey(options, entry.discussion, workClass);
             const [discussion, occurrences] = await Promise.all([
-                openSummary(options, entry.discussion, { surface: 'ui', serverId: options.scope.serverId }, workClass, key),
+                openSummary(options, entry.discussion, options.scope.serverId, { surface: 'ui', serverId: options.scope.serverId }, workClass, key),
                 Promise.all(entry.occurrences.map(async occurrence => ({ type: occurrence.type,
-                    message: await openMessage(options, key, occurrence.message) }))),
+                    message: await openMessage(options.scope.serverId, key, occurrence.message) }))),
             ]);
             return { discussion, occurrences };
         }));
@@ -584,7 +587,7 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
             if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
             const key = await resourceKey(options, group.keyContext, 'bulk');
             return { discussionId: group.discussionId, title: await openTitle(key, group.titleContent),
-                messages: await Promise.all(group.messages.map(row => openMessage(options, key, row))) };
+                messages: await Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))) };
         }));
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: { discussions } };

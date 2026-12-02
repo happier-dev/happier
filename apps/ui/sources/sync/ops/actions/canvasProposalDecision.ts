@@ -33,7 +33,8 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
         body: JSON.stringify(value),
     }, { includeAuth: false, retry: 'none' }));
 
-    return await executeCanvasEditDecisionV1(input, context, {
+    const decisionContext = { ...context, serverId: account.serverId, serverIdentityId: account.serverIdentityId };
+    return await executeCanvasEditDecisionV1(input, decisionContext, {
         readDiscussion: async args => executeDiscussionActionInAccountContext(account, await readHomeCollaborationAvailability(account.serverId), args),
         decline: request => decide(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),
         accept: async (request, proposal) => {

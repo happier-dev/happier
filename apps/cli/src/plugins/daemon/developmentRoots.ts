@@ -7,8 +7,7 @@ import { z } from 'zod/mini';
 import type { PluginDevelopmentControlResultV1, PluginDevelopmentPhaseV1, PluginDevelopmentStatusV1 } from '@happier-dev/protocol/capabilities';
 
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
-import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import { resolveBundledActivationSourceRepoRoot } from '@/plugins/runtime/bundledActivationSource';
+import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
 import { defaultCanImportFirstPartyPluginSource, isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { isSupportedPluginAuthorSourceExtension } from '@/plugins/runtime/loadPluginModule';
 import {
@@ -267,15 +266,8 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
   const startSourceObserver = params.startSourceObserver ?? defaultStartSourceObserver;
   const roots = new Map<string, DevelopmentRootState>();
   const sources = new Map<string, DevelopmentSourceState>();
-  // Product-build membership admits only these exact first-party checkout roots
-  // when the bundled loader selects source mode; packaged custody stays separate.
-  const bundledRepoRoot = resolveBundledActivationSourceRepoRoot(import.meta.url);
   const frozenSourceRuntime = isExecutingFirstPartySourceRuntime(import.meta.url)
     && !defaultCanImportFirstPartyPluginSource();
-  const firstPartySourcePluginIds = new Map<string, string>(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map((metadata) => [
-    resolve(bundledRepoRoot, 'packages', 'plugins', metadata.pluginPackageId),
-    metadata.pluginId,
-  ]));
   const pluginStatusBySource = new Map<string, DaemonPluginDevelopmentStatus['plugins'][number]>();
   const observedRevisionBySource = new Map<string, number>();
   const pendingProjectTrustByProjectRoot = new Map<string, PendingWorkspaceProjectTrust>();
@@ -932,7 +924,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     },
     resolveDevelopmentSourceAuthority(input) {
       const registeredRootId = resolve(input.rootPath);
-      const firstPartyPluginId = firstPartySourcePluginIds.get(registeredRootId);
+      const firstPartyPluginId = readBundledDevelopmentPluginIdAtRoot(registeredRootId);
       if (firstPartyPluginId && firstPartyPluginId !== input.pluginId) return null;
       if (firstPartyPluginId && !sources.has(registeredRootId)) {
         try {

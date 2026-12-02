@@ -24,6 +24,7 @@ import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocati
 import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 
@@ -61,6 +62,14 @@ const fixture = () => ({
 });
 
 describe('Design render Actions', () => {
+    it('keeps the plugin handler for a separately registered source with the Design ID', () => {
+        const handler = bindDaemonDesignRenderAction(async () => null, {
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.stylesRead,
+            sourceCustody: { kind: 'development', registeredRootId: join(tmpdir(), 'authored', 'packages', 'plugins', 'design') },
+        });
+        expect(handler).toBeUndefined();
+    });
+
     it('uses the exact ready renderer before opening content or starting Chromium', async () => {
         const effects = fixture();
         const { nodeIds: _nodeIds, properties: _properties, ...target } = input;
@@ -92,6 +101,47 @@ describe('Design render Actions', () => {
             .rejects.toMatchObject({ code: 'design_content_unavailable' });
         expect(crossAccount.render).not.toHaveBeenCalled();
     });
+});
+
+it('executes a bundled Design render Action admitted from a first-party source checkout', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-design-render-source-'));
+    const owner = 'design-owner';
+    const { nodeIds: _nodeIds, properties: _properties, ...target } = input;
+    const viewport = { width: 390, height: 844 };
+    const reverse = createMountedRenderReverseDispatcher({ getMachineClient: () => ({
+        async callConnectedClientRpc(_method, request, options) {
+            expect(MountedRenderRequestV1Schema.parse(request).target).toEqual(target);
+            expect(options.principalAccountId).toBe(owner);
+            return { ok: true, result: { v: 1, status: 'rendered', target, requesterAccountId: owner,
+                viewport, engine: 'webkit', observation: { kind: 'styles', observation } } };
+        },
+    }) });
+    const route = createDaemonDesignRenderRoute({
+        credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`, encryption: null },
+        serverId: target.ref.serverId, serverHttpBaseUrl: 'http://127.0.0.1:1', reverse,
+        sessionImages: createSessionImageMediaWriter({ workingDirectory: directory, storage: 'daemon',
+            pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+        readSessionAccountId: () => owner,
+        render: async () => { throw new Error('The mounted renderer already answered'); },
+    });
+    const execute = createDaemonRuntimeActionExecutor({ env: {}, resolveServerFeaturesSnapshot: () => undefined,
+        resolveRouteOwners: () => ({ designRender: route }),
+    });
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+        runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, runtimeOptions: {
+            pluginIds: [DESIGN_PLUGIN_ID], runtimeActionExecute: execute,
+        } });
+        expect(runtime.registry.readPluginSourceCustody(DESIGN_PLUGIN_ID)).toMatchObject({ kind: 'development' });
+        const result = await runtime.registry.targetActionInvocations.invoke({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.stylesRead, input, surface: 'cli',
+            approvalContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: owner },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { placement: 'mounted', engine: 'webkit', viewport, observation } });
+    } finally {
+        try { await runtime?.dispose(); }
+        finally { await rm(directory, { recursive: true, force: true }); }
+    }
 });
 
 it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mounted styles, retained content and managed Chromium', async () => {

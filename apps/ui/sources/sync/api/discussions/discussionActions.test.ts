@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDiscussionActionAdapter, createDiscussionClient, readDiscussionAttentionPage } from './discussionActions';
@@ -45,7 +46,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false) {
         const url = new URL(path, 'https://home.invalid');
         if (url.pathname === '/v1/discussions' && init?.method === 'GET') {
             const creationId = url.searchParams.get('creationLocalId');
-            if (url.searchParams.has('anchorDocArtifactId') && stored) {
+            if ((url.searchParams.has('anchorDocArtifactId') || url.searchParams.has('anchorCanvasArtifactId')) && stored) {
                 const { content: _latestContent, ...latestMessage } = stored.discussion.latestMessage;
                 return json({ discussions: [{ ...stored.discussion, latestMessage, firstMessage: stored.firstMessage }], nextCursor: null });
             }
@@ -107,12 +108,12 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false) {
         replaceStored: (value: DiscussionCreateResponseV1) => { stored = value; } };
 }
 
-async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId) {
+async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId?: string) {
     const secret = new Uint8Array(32).fill(7);
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
-    return createDiscussionActionAdapter({ scope: { ...scope, serverId }, request: transport.request,
+    return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         accountMode: mode, encryption, ownerContentPublicKeyFingerprint, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
@@ -429,6 +430,34 @@ describe('Discussion attachment byte transport', () => {
 });
 
 describe('Discussion UI Action adapter', () => {
+    it('returns portable references to plugins for an encrypted Design comment and its proposal', async () => {
+        const transport = http('e2ee');
+        const homeId = 'srv_design_home';
+        const execute = await adapter('e2ee', transport, scope.serverId, homeId);
+        const plugin = { ...context, serverIdentityId: 'srv_unrelated_home', surface: 'plugin' as const };
+        const target = { v: 1 as const, ref: { serverId: homeId, artifactId: 'design-work' },
+            baseRevision: { headerVersion: 5, bodyVersion: 5 }, frameId: 'pricing', frameRevision: 5, nodeId: 'heading' };
+        const commentAction = prepareCanvasDiscussionMutationV1({ target, localId: 'comment', content }, homeId);
+        const comment = DiscussionCreateResultV1Schema.parse(await execute({ ...commentAction, context: plugin }));
+        const proposal = { v: 1 as const, target, operations: [{ op: 'set_text' as const, nodeId: 'heading', text: 'Reviewed heading' }] };
+        const { parentMessageRef, localId } = CanvasEditProposeInputV1Schema.parse({
+            proposal, parentMessageRef: comment.firstMessage.messageRef, localId: 'proposal',
+        });
+        const discussionId = parentMessageRef.discussion.discussionId;
+        const result = DiscussionPostResultV1Schema.parse(await execute({ actionId: 'discussion.reply', context: plugin, input: {
+            discussionId, localId, replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
+            content: { kind: 'canvas_edit_proposal', proposal },
+        } }));
+        const sameHome = { serverId: homeId, discussionId };
+        expect(result).toMatchObject({ serverId: homeId, message: { content: { proposal }, messageRef: { discussion: sameHome } } });
+        expect(await execute({ actionId: 'discussion.list', context: plugin, input: { state: 'active', anchorCanvasArtifactId: target.ref.artifactId } }))
+            .toMatchObject({ serverId: homeId, discussions: [{ firstMessage: { messageRef: { discussion: sameHome } } }] });
+        expect(await execute({ actionId: 'discussion.read', context: plugin, input: { discussionId } }))
+            .toMatchObject({ serverId: homeId, messages: [expect.anything(), { messageRef: result.message.messageRef }] });
+        expect(await execute({ actionId: 'discussion.read', context, input: { discussionId } }))
+            .toMatchObject({ serverId: scope.serverId });
+    });
+
     it('returns the held participant delivery reason through the agent read Action', async () => {
         const transport = http('plain');
         const discussionAction = await adapter('plain', transport);

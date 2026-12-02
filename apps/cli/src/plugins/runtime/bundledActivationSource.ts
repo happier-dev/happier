@@ -225,6 +225,19 @@ function defaultRepoRoot(): string {
     return resolveBundledActivationSourceRepoRoot(import.meta.url);
 }
 
+let bundledDevelopmentPluginIdsByRoot: ReadonlyMap<string, string> | undefined;
+
+/** Identify an exact product-build source root by its registered path. */
+export function readBundledDevelopmentPluginIdAtRoot(registeredRootId: string): string | undefined {
+    if (!bundledDevelopmentPluginIdsByRoot) {
+        const repoRoot = defaultRepoRoot();
+        bundledDevelopmentPluginIdsByRoot = new Map(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(metadata => [
+            resolve(repoRoot, 'packages', 'plugins', metadata.pluginPackageId), metadata.pluginId,
+        ]));
+    }
+    return bundledDevelopmentPluginIdsByRoot.get(registeredRootId);
+}
+
 function resolveComparableFileIdentity(path: string): string {
     const absolutePath = resolve(path);
     try {

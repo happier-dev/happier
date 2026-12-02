@@ -17,14 +17,15 @@ describe('inline Design scene', () => {
         const stored = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [] });
         const revision = { headerVersion: 1, bodyVersion: 3 };
         const artifact = { header: { kind: work.kind }, body: { mime: DESIGN_PACKAGE_MIME_V1 }, revision };
-        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'review' };
-        const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: 'canvas' }, baseRevision: revision, frameId: 'desktop', frameRevision: 3, nodeId: 'label' }, operations: [
+        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'srv_design_home', discussionId: 'thread' }, messageId: 'review' };
+        const profileRef = { ...proposalRef, discussion: { ...proposalRef.discussion, serverId: 'home-profile' } };
+        const proposal = { v: 1, target: { v: 1, ref: { serverId: 'srv_design_home', artifactId: 'canvas' }, baseRevision: revision, frameId: 'desktop', frameRevision: 3, nodeId: 'label' }, operations: [
             { op: 'set_text', nodeId: 'label', text: 'Reviewed heading' }, { op: 'set_frame_styles', styles: { width: '320px' } },
         ] } as const;
         const decidedBy = { accountId: 'reviewer', atMs: 42 };
         let current = stored;
         const ports: Parameters<typeof executeCanvasEditDecisionV1>[2] = {
-            readDiscussion: async () => ({ v: 1, serverId: 'home', discussionId: 'thread', messages: [{ id: 'review', messageRef: proposalRef,
+            readDiscussion: async () => ({ v: 1, serverId: 'home-profile', discussionId: 'thread', messages: [{ id: 'review', messageRef: profileRef,
                 discussionId: 'thread', localId: null, seq: 1, authorAccountId: 'origin', accountActor: null, producerV1: null, mentionedAccountIds: [],
                 content: { kind: 'canvas_edit_proposal', proposal }, docEditProposalDispositionV1: { state: 'open' }, createdAt: 1 }],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false }),
@@ -37,11 +38,14 @@ describe('inline Design scene', () => {
                 return { proposalRef, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { ...revision, bodyVersion: 4 }, decidedBy } };
             },
         };
-        const person = { surface: 'ui', authority: 'present_user', serverId: 'home' } as const;
+        const person = { surface: 'ui', authority: 'present_user', serverId: 'home-profile', serverIdentityId: 'srv_design_home' } as const;
         const accept = { decision: 'accept', proposalRef, expectedRevision: revision } as const;
         expect(await executeCanvasEditDecisionV1(accept, { ...person, authority: 'account_automation' }, ports))
             .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
-        expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef: { ...proposalRef, messageId: 'other-review' } }, person, ports))
+        expect(await executeCanvasEditDecisionV1({ ...accept, proposalRef: {
+            ...proposalRef, discussion: { ...proposalRef.discussion, serverId: 'srv_other_home' },
+        } }, person, ports)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+        expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef: { ...profileRef, messageId: 'other-review' } }, person, ports))
             .toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
         expect(current).toEqual(stored);
         expect(await executeCanvasEditDecisionV1(accept, person, ports))

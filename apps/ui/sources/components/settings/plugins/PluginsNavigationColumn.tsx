@@ -14,6 +14,7 @@ import {
     CollectionListGroupLabel,
     CollectionNavigationRow,
 } from '@/components/ui/lists/collection/CollectionList';
+import { kindCopy } from '@/components/store/catalog/storeKindCopy';
 import { STORE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { useStoreUpdatesCount } from '@/components/store/updates/storeUpdatesSummary';
@@ -35,22 +36,6 @@ type NavigationHref = Parameters<ReturnType<typeof useRouter>['replace']>[0];
 const STORE_KINDS = STORE_KIND_ORDER;
 type ComposedKind = typeof STORE_KINDS[number];
 type StoreColumnView = 'discover' | 'installed' | 'updates' | ComposedKind;
-
-function storeKindTitle(kind: ComposedKind): string {
-    switch (kind) {
-        case 'app': return t('capabilities.store.kinds.app.title');
-        case 'browserExtension': return t('capabilities.store.kinds.browserExtension.title');
-        case 'software': return t('capabilities.store.kinds.software.title');
-        case 'mcpServer': return t('capabilities.store.kinds.mcpServer.title');
-        case 'skill': return t('capabilities.store.kinds.skill.title');
-        case 'agent': return t('capabilities.store.kinds.agent.title');
-        case 'provider': return t('capabilities.store.kinds.provider.title');
-        case 'plugin': return t('capabilities.store.kinds.plugin.title');
-        case 'starter': return t('capabilities.store.kinds.starter.title');
-        case 'pet': return t('settingsPets.title');
-        case 'theme': return t('themeStore.title');
-    }
-}
 
 /** The Store page a column row opens. The Plugins kind keeps the existing Plugins browse page. */
 function storeColumnRoute(entry: StoreColumnView, project: QualifiedProjectKeyV1 | null, machine: QualifiedMachineV1 | null) {
@@ -144,7 +129,7 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
                 {row('installed', t('settingsPlugins.surfaces.installed'), 'check')}
                 {row('updates', t('capabilities.store.updates.title'), 'arrow-up', waiting)}
                 <CollectionListGroupLabel testID="plugins-column:group:browse" title={t('capabilities.store.discover.browseGroup')} />
-                {STORE_KINDS.map(kind => row(kind, storeKindTitle(kind), STORE_KIND_GLYPHS[kind]))}
+                {STORE_KINDS.map(kind => row(kind, kindCopy(kind).title, STORE_KIND_GLYPHS[kind]))}
                 {placed.destinations.map((destination) => (
                     <CollectionNavigationRow
                         rowRole="item"

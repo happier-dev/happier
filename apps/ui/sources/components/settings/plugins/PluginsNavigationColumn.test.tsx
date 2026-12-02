@@ -28,6 +28,7 @@ let capabilityRequests = 0;
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 const account = createProviderSettingsAccountHarness();
+const selectedMachine = { serverId: 'srv_plugin_navigation', machineId: 'machine-1' };
 installDisconnectedServerSocketBoundary(socket => {
     socket.connect = vi.fn<typeof socket.connect>(() => {
         socket.connected = true;
@@ -50,8 +51,8 @@ await import('./PluginsNavigationColumn');
 beforeEach(async () => {
     capabilityRequests = 0;
     const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
-    const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now() });
-    await account.restore({ accountId: 'plugin-navigation', serverIdentityId: 'srv_plugin_navigation', machines: [machine] });
+    const machine = createMachineFixture({ id: selectedMachine.machineId, activeAt: Date.now() });
+    await account.restore({ accountId: 'plugin-navigation', serverIdentityId: selectedMachine.serverId, machines: [machine] });
     await account.selectMachine(account.serverId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
 });
 
@@ -91,13 +92,22 @@ describe('PluginsNavigationColumn', () => {
         const row = (testID: string) => screen.findAll((node) => node.props?.testID === testID && typeof node.props.selected === 'boolean')[0];
         expect(row('plugins-column:discover')?.props.selected).toBe(true);
         expect(row('plugins-column:installed')?.props.selected).toBe(false);
-        for (const kind of ['app', 'mcpServer', 'skill', 'agent', 'provider', 'plugin']) expect(row(`plugins-column:${kind}`)).toBeDefined();
+        for (const kind of ['app', 'designSystem', 'mcpServer', 'skill', 'agent', 'provider', 'plugin']) {
+            const kindRow = row(`plugins-column:${kind}`);
+            expect(kindRow).toBeDefined();
+            expect(typeof kindRow?.props.title).toBe('string');
+            expect(String(kindRow?.props.title).trim().length).toBeGreaterThan(0);
+        }
+        expect(row('plugins-column:designSystem')?.props.title).toBe('Design systems');
+        const machineParam = `&machine=${encodeURIComponent(JSON.stringify(selectedMachine))}`;
         screen.pressByTestId('plugins-column:app');
-        expect(route.replace).toHaveBeenCalledWith('/plugins?view=kind&kind=app');
+        expect(route.replace).toHaveBeenCalledWith(`/plugins?view=kind&kind=app${machineParam}`);
+        screen.pressByTestId('plugins-column:designSystem');
+        expect(route.replace).toHaveBeenCalledWith(`/plugins?view=kind&kind=designSystem${machineParam}`);
         screen.pressByTestId('plugins-column:skill');
-        expect(route.replace).toHaveBeenCalledWith('/plugins?view=kind&kind=skill');
+        expect(route.replace).toHaveBeenCalledWith(`/plugins?view=kind&kind=skill${machineParam}`);
         screen.pressByTestId('plugins-column:installed');
-        expect(route.replace).toHaveBeenCalledWith('/plugins?view=installed');
+        expect(route.replace).toHaveBeenCalledWith(`/plugins?view=installed${machineParam}`);
     });
     it('marks the page a Store link opened: a job belongs to Discover, Browse to Plugins', async () => {
         const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');

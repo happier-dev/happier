@@ -15,6 +15,7 @@ import { configuration } from '@/configuration';
 import { canUseLocalRuntimeAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
+import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
 import { decodeSessionMediaBase64 } from '@/session/media/base64';
@@ -31,8 +32,12 @@ export function bindDaemonDesignRenderAction(route: DaemonDesignRenderRoute, ide
     pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1;
 }>) {
     const { pluginId, localId, sourceCustody } = identity;
-    if (sourceCustody.kind !== 'bundled_first_party' || pluginId !== DESIGN_PLUGIN_ID
+    if (pluginId !== DESIGN_PLUGIN_ID
         || (localId !== DESIGN_ACTION_IDS.screenshot && localId !== DESIGN_ACTION_IDS.stylesRead)) return undefined;
+    const isBundled = sourceCustody.kind === 'bundled_first_party'
+        || (sourceCustody.kind === 'development'
+            && readBundledDevelopmentPluginIdAtRoot(sourceCustody.registeredRootId) === pluginId);
+    if (!isBundled) return undefined;
     return (input: JsonValue, invocation: PluginInvocationContext, admitted?: ActionExecutorContext) =>
         route(localId, input, invocation, admitted);
 }
