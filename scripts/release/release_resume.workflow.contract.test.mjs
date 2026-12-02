@@ -81,8 +81,8 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
     assert.equal(ui.on.workflow_call.inputs[input]?.type, 'boolean');
     assert.equal(ui.on.workflow_call.inputs[input]?.default, false);
   }
-  const evaluate = (expression, inputs) => Function('inputs', 'needs', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
-    inputs, { promote: { result: 'success' } },
+  const evaluate = (expression, inputs) => Function('inputs', 'needs', 'cancelled', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
+    inputs, { validate_candidate: { result: 'success' } }, () => false,
   );
   const fresh = { expo_action: 'full', ui_ota_complete: false, ui_native_ios_complete: false, ui_native_android_complete: false, ui_apk_complete: false };
   const complete = { ...fresh, ui_ota_complete: true, ui_native_ios_complete: true, ui_native_android_complete: true, ui_apk_complete: true };
