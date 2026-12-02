@@ -1,4 +1,5 @@
 import { computeConnectedServiceAccessTokenFingerprint } from '../refresh/credentialFreshness/tokenFingerprint';
+import { createDeferred } from '@/testkit/async/deferred';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from './resolveConnectedServiceQuotasDaemonOptions';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -243,7 +244,7 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
         requests.quotas++;
         const snapshot: ProviderAccountUsageSnapshotV1 = {
           v: 1, providerId, recordKey, recordId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
-          observedAtMs: fetchedAt, fetchedAtMs: fetchedAt, staleAfterMs: 120_000, source: 'providerHttp',
+          observedAtMs: fetchedAt, fetchedAtMs: fetchedAt, staleAfterMs: failing ? 120_000 : 720_000, source: 'providerHttp',
           confidence: 'confirmed', state: 'loaded_empty', meters: [],
         };
         return { status: 200, data: { ref: profile.ref,
@@ -332,14 +333,14 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
     summariesAvailable = false;
     fetchedAt = ++now;
     refresh();
-    await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS });
-    for (let wake = 0; wake < 5; wake++) {
-      now++;
+    expect.soft(await tick()).toEqual({ nextAutomaticRunAfterMs: null });
+    for (let minute = 0; minute < 10; minute++) {
+      now += 60_000;
       await tick();
     }
     expect(requests).toEqual({ accounts: 1, quotas: 4, summaries: 3 });
-    now = fetchedAt + DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS;
     summariesAvailable = true;
+    coordinator.invalidateInventory({ resetQuotaSchedule: true });
     await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
     await tick();
     expect(requests).toEqual({ accounts: 1, quotas: 5, summaries: 4 });
@@ -399,17 +400,18 @@ it.each([
   });
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
   const tick = () => runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
-  const retryInIdle = loggedCode !== 'network';
-  await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: retryInIdle ? interval : null });
-  now += interval - 1;
-  await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: retryInIdle ? 1 : null });
+  expect.soft(await tick()).toEqual({ nextAutomaticRunAfterMs: null });
+  for (let minute = 0; minute < 10; minute++) {
+    now += interval;
+    await tick();
+  }
   expect(await readFile(fixture.marker, 'utf8')).toBe('quota-account\n');
-  now++;
-  await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: retryInIdle ? interval : null });
-  expect(await readFile(fixture.marker, 'utf8')).toBe(retryInIdle ? 'quota-account\nquota-account\n' : 'quota-account\n');
 
+  coordinator.invalidateInventory({ resetQuotaSchedule: true });
+  await expect(tick()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
+  expect(await readFile(fixture.marker, 'utf8')).toBe('quota-account\nquota-account\n');
   const attempts = traces.filter(trace => isRecord(trace) && trace.providerOutcome === 'failed');
-  expect(attempts).toHaveLength(retryInIdle ? 2 : 1);
+  expect(attempts).toHaveLength(2);
   expect(writes.mock.calls.length).toBeGreaterThan(0);
   const diagnostics = JSON.stringify(attempts);
   expect(diagnostics).not.toContain('Private provider failure');
@@ -417,7 +419,7 @@ it.each([
   expect(diagnostics).not.toContain('safe_source_unavailable');
   expect(diagnostics).not.toContain('private-plugin-code');
   for (const trace of attempts) {
-    expect(trace).toMatchObject({ providerOutcome: 'failed', nextDueDelayMs: retryInIdle ? interval : null });
+    expect(trace).toMatchObject({ providerOutcome: 'failed', nextDueDelayMs: null });
     expect(isRecord(trace) ? trace.quotaFailure : null).toBe(loggedCode);
   }
 });
@@ -444,11 +446,13 @@ it.each([1, 2])('reads one day index per record after processing two due profile
   onTestFinished(() => log.mockRestore());
   const detailWrites: string[] = [];
   const detailsAtDayIndex: string[][] = [];
+  const releaseFirstDayIndex = createDeferred();
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(String(url)).pathname !== '/v4/connect/qualified/provider-account-usage/day-summaries') {
       throw new Error('Unexpected quota fixture route');
     }
     detailsAtDayIndex.push([...detailWrites]);
+    if (recordCount === 2 && detailsAtDayIndex.length === 1) await releaseFirstDayIndex.promise;
     return { status: 200, data: { summaries: [], missingDays: [] } };
   });
   onTestFinished(() => get.mockRestore());
@@ -484,7 +488,13 @@ it.each([1, 2])('reads one day index per record after processing two due profile
     },
   });
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
-  await runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
+  const pending = runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
+  try {
+    await vi.waitFor(() => expect(detailsAtDayIndex).toHaveLength(recordCount));
+  } finally {
+    releaseFirstDayIndex.resolve();
+    await pending;
+  }
 
   expect(detailWrites).toEqual(recordIds);
   expect(detailsAtDayIndex).toHaveLength(recordCount);
@@ -3651,15 +3661,15 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }
       if (recoveryMode === 'quota_stale_basis') {
         readQuota.mockRejectedValueOnce(new Error('Quota source transport unavailable'));
-        await expect(coordinator.tickOnce()).resolves.toEqual({ nextAutomaticRunAfterMs: 60_000 });
-        now += 60_000;
+        await expect(coordinator.tickOnce()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
+        coordinator.invalidateInventory({ resetQuotaSchedule: true });
         const pending = coordinator.tickOnce();
         try {
           await vi.waitFor(async () => expect(await readFile(quotaInvocationMarker, 'utf8')).toBe('invoked'));
           runtimeCurrent = false;
         } finally {
           await writeFile(automaticRefusalRelease, 'release');
-          await expect(pending).resolves.toEqual({ nextAutomaticRunAfterMs: 60_000 });
+          await expect(pending).resolves.toEqual({ nextAutomaticRunAfterMs: null });
         }
         expect(writeProviderAccountUsage).not.toHaveBeenCalled();
         expect(accountUsageStore.listSnapshots()).toEqual([]);
@@ -3902,8 +3912,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       manualRefreshRequested = false;
       if (recoveryMode === 'deadline_no_quota_recovery') {
         expect(readQuota).toHaveBeenCalledTimes(1);
-        expect(schedule.nextAutomaticRunAfterMs).toBeGreaterThan(0);
-        now += schedule.nextAutomaticRunAfterMs!;
+        expect(schedule.nextAutomaticRunAfterMs).toBeNull();
+        now += 60_000;
+        coordinator.invalidateInventory({ resetQuotaSchedule: true });
         const recoveredSchedule = await coordinator.tickOnce();
         const credentialReads = readCredential.mock.calls.length;
         for (let index = 0; index < 10; index++) {

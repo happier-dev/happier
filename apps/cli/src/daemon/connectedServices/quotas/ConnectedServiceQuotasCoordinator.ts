@@ -915,7 +915,7 @@ export class ConnectedServiceQuotasCoordinator {
   readonly usageDaySummaryAdmission = createProviderAccountUsageDaySummaryAdmission();
   private readonly qualifiedQuotaScheduleByKey = new Map<string, Readonly<{
     basis: string; at: number | null; recordId: string | null;
-    summaryMaintenance?: Readonly<{ basis: string; retryAt: number | null }>;
+    summaryBasis?: string;
     credentialRevision: QualifiedConnectedAccountProfileV4['credentialRevision'];
     configurationRevision: QualifiedConnectedAccountProfileV4['configurationRevision'];
     providerAccountId: string | null; providerOrganizationId: string | null;
@@ -940,7 +940,7 @@ export class ConnectedServiceQuotasCoordinator {
       if (event?.resetQuotaSchedule || (event?.quotaRefreshRecordIds?.length
         && (schedule.recordId === null || event.quotaRefreshRecordIds.includes(schedule.recordId)))) {
         this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: -Infinity,
-          summaryMaintenance: schedule.recordId && reopened?.includes(schedule.recordId) ? undefined : schedule.summaryMaintenance });
+          summaryBasis: schedule.recordId && reopened?.includes(schedule.recordId) ? undefined : schedule.summaryBasis });
       }
     }
   }
@@ -3274,7 +3274,8 @@ export class ConnectedServiceQuotasCoordinator {
     now: number;
     key: string;
     error?: unknown;
-    idleObservation?: ProviderAccountUsageSnapshotV1;
+    idleObservation?: Pick<ConnectedServiceQuotaSnapshotV1, 'staleAfterMs' | 'meters'>;
+    parkIdleFailure?: boolean;
     refreshAtResetForNotifications?: boolean;
   }>): FailureState {
     const existing = this.failureStateByBindingKey.get(params.key);
@@ -3286,16 +3287,16 @@ export class ConnectedServiceQuotasCoordinator {
     const providerDirected = providerRetryMs !== null || (isRecord(params.error)
       && (params.error.status === 429 || params.error.quotaFetchErrorCode === 'provider_backoff'));
     let state: FailureState;
-    if (params.idleObservation && !providerDirected && QuotaFetchError.readCode(params.error) === 'network') {
-      // An idle transport failure creates no demand. Keep the next witnessed quota reset.
-      const nextResetAt = quotaObservationProbeAt({
+    if (params.parkIdleFailure && !providerDirected) {
+      // An idle failure creates no demand. Keep the next witnessed quota reset.
+      const nextResetAt = params.idleObservation ? quotaObservationProbeAt({
         fetchedAt: params.now,
         staleAfterMs: params.idleObservation.staleAfterMs,
         refreshIntervalMs: this.quotaPersistenceMinFreshnessMs,
         meters: params.idleObservation.meters,
         refreshWhenStale: false,
         refreshAtResetForNotifications: params.refreshAtResetForNotifications,
-      });
+      }) : Infinity;
       state = { consecutiveFailures, providerDirected: false, nextAllowedAt: null,
         nextResetAt: Number.isFinite(nextResetAt) ? nextResetAt : null };
     } else {
@@ -4212,7 +4213,7 @@ export class ConnectedServiceQuotasCoordinator {
     profile: QualifiedConnectedAccountProfileV4;
     accountMode: 'plain' | 'e2ee';
     backgroundObservation?: boolean;
-    parkIdleNetworkFailure?: boolean;
+    parkIdleFailure?: boolean;
     refreshAtResetForNotifications?: boolean;
     previousSnapshot?: ProviderAccountUsageSnapshotV1 | null;
     afterConfirmedReset?: boolean;
@@ -4313,9 +4314,8 @@ export class ConnectedServiceQuotasCoordinator {
       if (!admittedBasis?.isCurrent()) throw error;
       const now = this.now();
       const retry = deferred ? this.failureStateByBindingKey.get(key) : this.applyFailureBackoff({ now, key, error,
-        ...(input.parkIdleNetworkFailure && input.trace?.providerOutcome === 'failed'
-          ? { idleObservation: lastKnown,
-            refreshAtResetForNotifications: input.refreshAtResetForNotifications } : {}),
+        idleObservation: lastKnown, parkIdleFailure: input.parkIdleFailure,
+        refreshAtResetForNotifications: input.refreshAtResetForNotifications,
       });
       if (!deferred && input.trace?.providerOutcome === 'failed') {
         input.trace.quotaFailure = QuotaFetchError.readCode(error)
@@ -4643,16 +4643,15 @@ export class ConnectedServiceQuotasCoordinator {
     const summaryWorkByRecord = new Map<string, {
       throughMs: number;
       target: UsageDaySummaryTarget;
-      profileIndex: number;
-      settle: Array<(retryAt: number | null) => void>;
+      settle: Array<(maintained: boolean) => void>;
     }>();
-    const stageDaySummaries = (recordId: string, throughMs: number, target: UsageDaySummaryTarget, profileIndex: number) => {
+    const stageDaySummaries = (recordId: string, throughMs: number, target: UsageDaySummaryTarget) => {
       const work = summaryWorkByRecord.get(recordId);
       if (work) {
         work.throughMs = Math.max(work.throughMs, throughMs);
         return work;
       }
-      const pending: NonNullable<ReturnType<typeof summaryWorkByRecord.get>> = { throughMs, target, profileIndex, settle: [] };
+      const pending: NonNullable<ReturnType<typeof summaryWorkByRecord.get>> = { throughMs, target, settle: [] };
       summaryWorkByRecord.set(recordId, pending);
       return pending;
     };
@@ -4705,7 +4704,7 @@ export class ConnectedServiceQuotasCoordinator {
           if (!this.failureStateByBindingKey.get(key)?.providerDirected) this.failureStateByBindingKey.delete(key);
         }
         schedule = { basis, ...identity, at: -Infinity, recordId: null,
-          summaryMaintenance: schedule?.summaryMaintenance };
+          summaryBasis: schedule?.summaryBasis };
         this.qualifiedQuotaScheduleByKey.set(key, schedule);
       }
       // Reconnect, addressed refresh and a new admission basis reopen a parked observation.
@@ -4731,17 +4730,24 @@ export class ConnectedServiceQuotasCoordinator {
       let nextProbeAt: number | null = null;
       let recordId = schedule.recordId;
       let initializedRecordId: string | undefined;
-      let summaryMaintenance = schedule.summaryMaintenance;
+      let summaryBasis = schedule.summaryBasis;
       let savedSummary: { work: ReturnType<typeof stageDaySummaries>; basis?: string } | undefined;
       const stageProfileDaySummaries = (id: string, throughMs: number, basis?: string) => {
         const work = stageDaySummaries(id, throughMs, {
           source: { bindingKind: 'account', ref: profile.ref },
           expectedCredentialRevision: profile.credentialRevision,
           expectedConfigurationRevision: profile.configurationRevision,
-        }, profileIndex);
+        });
         savedSummary = { work, basis: basis ?? (savedSummary?.work === work ? savedSummary.basis : undefined) };
       };
       let observationIncomplete = false;
+      let pendingRefresh = false;
+      let idleObservation: Pick<ConnectedServiceQuotaSnapshotV1, 'staleAfterMs' | 'meters'> | undefined;
+      const settleFailure = (now: number, error?: unknown) => this.applyFailureBackoff({
+        now, key, error, idleObservation,
+        parkIdleFailure: !pendingRefresh && !refreshWhenStale && !(error instanceof InBandQuotaPersistenceRetryError),
+        refreshAtResetForNotifications,
+      });
       try {
         const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, input.signal);
         input.signal?.throwIfAborted();
@@ -4762,14 +4768,13 @@ export class ConnectedServiceQuotasCoordinator {
         // plugin has no quota acquisition capability. Account keys own history;
         // provider credential health only gates acquiring another observation.
         if (existing && existingSnapshot) {
-          const summaryBasis = JSON.stringify([existing.sourceResolution.recordId, input.accountMode, profile.credentialRevision,
+          const basis = JSON.stringify([existing.sourceResolution.recordId, input.accountMode, profile.credentialRevision,
             profile.configurationRevision, existing.metadata.fetchedAt, existing.metadata.staleAfterMs, existing.metadata.status]);
-          if (summaryMaintenance?.basis !== summaryBasis
-            || summaryMaintenance.retryAt !== null && summaryMaintenance.retryAt <= input.now) {
-            stageProfileDaySummaries(existing.sourceResolution.recordId, Math.max(input.now, existing.metadata.fetchedAt), summaryBasis);
+          if (summaryBasis !== basis) {
+            stageProfileDaySummaries(existing.sourceResolution.recordId, Math.max(input.now, existing.metadata.fetchedAt), basis);
           }
         } else {
-          summaryMaintenance = undefined;
+          summaryBasis = undefined;
         }
         trace.reason = 'unavailable';
         if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) return;
@@ -4780,7 +4785,8 @@ export class ConnectedServiceQuotasCoordinator {
           : null;
         initializedRecordId = initializedSource?.recordId;
         const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
-        const pendingRefresh = refreshRequestedAt !== undefined && refreshRequestedAt > (existing?.metadata.fetchedAt ?? 0);
+        pendingRefresh = refreshRequestedAt !== undefined && refreshRequestedAt > (existing?.metadata.fetchedAt ?? 0);
+        idleObservation = existingSnapshot ?? undefined;
         if (failureState?.nextAllowedAt != null && input.now < failureState.nextAllowedAt && !pendingRefresh) {
           trace.reason = 'backoff';
           input.scheduleAt(failureState.nextAllowedAt);
@@ -4858,7 +4864,7 @@ export class ConnectedServiceQuotasCoordinator {
             cancellationSignal: input.signal,
             fetchTimeoutMs: this.fetchTimeoutMs,
             backgroundObservation: !pendingRefresh,
-            parkIdleNetworkFailure: !pendingRefresh && !refreshWhenStale,
+            parkIdleFailure: !pendingRefresh && !refreshWhenStale,
             refreshAtResetForNotifications,
             profile, accountMode: input.accountMode, stageDaySummaries: stageProfileDaySummaries,
             ...(pendingRefresh ? { refreshRequestedAt } : {}),
@@ -4929,7 +4935,7 @@ export class ConnectedServiceQuotasCoordinator {
         if (!failure || (failure.nextAllowedAt === null
           ? trace.providerOutcome === null
           : failure.nextAllowedAt <= failedAt)) {
-          this.applyFailureBackoff({ now: failedAt, key, error });
+          settleFailure(failedAt, error);
         }
       } finally {
         input.signal?.throwIfAborted();
@@ -4941,29 +4947,24 @@ export class ConnectedServiceQuotasCoordinator {
             const settledAt = this.now();
             const failure = this.failureStateByBindingKey.get(key);
             if (failure?.nextAllowedAt != null && failure.nextAllowedAt <= settledAt) {
-              if (observationIncomplete) this.applyFailureBackoff({ now: settledAt, key });
+              if (observationIncomplete) settleFailure(settledAt);
               else this.failureStateByBindingKey.delete(key);
             } else if (!failure && observationIncomplete) {
-              this.applyFailureBackoff({ now: settledAt, key });
-            }
-            if (summaryMaintenance?.retryAt != null && summaryMaintenance.retryAt <= settledAt) {
-              summaryMaintenance = { ...summaryMaintenance, retryAt: settledAt + this.probeIntervalMs };
+              settleFailure(settledAt);
             }
             const retry = this.failureStateByBindingKey.get(key);
             const quotaDeadline = retry?.nextAllowedAt === null ? retry.nextResetAt : retry?.nextAllowedAt ?? nextProbeAt;
             trace.nextDueDelayMs = quotaDeadline !== null && Number.isFinite(quotaDeadline)
               ? Math.max(0, quotaDeadline - settledAt) : null;
-            const summaryDeadline = summaryMaintenance?.retryAt ?? null;
-            const deadline = quotaDeadline === null ? summaryDeadline
-              : summaryDeadline === null ? quotaDeadline : Math.min(quotaDeadline, summaryDeadline);
-            this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: deadline, recordId, summaryMaintenance });
-            if (deadline !== null) input.scheduleAt(deadline);
+            this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: quotaDeadline, recordId, summaryBasis });
+            if (quotaDeadline !== null) input.scheduleAt(quotaDeadline);
           }
         };
         if (savedSummary) {
           const { work, basis } = savedSummary;
-          work.settle.push(retryAt => {
-            if (basis !== undefined || retryAt !== null) summaryMaintenance = { basis: basis ?? '', retryAt };
+          work.settle.push(maintained => {
+            // A failed summary remains eligible on the next observation or reconnect.
+            summaryBasis = maintained ? basis ?? summaryBasis : undefined;
             settleSchedule();
           });
         } else {
@@ -4997,16 +4998,19 @@ export class ConnectedServiceQuotasCoordinator {
     }
     await settleProbes();
 
-    for (const [recordId, work] of [...summaryWorkByRecord].sort(([, left], [, right]) => left.profileIndex - right.profileIndex)) {
+    const summaries = await Promise.allSettled([...summaryWorkByRecord].map(async ([recordId, work]) => {
       input.signal?.throwIfAborted();
       const result = await this.usageDaySummaryAdmission.maintain({
         token: this.credentials.token, recordId, target: work.target, accountMode: input.accountMode, nowMs: work.throughMs,
         randomBytes: this.randomBytes, signal: input.signal,
         ...(input.accountMode === 'e2ee' ? { material: requireQuotaCredentialOpenMaterial(this.resolveCredentialOpenMaterial()) } : {}),
       });
-      const retryAt = result.status === 'written' || result.status === 'unsupported'
-        || result.status === 'conflict' || result.status === 'refused' ? null : this.now() + this.probeIntervalMs;
-      for (const settle of work.settle) settle(retryAt);
+      const maintained = result.status === 'written' || result.status === 'unsupported'
+        || result.status === 'conflict' || result.status === 'refused';
+      for (const settle of work.settle) settle(maintained);
+    }));
+    for (const summary of summaries) {
+      if (summary.status === 'rejected') throw summary.reason;
     }
 
     for (const [recordId, { trace }] of [...traceByRecord].sort(([, left], [, right]) => left.profileIndex - right.profileIndex)) {
