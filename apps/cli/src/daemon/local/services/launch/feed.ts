@@ -377,7 +377,10 @@ export function createLocalServiceLauncherFeed(
                     };
                 });
             if (bindingsOnly) return { v: 1, machineId: input.machineId, updatedAt: snapshot.updatedAt, targets: sortTargets(managed) };
-            const managedIds = new Set(managed.map(target => target.id));
+            // Hide dismisses a settled occurrence, never the Project's declaration: the declaration
+            // stays in the feed as Ready to start, so a hidden service can still be started again.
+            const shownManaged = managed.filter(target => !input.history?.isDismissed(target.id));
+            const managedIds = new Set(shownManaged.map(target => target.id));
             // Discovery owns the current declaration link; retained native history
             // contributes lifecycle facts, never an independent Start decision.
             const declarations = new Map(runTargets.flatMap(target => 'declaration' in target
@@ -396,7 +399,7 @@ export function createLocalServiceLauncherFeed(
                     ...snapshot.targets.filter(target => !managedIds.has(target.id)
                         && !(target.sourceClass?.kind === 'inventory_entry' && correlatedInventoryIds.has(target.sourceClass.inventoryEntryId)))
                         .map(fenceExecutableAuthority),
-                    ...managed,
+                    ...shownManaged,
                 ].map(target => {
                     const declaration = declarations.get(target.id);
                     if (target.state !== 'available' || target.serviceState !== 'stopped'
@@ -408,7 +411,7 @@ export function createLocalServiceLauncherFeed(
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
                         actions: [...target.actions, 'start' as const] };
                 }), input.startOperations?.() ?? [], input.machineId, workspaceScopePaths))
-                    .filter(target => !input.history?.isDismissed(target.id))],
+                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))],
             };
         },
     };
