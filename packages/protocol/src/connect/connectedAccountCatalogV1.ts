@@ -1,5 +1,6 @@
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import type { AgentConnectedAccountPurposeMigrationDescriptor } from '../account/settings/connectedServicesSettings.js';
+import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
 import type { ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
 export { ConnectedAccountCatalogUnavailableReasonV1Schema, type ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
 import {
@@ -23,6 +24,8 @@ export type ConnectedAccountCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; record: ConnectedAccountCatalogRecordV1; revision: number; cleanup?: ConnectedAccountCatalogSourceCleanupV1 }>;
 export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
   cleanup?: 'after-initialization';
+  /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
+  needsSourceCleanup?(): boolean;
   readSourceSnapshot(input: Readonly<{ purpose: 'initialization' | 'cleanup' }>):
     Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number;
       purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>>;
@@ -41,6 +44,19 @@ type LoadInput = Readonly<{
   onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
 }>;
+
+/** Every host decides a published row's remaining source pass from its admitted raw Settings document. */
+export function connectedAccountCatalogSourceNeedsCleanupV1(input: Readonly<{
+  key: ConnectedAccountCatalogKeyV1;
+  rawSettings: Readonly<Record<string, unknown>> | null | undefined;
+  cleanupPending: boolean;
+}>): boolean {
+  return transferredAccountSettingsSourceNeedsCleanupV1({
+    rawSettings: input.rawSettings,
+    cleanupPending: input.cleanupPending,
+    sourceRoots: CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[input.key],
+  });
+}
 
 export function removeTransferredConnectedAccountCatalogSourcesV1(raw: Readonly<Record<string, unknown>>,
   activeKeys: readonly ConnectedAccountCatalogKeyV1[]): Record<string, unknown> {
@@ -94,7 +110,7 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
   if (destination.status === 'ready') {
     if (input.transfer.cleanup === 'after-initialization') return destination;
     await input.onReadyBeforeCleanup?.(destination);
-    if (input.hasPendingCleanup?.()) return destination;
+    if (input.hasPendingCleanup?.() || input.transfer.needsSourceCleanup?.() === false) return destination;
   }
   let source: Awaited<ReturnType<ConnectedAccountCatalogSourceCutoverV1['readSourceSnapshot']>>;
   try { source = await input.transfer.readSourceSnapshot({ purpose: destination.status === 'absent' ? 'initialization' : 'cleanup' }); }
@@ -125,7 +141,9 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
     try { receipt = await input.transfer.initializeRecord({ record, expectedRevision: 'absent', sourceSettingsVersion: source.version }); }
     catch { /* Ambiguous transport outcome is decided by the actual row read below. */ }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    destination = await readDestination(input);
+    destination = receipt?.status === 'updated'
+      ? { status: 'ready', record, revision: receipt.revision }
+      : await readDestination(input);
     if (destination.status === 'unavailable' || destination.status === 'partial') return destination;
     if (destination.status === 'absent') return { status: 'unavailable', reason: receipt?.status === 'settings-conflict'
       ? 'source-version-conflict' : receipt && receipt.status !== 'updated' && receipt.status !== 'conflict' ? receipt.status : 'authority-not-confirmed' };

@@ -319,7 +319,7 @@ describe('Connected Account private catalogs', () => {
       settingsMutation: { expectedSettingsVersion: 4, content: { t: 'plain', v: { futurePreference: 'preserve' } } } }).success).toBe(true);
   });
 
-  it('never activates malformed source, reseeds tombstones, or publishes a receipt without admitted readback', async () => {
+  it('never activates malformed source, reseeds tombstones, or publishes an unacknowledged conflict without admitted readback', async () => {
     let row: 'absent' | 'winner' = 'absent';
     const original = { connectedAccountServiceConfigurationsV1: { v: 1, entries: [{ modeId: 'invalid' }] }, future: 'preserve' };
     let writes = 0;
@@ -327,7 +327,7 @@ describe('Connected Account private catalogs', () => {
       readRow: async () => row === 'absent' ? { status: 'absent' as const } : { status: 'present' as const, revision: 8,
         content: sealConnectedAccountCatalogContentV1({ record: configuration, mode: 'plain', material: null }) },
       transfer: { readSourceSnapshot: async () => ({ raw: original, version: 3 }), initializeRecord: async () => {
-        writes++; return { status: 'updated' as const, revision: 0, cursor: 0 };
+        writes++; return { status: 'conflict' as const, revision: 0 };
       } },
     };
     expect(await loadConnectedAccountCatalogV1(base)).toMatchObject({ status: 'partial', authority: 'inactive', revision: 'absent',
@@ -342,5 +342,47 @@ describe('Connected Account private catalogs', () => {
     expect(await loadConnectedAccountCatalogV1({ ...base, readRow: async () => ({ status: 'deleted', revision: 9 }) }))
       .toMatchObject({ status: 'ready', revision: 9, record: { key: 'configurations', value: { v: 1, entries: [] } } });
     expect(writes).toBe(1);
+  });
+
+  it('publishes acknowledged initialization without re-reading and skips source cleanup when needsSourceCleanup is false', async () => {
+    let reads = 0;
+    let sourceReads = 0;
+    let historyPasses = 0;
+    const initialized = await loadConnectedAccountCatalogV1({
+      key: 'purposes',
+      mode: 'plain',
+      material: null,
+      readRow: async () => {
+        reads++;
+        if (reads > 1) throw new Error('must not re-read acknowledged initialization write');
+        return { status: 'absent' };
+      },
+      transfer: {
+        readSourceSnapshot: async () => { sourceReads++; return { raw: {}, version: 1, purposeDefaultAgents: [] }; },
+        initializeRecord: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+        replaceSource: async () => ({ status: 'applied', settingsVersion: 2 }),
+        normalizeHistory: async () => { historyPasses++; return { status: 'complete' }; },
+      },
+    });
+    expect(initialized).toMatchObject({ status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } });
+    expect(reads).toBe(1);
+    expect(sourceReads).toBe(1);
+
+    // Once present and admitted raw Settings proves no retained root, skip source read and history pass.
+    const ready = await loadConnectedAccountCatalogV1({
+      key: 'purposes',
+      mode: 'plain',
+      material: null,
+      readRow: async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } }),
+      transfer: {
+        needsSourceCleanup: () => false,
+        readSourceSnapshot: async () => { sourceReads++; return { raw: {}, version: 1, purposeDefaultAgents: [] }; },
+        initializeRecord: async () => { throw new Error('must not initialize present row'); },
+        normalizeHistory: async () => { historyPasses++; return { status: 'complete' }; },
+      },
+    });
+    expect(ready).toMatchObject({ status: 'ready', revision: 1 });
+    expect(sourceReads).toBe(1);
+    expect(historyPasses).toBe(1);
   });
 });

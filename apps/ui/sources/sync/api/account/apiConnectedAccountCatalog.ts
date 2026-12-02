@@ -1,6 +1,6 @@
-import { loadConnectedAccountCatalogV1, type ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
+import { connectedAccountCatalogSourceNeedsCleanupV1, loadConnectedAccountCatalogV1, type ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
-    CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
+    CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
     ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowMutationResponseV1Schema,
     readRetainedConnectedAccountCatalogRecordV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
     sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
@@ -10,7 +10,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
-import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
@@ -84,6 +84,8 @@ export async function readConnectedAccountCatalogRowInContext(context: Connected
 type ConnectedAccountCatalogReadPublication = Readonly<{
     onReady?: (catalog: ConnectedAccountCatalogSnapshotV1, isAccountCurrent: () => boolean) => void;
     hasPendingCleanup?: () => boolean;
+    /** This Account's previous read left its source or history cleanup pending. */
+    sourceCleanupPending?: boolean;
 }>;
 export type ConnectedAccountCatalogSourceAdmission = Readonly<{ sourceMachineId?: string | null }>;
 async function readConnectedAccountCatalogWithAdmissionInContext(context: ConnectedAccountCatalogAccountContext,
@@ -109,6 +111,11 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 ...(key === 'purposes' ? { hasPendingCleanup: publication?.hasPendingCleanup } : {}),
                 ...(publication === null ? {} : { transfer: {
                     cleanup,
+                    needsSourceCleanup: () => connectedAccountCatalogSourceNeedsCleanupV1({
+                        key,
+                        rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),
+                        cleanupPending: publication.sourceCleanupPending === true,
+                    }),
                     readSourceSnapshot: async ({ purpose }) => {
                         const readSource = async () => {
                             const { encryption } = await context.resolveAccountEncryption();
@@ -121,8 +128,8 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                             credentials: context.credentials, request: context.request, signal, readBaseline: readSource,
                         });
                         context.assertCurrent();
-                        emptySourceInitialization = key === 'configurations' && purpose === 'initialization'
-                            && !Object.hasOwn(source.raw, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1.configurations);
+                        emptySourceInitialization = purpose === 'initialization'
+                            && !CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].some(root => Object.hasOwn(source.raw, root));
                         const retained = purpose === 'initialization' && key === 'configurations'
                             ? readRetainedConnectedAccountCatalogRecordV1(source.raw, key) : null;
                         // Only a complete genuine source with personal references needs

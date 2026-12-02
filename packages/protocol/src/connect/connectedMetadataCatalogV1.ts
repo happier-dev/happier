@@ -127,35 +127,60 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     let acknowledgementFailure: string | undefined;
     const initializePresentation = missingPresentation && presentationDiagnostics.length === 0;
     const initializeAcknowledgements = missingAcknowledgements && acknowledgementDiagnostics.length === 0;
-    if (initializePresentation) {
-        try {
-            const receipt = await transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version });
-            if (receipt.status !== 'updated' && receipt.status !== 'conflict') presentationFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
-        } catch { presentationFailure = 'unreachable'; }
-    }
+    const [presentationInit, acknowledgementInit] = await Promise.all([
+        initializePresentation
+            ? transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version })
+                .then(receipt => ({ ok: true as const, receipt }), () => ({ ok: false as const }))
+            : Promise.resolve(null),
+        initializeAcknowledgements
+            ? transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version })
+                .then(receipt => ({ ok: true as const, receipt }), () => ({ ok: false as const }))
+            : Promise.resolve(null),
+    ]);
     if (input.signal?.aborted) return unavailable('cancelled');
-    if (initializeAcknowledgements) {
-        try {
-            const receipt = await transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version });
-            if (receipt.status !== 'updated' && receipt.status !== 'conflict') acknowledgementFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
-        } catch { acknowledgementFailure = 'unreachable'; }
+    let presentationUpdated = false;
+    let acknowledgementUpdated = false;
+    if (presentationInit) {
+        if (!presentationInit.ok) presentationFailure = 'unreachable';
+        else if (presentationInit.receipt.status === 'updated') {
+            presentationUpdated = true;
+            catalog = {
+                ...catalog,
+                presentation: { status: 'ready', entries: retained.presentation.entries, revision: presentationInit.receipt.revision, diagnostics: [] },
+            };
+        } else if (presentationInit.receipt.status !== 'conflict') {
+            presentationFailure = presentationInit.receipt.status === 'settings-conflict' ? 'source-version-conflict' : presentationInit.receipt.status;
+        }
     }
-    if (input.signal?.aborted) return unavailable('cancelled');
-    if (initializePresentation || initializeAcknowledgements) {
-        // Confirm only attempted writes. Each untouched row already has this load's observation.
+    if (acknowledgementInit) {
+        if (!acknowledgementInit.ok) acknowledgementFailure = 'unreachable';
+        else if (acknowledgementInit.receipt.status === 'updated') {
+            acknowledgementUpdated = true;
+            catalog = {
+                ...catalog,
+                acknowledgements: { status: 'ready', entries: retained.acknowledgements.entries, revision: acknowledgementInit.receipt.revision, diagnostics: [] },
+            };
+        } else if (acknowledgementInit.receipt.status !== 'conflict') {
+            acknowledgementFailure = acknowledgementInit.receipt.status === 'settings-conflict' ? 'source-version-conflict' : acknowledgementInit.receipt.status;
+        }
+    }
+    const rereadPresentation = initializePresentation && !presentationUpdated;
+    const rereadAcknowledgements = initializeAcknowledgements && !acknowledgementUpdated;
+    if (rereadPresentation || rereadAcknowledgements) {
+        // Confirm only unacknowledged writes (conflict or transport uncertainty).
         rows = await readRows(input, {
-            ...(initializePresentation ? {} : { presentation: rows.presentation }),
-            ...(initializeAcknowledgements ? {} : { acknowledgements: rows.acknowledgements }),
+            ...(rereadPresentation ? {} : { presentation: rows.presentation }),
+            ...(rereadAcknowledgements ? {} : { acknowledgements: rows.acknowledgements }),
         });
         if (input.signal?.aborted) return unavailable('cancelled');
         catalog = {
-            presentation: initializePresentation ? presentationSnapshot(input, rows.presentation) : catalog.presentation,
-            acknowledgements: initializeAcknowledgements ? acknowledgementSnapshot(input, rows.acknowledgements) : catalog.acknowledgements,
+            presentation: rereadPresentation ? presentationSnapshot(input, rows.presentation) : catalog.presentation,
+            acknowledgements: rereadAcknowledgements ? acknowledgementSnapshot(input, rows.acknowledgements) : catalog.acknowledgements,
         };
     }
-    if (missingPresentation && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
+    if (missingPresentation && !presentationUpdated && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
         diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }] } };
-    if (missingAcknowledgements && rows.acknowledgements?.status === 'absent') catalog = { ...catalog, acknowledgements: { status: 'partial', entries: retained.acknowledgements.entries, revision: 'absent',
+    if (missingAcknowledgements && !acknowledgementUpdated && rows.acknowledgements?.status === 'absent') catalog = { ...catalog, acknowledgements: { status: 'partial', entries: retained.acknowledgements.entries, revision: 'absent',
         diagnostics: acknowledgementDiagnostics.length ? acknowledgementDiagnostics : [{ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: acknowledgementFailure ?? 'authority-not-confirmed' }] } };
     if (!published) await input.onReadyBeforeCleanup?.(catalog);
     if (input.hasPendingCleanup?.()) return catalog;

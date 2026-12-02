@@ -133,7 +133,50 @@ describe('connected metadata catalog destination authority', () => {
         expect(source).toEqual({ connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { unknown: true },
             unknown: { preserve: true } });
         expect(retiredRoots).toEqual(['connectedServicesProfileLabelByKey']);
-        expect(reads).toEqual({ presentation: 2, acknowledgements: 1 });
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 1 });
         expect(catalog.cleanup).toMatchObject({ status: 'cleanup-pending' });
+    });
+
+    it('initializes absent presentation and acknowledgements in parallel and publishes acknowledged updated receipts without re-reading', async () => {
+        const reads = { presentation: 0, acknowledgements: 0 };
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+        let started = 0;
+        const trackInit = async (revision: number) => {
+            inFlight++;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            started++;
+            if (started === 2) releaseFirst();
+            await firstGate;
+            inFlight--;
+            return { status: 'updated' as const, revision, cursor: revision };
+        };
+        const catalog = await loadConnectedMetadataCatalogV1({
+            mode: 'plain',
+            material: null,
+            readPresentationRow: async () => {
+                reads.presentation++;
+                if (reads.presentation > 1) throw new Error('must not re-read acknowledged presentation write');
+                return { status: 'absent' };
+            },
+            readAcknowledgementsRow: async () => {
+                reads.acknowledgements++;
+                if (reads.acknowledgements > 1) throw new Error('must not re-read acknowledged acknowledgements write');
+                return { status: 'absent' };
+            },
+            transfer: {
+                readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
+                readInventory: async () => ({ entities: [], agents: [] }),
+                initializePresentation: async () => trackInit(1),
+                initializeAcknowledgements: async () => trackInit(2),
+                normalizeHistory: async () => ({ status: 'complete' }),
+            },
+        });
+        expect(maxInFlight).toBe(2);
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 1 });
+        expect(catalog.presentation).toEqual({ status: 'ready', entries: [], revision: 1, diagnostics: [] });
+        expect(catalog.acknowledgements).toEqual({ status: 'ready', entries: [], revision: 2, diagnostics: [] });
     });
 });

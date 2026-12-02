@@ -13,6 +13,8 @@ const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalo
         ? { sourceMachineId: sourceAdmission.sourceMachineId.trim() } : {}),
 });
 const publicationGuards = new Map<string, () => void>();
+/** Targets whose last completed read left source or history cleanup pending. */
+const sourceCleanupPending = new Set<string>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope, catalogKey, sourceMachineId }, context) => {
@@ -20,8 +22,13 @@ const loader = createScopedSnapshotLoader<Target>({
         try { guard?.(); } catch { return; }
         beginConnectedAccountCatalogLoad(scope, catalogKey);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedAccountCatalog>>>({
-            read: publication => readConnectedAccountCatalog(scope, catalogKey, undefined, guard, publication, { sourceMachineId }),
+            read: publication => readConnectedAccountCatalog(scope, catalogKey, undefined, guard,
+                { ...publication, sourceCleanupPending: sourceCleanupPending.has(key) }, { sourceMachineId }),
             publish: (catalog, current) => {
+                if (catalog.status === 'ready' && catalog.cleanup) {
+                    if (catalog.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
+                    else sourceCleanupPending.delete(key);
+                }
                 try { guard?.(); } catch { return; }
                 applyConnectedAccountCatalogSnapshot(scope, catalogKey, catalog, current);
             },
@@ -70,7 +77,7 @@ export function invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope
         if (publicationGuards.get(target.key) === assertCapturedAccountCurrent) publicationGuards.delete(target.key);
     });
 }
-export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); }
+export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); sourceCleanupPending.clear(); }
 function numericRevision(revision: number | 'absent' | undefined): number | undefined {
     return typeof revision === 'number' ? revision : undefined;
 }
