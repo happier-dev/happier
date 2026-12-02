@@ -16,7 +16,7 @@ Happier separates issue evidence transport, triage routing, deep diagnosis, GitH
 | Released-version and mixed-component provenance | `.agents/skills/happier-compatibility` |
 | Independent Happier session creation and monitoring | `.agents/skills/happier-session-control` |
 | Approved source correction | `.agents/skills/happier-implement` |
-| Correction availability across source, dev, preview, and stable | release workflows through `scripts/pipeline/github/reconcile-issue-stage.mjs` |
+| Correction availability across source, dev, and stable (including historical preview labels) | release workflows through `scripts/pipeline/github/reconcile-issue-stage.mjs` |
 | Whose response or action is currently required on an issue or PR | `.github/workflows/issue-needs-handoff.yml` through `scripts/pipeline/github/reconcile-issue-needs.mjs` |
 
 The maintainer CLI deliberately does not own an `issue triage` reviewer, prompt generator, classifier, or coding-agent assignment command. Skills are the diagnosis doctrine; maintainer tooling is bounded evidence and reproduction transport.
@@ -54,7 +54,7 @@ Use exactly one optional `stage:*` label on an open issue when a verified correc
 
 - `stage:source`: the complete correction is integrated and verified on the canonical `dev` branch, but no dev release containing it has completed;
 - `stage:dev`: the correction is available on the automated dev channel;
-- `stage:preview`: the correction is available on the preview channel;
+- `stage:preview`: historical evidence that the correction reached preview before retirement; retain it until a candidate proves stable availability;
 - `stage:stable`: the correction is available on the stable channel.
 
 No stage label means no correction has been proven at any of those boundaries. A local 0.2 worktree, unmerged branch, open pull request, or commit not integrated into canonical `dev` never qualifies for `stage:source`. Stage labels describe the highest verified availability boundary reached by the correction, not where investigation or implementation happens, and they are mutually exclusive. If the correction is reverted or its deciding validation is invalidated, remove or move the stage label immediately; release automation assumes the label is truthful when it snapshots the queue.
@@ -78,13 +78,15 @@ Choose `needs:*` separately by the next substantive human action. To retain `nee
 
 Preserve an existing higher verified `stage:*` instead of downgrading it. These are disposition rules, not new mutation authority: apply the exact or bounded standing authorization rules below and in `.agents/skills/happier-github-ops`; without authority, include the complete label proposal in the handoff.
 
-The release workflows own normal advancement. Before binding a candidate they snapshot only the open issue stages proven by the selected source topology: a current-`dev` nightly snapshots source, `dev` → `preview` snapshots source/dev, `preview` → `main` snapshots preview, direct `dev` → `main` snapshots source/dev, and the coordinated `dev` → preview + main path snapshots source/dev/preview once. After post-promotion verification and canonical terminal channel completion succeed, they re-read each snapshotted issue and advance only issues that remain open at the expected earlier stage. The coordinated path records the highest completed channel: production completion advances to stable; preview completion alone advances source/dev issues to preview. Failure of the other channel does not erase verified availability:
+The release workflows own normal advancement. Preview no longer receives updates. Current-dev nightlies snapshot source issues; stable releases from dev snapshot source/dev plus historical preview issues. The existing pinned-candidate ancestry check must prove each correction is included before it can advance. After post-promotion verification and canonical terminal completion, reconciliation re-reads each issue and advances only still-open issues at the expected stage:
 
 ```text
-ordinary current-dev nightly: stage:source  -> stage:dev
-preview release:             stage:dev     -> stage:preview
-stable release:              stage:preview -> stage:stable
+ordinary current-dev nightly: stage:source              -> stage:dev
+stable release:              stage:source / stage:dev   -> stage:stable
+historical preview issue:    stage:preview              -> stage:stable
 ```
+
+No new correction is assigned `stage:preview` while preview is retired. Keep that label recognized for existing issues, conflict detection, and historical Project display; retirement alone proves no new availability.
 
 Issues labeled after a snapshot wait for the next matching release. Failed channels and dry-run releases move nothing. Standalone desktop or store retries do not establish canonical channel completion and cannot advance stages. A nightly resume or a manually selected non-`dev` source also moves nothing because its older candidate cannot safely represent the current source queue. Reconciliation is idempotent, preserves unrelated labels, tolerates an add-before-remove partial retry, and skips closed issues or issues whose stage was manually changed. It never comments, closes, reopens, assigns, or edits other fields.
 
@@ -103,7 +105,7 @@ inclusion evidence. The combined release captures eligibility once before either
 channel promotes. Current-dev nightlies retain their existing whole-queue contract.
 This follow-up is not available until its workflow controls are integrated.
 
-This also covers a channel bypass: a preview release can move a still-`stage:source` issue directly to `stage:preview`, and an authorized direct `dev` → `main` release can move any snapshotted earlier-stage issue to `stage:stable`. Higher-channel availability subsumes the skipped lower channel; it does not require a synthetic lower-channel release.
+An authorized `dev` → `main` release can advance any proven, snapshotted earlier-stage correction directly to `stage:stable`. Historical preview corrections without candidate inclusion evidence remain queued.
 
 The workflow's job-scoped token is a narrow pre-authorized exception to interactive GitHub mutation authority. It covers only these forward, pre-bound stage transitions after the owning release verifier succeeds. Interactive agents still use `.agents/skills/happier-github-ops` with either exact authorization or an explicit bounded standing grant for every other mutation.
 
@@ -170,7 +172,7 @@ The workflow's job-scoped token is a second narrow pre-authorized exception to t
 
 ## Milestones and release intent
 
-Use the `v0.3` milestone for issues intentionally targeted to the 0.3 release/roadmap outcome. A milestone expresses planning intent and scope; it is not proof that a correction exists, has merged, or has reached any channel. Do not create `roadmap:0.3` or `release:0.3` labels for the same fact. Keep the milestone until the project deliberately retargets or removes the issue, and let `stage:*` independently record verified availability as the implementation moves through source, dev, preview, and stable.
+Use the `v0.3` milestone for issues intentionally targeted to the 0.3 release/roadmap outcome. A milestone expresses planning intent and scope; it is not proof that a correction exists, has merged, or has reached any channel. Do not create `roadmap:0.3` or `release:0.3` labels for the same fact. Keep the milestone until the project deliberately retargets or removes the issue, and let `stage:*` independently record verified availability as the implementation moves through source, dev, and stable.
 
 ## Reporter response and closure
 
@@ -183,12 +185,12 @@ The attribution makes the human authorization behind the transported comment exp
 Base the public response on the reporter's stated channel and the relevant component versions:
 
 - If they use dev, ask them to retry only after the issue reaches `stage:dev`.
-- If they use preview, say the correction will reach preview on the next preview release and ask them to retry after `stage:preview`.
+- If they use preview, explain that preview no longer receives updates. Recommend stable, or offer dev if they choose earlier builds; ask them to retry only once the correction reaches their chosen channel.
 - If they use stable, keep the issue open through `stage:stable` and ask them to retry there.
 - If their channel or a decision-material component version is unknown, explain the highest verified availability and request only those missing identities.
 - If the same or a newer corrected version still fails, treat that as contradictory new evidence. Request the exact action sequence, affected component versions, platform, and the smallest relevant diagnostics rather than repeating that it should be fixed.
 
-Do not ask a preview or stable reporter to retest when the issue merely reaches dev unless they explicitly want to test a different channel. Do not promise `soon` or a date without schedule evidence. Prefer the simple wording `will reach preview on the next preview release` or its stable equivalent.
+Do not ask a preview or stable reporter to retest when the issue merely reaches dev unless they explicitly want to test a different channel. Do not promise `soon` or a date without schedule evidence. For stable, use `will reach stable on the next stable release` only when the correction is verified in source. Never promise another preview release.
 
 Keep an issue open until the correction reaches the reporter's channel and the evidence needed for closure is satisfied. `stage:stable` is availability evidence, not automatic closure authority; release automation never closes issues.
 

@@ -114,7 +114,7 @@ Get-Command claude, codex, opencode, gemini, cursor-agent, copilot -ErrorAction 
 tailscale status
 ```
 
-`happier`, `hprev` and `hdev` are the stable, preview and dev release channels.
+`happier` and `hdev` are the active stable and dev release channels. `hprev` identifies the retired preview channel; [move it to stable or dev](/releases#switching-from-preview).
 They install side by side. A missing command just means that channel is not
 installed.
 
@@ -161,7 +161,7 @@ Ask more only when Step 1 makes it necessary:
   `happier status` reported and ask whether to keep, update or repair it. If
   more than one channel or service exists, ask whether that is intentional
   before touching any of them.
-- **A preview or dev build** only when they ask for one. Otherwise use stable.
+- **A dev build** only when they ask for one. Otherwise use stable.
 
 For example:
 
@@ -195,9 +195,9 @@ $env:HAPPIER_NONINTERACTIVE = '1'; iwr https://happier.dev/install.ps1 -useb | i
 
 `--yes` (and `HAPPIER_NONINTERACTIVE=1`) means the installer never prompts.
 That suits your shell, which has no terminal for it to prompt in. Automatic
-startup is left to Step 6. For preview or dev, add `--channel preview` or
+startup is left to Step 6. For dev, add
 `--channel dev` on macOS and Linux, or set `$env:HAPPIER_CHANNEL` on Windows.
-Then use `hprev` or `hdev` in place of `happier` in every later command.
+Then use `hdev` in place of `happier` in every later command.
 
 The installer adds `~/.local/bin` to the shell profile, but your current shell
 has already read it. If `happier` is still not found, open a new shell or call

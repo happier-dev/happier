@@ -7,6 +7,8 @@ This page explains how to deploy **your own Happier Server** with Docker. It foc
 
 Use `/apps/server/.env.example` as your base env template and load the same values in Docker/Compose.
 
+Preview no longer receives independent releases. The `:preview` Docker tag follows stable as a compatibility alias; use `:latest` for new deployments. Immutable preview tags retain their historical images.
+
 ## Prebuilt images (recommended)
 
 We publish preview Docker images on Docker Hub (recommended):
@@ -34,9 +36,9 @@ Prebuilt `relay-server` images support the default SQLite setup and the document
 
 Tags:
 
-- `:preview` (floating preview tag)
+- `:preview` (compatibility alias following stable)
 - `:preview-<short-sha>` (immutable preview build)
-- `:stable` / `:latest` (stable channel, when enabled)
+- `:stable` / `:latest` (stable channel)
 
 ## Updates
 
@@ -91,7 +93,7 @@ services:
       - pgdata:/var/lib/postgresql/data
 
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     ports:
       - "3005:3005"
     environment:
@@ -124,12 +126,12 @@ This approach:
 - gives you a stable HTTPS URL inside your tailnet
 - keeps the Happier server image unprivileged (Tailscale runs in its own container)
 
-Minimal `docker-compose.yml` example (preview channel):
+Minimal `docker-compose.yml` example (stable channel):
 
 ```yaml
 services:
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     environment:
       PORT: "3005"
       # Optional:
@@ -190,9 +192,9 @@ The `server` and `server-worker` targets build from the source tree. The `relay-
 
 ```bash
 docker build -t happier-relay-server --target relay-server \
-  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-preview \
+  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-stable \
   --build-arg HAPPIER_RELAY_SERVER_VERSION=<server-runtime-version> \
-  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-preview \
+  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-stable \
   --build-arg HAPPIER_RELAY_UI_WEB_VERSION=<ui-web-version> \
   .
 ```

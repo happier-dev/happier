@@ -1,9 +1,9 @@
 # Release process
 
-This repo uses a simple three-branch model:
+Releases flow from development to stable:
 
 - `dev` is the integration branch where changes land first (default branch; can be unstable).
-- `preview` is the release candidate branch used for preview builds/deploys.
+- `preview` is retired and receives no updates. Its branch, identities, and retained release plumbing remain for a possible future return.
 - `main` is the stable/production release branch.
 - `deploy/**` branches are managed by automation for deployments (do not push to these manually).
 
@@ -327,7 +327,17 @@ release snapshots source/dev/preview eligibility once for both channels. This fo
 must be integrated into the target workflow controls and the private conductor
 before pinned new releases are available.
 
-### Preview release (dev → preview)
+### Active release flow: dev → stable
+
+Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. The alpha channel on 0.3 is unchanged.
+
+Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
+
+npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
+
+The sections below preserve the previous preview topology and recovery context. Their preview publication instructions are inactive while the catalog marks preview retired; they are not an exception to release admission. A final notice-bearing preview release or pinned mobile OTA requires a separate release-owner decision because ordinary retirement admission refuses preview. Local source changes do not establish that either has shipped.
+
+### Historical preview release (dev → preview)
 
 When you want to publish/deploy a new preview build:
 
@@ -338,7 +348,7 @@ When you want to publish/deploy a new preview build:
 3. Deploy/publish steps use that exact admitted SHA, then the workflow promotes `dev` → `preview` only after every selected product has succeeded.
 4. After post-promotion verification, the workflow advances its pre-promotion snapshots of open `stage:source` and `stage:dev` issues to `stage:preview`.
 
-### Production release (preview → main)
+### Historical production release (preview → main)
 
 When you want to ship what’s currently in `preview` to production:
 
@@ -350,9 +360,9 @@ When you want to ship what’s currently in `preview` to production:
 
 Notes:
 
-- Urgent path (avoid preview): `confirm=release dev to main` (or `reset main from dev`). Because that candidate comes from `dev`, it advances only snapshotted `stage:source` and `stage:dev` issues to `stage:stable`; it does not claim that unrelated preview-only corrections were included.
+- Urgent path (avoid preview): `confirm=release dev to main` (or `reset main from dev`). Because that candidate comes from `dev`, it advances proven snapshotted source/dev and historical preview corrections to stable. Unproven corrections remain queued.
 
-### Combined preview and production release (dev → both)
+### Historical combined preview and production release (dev → both)
 
 When the same approved source must ship to preview and production without a
 second operator cycle, use the private conductor target
