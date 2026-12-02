@@ -1445,7 +1445,7 @@ const styles = StyleSheet.create((theme) => ({
 function AlreadyLinkedStop(props: Readonly<{ serverId: string; environmentId: string; onUse: () => void }>) {
   const { name } = useEnvironmentName(props.serverId, props.environmentId);
   const environment = name ?? t('projects.deployments.platformLink.anotherEnvironment');
-  return <SurfaceStateCard testID="project-deployments.platform.duplicate" size="line" kind="unavailable"
+  return <SurfaceStateCard testID="project-deployments.platform.duplicate" size="line" kind="unavailable" iconName="link"
     title={t('projects.deployments.platformLink.duplicate', { environment })}
     reason={t('projects.deployments.platformLink.duplicateBody')}
     action={{ label: t('projects.deployments.platformLink.useExisting', { environment }), onPress: props.onUse,

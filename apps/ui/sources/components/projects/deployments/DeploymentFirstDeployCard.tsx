@@ -21,6 +21,8 @@ import {
   deploymentActorIsViewer,
   deploymentCardRunWords,
   deploymentRevisionLabel,
+  deploymentStateLabel,
+  deploymentStateNotice,
 } from './deploymentPresentation';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from './useDeploymentProject';
@@ -40,8 +42,8 @@ const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
 const NO_APPROVAL = () => {};
 const NO_OPEN = () => {};
 
-/** Where the first deploy stands: still going, failed, canceled by the person, or serving at its address. */
-export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'cancelled' | 'live';
+/** Where the first deploy stands: still going, failed, canceled, unconfirmed, or serving at its address. */
+export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'cancelled' | 'unconfirmed' | 'live';
 
 /**
  * Deploy an app's hand-off (lab deploy-target-step-1129 dt8/dt10): once Setup's press has created and deployed, the
@@ -116,7 +118,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
   // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
   const phase: DeploymentFirstDeployPhase =
-    latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled' : running ? 'deploying' : 'live';
+    latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
+      : latest?.state === 'outcome_unknown' ? 'unconfirmed' : running ? 'deploying' : 'live';
   const liveAddress =
     phase === 'live' && activeReceipt
       ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true)
@@ -145,7 +148,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   } : null;
   const { subject } = props;
   const run = ((): DeploymentCardRun | null => {
-    if (phase === 'live' || phase === 'cancelled' || !controller) return null;
+    if (phase === 'live' || phase === 'cancelled' || phase === 'unconfirmed' || !controller) return null;
     const kind = phase === 'failed' ? 'failed' : 'running';
     const words = deploymentCardRunWords(latest, kind, latest?.failure ?? null);
     // Running, the card is about the app Setup named, and its facts line says who builds which branch at which commit
@@ -185,6 +188,13 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       action: kind === 'running' ? cancel : null,
     };
   })();
+  if (phase === 'unconfirmed') {
+    // Happier lost the deploy's outcome (a Cancel the provider never confirmed): said as its receipt says it, never as
+    // Serving now (R6 D12).
+    return <SurfaceStateCard testID="newApp.deploy.live.unconfirmed" size="line" kind="warning"
+      title={deploymentStateLabel('outcome_unknown')}
+      reason={deploymentStateNotice('outcome_unknown', latest?.failure ?? null)?.text} />;
+  }
   if (phase === 'cancelled') {
     // The person's own Cancel: nothing failed and nothing serves; the same stop line as a review declined (R5 E7).
     return <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"

@@ -67,7 +67,7 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
 export async function readWizardEnvironmentDeploy(lifetime: ServerAccountScopeLifetime, environment: Readonly<{
   projectSourceId: string;
   environmentId: string;
-}>): Promise<Readonly<{ controllerMachineId: string; ref: string | null; name: string }>> {
+}>): Promise<Readonly<{ controllerMachineId: string; ref: string | null; name: string; revision: number }>> {
   const transport = createDeploymentReadTransport(lifetime);
   const detail = await transport.readEnvironment({ ...lifetime.scope, projectSourceId: environment.projectSourceId },
     environment.environmentId, { signal: new AbortController().signal });
@@ -77,5 +77,5 @@ export async function readWizardEnvironmentDeploy(lifetime: ServerAccountScopeLi
   }
   const { definition, name } = detail.value.content;
   return { controllerMachineId: detail.value.environment.controllerMachineId,
-    ref: definition.kind === 'repository' ? definition.ref : null, name };
+    ref: definition.kind === 'repository' ? definition.ref : null, name, revision: detail.value.environment.revision };
 }

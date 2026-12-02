@@ -108,7 +108,7 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
   const facts = projectDeploymentReceiptFactsV1(receipt);
   // Blank lines stay in the log but never spend one of the band's numbered rows (DR4 D6), nor do a runtime's stack
   // frames and version footer after the error they belong to (R6 D13).
-  const text = ['line one', 'line two', 'line three', '', 'line five', '  ',
+  const text = ['line one', 'line two', 'line three', '', 'line five', '  ', 'file:///workspace/project/[eval1]:9', '        ^',
     '    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)',
     '    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)', 'Node.js v24.21.0'].join('\n');
   const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({

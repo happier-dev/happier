@@ -458,8 +458,11 @@ function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number): 
   }
   return shown.reverse();
 }
-/** A stack frame line, or the runtime's own version footer after an uncaught error. */
-const RUNTIME_INTERNALS = /^\s+at\s|^Node\.js v\d/u;
+/**
+ * What a runtime prints around an uncaught error rather than what failed: stack frames, its version footer, and the
+ * throw site's location and caret lines (Node's `file:///…:9` / `^` header).
+ */
+const RUNTIME_INTERNALS = /^\s+at\s|^Node\.js v\d|^(?:file|node):\S*:\d+$|^\s*\^+\s*$/u;
 
 /** The newest line rises 4 px as it fades in (lab siaR3 `r3-log`), on the owner's fast duration and standard curve. */
 function logLineRise() {
