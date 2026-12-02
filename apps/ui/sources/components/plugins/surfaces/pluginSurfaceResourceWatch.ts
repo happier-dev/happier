@@ -1,4 +1,5 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     PluginUiArtifactDigestV1Schema,
     PluginUiDisposeHostResourceRequestV1Schema,
@@ -183,13 +184,14 @@ export function createPluginContextualResourceWatchClient(input: Readonly<{
                 return resourceClientFailure('plugin_resource_aborted', 'Resource watch was aborted');
             }
             let disposed = false;
+            const content = opened.initialContent;
+            const bytes = content && decodeBase64(content.bytesBase64, 'base64');
+            const initialSnapshot = content && bytes && content.digest === `sha256:${computeSha256HexDigest(bytes)}`
+                ? { bytes, contentType: content.contentType, digest: content.digest } : undefined;
             return Object.freeze({
-                // The daemon open response is the canonical current digest at
-                // this admission boundary. The generic Resource owner uses it
-                // only to prove an in-flight snapshot read already converged;
-                // it never treats this signal as Resource bytes.
                 subscriptionId,
                 admittedDigest: opened.digest,
+                ...(initialSnapshot ? { initialSnapshot } : {}),
                 dispose(): void {
                     if (disposed) return;
                     disposed = true;

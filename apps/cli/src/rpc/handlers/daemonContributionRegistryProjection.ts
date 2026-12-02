@@ -2951,13 +2951,19 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 const accountId = await hostResources.accountId(context, requestData.resource);
                 const admission: Parameters<typeof owner.openHost>[0] = { accountId, subscriptionId: requestData.subscriptionId,
                     resource: requestData.resource,
-                    bind: (signal, emit, retire) => hostResources.observeAdmitted(requestData.resource, requestData.machineId, context, signal, emit, retire) };
+                    bind: (signal, emit, retire) => hostResources.observeAdmitted(requestData.resource, requestData.machineId, context, signal, emit, retire, Boolean(follow)) };
                 if (follow) {
                     let baseline: { subscriptionId: string; digest: string } | undefined;
                     await owner.followHost({ ...admission, ...follow,
-                        onOpen: async opened => {
+                        onOpen: async (opened, readInitialContent) => {
                             baseline = opened;
                             await lease.release();
+                            if (readInitialContent) {
+                                // Reuse existing page frames and preserve the digest-only open response.
+                                const content = await readInitialContent();
+                                follow.signal.throwIfAborted();
+                                await follow.onEvent({ version: 1, subscriptionId: opened.subscriptionId, kind: 'pages', pages: [content] });
+                            }
                             await follow.onOpen(opened);
                         } });
                     return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...baseline });

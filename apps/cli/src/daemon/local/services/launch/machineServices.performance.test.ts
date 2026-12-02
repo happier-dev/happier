@@ -905,11 +905,12 @@ describe('Machine Services exact demand cost', () => {
         }
     });
 
-    it.each(['requester', 'original'] as const)('stops forwarding pages pushes in daemonHostResourceRead when %s.isCurrent() is revoked', async revokedActor => {
+    it.each(['requester', 'original'] as const)('fences the admitted list baseline and later pages when %s.isCurrent() is revoked', async revokedActor => {
         const { createDaemonHostResourceRead } = await import('@/rpc/handlers/daemonHostResourceRead');
         const { requesterActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
         const { retainVerifiedExternalActionRequester } = await import('@/daemon/agentIsolation/verifiedExternalActionRequester');
         let requesterCurrent = true;
+        let reads = 0;
         let originalCurrent = true;
         let capturedObservation: NonNullable<ActionExecutorContext['machineServicesListResource']>['observation'];
         const reference = {
@@ -920,6 +921,7 @@ describe('Machine Services exact demand cost', () => {
             readAccountId: () => 'account',
             resolveActionExecutor: async () => ({
                 execute: async (_actionId, _input, context) => {
+                    reads++;
                     capturedObservation = context?.machineServicesListResource?.observation;
                     capturedObservation?.accept({ dispose() {} });
                     return { ok: true as const, result: { kind: 'snapshot' as const, services: [] } };
@@ -965,15 +967,27 @@ describe('Machine Services exact demand cost', () => {
             controller.signal,
             (digest, pages) => { forwarded.push({ digest, pages }); },
             () => { ended++; },
+            true,
         );
         try {
             expect(capturedObservation?.emit).toBeDefined();
-            await capturedObservation!.emit!({ kind: 'snapshot', services: [] }, 'pages');
+            const observe = capturedObservation!;
+            const initial = await watch.readInitialContent!();
+            expect(initial.digest).toBe(watch.digest);
+            expect(JSON.parse(Buffer.from(initial.bytesBase64, 'base64').toString('utf8'))).toEqual({ kind: 'snapshot', services: [] });
+            expect(reads).toBe(1);
+            await observe.emit!({ kind: 'snapshot', services: [] }, 'pages');
             expect(forwarded).toHaveLength(1);
             expect(ended).toBe(0);
-            if (revokedActor === 'requester') requesterCurrent = false;
-            else originalCurrent = false;
-            await capturedObservation!.emit!({ kind: 'snapshot', services: [] }, 'pages');
+            const pending = await hostRead.observeAdmitted(reference, 'machine', {
+                signal: controller.signal, callerInputAuthorization: authorization,
+            } as RpcHandlerContext, controller.signal, () => {}, () => {}, true);
+            try {
+                if (revokedActor === 'requester') requesterCurrent = false;
+                else originalCurrent = false;
+                await expect(pending.readInitialContent!()).rejects.toMatchObject({ code: 'service_unavailable' });
+            } finally { await pending.dispose(); }
+            await observe.emit!({ kind: 'snapshot', services: [] }, 'pages');
             expect(forwarded).toHaveLength(1);
             expect(ended).toBe(1);
         } finally {

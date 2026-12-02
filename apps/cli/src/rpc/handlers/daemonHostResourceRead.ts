@@ -10,7 +10,7 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { HostResourceWatchError, HostResourceWatchEmit } from '@/plugins/runtime/invocation/services/uiResourceWatch';
+import type { HostResourceWatchBinding, HostResourceWatchError, HostResourceWatchEmit } from '@/plugins/runtime/invocation/services/uiResourceWatch';
 import type { RegisterActionSpecRpcHandlersParams } from './registerActionSpecRpcHandlers';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -149,7 +149,8 @@ export function createDaemonHostResourceRead(input: Readonly<{
             return readAdmitted(reference, machineId, context);
         },
         async observeAdmitted(reference: LogsReference, machineId: string, context: RpcHandlerContext | undefined,
-            signal: AbortSignal, emit: HostResourceWatchEmit, end: (error?: HostResourceWatchError) => void): Promise<Disposable & Readonly<{ digest: string }>> {
+            signal: AbortSignal, emit: HostResourceWatchEmit, end: (error?: HostResourceWatchError) => void,
+            carryInitialContent = false): Promise<HostResourceWatchBinding> {
             if (reference.hostRead === 'database.connection' || reference.hostRead === 'telemetry.capture' || reference.hostRead === 'database.insightSource')
                 throw new PluginError({ code: 'plugin_resource_service_unavailable' });
             if (reference.hostRead === 'deployments.health.edge') {
@@ -221,10 +222,23 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     }, accept(value) { subscription = value; } });
                 if (!subscription || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
                 const held = subscription;
-                return { digest: initial.digest, async dispose() {
-                    context?.signal.removeEventListener('abort', cancelled);
-                    try { await held.dispose(); } finally { await release?.(); }
-                } };
+                let initialContent = carryInitialContent && reference.hostRead === 'machines.services.list' ? initial.bytes : undefined;
+                const digest = initial.digest;
+                return {
+                    digest,
+                    ...(initialContent ? {
+                        async readInitialContent() {
+                            const bytes = initialContent;
+                            initialContent = undefined;
+                            if (!bytes || !await isAdmittedCurrent() || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
+                            return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest };
+                        },
+                    } : {}),
+                    async dispose() {
+                        context?.signal.removeEventListener('abort', cancelled);
+                        try { await held.dispose(); } finally { await release?.(); }
+                    },
+                };
             } catch (error) {
                 context?.signal.removeEventListener('abort', cancelled);
                 try { await subscription?.dispose(); } finally { await release?.(); }

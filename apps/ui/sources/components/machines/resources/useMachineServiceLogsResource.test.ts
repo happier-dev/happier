@@ -176,7 +176,7 @@ describe('native Machine logs Resource demand', () => {
         expect(retirementCallbacks.size).toBe(0);
     });
 
-    it('defers the initial machines.services.list read until live watch open and applies pushed pages without extra reads', async () => {
+    it.each(['valid', 'absent', 'wrong-bytes'] as const)('uses an admitted Live Services baseline when valid (%s)', async baseline => {
         const { createMachineServiceResourceEntry } = await import('./useMachineServiceResource');
         const transport = await import('@/sync/api/externalActionAccountTransport');
         const accountLifetime: ServerAccountScopeLifetime = {
@@ -195,6 +195,8 @@ describe('native Machine logs Resource demand', () => {
         const digest1 = `sha256:${createHash('sha256').update(snapshot1).digest('hex')}`;
         const snapshot2 = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{ serviceId: 'web', name: 'Web', state: 'running', readiness: 'not_reported', endpoint: null }] }));
         const digest2 = `sha256:${createHash('sha256').update(snapshot2).digest('hex')}`;
+        let disconnect: (() => void) | undefined;
+        let openCount = 0;
         let pushPages: ((bytes: Buffer, digest: `sha256:${string}`) => void) | undefined;
         const original = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
             const continuation = request.resourceContinuation;
@@ -207,14 +209,25 @@ describe('native Machine logs Resource demand', () => {
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
                 const subscriptionId = continuation.params.subscriptionId;
                 await openGate;
+                const isReconnect = ++openCount > 1;
                 const opened = { ok: true as const, subscriptionId, digest: digest1 };
+                if (baseline !== 'absent') request.onHostResourceFrame?.({
+                    ok: true, status: 'event',
+                    event: { version: 1, kind: 'pages', subscriptionId,
+                        pages: [{ contentType: 'application/json', bytesBase64: (isReconnect || baseline === 'valid' ? snapshot1 : snapshot2).toString('base64'), digest: opened.digest }] },
+                });
                 request.onHostResourceFrame?.(opened);
                 pushPages = (bytes, digest) => request.onHostResourceFrame?.({
                     ok: true, status: 'event',
                     event: { version: 1, kind: 'pages', subscriptionId, pages: [{ contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest }] },
                 });
                 const signal = request.signal!;
-                if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                if (!signal.aborted) await new Promise<void>(resolve => {
+                    const finish = () => { signal.removeEventListener('abort', finish); resolve(); };
+                    disconnect = finish;
+                    signal.addEventListener('abort', finish, { once: true });
+                });
+                if (!signal.aborted) throw new Error('test socket disconnected');
                 return { ok: true, result: opened };
             }
             return { ok: true, result: { ok: true, closed: true } };
@@ -226,11 +239,20 @@ describe('native Machine logs Resource demand', () => {
             // While watch open is still in flight, no parallel eager read should have fired.
             expect(methods).not.toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ);
             resolveOpen();
-            await vi.waitFor(() => expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1));
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ digest: digest1, freshness: 'fresh' }));
+            const expectedReads = baseline === 'valid' ? 0 : 1;
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(expectedReads);
             await vi.waitFor(() => expect(pushPages).toBeDefined());
             pushPages!(snapshot2, digest2);
             await vi.waitFor(() => expect(entry.getSnapshot().digest).toBe(digest2));
-            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(expectedReads);
+            if (baseline === 'valid') {
+                disconnect!();
+                await vi.waitFor(() => expect(openCount).toBe(2));
+                // The new admission matches the initial bytes and diverges from the last pushed page.
+                await vi.waitFor(() => expect(entry.getSnapshot().digest).toBe(digest1));
+                expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+            }
         } finally {
             unsubscribe();
             original.mockRestore();

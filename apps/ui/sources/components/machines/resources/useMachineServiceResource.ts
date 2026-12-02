@@ -90,8 +90,8 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
                     skipInitialReadOnLiveWatch: true,
                     async watchResource(...options) {
                         const watch = await watcher.watchResource(...options);
-                        // Admission carries the digest. The one baseline read supplies bytes.
-                        return { dispose: watch.dispose };
+                        // Older daemons open with a digest only. Keep the finite read fallback.
+                        return watch.initialSnapshot ? watch : { dispose: watch.dispose };
                     },
                 } : {}),
             } });

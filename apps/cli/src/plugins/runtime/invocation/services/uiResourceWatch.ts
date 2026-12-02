@@ -59,17 +59,21 @@ export type PluginUiResourceWatchPollResult =
 
 export type HostResourceWatchError = Pick<Extract<PluginUiResourceSubscriptionEventV1, { kind: 'error' }>, 'code' | 'diagnostics'>;
 export type HostResourceWatchEmit = (digest: string, pages?: readonly PluginUiResourceContentV1[]) => void | Promise<void>;
+export type HostResourceWatchBinding = Disposable & Readonly<{
+    digest: string;
+    readInitialContent?: () => Promise<PluginUiResourceContentV1>;
+}>;
 type HostWatchAdmission = Readonly<{
     accountId: string;
     subscriptionId: string;
     resource: PluginUiHostReadReferenceV1;
     bind(signal: AbortSignal, emit: HostResourceWatchEmit,
-        end: (error?: HostResourceWatchError) => void): Promise<Disposable & Readonly<{ digest: string }>>;
+        end: (error?: HostResourceWatchError) => void): Promise<HostResourceWatchBinding>;
 }>;
 
 type HostWatchContinuation = Readonly<{
     signal: AbortSignal;
-    onOpen(opened: Readonly<{ subscriptionId: string; digest: string }>): Promise<void>;
+    onOpen(opened: Readonly<{ subscriptionId: string; digest: string }>, readInitialContent?: HostResourceWatchBinding['readInitialContent']): Promise<void>;
     onEvent(event: PluginUiResourceSubscriptionEventV1): Promise<void>;
 }>;
 
@@ -359,7 +363,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             const duringBind = observedDigest;
             observedDigest = producer.digest;
             if (duringBind !== undefined) publish(duringBind);
-            return { watch, digest: producer.digest };
+            return { watch, producer };
         } catch (error) { releaseWatch(watch, null); throw error; }
     }
 
@@ -422,10 +426,11 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
         return result;
     }
 
-    async function deliverHostWatch(watch: UiResourceWatch, digest: string, continuation: HostWatchContinuation) {
+    async function deliverHostWatch(watch: UiResourceWatch, digest: string, continuation: HostWatchContinuation,
+        readInitialContent?: HostResourceWatchBinding['readInitialContent']) {
         try {
             continuation.signal.throwIfAborted();
-            await continuation.onOpen({ subscriptionId: watch.subscriptionId, digest });
+            await continuation.onOpen({ subscriptionId: watch.subscriptionId, digest }, readInitialContent);
             while (!continuation.signal.aborted) {
                 const result = await receive(watch, continuation.signal, null);
                 if (result.status === 'idle') return;
@@ -451,12 +456,12 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 context: watch.demand.context, requesterAccountId: input.requesterAccountId, input: input.input, signal });
         },
         async openHost(openParams) {
-            const { watch, digest } = await bindHost(openParams);
-            return { subscriptionId: watch.subscriptionId, digest };
+            const { watch, producer } = await bindHost(openParams);
+            return { subscriptionId: watch.subscriptionId, digest: producer.digest };
         },
         async followHost(openParams) {
-            const { watch, digest } = await bindHost(openParams, openParams.signal);
-            await deliverHostWatch(watch, digest, openParams);
+            const { watch, producer } = await bindHost(openParams, openParams.signal);
+            await deliverHostWatch(watch, producer.digest, openParams, producer.readInitialContent);
         },
         async open(openParams) {
             if (retired) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');

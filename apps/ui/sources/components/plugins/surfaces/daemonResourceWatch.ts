@@ -4,7 +4,7 @@ import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
 import { bindPluginSurfaceResourceInput, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
 import { readPluginSurfaceHostApiFailureMetadata } from './createPluginSurfaceHostApi';
-import type { PluginUiReadAuthorityReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiReadAuthorityReferenceV1, PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, subscribeToRuntimeActiveChange, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -59,7 +59,7 @@ type ActiveWatch = {
 };
 
 type WatchOpenResult =
-    | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest }>
+    | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1 }>
     | Readonly<{ ok: false; terminal: boolean; reason: string;
         metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase'> }>;
 
@@ -403,6 +403,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                         });
                         const { signal, dispose } = mergeAbortSignals([lifetime, activity.signal]);
                         let outcome: Awaited<ReturnType<typeof follower>>;
+                        let admitted = false;
+                        let initialContent: PluginUiResourceContentV1 | undefined;
                         try {
                             outcome = await follower(requireMachineId(), {
                                 serverId: daemon.serverId, ...accountTarget, resource, subscriptionId: watch.subscriptionId, signal,
@@ -411,6 +413,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     if (signal.aborted || !isCurrent()) return;
                                     const current = PluginUiArtifactDigestV1Schema.safeParse(digest);
                                     if (!current.success) throw new Error('Invalid host Resource watch digest');
+                                    admitted = true;
                                     failures = 0;
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
@@ -418,12 +421,25 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     if (!opened) {
                                         opened = true;
                                         stopOpening();
-                                        resolve({ ok: true, digest: current.data });
+                                        resolve({ ok: true, digest: current.data,
+                                            ...(initialContent && initialContent.digest === current.data ? { initialContent } : {}),
+                                        });
                                     }
                                 },
                                 onEvent(event) {
-                                    if (!opened || signal.aborted || !isCurrent()) return;
+                                    if (signal.aborted || !isCurrent()) return;
+                                    if (!admitted) {
+                                        // The first stream can supply the finite baseline before its digest.
+                                        // Re-established streams use the existing digest-based gap read.
+                                        if (!opened && resource.hostRead === 'machines.services.list' && event.kind === 'pages' && event.pages.length === 1) {
+                                            initialContent = event.pages[0];
+                                        }
+                                        return;
+                                    }
                                     if (event.kind === 'invalidated') watch.lastDigest = event.digest;
+                                    if (resource.hostRead === 'machines.services.list' && event.kind === 'pages' && event.pages.length === 1) {
+                                        watch.lastDigest = event.pages[0]!.digest;
+                                    }
                                     watch.deliver(event);
                                     if (event.kind === 'error' || event.kind === 'complete') retire(watch.subscriptionId);
                                 },
