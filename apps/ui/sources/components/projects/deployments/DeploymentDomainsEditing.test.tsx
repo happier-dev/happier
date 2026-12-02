@@ -1356,10 +1356,13 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  // A provider's own refusal offers the other provider; a service that isn't running would fail through either.
   it.each([
-    { provider: 'cloudflareQuick', audience: 'public', testOnly: true },
-    { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
-  ] as const)('reviews $provider on the workload and adds through ordinary Domain Add', async (route) => {
+    { route: { provider: 'cloudflareQuick', audience: 'public', testOnly: true }, refusal: 'cloudflared_setup_required',
+      words: () => t('localServices.publicPreview.temporary.cloudflareSetup'), offersOther: true },
+    { route: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false }, refusal: 'temporary_domain_origin_unavailable',
+      words: () => t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: 'web' }), offersOther: false },
+  ] as const)('reviews $route.provider on the workload and adds through ordinary Domain Add', async ({ route, refusal, words, offersOther }) => {
     const detail = createDeploymentEnvironmentDetailV1();
     const receipt = createDeploymentReceiptDetailV1();
     detail.environment.controllerMachineId = 'controller-a';
@@ -1367,7 +1370,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     link.activeDeploymentId = receipt.deployment.id;
     const machineId = link.machines[0]!;
     const provider = { kind: 'builtin', id: route.provider } as const;
-    const offerTemporaryDomainAddress = vi.fn().mockResolvedValueOnce({ status: 'unavailable', reason: 'origin_unreachable' })
+    const offerTemporaryDomainAddress = vi.fn().mockResolvedValueOnce({ status: 'unavailable', reason: refusal })
       .mockResolvedValueOnce({ status: 'available', lifetime: 'temporary', ...route, provider, machineId });
     const actions = { ...domainActions(detail), offerTemporaryDomainAddress };
     const { screen, controller, settle } = await renderDomains(detail, [], actions, false, receipt);
@@ -1389,11 +1392,11 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       await screen.pressByTestIdAsync(`${id}.temporary.check`);
       expect(await settle(`${id}.temporary.unavailable`)).not.toBeNull();
       expect(offerTemporaryDomainAddress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'preview', content }));
-      // The cause is said in words, and the other provider is offered right there.
-      expect(screen.getTextContent()).toContain(t('projects.deployments.domainTemporaryOriginUnreachable'));
+      // The cause is said in words; the other provider is offered only when it could do better.
+      expect(screen.getTextContent()).toContain(words());
       const other = route.provider === 'cloudflareQuick' ? 'tailscaleServe' : 'cloudflareQuick';
-      expect(screen.getTextContent()).toContain(t('projects.deployments.editors.domainTryProvider', {
-        provider: temporaryAddressProviderLabel(other) }));
+      expect(screen.getTextContent().includes(t('projects.deployments.editors.domainTryProvider', {
+        provider: temporaryAddressProviderLabel(other) }))).toBe(offersOther);
       await screen.pressByTestIdAsync(`${id}.save`);
       expect(actions.addDomain).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync(`${id}.temporary.check`);

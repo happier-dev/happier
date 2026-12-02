@@ -125,6 +125,7 @@ type DeploymentEditorsTranslations = Readonly<{
   domainWildcardSuffix: string;
   addressesTitle: string;
   addAddress: string;
+  domainTemporaryServiceNotRunning: (params: { service: string }) => string;
   audienceAnyone: string;
   audienceTailnet: string;
   audienceOwnDomain: string;
@@ -190,6 +191,7 @@ const generatedAddressCopy = {
 const addressChoiceCopy = {
   en: {
     addressesTitle: 'Addresses',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier can’t see ${service} running on this machine right now. Deploy it, or check again once it’s up.`,
     addAddress: 'Add an address',
     audienceAnyone: 'Anyone on the internet',
     audienceTailnet: 'People in your tailnet',
@@ -209,6 +211,7 @@ const addressChoiceCopy = {
   },
   ru: {
     addressesTitle: 'Адреса',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier сейчас не видит, что ${service} работает на этой машине. Разверните его или проверьте снова, когда он запустится.`,
     addAddress: 'Добавить адрес',
     audienceAnyone: 'Все в интернете',
     audienceTailnet: 'Люди в вашем tailnet',
@@ -228,6 +231,7 @@ const addressChoiceCopy = {
   },
   pl: {
     addressesTitle: 'Adresy',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier nie widzi teraz, żeby ${service} działał na tej maszynie. Wdróż go albo sprawdź ponownie, gdy się uruchomi.`,
     addAddress: 'Dodaj adres',
     audienceAnyone: 'Każdy w internecie',
     audienceTailnet: 'Osoby w twoim tailnecie',
@@ -247,6 +251,7 @@ const addressChoiceCopy = {
   },
   es: {
     addressesTitle: 'Direcciones',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier no ve ${service} en marcha en esta máquina ahora mismo. Despliégalo o vuelve a comprobarlo cuando esté en marcha.`,
     addAddress: 'Añadir una dirección',
     audienceAnyone: 'Cualquiera en internet',
     audienceTailnet: 'Personas de tu tailnet',
@@ -266,6 +271,7 @@ const addressChoiceCopy = {
   },
   fr: {
     addressesTitle: 'Adresses',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier ne voit pas ${service} tourner sur cette machine pour le moment. Déploie-le, ou vérifie à nouveau une fois qu’il tourne.`,
     addAddress: 'Ajouter une adresse',
     audienceAnyone: 'Tout le monde sur Internet',
     audienceTailnet: 'Les personnes de votre tailnet',
@@ -285,6 +291,7 @@ const addressChoiceCopy = {
   },
   it: {
     addressesTitle: 'Indirizzi',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier non vede ${service} in esecuzione su questa macchina in questo momento. Distribuiscilo o ricontrolla quando è attivo.`,
     addAddress: 'Aggiungi un indirizzo',
     audienceAnyone: 'Chiunque su internet',
     audienceTailnet: 'Persone nella tua tailnet',
@@ -304,6 +311,7 @@ const addressChoiceCopy = {
   },
   pt: {
     addressesTitle: 'Endereços',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `O Happier não vê ${service} a correr nesta máquina neste momento. Implemente-o ou verifique de novo quando estiver ativo.`,
     addAddress: 'Adicionar um endereço',
     audienceAnyone: 'Qualquer pessoa na internet',
     audienceTailnet: 'Pessoas na sua tailnet',
@@ -323,6 +331,7 @@ const addressChoiceCopy = {
   },
   ca: {
     addressesTitle: 'Adreces',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `El Happier ara no veu ${service} en marxa en aquesta màquina. Desplega’l o torna-ho a comprovar quan estigui en marxa.`,
     addAddress: 'Afegeix una adreça',
     audienceAnyone: 'Qualsevol a internet',
     audienceTailnet: 'Persones de la teva tailnet',
@@ -342,6 +351,7 @@ const addressChoiceCopy = {
   },
   de: {
     addressesTitle: 'Adressen',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier sieht ${service} gerade nicht auf dieser Maschine laufen. Deploye ihn oder prüfe erneut, sobald er läuft.`,
     addAddress: 'Adresse hinzufügen',
     audienceAnyone: 'Alle im Internet',
     audienceTailnet: 'Personen in deinem Tailnet',
@@ -361,6 +371,7 @@ const addressChoiceCopy = {
   },
   'zh-Hans': {
     addressesTitle: '地址',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier 目前看不到 ${service} 在这台机器上运行。请部署它，或在它运行后再检查。`,
     addAddress: '添加地址',
     audienceAnyone: '互联网上的任何人',
     audienceTailnet: '你的 tailnet 中的人',
@@ -380,6 +391,7 @@ const addressChoiceCopy = {
   },
   'zh-Hant': {
     addressesTitle: '位址',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier 目前看不到 ${service} 在這台機器上執行。請部署它，或在它執行後再檢查。`,
     addAddress: '新增位址',
     audienceAnyone: '網際網路上的任何人',
     audienceTailnet: '你的 tailnet 中的人',
@@ -399,6 +411,7 @@ const addressChoiceCopy = {
   },
   ja: {
     addressesTitle: 'アドレス',
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier には今、${service} がこのマシンで動いているのが見えません。デプロイするか、動き出してからもう一度確認してください。`,
     addAddress: 'アドレスを追加',
     audienceAnyone: 'インターネット上の誰でも',
     audienceTailnet: 'あなたの tailnet の人',

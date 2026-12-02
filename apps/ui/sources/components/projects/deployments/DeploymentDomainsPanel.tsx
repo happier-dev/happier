@@ -615,7 +615,11 @@ function DomainAddForm(
   const currentTemporaryInspection = temporaryInspection?.key === temporaryKey ? temporaryInspection : undefined;
   const temporaryOffer = currentTemporaryInspection?.offer;
   const approvalUrl = temporaryOffer?.status === 'unavailable' ? temporaryOffer.approvalUrl : undefined;
-  const otherProvider = temporaryProvider ? LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.find(id => id !== temporaryProvider) : undefined;
+  // The other provider is the way on only when this one refused; a service that can't be reached fails through either.
+  const originRefused = temporaryOffer?.status === 'unavailable'
+    && (temporaryOffer.reason === 'origin_unreachable' || temporaryOffer.reason === 'temporary_domain_origin_unavailable');
+  const otherProvider = temporaryProvider && !originRefused
+    ? LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.find(id => id !== temporaryProvider) : undefined;
   const checkTemporary = async () => {
     if (!offerTemporaryAddress || !temporaryDraft || !temporaryKey) return;
     setTemporaryInspection({ key: temporaryKey, offer: null });
@@ -695,7 +699,7 @@ function DomainAddForm(
       saveDisabled={!ready}
       saving={props.busy}
       cancelLabel={t('common.cancel')}
-      saveLabel={t('projects.deployments.domainAdd')}
+      saveLabel={t('projects.deployments.editors.addAddress')}
       saveTestID="project-deployments.environment.domains.add.save"
       cancelTestID="project-deployments.environment.domains.add.cancel"
     >
@@ -792,6 +796,8 @@ function DomainAddForm(
             title={temporaryAddressAudienceLabel(temporaryOffer)} reason={temporaryAddressReach(temporaryOffer)} /> : null}
           {temporaryOffer?.status === 'unavailable' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.unavailable`} size="line" kind="unavailable"
             title={temporaryOffer.reason === 'origin_unreachable' ? t('projects.deployments.domainTemporaryOriginUnreachable')
+              : temporaryOffer.reason === 'temporary_domain_origin_unavailable'
+                ? t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: service.trim() })
               : resolveLocalServicePublicPreviewPolicyReasonText(temporaryOffer.reason) ?? t('localServices.publicPreview.temporary.providerUnavailable')}
             diagnosticCode={temporaryOffer.reason}
             // Its next step: the provider's own approval page when it gave one, otherwise the other provider.
