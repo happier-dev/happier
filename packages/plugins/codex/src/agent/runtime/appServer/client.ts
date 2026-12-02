@@ -213,9 +213,7 @@ function advertisesRealtimeConversation(result: PluginProcessResult): boolean {
 
 type CodexBinaryProbeCacheEntry<T> = Readonly<{ binary: string; value: T }>;
 const codexVersionProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<string>>();
-const codexVersionProbeInFlight = new Map<string, Promise<string>>();
 const codexRealtimeProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<boolean>>();
-const codexRealtimeProbeInFlight = new Map<string, Promise<boolean>>();
 
 async function statLocalCodexBinary(executablePath: string | undefined): Promise<string | null> {
     if (!executablePath) return null;
@@ -235,37 +233,27 @@ export async function probeCodexRealtimeConversationFeature(params: Readonly<{
     if (binary !== null && params.executablePath) {
         const held = codexRealtimeProbeByExecutablePath.get(params.executablePath);
         if (held?.binary === binary) return held.value;
-        const inFlight = codexRealtimeProbeInFlight.get(params.executablePath);
-        if (inFlight) return await inFlight;
     }
-    const runProbe = async (): Promise<boolean> => {
-        try {
-            const request = {
-                executable: params.executable,
-                args: ['features', 'list'],
-                cwd: { root: 'workspace', relativePath: '' },
-                env: buildCodexAppServerEnv(params.env),
-                timeoutMs: readCodexAppServerRpcTimeoutMs(params.env),
-            } as const;
-            const result = params.signal
-                ? await params.exec.run(request, { signal: params.signal })
-                : await params.exec.run(request);
-            const advertised = advertisesRealtimeConversation(result);
-            if (binary !== null && params.executablePath && codexProcessExitedSuccessfully(result) && !result.stdoutTruncated && !result.stderrTruncated) {
-                codexRealtimeProbeByExecutablePath.set(params.executablePath, { binary, value: advertised });
-            }
-            return advertised;
-        } catch (error) {
-            if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
-            return false;
+    try {
+        const request = {
+            executable: params.executable,
+            args: ['features', 'list'],
+            cwd: { root: 'workspace', relativePath: '' },
+            env: buildCodexAppServerEnv(params.env),
+            timeoutMs: readCodexAppServerRpcTimeoutMs(params.env),
+        } as const;
+        const result = params.signal
+            ? await params.exec.run(request, { signal: params.signal })
+            : await params.exec.run(request);
+        const advertised = advertisesRealtimeConversation(result);
+        if (binary !== null && params.executablePath && codexProcessExitedSuccessfully(result) && !result.stdoutTruncated && !result.stderrTruncated) {
+            codexRealtimeProbeByExecutablePath.set(params.executablePath, { binary, value: advertised });
         }
-    };
-    if (binary !== null && params.executablePath) {
-        const pending = runProbe().finally(() => { codexRealtimeProbeInFlight.delete(params.executablePath!); });
-        codexRealtimeProbeInFlight.set(params.executablePath, pending);
-        return await pending;
+        return advertised;
+    } catch (error) {
+        if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
+        return false;
     }
-    return await runProbe();
 }
 
 function createCircularSafeJsonClone(value: unknown): unknown {
@@ -472,37 +460,23 @@ export function createCodexAppServerLaunchPreparation(exec: ExecService, signal?
                     versionOutput = held.value;
                     return held.value;
                 }
-                const inFlight = codexVersionProbeInFlight.get(executablePath);
-                if (inFlight) {
-                    const output = await inFlight;
-                    if (parseCodexCliStableVersion(output)) versionOutput = output;
-                    return output;
-                }
             }
             const sharedControl = kind === 'shared';
-            const runProbe = async (): Promise<string> => {
-                const result = await exec.run({
-                    executable,
-                    args: ['--version'],
-                    cwd: { root: 'workspace', relativePath: '' },
-                    env: buildCodexAppServerEnv(env),
-                    ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
-                    timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
-                }, signal ? { signal } : undefined);
-                if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
-                const output = new TextDecoder().decode(result.stdout);
-                if (parseCodexCliStableVersion(output)) {
-                    versionOutput = output;
-                    if (binary !== null) codexVersionProbeByExecutablePath.set(executablePath, { binary, value: output });
-                }
-                return output;
-            };
-            if (binary !== null) {
-                const pending = runProbe().finally(() => { codexVersionProbeInFlight.delete(executablePath); });
-                codexVersionProbeInFlight.set(executablePath, pending);
-                return await pending;
+            const result = await exec.run({
+                executable,
+                args: ['--version'],
+                cwd: { root: 'workspace', relativePath: '' },
+                env: buildCodexAppServerEnv(env),
+                ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
+                timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
+            }, signal ? { signal } : undefined);
+            if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
+            const output = new TextDecoder().decode(result.stdout);
+            if (parseCodexCliStableVersion(output)) {
+                versionOutput = output;
+                if (binary !== null) codexVersionProbeByExecutablePath.set(executablePath, { binary, value: output });
             }
-            return await runProbe();
+            return output;
         },
     };
 }

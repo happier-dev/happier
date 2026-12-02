@@ -15,7 +15,7 @@ import type {
     PluginProtocolClientSpec,
 } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient } from './client';
+import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, probeCodexRealtimeConversationFeature } from './client';
 import { openCodexNativeAppServerSession } from './native';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory } from './client.test-support';
@@ -454,6 +454,91 @@ describe('createCodexAppServerClient', () => {
             await first;
             await Promise.all(clients.map(client => client.dispose()));
         }
+    });
+
+    describe.each(['version', 'realtime'] as const)('%s probe ownership', (kind) => {
+        function sessionProbe(executablePath: string, signal?: AbortSignal) {
+            const { exec } = createCapturingExec();
+            const tool = { executable: { kind: 'systemTool' as const, id: 'codex-cli' }, executablePath };
+            vi.mocked(exec.systemTools.resolve).mockResolvedValue(tool);
+            return {
+                run: vi.mocked(exec.run),
+                probe: () => kind === 'version'
+                    ? createCodexAppServerLaunchPreparation(exec, signal).readVersion('native', {})
+                    : probeCodexRealtimeConversationFeature({ exec, ...tool, env: {}, signal }),
+            };
+        }
+
+        const original = kind === 'version' ? 'codex-cli 0.162.1' : '';
+        const replacement = kind === 'version' ? 'codex-cli 0.167.0' : 'realtime_conversation stable true';
+        const expected = kind === 'version' ? replacement : true;
+
+        it('keeps the second Session probe alive when the first Session cancels', async () => {
+            const executablePath = join(osBoundary.home, 'codex');
+            await writeFile(executablePath, 'first binary');
+            const controller = new AbortController();
+            const first = sessionProbe(executablePath, controller.signal);
+            const second = sessionProbe(executablePath, new AbortController().signal);
+            const cancelled = new Error('first Session cancelled');
+            const firstEntered = Promise.withResolvers<void>();
+            const releaseSecond = Promise.withResolvers<void>();
+            first.run.mockImplementation(async (_request, options) => {
+                const signal = options?.signal;
+                if (!signal) throw new Error('expected first Session signal');
+                const result = new Promise<PluginProcessResult>((_resolve, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                });
+                firstEntered.resolve();
+                return await result;
+            });
+            second.run.mockImplementation(async () => {
+                await releaseSecond.promise;
+                return processResult(replacement);
+            });
+
+            const firstOutcome = first.probe().catch(error => error);
+            await firstEntered.promise;
+            const secondOutcome = second.probe().catch(error => error);
+            try {
+                await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+            } finally {
+                controller.abort(cancelled);
+                releaseSecond.resolve();
+                await expect(firstOutcome).resolves.toBe(cancelled);
+                await expect(secondOutcome).resolves.toBe(expected);
+            }
+        });
+
+        it('probes the replacement binary while the old binary probe is pending', async () => {
+            const executablePath = join(osBoundary.home, 'codex');
+            await writeFile(executablePath, 'first binary');
+            const first = sessionProbe(executablePath);
+            const second = sessionProbe(executablePath);
+            const firstEntered = Promise.withResolvers<void>();
+            const releaseFirst = Promise.withResolvers<void>();
+            first.run.mockImplementation(async () => {
+                firstEntered.resolve();
+                await releaseFirst.promise;
+                return processResult(original);
+            });
+            second.run.mockResolvedValue(processResult(replacement));
+
+            const firstOutcome = first.probe();
+            await firstEntered.promise;
+            try {
+                await writeFile(executablePath, 'replacement binary with different size');
+                const secondOutcome = second.probe();
+                try {
+                    await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+                } finally {
+                    releaseFirst.resolve();
+                    await expect(secondOutcome).resolves.toBe(expected);
+                }
+            } finally {
+                releaseFirst.resolve();
+                await expect(firstOutcome).resolves.toBe(kind === 'version' ? original : false);
+            }
+        });
     });
 
     it.skipIf(process.platform !== 'linux')('starts both unrestricted stdio probes before native startup admission', async () => {
