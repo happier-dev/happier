@@ -213,6 +213,8 @@ In unreleased 0.3 development, a brokered Team Connected account or Pool uses th
 
 An observed model list replaces static declarations, including when a successful observation returns no models. Without an observation, the static fallback is labeled **Not checked**. Route readiness alone does not verify Account entitlement or a successful model request. Experimental Team Agent/model pairings show an **Experimental** badge and require no confirmation from either the credential owner or the recipient; hard incompatibility and ordinary access checks still apply. See [Shared credentials for a Team](/accounts/team-credentials#model-discovery-in-03-development) for delivery choices and limits.
 
+If a Team share removes the selected model, the Session refuses the next turn that needs admission under the changed share. In the Session, open **Choose model** and select a model the share still permits.
+
 ## Troubleshooting
 
 ### A favorite is visible but does not start

@@ -282,6 +282,15 @@ Domain step fails. Read the completed steps and choose **Open environment**.
 Resolve the address problem there instead of creating another copy of the app.
 </Callout>
 
+### Reinstall on your own Machine
+
+In 0.3 development, open the Environment and choose **Reinstall** when you
+want to replace the installation. Happier links the new installation and
+applies the Environment's existing bindings. After the new installation serves
+the app, **Overview** and **History** show its deployment result. When adding a
+Machine to an already serving Fleet, Happier can keep the current deployment
+active while the new member is installed.
+
 ### Return to an earlier version
 
 In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
@@ -585,6 +594,11 @@ one you intend to use.
 In the tested development journey, a fresh backup remained selectable after the
 executing daemon restarted, and restore returned the original PostgreSQL rows.
 This does not establish recovery from lost backup records or damaged storage.
+
+In 0.3 development, an in-place restore of a PostgreSQL database, SQLite
+database, or volume uses the destination recorded with the backup. If a restore
+request supplies a different destination, **Check backup** refuses before
+taking a safety backup. Reopen Restore and select the intended backup.
 
 ### Restore MySQL or MariaDB
 

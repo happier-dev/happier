@@ -258,7 +258,10 @@ describe('TeamCredentialDetailScreen', () => {
         expect(brokerRow?.props.accessibilityLabel).toContain('machinePools.connectionSemantics');
     });
 
-    it('clears the recipient figures when the sharer hides quota on the next read', async () => {
+    it.each([
+        ['quota_hidden', 'teams.credentials.remainingQuota.hidden'],
+        ['resource_forbidden', 'teams.credentials.forbidden'],
+    ] as const)('clears the recipient figures and presents %s on the next read', async (reasonCode, message) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-maya',
             teamsEnabled: true, credentialResourcesEnabled: true,
@@ -276,24 +279,24 @@ describe('TeamCredentialDetailScreen', () => {
                 },
             }],
         }) });
-        let visible = true;
-        harness.answer(serverId, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, { select: () => visible
+        let readable = true;
+        harness.answer(serverId, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, { select: () => readable
             ? { body: { ok: true, routes: [], plainWindows: [{ meterId: 'rolling', label: 'Rolling quota',
                 windowDurationMs: 300_000, remainingPct: 43.271, resetsAt: null, observations: 1 }] } }
-            : { status: 403, body: { ok: false, reasonCode: 'quota_hidden' } } });
+            : { status: 403, body: { ok: false, reasonCode } } });
         const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-remaining-quota')).not.toBeNull());
         await screen.pressByTestIdAsync('team-credential-remaining-quota');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Rolling quota'));
         expect(screen.getTextContent()).toContain('43%');
-        visible = false;
+        readable = false;
         await screen.pressByTestIdAsync('team-credential-remaining-quota');
         await vi.waitFor(() => expect(harness.requestsFor(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)).toHaveLength(2));
         expect(screen.getTextContent()).not.toContain('43%');
         const { Item } = await import('@/components/ui/lists/Item');
         const { t } = await import('@/text');
         await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'team-credential-remaining-quota')?.props.subtitle)
-            .toBe(t('teams.credentials.remainingQuota.hidden')));
+            .toBe(t(message)));
         expect(harness.requestsFor(PROVIDER_BROKER_OPEN_HTTP_PATH_V1).map(request => request.input)).toEqual([
             { v: 4, resourceId: 'resource-1', consumer: { kind: 'quota_read' } },
             { v: 4, resourceId: 'resource-1', consumer: { kind: 'quota_read' } },

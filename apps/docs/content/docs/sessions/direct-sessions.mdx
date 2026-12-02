@@ -48,6 +48,8 @@ When you open a direct session, Happier may offer **Take over**. Available choic
 
 Import and takeover are durable, recoverable operations. After a restart or interruption, the progress card can show **Awaiting your resume** with options to **Resume** or **Retry**, **Cancel** while cancellation is safe, or **Discard partial session** if an initial import published only an incomplete session.
 
+In 0.3 development, canceling an import after it has committed history pauses it at its saved checkpoint. Use **Resume** to continue from there. A canceled update to a complete snapshot keeps that snapshot available while the update is paused.
+
 Happier never resumes effectful work automatically on reconnect. If an agent fails to start after the session has already become Happier-managed, the session stays hosted (offline) and offers **Retry start** rather than silently returning control to the external session. If Happier cannot reconcile the saved operation, it shows **Reconciliation required** instead of guessing; a failed update to an already-complete snapshot preserves the last complete snapshot.
 
 ### Sharing after import

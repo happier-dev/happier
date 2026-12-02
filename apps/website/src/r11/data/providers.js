@@ -364,6 +364,7 @@ export default {
             'Codex and Claude switch mid-turn without restarting; Antigravity switches between turns',
             'Busy provider servers are retried for you, at the pace the provider asks',
             'Quota left shows in the composer and the model picker',
+            'In 0.3 development, include a Connected Account shared with you in a pool. Anyone you share the pool with needs their own access to the borrowed account.',
           ],
           pic: { html: POOL_SHEET, ar: 0.9, w: 540, alt: 'Codex pool: three accounts in order with quota bars, the first active, and Switch before it runs out turned on.' },
         },

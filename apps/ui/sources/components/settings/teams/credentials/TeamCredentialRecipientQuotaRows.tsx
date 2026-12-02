@@ -1,23 +1,29 @@
 import * as React from 'react';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamCredentialQuotaWindowV4Schema, type TeamCredentialQuotaReadResult } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import * as z from 'zod/mini';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-const Windows = z.strictObject({ windows: z.array(TeamCredentialQuotaWindowV4Schema) });
+import { credentialFailureMessage } from './teamCredentialPresentation';
 
-function refusalLine(result: Extract<TeamCredentialQuotaReadResult, { ok: false }>) {
-    if (result.reasonCode === 'quota_hidden') return t('teams.credentials.remainingQuota.hidden');
-    if (result.reasonCode === 'quota_unavailable' && result.reason === 'no_online_machine') {
-        return t('teams.credentials.remainingQuota.noOnlineMachine');
+const Windows = z.strictObject({ windows: z.array(TeamCredentialQuotaWindowV4Schema) });
+const quotaUnavailable = { ok: false, errorCode: 'quota_unavailable', error: 'quota_unavailable' } satisfies ActionExecuteFailure;
+
+function refusalLine(failure: ActionExecuteFailure): string {
+    if (failure.errorCode === 'quota_hidden') return t('teams.credentials.remainingQuota.hidden');
+    if (failure.errorCode === 'quota_unavailable') {
+        const { details } = failure;
+        const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined;
+        if (reason === 'no_online_machine') return t('teams.credentials.remainingQuota.noOnlineMachine');
+        if (reason === 'confidential_path_unavailable') return t('teams.credentials.remainingQuota.confidentialPathUnavailable');
+        return t('teams.credentials.remainingQuota.unavailable');
     }
-    if (result.reasonCode === 'quota_unavailable' && result.reason === 'confidential_path_unavailable') {
-        return t('teams.credentials.remainingQuota.confidentialPathUnavailable');
-    }
-    return t('teams.credentials.remainingQuota.unavailable');
+    return credentialFailureMessage(homeDomainFailureFromActionFailure(failure)) ?? t('teams.credentials.remainingQuota.unavailable');
 }
 
 type Props = Readonly<{ scope: ServerAccountScope; resourceId: string }>;
@@ -28,7 +34,7 @@ export function TeamCredentialRecipientQuotaRows(props: Props) {
 }
 
 function ScopedQuotaRows({ scope, resourceId }: Props) {
-    const [result, setResult] = React.useState<TeamCredentialQuotaReadResult | null>(null);
+    const [result, setResult] = React.useState<Extract<TeamCredentialQuotaReadResult, { ok: true }> | ActionExecuteFailure | null>(null);
     const [loading, setLoading] = React.useState(false);
     const operation = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
@@ -53,17 +59,14 @@ function ScopedQuotaRows({ scope, resourceId }: Props) {
                 surface: 'ui', signal: controller.signal,
             });
             if (controller.signal.aborted) return;
-            const output = response.ok ? Windows.safeParse(response.result) : null;
-            if (output?.success) setResult({ ok: true, windows: output.data.windows });
-            else if (!response.ok && response.errorCode === 'quota_hidden') setResult({ ok: false, reasonCode: 'quota_hidden' });
-            else {
-                const details: unknown = !response.ok ? response.details : undefined;
-                const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined;
-                setResult({ ok: false, reasonCode: 'quota_unavailable',
-                    ...(reason === 'no_online_machine' || reason === 'confidential_path_unavailable' ? { reason } : {}) });
+            if (!response.ok) {
+                setResult(response);
+                return;
             }
+            const output = Windows.safeParse(response.result);
+            setResult(output.success ? { ok: true, windows: output.data.windows } : quotaUnavailable);
         } catch {
-            if (!controller.signal.aborted) setResult({ ok: false, reasonCode: 'quota_unavailable' });
+            if (!controller.signal.aborted) setResult(quotaUnavailable);
         } finally {
             if (operation.current === controller) {
                 operation.current = null;

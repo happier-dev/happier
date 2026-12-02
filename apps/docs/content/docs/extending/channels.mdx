@@ -353,6 +353,11 @@ each comment. GitHub has no webhook delivery in this preview: inbound
 messages arrive through checkpointed polling, so a connected machine needs to
 wake up for the poll to advance.
 
+In 0.3 development, you can explicitly attach a previously unlinked pull
+request from another Machine when it has access to the repository. If a
+delivery from the old binding is still in flight, wait for it to settle
+before attaching again.
+
 In the 0.3 development source, feedback for an explicitly Session-linked pull
 request is delivered as external evidence. Unmarked feedback from your connected
 GitHub account can arrive when repository-write access is verified; posts carrying
