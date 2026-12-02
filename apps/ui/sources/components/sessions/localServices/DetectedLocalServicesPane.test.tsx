@@ -46,6 +46,7 @@ import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/se
 import type { ReactTestInstance } from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
+import { t } from '@/text';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { getLocalServiceInventoryState, resetLocalServiceInventoryStoreForTests,
@@ -511,6 +512,29 @@ describe('DetectedLocalServicesPane', () => {
         }
         expect(purposes[1]).not.toEqual(purposes[0]);
         expect(purposes[1]).toContain('this machine');
+    });
+
+    // The page promises sharing only where it can share: this Home allows links and the page has the share Actions.
+    it('promises sharing in its purpose only when the page can share', async () => {
+        const purpose = async (sharing: boolean) => {
+            const screen = await renderScreen(
+                <DetectedLocalServicesPane
+                    inventoryState={buildLocalServiceInventoryState({ rows: [buildLocalServiceInventoryRow({ id: 'row' })] })}
+                    machine={MACBOOK_ONLINE}
+                    presentation="page"
+                    scope="workspace"
+                    onChangeScope={vi.fn()}
+                    publicPreviewEnabled={sharing}
+                    publicPreviewActions={sharing ? { create: vi.fn(), revoke: vi.fn() } as never : undefined}
+                    testID="local-services-pane"
+                />,
+            );
+            const text = collectText(screen.findByTestId('local-services-pane-header')!);
+            await screen.unmount();
+            return text;
+        };
+        expect(await purpose(false)).toContain(t('localServices.pane.purposeNoShare'));
+        expect(await purpose(true)).toContain(t('localServices.pane.purpose'));
     });
 
     it('renders empty state after an idle empty snapshot as an invitation (pane-states E)', async () => {

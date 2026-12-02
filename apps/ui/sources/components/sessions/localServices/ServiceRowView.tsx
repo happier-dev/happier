@@ -684,6 +684,8 @@ export function ServiceRowView(props: Readonly<{
     // A collapsed desktop row offers the same link in its menu (RU2 J3), so sharing never hides behind
     // an unmarked expansion; once expanded, the action line's Share a link is the one control for it.
     const shareInMenu = !detail && props.expanded !== true && shareOffer?.kind === 'create' && Boolean(props.publicPreviewActions);
+    // Sharing this row can't do yet stays in the same place, dimmed, saying its one cause (lab siaAddr-e; ACCEPT Q9 b).
+    const shareUnavailable = !detail && props.expanded !== true && shareOffer?.kind === 'disabled' ? shareOffer.subtitle : null;
     const handleMenuShare = useEventCallback(() => {
         if (shareOffer?.kind === 'create' && props.publicPreviewActions) void shareOffer.request(props.publicPreviewActions, runner.run);
     });
@@ -695,6 +697,14 @@ export function ServiceRowView(props: Readonly<{
                 title: t('localServices.publicPreview.shareCta'),
                 icon: 'link',
                 onPress: handleMenuShare,
+            });
+        } else if (shareUnavailable) {
+            actions.push({
+                id: 'share',
+                title: t('localServices.publicPreview.shareCta'),
+                subtitle: shareUnavailable,
+                icon: 'link',
+                disabled: true,
             });
         }
         // The phone detail's Address row opens the service, so copying it is a menu action there.
@@ -765,7 +775,7 @@ export function ServiceRowView(props: Readonly<{
             });
         }
         return actions;
-    }, [addressCopy.copy, addressValue, canForget, canOpen, canRestart, canStop, canTerminate, detail, handleForget, handleRestart, handleStop, handleMenuShare, handleTerminate, props.onShowServiceLogs, props.onShowServiceTerminal, row.terminateIdentityConfidence, shareInMenu, showLogOccurrence, showTerminalTarget]);
+    }, [addressCopy.copy, addressValue, canForget, canOpen, canRestart, canStop, canTerminate, detail, handleForget, handleRestart, handleStop, handleMenuShare, handleTerminate, props.onShowServiceLogs, props.onShowServiceTerminal, row.terminateIdentityConfidence, shareInMenu, shareUnavailable, showLogOccurrence, showTerminalTarget]);
 
     const pending = runner.pendingId === menuPendingId;
     // A row still hydrating its binding shows the row spinner instead of a word; a pending menu action does too.

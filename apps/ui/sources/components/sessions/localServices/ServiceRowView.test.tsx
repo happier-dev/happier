@@ -822,6 +822,24 @@ describe('ServiceRowView', () => {
         expect(expanded.findAllByType(RoundButton).filter((button) => button.props.testID === 'row-share')).toHaveLength(1);
     });
 
+    it('keeps Share a link in the collapsed row\'s menu when sharing is off, dimmed with its one cause', async () => {
+        const row = projectRow(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            endpointUrl: 'http://localhost:5173/',
+            browserTarget: { kind: 'localServicePreview', targetId: 'preview_1', sessionId: 'session-a', machineId: 'machine-a' } }));
+        const publicPreviewState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            v: 1, machineId: 'machine-a', sessionId: 'session-a', generatedAt: 4_000, refreshState: 'idle',
+            policy: { enabled: false, allowedModes: [], maxTtlMs: 0, maxConcurrentExposures: 0, dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: [] },
+            exposures: [], diagnostics: [],
+        });
+        const collapsed = await renderScreen(<ServiceRowView row={row} machineName="devbox" onOpenServiceInBrowser={vi.fn()}
+            onStopManagedService={vi.fn()} publicPreviewState={publicPreviewState}
+            publicPreviewActions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }}
+            expanded={false} onExpandedChange={vi.fn()} testID="row" />);
+        const share = rowOverflowActions(collapsed).find((action) => action.id === 'share');
+        expect(share?.disabled).toBe(true);
+        expect(share?.subtitle).toBeTruthy();
+    });
+
     it('keeps one Open when the row is expanded: the expansion does not repeat it', async () => {
         const screen = await renderScreen(
             <ServiceRowView

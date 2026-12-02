@@ -747,6 +747,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons]);
 
     const page = props.presentation === 'page';
+    const canShare = props.publicPreviewEnabled === true && props.publicPreviewActions !== undefined;
     const columnMaxWidth = useLayoutMaxWidth();
     // The page opens on its own name, as the Project's other pages do (lab dbCapture). The phone page is titled by
     // its cockpit header and leads straight into the list (lab PAGEp).
@@ -755,7 +756,10 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             title={t('projects.pages.services')}
             columnMaxWidthPx={columnMaxWidth}
             renderText={renderPageHeaderText}
-            description={scope === 'machine' ? t('localServices.pane.purposeMachine') : t('localServices.pane.purpose')}
+            // "Share them" only where this page can share: the Home allows links and the page holds the share Actions.
+            description={canShare
+                ? scope === 'machine' ? t('localServices.pane.purposeMachine') : t('localServices.pane.purpose')
+                : scope === 'machine' ? t('localServices.pane.purposeMachineNoShare') : t('localServices.pane.purposeNoShare')}
             testID={`${testID}-header`}
         />
     ) : null;
