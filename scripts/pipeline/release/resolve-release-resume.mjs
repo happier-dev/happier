@@ -484,7 +484,8 @@ export function resolveReleaseResume(input) {
   }
   const validated = validateCandidateVersions({ channel: input.expected.channel, versions });
   if (!Object.values(validated.versions).some(Boolean)) {
-    throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
   }
   if (input.expected.workflowPath !== '.github/workflows/nightly-dev.yml') {
     for (const surfaceId of RESUMABLE_REQUESTED_SURFACES.keys()) {

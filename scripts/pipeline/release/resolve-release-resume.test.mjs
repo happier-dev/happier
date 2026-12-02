@@ -171,6 +171,11 @@ test('combined release resume reuses only exact-source, channel-scoped successfu
   const complete = { ota: true, nativeIos: true, nativeAndroid: true, apk: true };
   const incomplete = { ota: false, nativeIos: false, nativeAndroid: false, apk: false };
   assert.deepEqual(resolveReleaseResume(input).uiCompleted, complete);
+  const parallelJobs = jobs.map((job) => ({ ...job, name: job.name
+    .replace('deploy_ui / Mobile native (local runner) / ', 'publish_ui_native / ')
+    .replace('deploy_ui / Mobile APK release (local runner) / ', 'publish_ui_apk / ') }));
+  assert.deepEqual(resolveReleaseResume({ ...input, jobs: parallelJobs }).uiCompleted, complete);
+
   assert.equal(resolveReleaseResume(input).resumeInputs.deployUi.expoAction, 'full', 'reuse does not reduce the approved release intent');
   assert.deepEqual(resolveReleaseResume({ ...input, jobs: undefined }).uiCompleted, incomplete);
   for (const patch of [
@@ -248,6 +253,45 @@ if (!fs.existsSync(marker)) {
   assert.equal(retried.status, 0, retried.stderr);
   assert.match(retried.stderr, /retrying/);
   assert.deepEqual(fs.readFileSync(archivePath), bytes, 'retry replaces all partial archive bytes');
+});
+
+test('resume without built candidates starts fresh for the same prepared operation', (t) => {
+  const operationId = 'rel_fresh_resume37';
+  const input = {
+    originRun: originRun({ path: '.github/workflows/release.yml' }),
+    artifacts: [statusArtifact()], downloadedDigest: DIGEST,
+    status: status({ channel: 'preview', operationId,
+      run: { ...status().run, name: `RELEASE ${operationId}` },
+      surfaces: [previewCliCandidate(), ...standardOptionalSurfaces(true)] }),
+    expected: { repository: REPOSITORY, workflowPath: '.github/workflows/release.yml',
+      channel: 'preview', sourceSha: SOURCE_SHA, operationId },
+  };
+  assert.equal(resolveReleaseResume(input).versions.cli, previewCliCandidate().identity.version);
+  input.status.surfaces[0] = { id: 'cli-immutable-candidate', requested: true, state: 'failed', result: 'failed' };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-fresh-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const args = ['--mode', 'resolve'];
+  for (const [option, value] of Object.entries({ 'origin-run-json': input.originRun,
+    'artifacts-json': input.artifacts, 'status-json': input.status })) {
+    const file = path.join(root, `${option}.json`);
+    fs.writeFileSync(file, JSON.stringify(value));
+    args.push(`--${option}`, file);
+  }
+  const output = path.join(root, 'outputs');
+  args.push('--downloaded-digest', DIGEST, '--expected-repository', REPOSITORY,
+    '--expected-workflow', input.expected.workflowPath, '--expected-channel', 'preview',
+    '--expected-source-sha', SOURCE_SHA, '--expected-operation-id', operationId, '--github-output', output);
+  const child = spawnSync(process.execPath, [new URL('./resolve-release-resume.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+  assert.equal(outputs.source_sha, SOURCE_SHA);
+  for (const key of ['cli_version', 'stack_version', 'server_version', 'ui_web_version']) assert.equal(outputs[key], '');
+  assert.equal(outputs.deploy_ui_requested, 'true');
+  assert.equal(outputs.deploy_ui_web_requested, 'true');
+  assert.equal(outputs.deploy_ui_complete, 'false');
+  assert.equal(outputs.npm_complete, 'false');
+  assert.equal(child.stderr.trim().split('\n').length, 1);
+  assert.match(child.stderr, /no.*candidates.*fresh run/i);
 });
 
 test('resume inspection binds one unexpired status artifact to the exact origin run and source', () => {
