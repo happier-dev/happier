@@ -44,6 +44,8 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   intervalRowLabelWidthPx: 240,
   /** A share bar beside a row's figures (a request step's share of the request): long enough to compare down the rows. */
   shareBarWidthPx: 112,
+  /** A table's proportion column: the bar drawn before each row's figure, long enough to compare down the column. */
+  tableProportionBarWidthPx: 56,
   intervalRowValueWidthPx: 64,
   /** Opacity of the text colour for resting bars, a proportion's track and its fill. */
   barRestOpacity: 0.16,

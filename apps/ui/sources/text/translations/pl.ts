@@ -18172,6 +18172,7 @@ settingsSession: {
         provider: "Dostawca",
         ledgerCaption: ({ period }: { period: string | number }) => `${period} · uzyskane efekty`,
         ledgerLabel: "Projekty według powiązanej pracy",
+        projectColumn: "Projekt",
         ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `Sesje: ${sessions} · powiązane PR: ${prs}`,
         notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} bez powiązania z PR`,
         unknownProject: "Nie zapisano projektu",

@@ -17996,6 +17996,7 @@ settingsSession: {
       provider: "Provedor",
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · o que rendeu`,
             ledgerLabel: "Projetos por trabalho vinculado",
+            projectColumn: "Projeto",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} ${Number(sessions) === 1 ? 'sessão' : 'sessões'} · ${prs} ${Number(prs) === 1 ? 'PR vinculado' : 'PRs vinculados'}`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} sem PR vinculado`,
             unknownProject: "Nenhum projeto registrado",

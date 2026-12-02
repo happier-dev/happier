@@ -2048,13 +2048,13 @@ describe('Work and Coach widget bodies', () => {
       const branchRow = `ledger.branch.${branchKey}`;
       const head = branch.headSha.slice(0, 7);
       expect(screen.findByTestId(`${branchRow}.session.open.s2`)).toBeFalsy();
-      const branchCells = screen.findAllByType(HappierDataRows).find(rows => rows.props.testID === 'ledger.branches')!.props.rows[0];
-      expect(branchCells.some((cell: unknown) => typeof cell === 'string' && cell.includes(head))).toBe(width === 700);
+      const headLabel = `${t('usage.board.work.commit')} ${head}`;
+      expect(screen.getTextContent().includes(headLabel)).toBe(width === 700);
       expect(screen.findByTestId(`${branchRow}.commits`)).toBeNull();
       await screen.pressByTestIdAsync(`${branchRow}.toggle`);
       const commits = screen.findHostByTestId(`${branchRow}.commits`)!;
       expect(commits.props.children).toBe('ddddddd');
-      if (width === 390) expect(screen.findHostByTestId(`${branchRow}.meta`)?.props.children).toContain(head);
+      expect(screen.getTextContent().split(headLabel)).toHaveLength(2);
       await screen.pressByTestIdAsync(`${branchRow}.session.open.s2`);
       expect(new URL(String(navigation.mock.calls.at(-1)?.[0]), 'https://usage.test').pathname).toBe('/session/s2/usage');
       const prKey = branchWork.outcomes[0]!.key;
@@ -2903,6 +2903,32 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(label).toContain(t('usage.board.work.conservation', { allocated: '14', unallocated: '28' }));
     expect(label).not.toContain(t('usage.board.work.workPartialTitle'));
     expect(screen.getTextContent()).toContain(t('usage.board.work.notLinkedPart', { amount: '28' }));
+  });
+
+  // D16 (USAGE-LAB-FIDELITY-1202, lab d2work-A/P): a full-width ledger is a table, one column per compared fact with
+  // the amount and its bar last; a phone-width card keeps the ranked rows with the facts on each row's quiet line.
+  it('draws the ledger as the shared table at full width and keeps the ranked rows on a narrow card', async () => {
+    const placed = (width: number) => <WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width, height: 800 } }}>
+      <UsageProjectLedgerWidget {...props} query={tokensQuery} id="usage_project_ledger" testID="ledger" />
+    </WidgetPresentationProvider>;
+    const wide = await renderScreen(placed(1000));
+    const table = wide.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects');
+    expect(table).toBeTruthy();
+    expect(wide.findAllByType(HappierDataRows).find(node => node.props.testID === 'ledger.projects')).toBeUndefined();
+    const columns = table!.props.columns as readonly { label: string; proportion?: boolean }[];
+    expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.funnelSessions'),
+      t('usage.board.work.linkedPrs'), t('usage.board.work.notLinked'), t('usage.tokens')]);
+    expect(columns.at(-1)?.proportion).toBe(true);
+    // Each fact is its own cell; the amount ends the row and the unlinked part is a figure under its header.
+    expect(table!.props.rows[0]).toEqual([expect.any(String), 2, 1, '28', 42]);
+    // The rows' identity, disclosure and detail props reach the table unchanged.
+    expect(table!.props.rowLeads).toHaveLength(table!.props.rows.length);
+    expect(table!.props.rowTrails).toHaveLength(table!.props.rows.length);
+    expect(typeof table!.props.renderRow).toBe('function');
+    const narrow = await renderScreen(placed(360));
+    expect(narrow.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects')).toBeUndefined();
+    expect(narrow.getTextContent()).toContain(t('usage.board.work.ledgerRowLine', { sessions: 2, prs: 1 }));
   });
 
   it('names each typed cause the owner gives and the plain partial without a count', async () => {

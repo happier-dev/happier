@@ -18171,6 +18171,7 @@ settingsSession: {
       provider: "プロバイダー",
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · 得られたもの`,
             ledgerLabel: "リンクされた作業ごとのプロジェクト",
+            projectColumn: "プロジェクト",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} セッション · リンク済み PR ${prs} 件`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} は PR に未リンク`,
             unknownProject: "プロジェクト未記録",

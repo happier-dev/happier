@@ -278,6 +278,37 @@ describe('public data nodes through React Native Web', () => {
     }
   });
 
+  // Lab d2work (USAGE-LAB-FIDELITY-1202 D16): a wide ledger is a table whose rows keep what a list row has — its
+  // identity marks around the name, the compared figure with its bar, the name as a disclosure, and detail beneath.
+  it('draws a table row with the identity marks, proportion bar, compact figure and detail a list row has', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={context.theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Sessions' }, { label: 'Tokens', proportion: true }]}
+      rows={[['happier', 14, 2_400_000], ['website', 3, 600_000]]}
+      rowIds={['happier', 'website']}
+      valueFormatter={(value) => value >= 1_000_000 ? `${value / 1_000_000}M` : value >= 1_000 ? `${value / 1_000}K` : String(value)}
+      rowLeads={[<span key="lead" data-testid="lead-0">v</span>, undefined]}
+      rowTrails={[<span key="marks" data-testid="marks-0">CX</span>, undefined]}
+      renderIdentity={(_row, visual, index, rowLabel) => <button data-testid={`toggle-${index}`} aria-label={rowLabel}>{visual}</button>}
+      renderRow={(_row, visual, index) => <>{visual}{index === 0 ? <span data-testid="detail-0">2 linked PRs</span> : null}</>} />);
+    try {
+      const table = query(mount.container, 'ledger')!;
+      expect(table.getAttribute('role')).toBe('table');
+      const row = query(mount.container, 'ledger-row-0')!;
+      // The marks sit around the name in its cell, the figure keeps its compact ink, and the exact value is still read.
+      expect(query(row, 'lead-0')).not.toBeNull();
+      expect(query(row, 'marks-0')).not.toBeNull();
+      expect(query(row, 'toggle-0')?.textContent).toBe('happier');
+      expect(row.textContent).toContain('2.4M');
+      expect(query(row, 'toggle-0')?.getAttribute('aria-label')).toBe('Project: happier, Sessions: 14, Tokens: 2,400,000');
+      // The bar is the share of the largest row, as in the list.
+      expect(query(mount.container, 'ledger-fill-0')!.style.width).toBe('100%');
+      expect(query(mount.container, 'ledger-fill-1')!.style.width).toBe('25%');
+      // The caller's detail opens beneath its own row, inside the table.
+      expect(query(table, 'detail-0')).not.toBeNull();
+      expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
+    } finally { mount.unmount(); }
+  });
   it('inks a column header in the secondary text role, not the muted one that falls under 3:1 on a light card', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(

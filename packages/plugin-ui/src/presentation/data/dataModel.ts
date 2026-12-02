@@ -129,6 +129,8 @@ type HappierDataTableInput = Readonly<{
    * wide glyphs ("Copper"), so a measured label widens its column; it never narrows below the estimate.
    */
   measuredLabelWidths?: readonly (number | undefined)[];
+  /** Room a column draws beside its text (a proportion bar before the figure), added to its estimate. */
+  extraWidths?: readonly (number | undefined)[];
 }>;
 
 /**
@@ -137,12 +139,15 @@ type HappierDataTableInput = Readonly<{
  */
 export function estimateHappierDataColumnWidths(input: HappierDataTableInput): readonly number[] {
   return input.columns.map((column, index) => {
-    let longest = column.label.length * HEADER_WEIGHT_ALLOWANCE;
+    const label = column.label.length * HEADER_WEIGHT_ALLOWANCE;
+    let longestCell = 0;
     for (const row of input.rows) {
       const cell = row[index];
-      if (cell !== undefined) longest = Math.max(longest, formatHappierDataValue(cell, input.locale).length);
+      if (cell !== undefined) longestCell = Math.max(longestCell, formatHappierDataValue(cell, input.locale).length);
     }
-    const estimated = Math.ceil(Math.min(longest, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
+    const width = (characters: number) => Math.ceil(Math.min(characters, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
+    // What a column draws beside its cells' text (a proportion bar) widens the cells, never the header label.
+    const estimated = Math.max(width(label), width(longestCell) + (input.extraWidths?.[index] ?? 0));
     const measured = input.measuredLabelWidths?.[index];
     return measured === undefined ? estimated : Math.max(estimated, Math.ceil(measured));
   });

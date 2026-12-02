@@ -18263,6 +18263,7 @@ settingsSession: {
       provider: "Provider",
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · cosa ha prodotto`,
             ledgerLabel: "Progetti per lavoro collegato",
+            projectColumn: "Progetto",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} ${Number(sessions) === 1 ? 'sessione' : 'sessioni'} · ${prs} ${Number(prs) === 1 ? 'PR collegata' : 'PR collegate'}`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} non collegati a una PR`,
             unknownProject: "Nessun progetto registrato",

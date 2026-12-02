@@ -2,11 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, HappierDataRows, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataRows, HappierDataTable, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
 import { usageMeterFill, usageSignatureAccent } from '../usageAccent';
@@ -60,6 +61,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const presentation = useWidgetPresentation();
+  const phone = useDeviceType() === 'phone';
   const rowMetrics = usePageRowMetrics('list');
   const { summary, format, cell, datum, projectLabel, projectPlace, sessionLabel, openSession } = useUsageWork(
     props.slice,
@@ -171,6 +173,15 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const totalNoteText = totalNote ? `${totalNote.charAt(0).toLocaleUpperCase()}${totalNote.slice(1)}` : null;
   const lead = leadingUsageRows(summary.projects, showAllProjects);
   const projects = lead.rows;
+  const linkedColumns = anyLinked && allocationRead;
+  // The table needs the declared room of a full-width placement, decided before the first paint (a phone never draws
+  // it); an unplaced body and every narrower card keep the rows.
+  const table = !compact && !phone && presentation?.footprint.width === 'full';
+  const ProjectCollection = table ? HappierDataTable : HappierDataRows;
+  // The rows say the part in words on their quiet line; the table's column header already names it.
+  const notLinkedCell = (row: UsageWorkProjectRow) => row.unallocated === null || row.unallocated > 0
+    ? !table ? t('usage.board.work.notLinkedPart', { amount: format(row.unallocated, row.unallocatedBasis) })
+      : format(row.unallocated, row.unallocatedBasis) : '';
   const combineDatums = (label: string, values: readonly ReturnType<typeof datum>[]) => {
     const details = values.filter(value => value !== null);
     return details.length === 0 ? null : { label, value: details.map(value => `${value.label}: ${value.value}`).join(' · '),
@@ -234,6 +245,23 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     { label: t('usage.board.work.commit') },
     { label: t('usage.board.work.linesKept') },
     { label: t('usage.board.work.linkedPrs') },
+  ];
+  // The table keeps the branch HEAD with the branch name. The witnessed commits open in the row detail.
+  const branchTableColumns = [
+    { label: t('usage.board.work.branches') },
+    { label: t('usage.board.work.projectColumn'), priority: 'secondary' as const },
+    { label: t('usage.board.work.funnelSessions') },
+    { label: t('usage.board.work.linesKept') },
+    { label: t('usage.board.work.linkedPrs'), priority: 'secondary' as const },
+    { label: metricLabel, proportion: true },
+  ];
+  const branchTableCells = (row: UsageWorkBranchRow) => [
+    usageWorkBranchName(row.branch.branch.ref),
+    branchProjects(row),
+    row.sessions.length,
+    usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha),
+    branchPullRequests(row),
+    cell(row.amount, row.moneyBasis),
   ];
   // Details name the full set witnessed for their own row, independently of the fitted strip: one name per identity
   // (identity decides, never the label), the same in the visible line and the spoken label (review J-B31).
@@ -367,7 +395,10 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   };
   return (
     <View style={styles.body} testID={`${props.testID}.ledger`}>
-      <HappierDataRows
+      {/* A wide card is the ledger table (lab d2work): one column per fact, the amount and its bar at the end. A
+          narrow card keeps the ranked rows with the facts on each row's quiet line (lab d2work-P). Both are the shared
+          collection owner with the same identity, disclosure and detail props. */}
+      <ProjectCollection
         theme={theme}
         label={t('usage.board.work.ledgerLabel')}
         testID={`${props.testID}.projects`}
@@ -387,13 +418,19 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         // A narrow card keeps the project's name whole: its marks sit under the name and the amount drops its basis
         // phrase to the row's quiet line (the Agents list rows), so nothing is cut at the card's edge.
         rowTrails={compact ? undefined : projects.map((row) => projectMarks(row))}
-        columns={[
+        columns={!table ? [
           { label: t('usage.board.work.allProjects') },
           { label: metricLabel, proportion: true },
           { label: t('usage.board.work.funnelSessions') },
-          ...(anyLinked && allocationRead ? [{ label: t('usage.board.work.notLinked') }] : []),
+          ...(linkedColumns ? [{ label: t('usage.board.work.notLinked') }] : []),
+        ] : [
+          { label: t('usage.board.work.projectColumn') },
+          { label: t('usage.board.work.funnelSessions') },
+          ...(linkedColumns || projects.some((row) => row.outcomes.length > 0) ? [{ label: t('usage.board.work.linkedPrs') }] : []),
+          ...(linkedColumns ? [{ label: t('usage.board.work.notLinked'), priority: 'secondary' as const }] : []),
+          { label: metricLabel, proportion: true },
         ]}
-        rows={projects.map((row) => [
+        rows={projects.map((row) => !table ? [
           projectLabel(row.projectKey),
           compact ? compactCell(row.amount, row.moneyBasis) : cell(row.amount, row.moneyBasis),
           [(allocationRead && anyLinked) || row.outcomes.length > 0
@@ -402,20 +439,23 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
             // Token totals added up from their parts are said once, by the total below, never on a row (USAGE-ACCEPT 1121 #13).
             projectPlace(row.projectKey)].filter(Boolean).join(' · '),
           // Unread links leave each row's unlinked part unknown: the total says so once (acceptance 1122 #57).
-          ...(anyLinked && allocationRead
-            ? [row.unallocated === null || row.unallocated > 0
-              ? t('usage.board.work.notLinkedPart', { amount: format(row.unallocated, row.unallocatedBasis) })
-              : '']
-            : []),
+          ...(linkedColumns ? [notLinkedCell(row)] : []),
+        ] : [
+          // A shared Project name keeps its place beside it, as the rows' quiet line does.
+          projectWhere(row.projectKey),
+          row.sessionIds.length,
+          ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0) ? [row.outcomes.length] : []),
+          ...(linkedColumns ? [notLinkedCell(row)] : []),
+          cell(row.amount, row.moneyBasis),
         ])}
         rowDatums={projects.map(row => combineDatums(projectWhere(row.projectKey), [
           datum(metricLabel, row.amount, row.moneyBasis),
           allocationRead && anyLinked ? datum(t('usage.board.work.notLinked'), row.unallocated, row.unallocatedBasis) : null,
         ]))}
-        renderIdentity={(_cells, visual, index) => {
+        renderIdentity={(_cells, visual, index, rowLabel) => {
           const row = projects[index]!;
           const id = `project:${row.projectKey ?? ''}`;
-          return <HappierPressable accessibilityLabel={projectWhere(row.projectKey)} expanded={disclosures.isOpen(id)}
+          return <HappierPressable accessibilityLabel={rowLabel ?? projectWhere(row.projectKey)} expanded={disclosures.isOpen(id)}
             testID={`${props.testID}.project.${row.projectKey ?? 'none'}.toggle`} onPress={() => disclosures.toggle(id)}>
             {compact ? <View style={styles.identity}>{visual}{projectMarks(row)}</View> : visual}
           </HappierPressable>;
@@ -447,7 +487,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         <View style={styles.section}>
           <UsageWorkSectionTitle caption={summary.branches.some(branch => branch.retainedChanges.length > 0)
             ? t('usage.board.work.linesKeptMethod') : undefined}>{t('usage.board.work.branches')}</UsageWorkSectionTitle>
-          <HappierDataRows
+          <ProjectCollection
             theme={theme}
             label={t('usage.board.work.branches')}
             testID={`${props.testID}.branches`}
@@ -468,28 +508,34 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
                 serverId={props.serverId}
               />
             ))}
-            columns={branchColumns}
-            rows={summary.branches.map((row) => branchCells(row, true))}
+            columns={table ? branchTableColumns : branchColumns}
+            rows={summary.branches.map((row) => table ? branchTableCells(row) : branchCells(row, true))}
             rowDatums={summary.branches.map(branchDatum)}
-            renderIdentity={(_cells, visual, index) => {
+            renderIdentity={(_cells, visual, index, rowLabel) => {
               const row = summary.branches[index]!;
               const id = `branch:${row.branch.key}`;
-              return <HappierPressable accessibilityLabel={usageWorkBranchName(row.branch.branch.ref)} expanded={disclosures.isOpen(id)}
-                testID={`${props.testID}.branch.${row.branch.key}.toggle`} onPress={() => disclosures.toggle(id)}>{visual}</HappierPressable>;
+              const name = rowLabel ?? usageWorkBranchName(row.branch.branch.ref);
+              const head = table ? branchHead(row) : null;
+              return <HappierPressable accessibilityLabel={head ? `${name}, ${head}` : name} expanded={disclosures.isOpen(id)}
+                testID={`${props.testID}.branch.${row.branch.key}.toggle`} onPress={() => disclosures.toggle(id)}>
+                {visual}
+                {head ? <Text style={[styles.reasonLabel, caption]} numberOfLines={1}>{head}</Text> : null}
+              </HappierPressable>;
             }}
             renderRow={(_cells, visual, index) => {
               const row = summary.branches[index]!;
               const id = `branch:${row.branch.key}`;
               const testID = `${props.testID}.branch.${row.branch.key}`;
+              const meta = table ? branchPerSession(row) : compact
+                ? [branchProjects(row), branchPerSession(row), branchHead(row), branchPullRequests(row)].filter(Boolean).join(' · ')
+                : '';
               return (
                 <UsageWorkDisclosure
                   expanded={disclosures.isOpen(id)}
                   testID={testID}
                   detail={() => (
                     <>
-                      {compact ? <Text style={[styles.reasonLabel, caption]} testID={`${testID}.meta`}>
-                        {[branchProjects(row), branchPerSession(row), branchHead(row), branchPullRequests(row)].filter(Boolean).join(' · ')}
-                      </Text> : null}
+                      {meta ? <Text style={[styles.reasonLabel, caption]} testID={`${testID}.meta`}>{meta}</Text> : null}
                       {identityLine(row, testID)}
                       {row.commits.length > 0 ? (
                         <View style={styles.group}>

@@ -21235,6 +21235,7 @@ const enUsage = {
       provider: "Provider",
       ledgerCaption: ({ period }: { period: string | number }) => `${period} · what it bought`,
       ledgerLabel: "Projects by linked work",
+      projectColumn: "Project",
       ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} ${Number(sessions) === 1 ? 'session' : 'sessions'} · ${prs} linked ${Number(prs) === 1 ? 'PR' : 'PRs'}`,
       notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} not linked to a PR`,
       unknownProject: "No project name",
