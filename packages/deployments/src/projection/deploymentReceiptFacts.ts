@@ -29,9 +29,17 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
     placement: DeploymentReceiptFactsV1['placement'];
 }>;
 
-/** Every displayed retained-history fact comes from the same opened history page. */
+type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount'
+    | 'retainedRollbackTarget' | 'retainedRollbackContentMissing'>;
+
+/** Every displayed retained-history fact comes from the same opened history prefix. */
 export function selectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceiptRetainedHistoryV1):
-    Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount' | 'retainedRollbackTarget' | 'retainedRollbackContentMissing'> {
+    RetainedHistoryFacts {
+    return projectDeploymentReceiptRetainedHistoryV1(input).facts;
+}
+
+export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceiptRetainedHistoryV1):
+    Readonly<{ facts: RetainedHistoryFacts; needsOlderPages: boolean }> {
     const lineage = getDeploymentTargetLinkLineageV1(input.runtime, input.targetLinks);
     const entries = input.items.filter(row => row.environmentId === input.receipt.environmentId && lineage.has(row.targetLinkId));
     const retained = selectDeploymentRetainedPreviousV1(entries, input.runtime.activeDeploymentId,
@@ -49,17 +57,22 @@ export function selectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceip
     // The target's serving settlement decides what is serving now. History only supplies its revision label.
     const servingVersion = failed && active?.source && active.id !== input.receipt.id
         ? { deploymentId: active.id, revision: active.source } : undefined;
-    const candidate = input.receipt.id === input.runtime.activeDeploymentId || !released
-        ? previous : retained.find(row => row.id === input.receipt.id);
+    const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
+    const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
     const source = candidate?.source;
     const servingSource = active?.source;
     const distinct = candidate && active && candidate.id !== active.id && source
         && areDeploymentSourceLabelsEqualV1(source, servingSource) === false ? { candidate, source } : null;
     const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
-    return { previousVersion, retainedPreviousCount: input.placement === 'machine' && input.complete ? predecessors.length : null,
+    const needsOlderPages = !input.complete && (
+        (input.runtime.activeDeploymentId !== undefined && !active)
+        || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
+            : (released && !previous) || (!!active && !candidate)));
+    return { needsOlderPages, facts: { previousVersion,
+        retainedPreviousCount: input.placement === 'machine' && input.complete ? predecessors.length : null,
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
         ...(servingVersion ? { servingVersion } : {}),
-        ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) };
+        ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) } };
 }
 
 /** Exact operands for the existing deployments.logs.read stage-log owner. */

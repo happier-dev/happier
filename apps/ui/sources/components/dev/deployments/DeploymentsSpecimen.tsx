@@ -40,6 +40,8 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { showDeploymentRestoreSheet } from '@/components/projects/deployments/DeploymentRestoreSheet';
 import { deploymentBackupCaptureChoices } from '@/components/projects/deployments/deploymentRestore';
 import { DeploymentFirstDeployCardView } from '@/components/projects/deployments/DeploymentFirstDeployCard';
+import { DeploymentReceiptDetail } from '@/components/projects/deployments/DeploymentReceiptDetail';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
 import { DeploymentCheckoutLocation, deploymentCheckoutOccupiedPath } from '@/components/projects/deployments/DeploymentCheckoutLocation';
@@ -704,8 +706,10 @@ function transportFor(
           ...(receipt.content.sourceIntent?.kind === 'repository'
             ? { source: { kind: 'repository' as const, sha: receipt.content.sourceIntent.sha } } : {}),
           ...(receipt.content.failure ? { failure: receipt.content.failure } : {}),
-        })).filter(receipt => !query.attemptsOnly || receipt.state !== 'skipped'),
-        nextCursor: null,
+        })).filter(receipt => (!query.attemptsOnly || receipt.state !== 'skipped')
+          && (state !== 'paged-rollback' || (query.cursor ? receipt.id !== latestAttempt.deployment.id
+            : receipt.id === latestAttempt.deployment.id))),
+        nextCursor: state === 'paged-rollback' && !query.cursor ? latestAttempt.deployment.id : null,
       },
     }),
     readReceipt: async (_scope, _environmentId, deploymentId) => {
@@ -1098,6 +1102,7 @@ export function DeploymentsSpecimen(
     [props.state, receiptState, machineId, cancellable, props.tabs, ordinaryRestore, preview, props.telemetry],
   );
   React.useEffect(() => () => controller.retire(), [controller]);
+  const phone = useDeviceType() === 'phone';
   // An Account without Machines gets one fixture collector in this Home's store, online or (`?telemetry=offline`) not
   // answering, so the tab's Machine name and presence come from the presence owner as on a real page.
   React.useEffect(() => {
@@ -1140,6 +1145,11 @@ export function DeploymentsSpecimen(
     </ListPresentationProvider>;
   }
   if (props.state.startsWith('prepare-railpack')) return <RailpackPrepareSpecimen state={props.state} />;
+  if (props.state === 'paged-rollback') return <DeploymentReceiptDetail controller={controller} demand={SHOWN}
+    environmentId="environment-staging" environmentName="Staging" deploymentId="deployment-a"
+    accountId={ACCOUNT} serverId="home" phone={phone} linkPath={null} onBack={NO_OP} onOpenReceipt={NO_OP}
+    review={{ pendingId: null, request: NO_OP, open: NO_OP }} rollback={actions.rollback} cancel={null}
+    deploy={null} readLogs={actions.readLogs} />;
   // `?state=handoff&receipt=running|succeeded|failed|cancelled`: Deploy an app's hand-off card over the same fixture reads.
   if (props.state === 'handoff') return <ListPresentationProvider value="page" pageInsets="contained">
     <ItemGroup>

@@ -249,6 +249,44 @@ describe('deployment React demand', () => {
                 retainedPreviousCount: null, retainedRollbackTarget: null });
         } finally { await page.unmount(); controller.retire(); }
     });
+    it.each([null, 'older-unneeded'])('shares page one and stops when the rollback target is known (%s)', async nextCursor => {
+        const base = createDeploymentReceiptDetailV1();
+        if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+        const current = createDeploymentReceiptDetailV1({
+            deployment: { ...base.deployment, requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 },
+            content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } },
+        });
+        const previous = createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, id: 'previous' } });
+        const attempt = createDeploymentReceiptHeaderV1({ id: 'failed-attempt', state: 'failed',
+            requestedAtMs: 1500, startedAtMs: 1501, settledAtMs: 1502 });
+        const withSource = (row: typeof current) => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source });
+        const cursors: (string | undefined)[] = [];
+        const boundary = createBoundary();
+        const controller = createDeploymentReadControllerV1({ scope, transport: { ...boundary.transport,
+            listHistory: async (_scope, _environment, query) => {
+                cursors.push(query.cursor);
+                return { ok: true, value: query.cursor === undefined
+                    ? { ok: true, items: [withSource(current), attempt], nextCursor: 'page-2' }
+                    : query.cursor === 'page-2'
+                        ? { ok: true, items: [withSource(previous)], nextCursor }
+                        : { ok: true, items: [], nextCursor: null } };
+            },
+            readReceipt: async () => ({ ok: true, value: current }),
+        } });
+        const page = await renderHook(() => ({
+            receipt: useDeploymentReceipt(controller, boundary.row.id, current.deployment.id, shown),
+            history: useDeploymentAttemptHistory(controller, boundary.row.id, shown),
+        }));
+        try {
+            await flushHookEffects();
+            expect(cursors).toEqual([undefined, 'page-2']);
+            expect(page.getCurrent().receipt.snapshot.value?.facts).toMatchObject({
+                previousVersion: { deploymentId: 'previous' }, retainedPreviousCount: nextCursor === null ? 1 : null,
+                retainedRollbackTarget: { deploymentId: 'previous' },
+            });
+            expect(page.getCurrent().history.snapshot.value).toMatchObject({ hasNextPage: true });
+        } finally { await page.unmount(); controller.retire(); }
+        });
     it('keeps unaffected Service rows at zero renders for twenty sibling health changes and insertion', async () => {
         const boundary = createBoundary();
         let publish: ((feed: DeploymentEnvironmentHealthFeedV1) => void) | undefined;

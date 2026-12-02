@@ -1,4 +1,4 @@
-import type { DeploymentCollectionQueryV1 } from './deploymentReadControllerTypes.js';
+import type { DeploymentCollectionQueryV1, DeploymentHistoryQueryV1 } from './deploymentReadControllerTypes.js';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentProjectionV1 } from '../projection/deploymentStore.js';
@@ -6,6 +6,7 @@ import { deriveDeploymentMemberVersionsV1 } from '../projection/deploymentStepPr
 import { selectDeploymentRuntimeTargetLinkV1 } from '../projection/deploymentSelectors.js';
 import { isDeploymentReadDemandActiveV1 } from './deploymentObservationDemand.js';
 import { createDeploymentReadPageLease } from './deploymentReadPageLease.js';
+import { createDeploymentRetainedHistoryLease } from './deploymentRetainedHistoryLease.js';
 import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
 import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1 } from '../projection/deploymentReceiptFacts.js';
@@ -501,6 +502,24 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 admit: value => value,
             }, pageDemand) });
     }
+    function historyPages(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1) {
+        const { cursor: initialCursor, ...filters } = query;
+        const key = (cursor: string | undefined) => JSON.stringify(['history', environmentId,
+            query.state ?? null, query.actorAccountId ?? null, query.operation ?? null,
+            query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null, query.attemptsOnly ?? null, cursor ?? null]);
+        return { initialCursor, demand,
+            nextCursor: (cursor: string | undefined) => entries.get(key(cursor))?.nextCursor ?? null,
+            acquire: (cursor: string | undefined, pageDemand: DeploymentReadDemandV1) => acquire<DeploymentHistoryPageV1>({
+                key: key(cursor), kind: 'history', environmentId, previousPage: cursor !== undefined,
+                read: signal => transport.listHistory(scope, environmentId,
+                    { ...filters, ...(cursor === undefined ? {} : { cursor }) }, { signal }),
+                admit(value) {
+                    const page = value as DeploymentReceiptHistoryV1;
+                    if (!page.items.every(row => row.environmentId === environmentId)) throw new Error('Foreign receipt');
+                    return page;
+                },
+            }, pageDemand) };
+    }
     const controller: DeploymentReadControllerV1 = {
         scope,
         acquireDomainPage: (query, demand) => acquireAccountPage<DeploymentAccountDomainReadPageV1>('domainPage', query, demand),
@@ -588,22 +607,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             }, demand);
         },
         acquireHistory(environmentId, query, demand) {
-            const { cursor: initialCursor, ...filters } = query;
-            const key = (cursor: string | undefined) => JSON.stringify(['history', environmentId,
-                query.state ?? null, query.actorAccountId ?? null, query.operation ?? null,
-                query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null, query.attemptsOnly ?? null, cursor ?? null]);
-            return createDeploymentReadPageLease<DeploymentHistoryPageV1>({ initialCursor, demand,
-                nextCursor: cursor => entries.get(key(cursor))?.nextCursor ?? null,
-                acquire: (cursor, pageDemand) => acquire<DeploymentHistoryPageV1>({
-                key: key(cursor), kind: 'history', environmentId, previousPage: cursor !== undefined,
-                read: signal => transport.listHistory(scope, environmentId,
-                    { ...filters, ...(cursor === undefined ? {} : { cursor }) }, { signal }),
-                admit(value) {
-                    const page = value as DeploymentReceiptHistoryV1;
-                    if (!page.items.every(row => row.environmentId === environmentId)) throw new Error('Foreign receipt');
-                    return page;
-                },
-            }, pageDemand) });
+            return createDeploymentReadPageLease(historyPages(environmentId, query, demand));
+        },
+        acquireRetainedHistory(environmentId, demand) {
+            return createDeploymentRetainedHistoryLease(historyPages(environmentId, { attemptsOnly: true }, demand));
         },
         acquireReceipt(environmentId, deploymentId, demand) {
             return acquire<DeploymentReceiptReadDetailV1>({

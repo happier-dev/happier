@@ -7,7 +7,7 @@ import type { DeploymentDatabaseSizeV1, DeploymentDomainHealthFactsV1, Deploymen
 import type { DeploymentHealthLeadingCauseV1 } from '../projection/deploymentHealthAggregate.js';
 import type { DeploymentMemberVersionV1 } from '../projection/deploymentStepProjection.js';
 import type { DeploymentActivityV1, DeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
-import type { DeploymentReceiptFactsV1 } from '../projection/deploymentReceiptFacts.js';
+import type { DeploymentReceiptFactsV1, DeploymentReceiptRetainedHistoryV1, selectDeploymentReceiptRetainedHistoryV1 } from '../projection/deploymentReceiptFacts.js';
 import type { AutomationDatabaseSubjectReadV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
@@ -149,6 +149,11 @@ export type DeploymentReceiptReadDetailV1 = (
     | (Exclude<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: DeploymentReceiptFactsV1 }>)
 ) & Readonly<{ chip: DeploymentChipV1 }>;
 export type DeploymentHistoryPageV1 = Omit<DeploymentReceiptHistoryV1, 'nextCursor'> & DeploymentReadPageFactsV1;
+export type DeploymentRetainedHistoryContextV1 = Omit<DeploymentReceiptRetainedHistoryV1, 'items' | 'complete'>;
+export type DeploymentRetainedHistoryFactsV1 = ReturnType<typeof selectDeploymentReceiptRetainedHistoryV1>;
+export type DeploymentRetainedHistoryLeaseV1 = DeploymentReadLeaseV1<DeploymentRetainedHistoryFactsV1> & Readonly<{
+    setContext(context: DeploymentRetainedHistoryContextV1 | null): void;
+}>;
 export type DeploymentReadPageLeaseV1<T, PageOption extends string = never> = DeploymentReadLeaseV1<T> & Readonly<{
     nextPage(option?: PageOption): void;
     previousPage(): void;
@@ -207,6 +212,7 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;
     acquireHistory(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1): DeploymentReadPageLeaseV1<DeploymentHistoryPageV1>;
+    acquireRetainedHistory(environmentId: string, demand: DeploymentReadDemandV1): DeploymentRetainedHistoryLeaseV1;
     acquireReceipt(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentReceiptReadDetailV1>;
     acquireReceiptChip(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentChipV1>;
     invalidate(hint: DeploymentReadInvalidationV1 | readonly DeploymentReadInvalidationV1[]): void;

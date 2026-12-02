@@ -76,12 +76,16 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     contentArtifactId: 'retained-deploy-content', requestedAtMs: 900, startedAtMs: 901, settledAtMs: 902,
   });
   const retained = createDeploymentReceiptDetailV1({ deployment: { ...retainedHeader, contentArtifactId: 'retained-deploy-content' }, content: { ...serving.content, sourceIntent: { ...serving.content.sourceIntent, sha: 'b'.repeat(40) } } });
+  const historyRequests: (string | undefined)[] = [];
   const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: environment.projectSourceId }, transport: {
     listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
     readEnvironment: async () => ({ ok: true, value: detail }),
-    listHistory: async () => ({ ok: true, value: { ok: true, nextCursor: null, items: [serving, retained].map(row => ({
-      ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source,
-    })) } }),
+    listHistory: async (_scope, _environment, query) => {
+      historyRequests.push(query.cursor);
+      const row = query.cursor === undefined ? serving : retained;
+      return { ok: true, value: { ok: true, nextCursor: query.cursor === undefined ? 'older' : null,
+        items: [{ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source }] } };
+    },
     readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === retained.deployment.id ? retained : serving }),
   } });
   const account = await captureLazyActionAccountContext(serverId);
@@ -171,6 +175,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     });
 
     await waitForControl(rollback);
+    expect(historyRequests).toEqual([undefined, 'older']);
     await mounted.pressByTestIdAsync(rollback);
     await waitForControl(refusal);
     expect(lost).toMatchObject({ execution: { ok: false, errorCode: 'action_interactive_review_required', details: { review: expect.any(Object) } } });
