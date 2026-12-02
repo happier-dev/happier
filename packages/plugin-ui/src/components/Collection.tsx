@@ -1518,7 +1518,9 @@ function LeadingByline(props: Readonly<{ lead: ReactNode; line: ReactNode; textS
   );
 }
 
-const bylineLeadStyle: HappierPortableStyle = { flexShrink: 0 };
+// The state word and its separator sit on the line's first row: a cause that wraps to a second line continues under
+// itself, not around a word centred between its two rows (R253, a failing Check at the largest text on a phone).
+const bylineLeadStyle: HappierPortableStyle = { flexShrink: 0, alignSelf: 'flex-start' };
 const bylineElementLineStyle: HappierPortableStyle = { flexShrink: 1, minWidth: 0, overflow: 'hidden' };
 const leadingBylineStyle: HappierPortableStyle = {
   flexDirection: 'row', alignItems: 'center', gap: HAPPIER_SPACE_STEPS.s4, minWidth: 0, maxWidth: '100%', alignSelf: 'stretch',
