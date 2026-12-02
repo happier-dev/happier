@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -357,6 +357,9 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const readInput = { ...target, environmentId: environment.id, deploymentId: receipt.deployment.id,
         targetLinkId: link.id, installationId: 'installation-a', service };
     return { docker, runtime, reads, context, readInput, service, serviceFor,
+        async startExporter() {
+            await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
+        },
         homeServerIdentityId: identity.homeServerIdentityId,
         async acquireRuntimeLease() {
             const lease = pluginReloadController.tryAcquireRuntimeRegistry();
@@ -541,8 +544,11 @@ describe('retained Environment service recovery on first use', () => {
         }
     });
 
-    it.skipIf(process.platform !== 'linux')('restores the retained Compose exporter alias to the new collector receiver', async () => {
-        const receiver = createServer((_request, response) => response.end('collector after restart'));
+    it.skipIf(process.platform !== 'linux').each(['running', 'stopped'] as const)('restores the retained Compose exporter when it is %s at daemon start', async nativeState => {
+        const receiver = createServer((request, response) => {
+            if (request.url === '/flush') response.statusCode = 200;
+            response.end('collector after restart');
+        });
         receiver.listen(0, '127.0.0.1');
         await once(receiver, 'listening');
         const address = receiver.address();
@@ -558,13 +564,28 @@ describe('retained Environment service recovery on first use', () => {
                 recovery.resolve();
             },
         });
-        const fixture = await createRestartedEnvironmentFixture('running', 'e2ee', undefined, true, false,
+        const fixture = await createRestartedEnvironmentFixture(nativeState, 'e2ee', undefined, true, false,
             'app', [], false, false, undefined, false, collector.readEndpoint);
         try {
             const exporter = new URL((await fixture.docker.readRuntimeEnvironment('app')).OTEL_EXPORTER_OTLP_ENDPOINT!);
             await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
             collector.bind(lifetime.signal).exposeEndpoint(() => `http://127.0.0.1:${address.port}`);
             await recovery.promise;
+            if (nativeState === 'stopped') {
+                await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
+                await fixture.startExporter();
+                await vi.waitFor(async () => {
+                    const socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
+                    const status = await new Promise<number | undefined>((resolve, reject) => {
+                        get({ socketPath, path: '/flush', agent: false }, response => {
+                            response.resume();
+                            response.once('end', () => resolve(response.statusCode));
+                            response.once('error', reject);
+                        }).once('error', reject);
+                    });
+                    expect(status).toBe(200);
+                });
+            }
             const socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
             expect(await readRelayHttpBody(socketPath)).toBe('collector after restart');
             await fixture.runtime.ensureEnvironmentServices();

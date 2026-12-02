@@ -5,7 +5,7 @@ import type { createManagedServicesOwner, EnvironmentProjectManagedServiceHandle
 import { configuration } from '@/configuration';
 import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
-import { readColdNativeComposeTargetsForHost } from '@/daemon/local/services/launch/nativeComposeDiscovery';
+import { readColdNativeComposeTargetsForHost, readNativeComposeTelemetryRelayCandidates } from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
@@ -18,6 +18,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { createOwnServerTelemetryRelayForward, ownServerTelemetryRelayKey } from './localTelemetryRelay';
 import { acquirePrivateServiceContainerBridge, resolvePrivateServiceContainerRelayHost, type PrivateServiceContainerBridge } from './privateServiceContainerBridge';
 import { retainServiceReferenceForwardCleanup } from './serviceReferenceForwardCustody';
+import { logger } from '@/ui/logger';
 
 export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     serverId: string;
@@ -78,12 +79,17 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         isCurrent: input.isCurrent });
     let launch: Awaited<ReturnType<typeof authorizePluginExecLaunchForHost>> | undefined;
     let serviceReferences: Readonly<{ close(): Promise<void> }> | undefined;
-    const telemetryRelays = new Map<string, PrivateServiceContainerBridge>();
+    const telemetryRelays = new Map<string, Promise<PrivateServiceContainerBridge>>();
+    const relayObservations: Array<Readonly<{ dispose(): void }>> = [];
     let forwardCleanup: ReturnType<typeof retainServiceReferenceForwardCleanup> | undefined;
     let closingReferences: Promise<void> | undefined;
     const closeReferences = (): Promise<void> => closingReferences ??= (async () => {
         try {
-            const results = await Promise.allSettled([serviceReferences?.close(), ...[...telemetryRelays.values()].map(relay => relay.close())]);
+            for (const observation of relayObservations) observation.dispose();
+            const results = await Promise.allSettled([serviceReferences?.close(), ...[...telemetryRelays.values()].map(async pending => {
+                const relay = await pending.catch(() => undefined);
+                await relay?.close();
+            })]);
             const failure = results.find(result => result.status === 'rejected');
             if (failure) throw failure.reason;
         } finally { forwardCleanup?.forget(); }
@@ -132,6 +138,25 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 return { ...result, exitCode: result.exitCode ?? -1 };
             },
         };
+        const restoreTelemetryRelays = async (candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>, key: string) => {
+            if (!forward || uid === undefined || closingReferences) return;
+            for (const { host, networkIds } of candidates) {
+                const networkId = networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
+                    uid, engineId: engine.id, networkId, key,
+                }));
+                if (!networkId) continue;
+                let pending = telemetryRelays.get(host);
+                if (!pending) {
+                    pending = acquirePrivateServiceContainerBridge({ docker, engine, networkId, forward, route: { key }, signal: input.signal })
+                        .catch(error => {
+                            telemetryRelays.delete(host);
+                            throw error;
+                        });
+                    telemetryRelays.set(host, pending);
+                }
+                await pending;
+            }
+        };
         const generations = [];
         for (const projectName of new Set([projection.physicalProjectName,
             resolveNativeComposeCandidateProjectName(projection.physicalProjectName, receipt.deployment.id)])) {
@@ -172,13 +197,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                     for (const service of services) {
                         const target = targets[projection.services.indexOf(service)]!;
                         const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
-                        for (const { host, networkId } of target.telemetryRelayCandidates ?? []) {
-                            if (telemetryRelays.has(host) || host !== resolvePrivateServiceContainerRelayHost({
-                                uid, engineId: engine.id, networkId, key,
-                            })) continue;
-                            telemetryRelays.set(host, await acquirePrivateServiceContainerBridge({ docker, engine, networkId,
-                                forward, route: { key }, signal: input.signal }));
-                        }
+                        await restoreTelemetryRelays(target.telemetryRelayCandidates ?? [], key);
                     }
                 }
                 const releaseSource = observeRetainedDeploymentSourceForHost({ environmentId: identity.environmentId,
@@ -214,10 +233,36 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                             } };
                         } } });
                 consumers.push(...handles);
+                for (const handle of handles) {
+                    const target = targets[projection.services.indexOf(handle.composeService)];
+                    const candidates = target?.telemetryRelayCandidates;
+                    if (!target || !candidates?.some(candidate => !telemetryRelays.has(candidate.host))) continue;
+                    const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
+                    let startedAtMs: number | null | undefined;
+                    // Stopped exporters retain their relay origin, but may have no network attachment until Docker starts them.
+                    const observation = handle.observe(snapshot => {
+                        if (snapshot.nativePhase !== 'running') {
+                            startedAtMs = undefined;
+                            return;
+                        }
+                        if (startedAtMs === snapshot.startedAtMs || handle.retirementSignal.aborted
+                            || closingReferences || candidates.every(candidate => telemetryRelays.has(candidate.host))) return;
+                        startedAtMs = snapshot.startedAtMs;
+                        void readNativeComposeTelemetryRelayCandidates(target.containerIds, run).then(async current => {
+                            if (!handle.retirementSignal.aborted) await restoreTelemetryRelays(current, key);
+                        }).catch(error => {
+                            if (!handle.retirementSignal.aborted && !closingReferences) {
+                                logger.warnLocalFile('[Deployment] Telemetry relay restoration failed',
+                                    projectActionFailureCauseV1(error, 'deployment.telemetry_relay.restore', { allowUnknownErrorCode: false }));
+                            }
+                        });
+                    });
+                    relayObservations.push(observation);
+                }
                 if (referenceFailure) for (const handle of handles) handle.reportDependencyFailure?.(referenceFailure);
             } catch (error) { unavailable(services, error); }
         }
-        if ((serviceReferences || telemetryRelays.size) && consumers.length) {
+        if ((serviceReferences || telemetryRelays.size || relayObservations.length) && consumers.length) {
             forwardCleanup = retainServiceReferenceForwardCleanup(consumers.map(consumer => consumer.retirementSignal), keys, closeReferences);
         }
     } catch (error) {
