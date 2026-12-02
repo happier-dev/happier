@@ -110,6 +110,12 @@ test('shared source gates forward only supported reusable inputs and select only
   for (const [key, input] of Object.entries((await workflow('tests.yml')).on.workflow_call.inputs)) {
     if (!key.startsWith('run_')) continue;
     const selected = source.jobs.platform.with[key] ?? input.default;
-    assert.equal(selected, key.startsWith('run_self_host_'), `${key} must not add an unrelated source-validation lane`);
+    for (const [proof, runSchtasks] of [[undefined, true], ['success', false]]) {
+      const actual = typeof selected === 'string'
+        ? Function('needs', `return (${selected.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)({ ci: { outputs: { self_host_schtasks: proof } } })
+        : selected;
+      const expected = key.startsWith('run_self_host_') && (key !== 'run_self_host_schtasks' || runSchtasks);
+      assert.equal(actual, expected, `${key} must select only platform service lanes without repeating proved source work`);
+    }
   }
 });

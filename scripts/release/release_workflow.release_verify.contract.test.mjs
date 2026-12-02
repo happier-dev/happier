@@ -167,11 +167,14 @@ test('release validation delegates one risk-selected pre-publication platform ga
     'run_self_host_daemon',
   ]) {
     assert.equal(workflow.jobs.release_preflight.with, undefined, 'release preflight must not dispatch another general CI matrix');
-    assert.equal(
-      sourceValidation.jobs.platform.with[inputName],
-      prePublicationGate,
-      `release pre-publication platform gates should share one applicability decision`,
-    );
+    const selection = sourceValidation.jobs.platform.with[inputName];
+    for (const [proof, runSchtasks] of [[undefined, true], ['success', false]]) {
+      const actual = typeof selection === 'string'
+        ? Function('needs', `return (${selection.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)({ ci: { outputs: { self_host_schtasks: proof } } })
+        : selection;
+      assert.equal(actual, inputName === 'run_self_host_schtasks' ? runSchtasks : prePublicationGate,
+        'platform gates stay selected unless the exact source suite was already proved');
+    }
     assert.equal(workflow.jobs.release_verify.with[inputName], undefined);
   }
 
