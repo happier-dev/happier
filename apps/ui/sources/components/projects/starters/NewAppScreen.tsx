@@ -1392,12 +1392,12 @@ const styles = StyleSheet.create((theme) => ({
   stepHeading: { gap: theme.space.s4 },
   root: { flex: 1 },
   list: { flex: 1 },
+  // The picker's closing line stands on the section titles' edge, as the lab's callout does.
   haveCode: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
     paddingTop: theme.space.s4,
   },
   // The lab sets the run-existing row a clear step below the gallery, not tight under its captions.
