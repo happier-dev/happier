@@ -265,7 +265,7 @@ describe('Machine access headless Action transport', () => {
       { value: 'local', label: 'coordinator' }, { value: 'remote', label: 'remote-builder' },
       { value: 'shared', label: 'shared' },
     ] } });
-    expect(await runWithServerHttpBaseUrl('http://access.test', () => deps.machinesList({ serverId: 'home', refresh: true })))
+    expect(await runWithServerHttpBaseUrl('http://access.test', () => deps.machinesList({ serverId: 'home', refresh: true }, context)))
       .toMatchObject({ items: expect.arrayContaining([
         expect.objectContaining({ serverId: 'home', machineId: 'shared', active: false, access: expect.objectContaining({ accessState: 'key_pending' }) }),
       ]) });

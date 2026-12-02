@@ -244,7 +244,6 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       machineId: sourceMachineId,
       rootPath: '/srv/source-repo',
       createdAtMs: 1,
-      updatedAtMs: 1,
     };
     const openInput = OpenProjectInputV1Schema.parse({
       serverId: homeId,
