@@ -273,11 +273,11 @@ export type ResourceAutomationsSectionDeferredRead = SelectedAutomationsSectionR
 
 /** Resource section data without eagerly mounting the 9 Link/Sharing/Deployment hooks while Link sheet is closed. */
 export function useResourceAutomationsSectionDeferred(
-    props: Omit<ResourceSectionInput, 'subject'> & Readonly<{ subject: ResourceSectionInput['subject'] | null }>,
+    props: Omit<ResourceSectionInput, 'subject'> & Readonly<{ subject: ResourceSectionInput['subject'] | null; accountDestinationsDemanded?: boolean }>,
 ): ResourceAutomationsSectionDeferredRead {
     const { subject, serverId, legacySubject, binding, accountLifetime, demanded, read } = useResourceAutomationSelection(props);
     const sessionContext = useSessionWorkflowContext(subject?.kind === 'session' ? subject.sessionId : null,
-        { demanded, accountLifetime });
+        { demanded, accountDemanded: props.accountDestinationsDemanded, accountLifetime });
     const selected = useSelectedAutomationsProjection(read, accountLifetime,
         subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets } : undefined);
     const { editor } = selected;

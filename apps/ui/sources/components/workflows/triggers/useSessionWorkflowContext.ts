@@ -30,6 +30,7 @@ export type SessionWorkflowContextRead = Readonly<{
 /** Session lifetime, accepted Account destinations and Channels context share the existing owners. */
 export function useSessionWorkflowContext(sessionId: string | null, options: Readonly<{
     demanded: boolean;
+    accountDemanded?: boolean;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): SessionWorkflowContextRead {
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -38,9 +39,10 @@ export function useSessionWorkflowContext(sessionId: string | null, options: Rea
         : resolveMachineControlTargetForSessionFromState(state, { ...lifetime.scope, sessionId })?.machineId ?? null);
     const read = useWorkflowTriggerSets(sessionId === null ? null : { lifetimeSession: { sessionId } },
         options.accountLifetime, { demanded: options.demanded });
-    // Account-lifetime schedules can write here without watching this Session.
-    const accountRead = useWorkflowTriggerSets(sessionId === null ? null : ACCOUNT_TRIGGERS,
-        options.accountLifetime, { demanded: options.demanded });
+    // Account-lifetime schedules can write here without watching this Session; demand only while "Writes here" is expanded.
+    const accountDemanded = options.demanded && (options.accountDemanded ?? true);
+    const accountRead = useWorkflowTriggerSets(sessionId === null || !accountDemanded ? null : ACCOUNT_TRIGGERS,
+        options.accountLifetime, { demanded: accountDemanded });
     const sets = React.useMemo(() => sessionId === null ? read.sets
         : projectSessionWorkflowTriggerSets(sessionId, read.sets, accountRead.sets), [sessionId, read.sets, accountRead.sets]);
     const scopeKey = lifetime && sessionId !== null ? serverAccountScopedResourceKey(lifetime.scope, sessionId) : null;
@@ -71,8 +73,14 @@ export function useSessionWorkflowContext(sessionId: string | null, options: Rea
             void observer.then(subscription => subscription.dispose()).catch(() => {});
         };
     }, [lifetime, options.demanded, sessionId, scopeKey, attempt, read.retry]);
-    const retry = React.useCallback(() => { read.retry(); accountRead.retry(); setAttempt(value => value + 1); }, [read.retry, accountRead.retry]);
-    const status = read.status === 'failed' ? 'failed' : accountRead.status;
+    const retry = React.useCallback(() => {
+        read.retry();
+        if (accountDemanded) accountRead.retry();
+        setAttempt(value => value + 1);
+    }, [read.retry, accountDemanded, accountRead.retry]);
+    const status = read.status === 'failed' || (accountDemanded && accountRead.status === 'failed') ? 'failed'
+        : read.status === 'loading' || (accountDemanded && accountRead.status === 'loading') ? 'loading'
+            : 'ready';
     return { read, sets, status: lifetime === null ? 'loading' as const : status,
         machineId, pullRequestLinks: read.pullRequestLinks ?? LOADING_LINKS, retry,
         observationFailure: failure?.scopeKey === scopeKey ? failure.value : null };

@@ -1546,6 +1546,62 @@ describe('workflow library page anatomy', () => {
             expect(screen.findByTestId('workflow-examples:more')).not.toBeNull();
         }
     });
+
+    it('N03: demands history only when focused and eligible for first-visit presentation, loading live on eligibility', async () => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
+        let definitionsCallCount = 0;
+        let finishDefinitions!: () => void;
+        const holdDefinitions = new Promise<void>(resolve => { finishDefinitions = resolve; });
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') {
+                definitionsCallCount += 1;
+                if (definitionsCallCount === 1) await holdDefinitions;
+                return { ok: true, result: { definitions: [] } };
+            }
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const destination = (focused: boolean) => <DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
+            pathname="/workflows" focused={focused} visible={focused} navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
+            <WorkflowsLibraryHome />
+        </DestinationInstanceHost>;
+        const runListCalls = () => execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list');
+
+        // 1. Unfocused mount: 0 history reads.
+        const screen = await renderScreen(destination(false), { wrapper: Wrapper });
+        expect(runListCalls()).toHaveLength(0);
+
+        // 2. Focus while definitions are still loading, set an active filter (Hunts), then finish definitions load:
+        //    libraryIsEmpty becomes true, but firstVisit cannot show while Hunts filter is active -> 0 history reads.
+        await screen.update(destination(true));
+        await vi.waitFor(() => expect(definitionsCallCount).toBe(1));
+        await act(async () => {
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'hunts' } }, context))
+                .toMatchObject({ ok: true });
+        });
+        await act(async () => { finishDefinitions(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull());
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(runListCalls()).toHaveLength(0);
+
+        // 3. Blur while empty library is loaded, then clear filter while unfocused -> still 0 history reads!
+        await screen.update(destination(false));
+        await screen.update(destination(true));
+        await act(async () => {
+            await action.execute('workflow.library.view.reset', {}, context);
+        });
+        // 4. Focused + eligible: immediately demands history once and shows first-visit presentation.
+        await vi.waitFor(() => expect(runListCalls()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+
+        // 5. Blur after first-visit loaded: retains presentation without flashing or extra history reads.
+        await screen.update(destination(false));
+        expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull();
+        expect(runListCalls()).toHaveLength(1);
+        await screen.unmount();
+    });
     it('retains the unsaved Hunts filter and mounted library through pure responsive crossings', async () => {
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };

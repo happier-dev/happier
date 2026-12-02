@@ -220,15 +220,19 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
     : undefined;
   const [title] = useSessionDisplayTitles([{ sessionId, serverId: props.serverId }]);
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId }), [props.homeId, sessionId]);
-  // One intake for the section and what writes here: the shared hook owns the Session watcher once.
-  const automations = useResourceAutomationsSectionDeferred({ subject, subjectName: title ?? '' });
-  const session = automations.session;
-  const sessionSets = session?.sets ?? NO_SETS;
-  // W8-FIN-01 (Option B): destination runs stay E2EE-private and load only while "Writes here" is expanded.
+  // W8-FIN-01 / W09: destination runs and Account-wide "Writes here" schedules load only while "Writes here" is expanded.
   const writesHereExpanded = useSessionInfoSectionExpanded('writesHere') ?? false;
   const onWritesHereExpandedChange = React.useCallback((next: boolean) => {
     sessionInfoDisclosuresState.set('writesHere', next);
   }, []);
+  // One intake for the section and what writes here: the shared hook owns the Session watcher once.
+  const automations = useResourceAutomationsSectionDeferred({
+    subject,
+    subjectName: title ?? '',
+    accountDestinationsDemanded: writesHereExpanded,
+  });
+  const session = automations.session;
+  const sessionSets = session?.sets ?? NO_SETS;
   const destination = useWorkflowRunWindow(`destination:${sessionId}`, {
     enabled: writesHereExpanded,
     demanded: writesHereExpanded,
@@ -236,8 +240,10 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   // Scheduled work that writes here comes from Account-lifetime sets; a row the section already lists stays there.
   const listed = React.useMemo(() => new Set([...automations.rows, ...automations.also].map(row => row.automationId)),
     [automations.rows, automations.also]);
-  const scheduledRows = React.useMemo(() => projectScheduledWorkflowRows(sessionSets, sessionId)
-    .filter(row => row.set.scopeSessionId !== sessionId && !listed.has(row.set.automationId)), [sessionSets, sessionId, listed]);
+  const scheduledRows = React.useMemo(() => writesHereExpanded
+    ? projectScheduledWorkflowRows(sessionSets, sessionId)
+        .filter(row => row.set.scopeSessionId !== sessionId && !listed.has(row.set.automationId))
+    : NO_SETS, [writesHereExpanded, sessionSets, sessionId, listed]);
   const sessionStatus = session?.status ?? 'ready';
   const sessionRetry = session?.retry;
   const scheduled = React.useMemo(() => ({

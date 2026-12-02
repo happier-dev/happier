@@ -53,23 +53,18 @@ const WritesHere = React.memo(function WritesHere(props: Readonly<{
     const runIds = React.useMemo(() => expanded ? read.runIds.filter((runId) => !listedUnderTrigger.has(runId)) : [], [expanded, listedUnderTrigger, read.runIds]);
     // Session Info folds an empty Habits from this read too: what writes here, scheduled work included.
     const summaryScope = useActiveServerAccountScope(props.serverId);
-    const scheduledStatus = scheduled.available ? scheduled.status : 'ready';
-    const heldCount = (expanded ? read.runIds.length : 0) + (scheduled.available ? scheduled.rows.length : 0);
+    const scheduledStatus = expanded && scheduled.available ? scheduled.status : 'ready';
+    const heldCount = expanded ? read.runIds.length + (scheduled.available ? scheduled.rows.length : 0) : 0;
     useReportSessionInfoSectionSummary('habits.writesHere', summaryScope ? {
         scope: summaryScope,
         sessionId: props.sessionId,
-        status: (expanded && read.status === 'failed') || scheduledStatus === 'failed' ? 'error'
-            : (!expanded || read.status === 'loaded') && scheduledStatus === 'ready' ? 'ready' : 'loading',
+        status: expanded && (read.status === 'failed' || scheduledStatus === 'failed') ? 'error'
+            : (!expanded || (read.status === 'loaded' && scheduledStatus === 'ready')) ? 'ready' : 'loading',
         coverage: heldCount === 0 && (!expanded || read.hasMore) ? 'partial' : 'complete',
         count: heldCount,
     } : null);
     if (onExpandedChange) {
         return <ItemGroup>
-            {hasScheduled ? (
-                <View testID="session-work-writes-here" collapsable={false}>
-                    <ScheduledWorkflowRows read={scheduled} sessionId={props.sessionId} />
-                </View>
-            ) : null}
             <ExpandableItem
                 testID="session-work-writes-here-disclosure"
                 expanded={expanded}
@@ -79,19 +74,24 @@ const WritesHere = React.memo(function WritesHere(props: Readonly<{
                         {...headerProps}
                         testID="session-work-writes-here-toggle"
                         title={t('sessionWork.scheduled.writesHere')}
-                        detail={hasScheduled ? String(scheduled.rows.length) : undefined}
+                        detail={expanded && hasScheduled ? String(scheduled.rows.length) : undefined}
                         showChevron={false}
                         rightElement={<DisclosureCaret expanded={open} />}
                     />
                 )}
             >
-                {expanded && runIds.length > 0 ? (
-                    <View testID={hasScheduled ? 'session-work-writes-here-runs' : 'session-work-writes-here'} collapsable={false}>
-                        {runIds.map((runId) => <DestinationRun key={runId} runId={runId} serverId={props.serverId}
-                            sessionId={props.sessionId} />)}
-                        {/* A full-width button between rows: the rows above and below own the space around it. */}
-                        {read.hasMore ? <ToolbarButton testID="session-work-writes-here-more" label={t('workflows.destination.history.loadMore')}
-                            hitReach={0} disabled={read.loadingMore} onPress={read.loadMore} /> : null}
+                {expanded && (hasScheduled || runIds.length > 0) ? (
+                    <View testID="session-work-writes-here" collapsable={false}>
+                        {hasScheduled ? <ScheduledWorkflowRows read={scheduled} sessionId={props.sessionId} /> : null}
+                        {runIds.length > 0 ? (
+                            <View testID={hasScheduled ? 'session-work-writes-here-runs' : undefined} collapsable={false}>
+                                {runIds.map((runId) => <DestinationRun key={runId} runId={runId} serverId={props.serverId}
+                                    sessionId={props.sessionId} />)}
+                                {/* A full-width button between rows: the rows above and below own the space around it. */}
+                                {read.hasMore ? <ToolbarButton testID="session-work-writes-here-more" label={t('workflows.destination.history.loadMore')}
+                                    hitReach={0} disabled={read.loadingMore} onPress={read.loadMore} /> : null}
+                            </View>
+                        ) : null}
                     </View>
                 ) : null}
             </ExpandableItem>

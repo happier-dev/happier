@@ -722,6 +722,8 @@ describe('the Session Info page Automations section', () => {
         schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }],
     })]);
     rows = rows.map(row => ({ ...row, scopeSessionId: null }));
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+    sessionInfoDisclosuresState.set('writesHere', true);
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
     await settle();
     await vi.waitFor(() => expect(screen.findHostByTestId('scheduled-workflow:set-1:timer')).not.toBeNull());
@@ -772,7 +774,11 @@ describe('the Session Info page Automations section', () => {
       answer([set]);
       // The HTTP producer carries Account scope explicitly, rather than the
       // older helper's default Session scope. Real Actions derive destinations.
-      if (relation === 'account-writes') rows = rows.map(row => ({ ...row, scopeSessionId: null }));
+      if (relation === 'account-writes') {
+        rows = rows.map(row => ({ ...row, scopeSessionId: null }));
+        const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+        sessionInfoDisclosuresState.set('writesHere', true);
+      }
       const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
       await settle();
       const startsId = 'subject-triggers:set-1:timer';
@@ -830,6 +836,8 @@ describe('the Session Info page Automations section', () => {
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } } },
     }));
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+    sessionInfoDisclosuresState.set('writesHere', true);
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
     await settle();
     await vi.waitFor(() => expect(screen.findByTestId('scheduled-workflow:set-1:timer')).not.toBeNull());
@@ -1137,6 +1145,52 @@ describe('the Session Info page Automations section', () => {
 
     // Focused Account census must remain settled for other surfaces on the same Account!
     expect(getStorage().getState().hasSettledFocusedAccountTriggerRead(activeLifetime)).toBe(true);
+  });
+
+  it('W09: makes 0 account_all automation queries while "Writes here" is collapsed, then loads Account schedules on expand', async () => {
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+    sessionInfoDisclosuresState.remove('writesHere');
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(value => value.key === 'daily-summary-in-session')!;
+    const selection = materializeWorkflowStarterExample(example, {
+      session: { serverId: 'portable-home', sessionId: 'session-1', machineId: 'machine-a' },
+    });
+    if (selection.status !== 'ready') throw new Error('Session-bound example required');
+    answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([]), scopeSessionId: null,
+      target: { kind: 'inline', definition: selection.example.definition },
+      triggers: [{ id: 'timer', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+        triggerDefinitionEnvelope: null, kind: 'schedule', nextRunAt: null,
+        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }],
+    })]);
+    rows = rows.map(row => ({ ...row, scopeSessionId: null }));
+    automationHttp.mockClear();
+
+    const accountAllQueries = () => automationHttp.mock.calls.flatMap(([url, init]) => {
+      if (url.pathname !== '/v3/automations/query') return [];
+      const body = JSON.parse(String(init?.body));
+      if ('subject' in body) return [];
+      const parsed = AutomationDefinitionDetailsRequestSchema.parse(body);
+      return parsed.scopeSessionId === undefined && parsed.scope === undefined ? [parsed] : [];
+    });
+
+    // 1. Collapsed by default: 0 account_all queries; section settles ready; Account schedule hidden.
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await settle();
+    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+    expect(accountAllQueries()).toHaveLength(0);
+    expect(screen.findByTestId('scheduled-workflow:set-1:timer')).toBeNull();
+    expect(screen.findByTestId('session-work-writes-here-toggle')).not.toBeNull();
+
+    // 2. Expanding "Writes here" immediately demands account_all and renders the Account schedule.
+    await screen.pressByTestIdAsync('session-work-writes-here-toggle');
+    await settle();
+    await vi.waitFor(() => expect(accountAllQueries().length).toBeGreaterThanOrEqual(1));
+    await vi.waitFor(() => expect(screen.findByTestId('scheduled-workflow:set-1:timer')).not.toBeNull());
+
+    // 3. Collapsing "Writes here" withdraws the expanded presentation.
+    await screen.pressByTestIdAsync('session-work-writes-here-toggle');
+    await settle();
+    expect(screen.findByTestId('scheduled-workflow:set-1:timer')).toBeNull();
+    sessionInfoDisclosuresState.remove('writesHere');
   });
 
 });

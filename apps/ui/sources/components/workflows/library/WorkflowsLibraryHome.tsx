@@ -20,6 +20,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { workflowListFilterFieldsV1 } from '@happier-dev/protocol/workflows/listing/workflowListFilterV1';
 
 import { useGlobalSearchParams, useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -155,6 +156,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const columnHeadsPage = useWorkflowsColumnHeadsPage();
     const phone = useViewportClass() === 'compact';
     const focused = useIsFocused();
+    const presented = useLayoutPresentationActive();
     // The one Workflow library controller (R8-7): the column beside this page narrows through the same draft. A phone's
     // main-screen head lends its own instance, and then owns the scope line and search (owner 11-11).
     const lent = useWorkflowsColumnLentLibrary();
@@ -174,8 +176,16 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         return () => dismissWorkflowLibraryDeletionReceipt(definitionId);
     }, [focused, library.deletedDefinitionId]);
     const { libraryIsEmpty } = libraryView;
-    // Only an empty library needs history to distinguish first visit from returning to it.
-    const history = useWorkflowRunWindow('all', { enabled: libraryIsEmpty });
+    const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
+    const addressedHome = readSessionRouteServerId(params);
+    const deleted = library.deletedDefinitionId !== null;
+    const firstVisitEligible = !(addressedHome && typeof params.trigger === 'string')
+        && libraryIsEmpty
+        && !deleted
+        && needle.length === 0
+        && !workflowListFilterFieldsV1.some(field => field.isActive(libraryView.filters));
+    // Only a presented, eligible empty library needs history to distinguish first visit from returning to it.
+    const history = useWorkflowRunWindow('all', { enabled: firstVisitEligible, demanded: presented });
     const allRows = libraryView.rows;
     const rows = React.useMemo(() => allRows.filter((row): row is LibraryRow => row.group !== 'builtin'), [allRows]);
     const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows, titlesEnabled: false });
@@ -184,8 +194,6 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
     }, []);
-    const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
-    const addressedHome = readSessionRouteServerId(params);
     const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, register,
         deepLinkAutomationId: !addressedHome && typeof params.trigger === 'string' ? params.trigger : null }),
         [accountEditor, register, params.trigger, addressedHome]);
@@ -252,7 +260,6 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: t('workflows.destination.columns.workflow') }, anatomy.fields ?? [],
     ), [anatomy.fields]);
-    const deleted = library.deletedDefinitionId !== null;
     // Built-ins share the filter but live outside this Collection's reachable focus rows.
     const visibleKeys = model.keys;
     const visibleKeysRef = React.useRef(visibleKeys);
@@ -301,9 +308,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         return keys.length === 0 ? undefined : keys;
     }, [carriedRowKey, deepLinkedRowKey]);
 
-    const firstVisit = !(addressedHome && typeof params.trigger === 'string') && libraryIsEmpty && history.status === 'loaded' && history.rows.length === 0
-        && needle.length === 0 && !workflowListFilterFieldsV1.some(field => field.isActive(libraryView.filters));
-    if (firstVisit && !deleted) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow} onCreateWithAgent={createWithAgent} />;
+    const firstVisit = firstVisitEligible && history.status === 'loaded' && history.runIds.length === 0;
+    if (firstVisit) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow} onCreateWithAgent={createWithAgent} />;
 
     const search = <CompactSearchField testID="workflows-home:search" accessibilityLabel={t('workflows.destination.searchPlaceholder')}
         placeholder={t('workflows.destination.searchPlaceholder')} value={query} onChangeText={libraryView.setSearchQuery} style={phone ? styles.searchPhone : styles.search} />;
