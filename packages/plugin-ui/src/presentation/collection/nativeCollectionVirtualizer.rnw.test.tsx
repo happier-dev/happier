@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { NATIVE_COLLECTION_VIRTUALIZER } from './nativeCollectionVirtualizer.js';
 import type { CollectionVirtualizerHandle } from './collectionVirtualizer.js';
+import { encodeHappierSectionRowCellKey } from './semantics.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../presentationHost/context.js';
 
 // Browser layout and scrolling are the boundary jsdom lacks. RNW's actual
@@ -80,7 +81,7 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
   // QB57's owner-approved gate compares collection sizes at identical geometry;
   // the platform's initial scroll-to-top batch is characterized, not forbidden.
   const characterize = async (count: number) => {
-    const items = Array.from({ length: count }, (_, index) => ({ index }));
+    const items = Array.from({ length: count }, (_, index) => ({ index, id: String(index) }));
     let handle: CollectionVirtualizerHandle | null = null;
     const view = mountThroughReactNativeWeb(NATIVE_COLLECTION_VIRTUALIZER.render<(typeof items)[number]>({
       ...(kind === 'flat' ? { kind, items } : {
@@ -91,7 +92,8 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
         ],
         renderSectionHeader: (index: number) => <View testID={`heading-${index}`} style={{ height: rowHeight }} />,
       }),
-      keyForItem: item => String(item.index),
+      // List encodes author row identities; a synthetic section header has no row id.
+      keyForItem: item => encodeHappierSectionRowCellKey(item.id),
       renderItem: item => <View testID={`entry-${item.index}`} style={{ height: rowHeight }}><Text>{item.index}</Text></View>,
       role: 'list',
       testID: 'window',

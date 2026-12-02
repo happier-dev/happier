@@ -82,8 +82,17 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
     request.onHandle(handle);
     return () => request.onHandle(null);
   }, [handle, request.onHandle]);
-  const sections = request.kind === 'sections' ? request.sections : undefined;
-  const sectionIndices = useMemo(() => new Map(sections?.map((section, index) => [section, index])), [sections]);
+  const authorSections = request.kind === 'sections' ? request.sections : undefined;
+  const sections = useMemo(() => authorSections?.map(section => ({
+    ...section,
+    // RN/RNW also key synthetic header/footer view tokens. Their section-local
+    // index is null; only actual rows may reach the author's row key extractor.
+    keyExtractor: (item: Item, index: number | null) => index === null
+      ? section.key : requestRef.current.keyForItem(item, index),
+  })), [authorSections]);
+  const sectionIndices = useMemo(() => new Map<Readonly<{ key: string }>, number>(
+    sections?.map((section, index) => [section, index]),
+  ), [sections]);
   // RNW truncates the unmeasured tail spacer. Its list footer can therefore appear at the end
   // of the measured window and move while the reader is trying to press it. The last section's
   // footer is a real virtualized cell after all its rows.
@@ -170,7 +179,7 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
       // @ts-expect-error RN's role union omits RNW's standard listbox role.
       role={request.role}
       ref={grouped}
-      sections={request.sections}
+      sections={sections!}
       stickySectionHeadersEnabled={stickyHeaders}
       renderItem={renderGroupedItem}
       renderSectionHeader={renderSectionHeader}
