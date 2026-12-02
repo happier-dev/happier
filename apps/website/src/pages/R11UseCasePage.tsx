@@ -5,9 +5,17 @@ import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
 import { fitted, shot, walkHTML } from '../r11/editorialRenderer';
+import USE_CASE_DEMOS from '../r11/useCaseDemos';
 
 function resolveRoute(slug: string): string {
     return slug.startsWith('/') ? slug : `/features/${slug}`;
+}
+
+/** A demo figure's markup (src/r11/useCaseDemos). Kept out of useCases.ts, which the nav ships to every page. */
+function demoHTML(id: string): string {
+    const html = USE_CASE_DEMOS[id];
+    if (!html) throw new Error(`No use-case demo named ${id}`);
+    return html;
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -15,6 +23,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 /** A use-case shot as the editorial renderer's picture: real captures, lab exports and media exports keep their crops.
  *  `mcrop` is the phone framing (editorialRenderer `shot()`); without one the shot keeps its desktop crop on phones. */
 function picOf(s: UseCaseShot, mcrop = s.mcrop) {
+    if (s.kind === 'demo') return { html: demoHTML(s.id), ar: s.ar, w: s.w, alt: s.alt };
     if (s.kind === 'real') return { real: s.id, crop: s.crop, mcrop, alt: s.alt };
     const src = s.kind === 'lab' ? { lab: s.id } : { r11: s.id };
     return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt };
@@ -45,11 +54,15 @@ function journeyHTML(useCase: UseCaseRecord): string {
 
 export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
     const siblings = USE_CASES.filter((item) => item.slug !== useCase.slug);
-    const hero = shot(picOf(useCase.heroShot), { eager: true });
+    const heroShot = useCase.heroShot;
+    const hero = heroShot.kind === 'demo' ? null : shot(picOf(heroShot), { eager: true });
 
     return (
         <R11Layout activeSlug={`use-cases/${useCase.slug}`} mood={useCase.mood}>
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
+            {(useCase.styles ?? []).map((name) => (
+                <link key={name} rel="stylesheet" href={`/r11/styles/${name}.css`} />
+            ))}
             <style>{`
               .uc-spot-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 20px; font-size: 14.5px; font-weight: 500; color: var(--sun-ink); transition: color .2s; }
               .uc-spot-link:hover { color: var(--fg); }
@@ -95,11 +108,18 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 data-disc="0.5,0.12,1.1"
                             >
                                 <canvas className="art" aria-hidden="true" />
-                                <div
-                                    className="ed-hero__desk"
-                                    style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
-                                    dangerouslySetInnerHTML={{ __html: hero.html }}
-                                />
+                                {hero ? (
+                                    <div
+                                        className="ed-hero__desk"
+                                        style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
+                                        dangerouslySetInnerHTML={{ __html: hero.html }}
+                                    />
+                                ) : (
+                                    <div
+                                        className="ed-hero__stage"
+                                        dangerouslySetInnerHTML={{ __html: demoHTML(heroShot.id) }}
+                                    />
+                                )}
                             </div>
                             <figcaption className="ed-cap">
                                 <span>{useCase.heroCaption}</span>

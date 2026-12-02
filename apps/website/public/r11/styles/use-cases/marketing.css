@@ -1,0 +1,904 @@
+/* Marketing use case (/use-cases/marketing): the layout around the feature pages' own pieces. Every figure draws with the
+   Design, Growth and Insights classes (styles/features/*.css, scoped by the .ed--design / .ed--growth / .ed--insights
+   wrapper each demo carries); this file only places them: the Studio pair, the variant row, the handoff steps, the share
+   sheet, the queue's "Runs on" list. Colour means state only (green live, rose critical, amber warning). */
+
+.mk {
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+}
+.mk .tnum {
+  font-variant-numeric: tabular-nums;
+}
+.mk code {
+  font: 500 0.92em/1 var(--mono);
+}
+.mk-k {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.mk-card {
+  padding: 18px;
+}
+
+/* A comment pinned to the page: the commenter's face, then the words. */
+.mk-pin {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 220px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 14px 14px 14px 4px;
+  font: 500 11.5px/1.3 var(--sans);
+  color: #221c18;
+  background: #fff;
+  box-shadow:
+    0 8px 22px -10px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(34, 28, 24, 0.08);
+}
+.mk-pin i {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font: 600 10.5px/1 var(--sans);
+  font-style: normal;
+  color: #fff;
+  background: var(--c);
+}
+.mk-pin span {
+  white-space: nowrap;
+}
+
+/* The campaign visual: the launch page's band hero at social-card proportions (1.91:1). */
+.mk-social {
+  container-type: inline-size;
+  overflow: hidden;
+  aspect-ratio: 1.91;
+  border-radius: 6px;
+  box-shadow: var(--dz-frame-sh);
+}
+.mk .mk-social__nw {
+  --u: calc(100cqw / 1200);
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: 100%;
+  background: var(--acc);
+}
+.mk .mk-social__nw .nw-hero {
+  flex: 1;
+  padding: 0 calc(var(--u) * 80);
+  text-align: left;
+  background: none;
+}
+.mk .mk-social__nw .nw-hero h4 {
+  font-size: calc(var(--u) * 108);
+  color: var(--nw-paper);
+}
+.mk .mk-social__nw .nw-hero p {
+  margin-top: calc(var(--u) * 26);
+  font-size: calc(var(--u) * 40);
+  color: color-mix(in srgb, var(--nw-paper) 82%, transparent);
+}
+.mk .mk-social__nw .nw-bag {
+  flex: none;
+  width: calc(var(--u) * 360);
+  height: calc(var(--u) * 470);
+  margin-right: calc(var(--u) * 90);
+  background: none;
+}
+.mk .mk-social__nw .nw-bag i {
+  width: calc(var(--u) * 260);
+  height: calc(var(--u) * 360);
+  background: var(--nw-ink);
+}
+.mk .mk-social--center .nw-bag i,
+.mk .mk-social--band .nw-bag i {
+  background: var(--acc);
+}
+/* Too small to read: the card keeps its name and the bag. */
+@container (max-width: 240px) {
+  .mk .mk-social__nw .nw-hero p {
+    display: none;
+  }
+}
+.mk-social--center .mk-social__nw {
+  background: var(--nw-paper);
+}
+.mk-social--center .mk-social__nw .nw-hero h4 {
+  color: var(--nw-ink);
+}
+.mk-social--center .mk-social__nw .nw-hero p {
+  color: var(--nw-mute);
+}
+.mk-social--band .mk-social__nw {
+  background: var(--nw-ink);
+}
+
+/* Frames fill the slot the layout gives them (design.css sizes them for its own canvas). */
+.mk .dz-frame {
+  width: 100%;
+}
+
+/* ── Hero: Studio with the launch page at two widths ─────────────────────────────────────────────────────────────── */
+.ed-hero__stage:has(> .mk-hero) {
+  flex: 1 1 auto;
+  width: min(100%, 1060px);
+}
+.mk-hero {
+  width: min(100%, 1060px);
+  margin-inline: auto;
+}
+.mk-studio {
+  overflow: hidden;
+  border-radius: 14px;
+}
+.mk-bar {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.mk-bar .dz-bar__id {
+  margin-right: auto;
+}
+.mk-canvas {
+  padding: clamp(18px, 3vw, 40px);
+  background-color: var(--dz-canvas);
+  background-image: radial-gradient(var(--dz-dot) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+}
+.mk-pair {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(16px, 3vw, 36px);
+}
+.mk-col--desk {
+  flex: 0 1 72%;
+  min-width: 0;
+}
+.mk-col--phone {
+  position: relative;
+  flex: 0 1 21%;
+  min-width: 0;
+}
+.mk .mk-col .dz-frame {
+  width: 100%;
+}
+.mk-pin--hero {
+  left: 14%;
+  top: 34%;
+  max-width: 150px;
+}
+.mk-pin--hero span {
+  white-space: normal;
+}
+
+/* ── 2.1 Design: three directions ──────────────────────────────────────────────────────────────────────────────── */
+.mk-card__h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.mk-card__h p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--fg-3);
+}
+.mk-card__h b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-card__h span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mk-seg {
+  flex: none;
+}
+.mk-seg span {
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.mk-seg span.is-on {
+  color: var(--fg);
+  background: var(--fill-3, rgba(255, 255, 255, 0.1));
+}
+.mk-vars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.mk-var {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.mk-var__page {
+  position: relative;
+}
+.mk .mk-var__frame {
+  --sp: 40;
+}
+/* A direction's thumbnail is its first screen: nav and hero, no plans. */
+.mk .mk-hero-only .dz-frame__box {
+  aspect-ratio: 1440 / 640;
+}
+.mk .mk-var__frame .dz-frame__box {
+  border-radius: 6px;
+}
+.mk-var.is-on .dz-frame__box,
+.mk-var.is-on .mk-social {
+  box-shadow:
+    0 0 0 2.5px var(--dz-sel),
+    var(--dz-frame-sh);
+}
+.mk-var .dz-var__n {
+  margin-top: 0;
+}
+.mk-var .dz-var__n em {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+  font-style: normal;
+  color: var(--dz-sel);
+}
+.mk-pin--var {
+  right: -6px;
+  bottom: -12px;
+}
+
+/* ── 2.2 Ship: approved frame, pull request, production ────────────────────────────────────────────────────────── */
+.mk-ship .mk-card {
+  display: grid;
+  gap: 4px;
+}
+.mk-step {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 16px;
+  align-items: center;
+}
+.mk .mk-step__pic .dz-frame {
+  width: 100%;
+}
+.mk-step__h {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+.mk-step__h b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-step__h small,
+.mk-pr__h small,
+.mk-dep small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.mk-sent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-2);
+}
+.mk-sent b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-join {
+  display: grid;
+  place-items: center;
+  height: 22px;
+  color: var(--fg-4, var(--fg-3));
+}
+.mk-pr,
+.mk-dep {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--fill-1, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--line);
+}
+.mk-pr__h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--fg-2);
+}
+.mk-pr__h b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-pr__h small {
+  margin-left: auto;
+}
+.mk-pr__rows {
+  display: grid;
+  gap: 7px;
+}
+.mk-pr__rows li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+.mk-pr__rows li > svg {
+  color: var(--fg-3);
+}
+.mk-pr__rows li:not(:last-child) > svg {
+  color: var(--green, #4cc38a);
+}
+.mk-pr__rows em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--azure);
+  white-space: nowrap;
+}
+.mk-dep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mk-dep__ic {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--fg-2);
+  background: var(--fill-2, rgba(255, 255, 255, 0.07));
+}
+.mk-dep p {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.mk-dep b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.mk-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green, #4cc38a);
+}
+
+/* ── 2.4 Post ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+.mk-post .gr-approve {
+  width: 100%;
+}
+.mk-social--post {
+  width: min(100%, 300px);
+}
+.mk .mk-post__f {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mk-when {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+/* ── 2.5 Measure: the live card beside the funnel ──────────────────────────────────────────────────────────────── */
+.mk-meas {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.mk-src {
+  margin-top: 14px;
+}
+.mk-src .ins-row__n small {
+  margin-left: 8px;
+  font: 500 11px/1 var(--mono);
+  color: var(--fg-3);
+}
+.mk-tag {
+  position: static;
+  margin-left: auto;
+  transform: none;
+}
+/* The funnel beside the live card: Insights' own compact (phone) step layout, so each bar keeps its width. */
+.mk-meas .ins-fn__step {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 't n' 'track track' 'drop drop';
+  row-gap: 6px;
+}
+.mk-meas .ins-fn__n {
+  grid-template-columns: auto auto;
+  gap: 8px;
+}
+.mk-meas .ins-fn__track {
+  height: 20px;
+}
+.mk-meas .ins-fn__now {
+  height: 10px;
+}
+.mk-meas .ins-fn__drop {
+  justify-content: flex-start;
+  height: 30px;
+  padding-left: 2px;
+  background: none;
+}
+
+/* ── 2.6 Next change ───────────────────────────────────────────────────────────────────────────────────────────── */
+.mk-next__cmp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.mk-next__cmp .ins-dp__cell em code {
+  font-size: 0.95em;
+}
+.mk-next__agent {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.mk-next__say {
+  margin: 8px 0 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.mk-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.mk .mk-diff__frame {
+  width: 100%;
+}
+.mk .mk-diff__frame .dz-frame__box {
+  aspect-ratio: 390 / 236;
+}
+.mk .mk-diff .nw-plans {
+  padding-top: calc(var(--u) * 18);
+}
+.mk-next__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* ── Spotlight: share a frozen preview ─────────────────────────────────────────────────────────────────────────── */
+.mk-rev {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  gap: 18px;
+  align-items: center;
+}
+.mk .mk-rev__page .dz-frame {
+  width: 100%;
+}
+.mk .mk-rev__page .dz-frame__box {
+  aspect-ratio: 390 / 620;
+}
+/* Mika's earlier comment rests as a face; the client's open one shows its words. */
+.mk-pin--a {
+  right: 9%;
+  top: 19%;
+  padding: 3px;
+}
+.mk-pin--a span {
+  display: none;
+}
+.mk-pin--b {
+  left: 18%;
+  top: 41%;
+  max-width: 170px;
+}
+.mk-pin--a span,
+.mk-pin--b span {
+  white-space: normal;
+}
+.mk-share {
+  padding: 16px;
+}
+.mk-share__h {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 12px;
+}
+.mk-share__h b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-share__h small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.mk-share__rows {
+  display: grid;
+}
+.mk-share__rows li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.mk-share__rows p {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.mk-share__rows b {
+  font-weight: 500;
+  color: var(--fg);
+}
+.mk-share__rows small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.mk-share__rows em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.mk-share__av {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font: 600 11px/1 var(--sans);
+  color: #fff;
+  background: var(--c);
+}
+.mk-share__pub {
+  margin-top: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--fill-1, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--line);
+}
+.mk-share__pub > p:first-child {
+  display: flex;
+  gap: 10px;
+  color: var(--fg-2);
+}
+.mk-share__pub > p:first-child > span {
+  display: grid;
+  gap: 3px;
+}
+.mk-share__pub b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-share__pub small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-3);
+}
+.mk-share__acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* ── Spotlight: the queue and where it runs ─────────────────────────────────────────────────────────────────────── */
+.mk .mk-runs__list {
+  gap: 8px;
+  min-height: 0;
+}
+.mk-runs__on {
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.mk-runs__on ul {
+  display: grid;
+  gap: 6px;
+}
+.mk-runs__on li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.mk-runs__on li.is-on {
+  border-color: color-mix(in srgb, var(--fg) 28%, transparent);
+}
+.mk-runs__on p {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.mk-runs__on b {
+  font-weight: 500;
+  color: var(--fg);
+}
+.mk-runs__on small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.mk-runs__ic {
+  color: var(--fg-2);
+}
+
+/* ── Phones: one idea per frame, nothing wider than the screen ─────────────────────────────────────────────────── */
+.mk-only-n {
+  display: none !important;
+}
+@media (max-width: 720px) {
+  .mk-hide-n {
+    display: none !important;
+  }
+  .mk-only-n {
+    display: flex !important;
+  }
+  span.mk-only-n {
+    display: inline !important;
+  }
+  .mk {
+    font-size: 12px;
+  }
+  .mk-card {
+    padding: 12px;
+  }
+  .mk-tabs {
+    width: 100%;
+    margin-bottom: 10px;
+  }
+  .mk-tabs span {
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  /* Hero: the Studio window keeps both widths; the comment is the one thing pinned. */
+  .mk-bar {
+    padding: 8px 10px;
+  }
+  .mk-bar .dz-faces {
+    display: none;
+  }
+  .mk-canvas {
+    padding: 14px 12px;
+  }
+  .mk-pin {
+    gap: 5px;
+    padding: 3px 7px 3px 3px;
+    font-size: 10px;
+  }
+  .mk-pin i {
+    width: 16px;
+    height: 16px;
+    font-size: 9px;
+  }
+  .mk-pin--hero {
+    left: 30%;
+    top: 30%;
+    padding: 3px;
+  }
+  .mk-pin--hero span {
+    display: none;
+  }
+
+  /* 2.1: one direction at a time, chosen from the tabs; its social card beside the page. */
+  .mk-card__h {
+    margin-bottom: 10px;
+  }
+  .mk-card__h span {
+    display: none;
+  }
+  .mk-vars {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mk-var:not(.is-on) {
+    display: none;
+  }
+  .mk-var .dz-var__n {
+    display: none;
+  }
+  .mk-var__soc {
+    width: 62%;
+  }
+  .mk-pin--var {
+    right: 4px;
+    bottom: -10px;
+  }
+
+  /* 2.2: the frame shrinks beside its words. */
+  .mk-step {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    gap: 10px;
+  }
+  .mk-step .mk-k {
+    display: none;
+  }
+  .mk-step__h {
+    margin-bottom: 6px;
+  }
+  .mk-sent {
+    align-items: flex-start;
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  .mk-pr,
+  .mk-dep {
+    padding: 10px 11px;
+  }
+  .mk-pr__h small {
+    display: none;
+  }
+  .mk-pr__rows li > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mk-dep small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mk-join {
+    height: 16px;
+  }
+
+  /* 2.3: the two critical changes and the button; the reasons return on wider screens. */
+  .mk-crawl .gr-diff__h small,
+  .mk-crawl .gr-diff__rows small,
+  .mk-crawl .gr-diff__f small {
+    display: none;
+  }
+
+  /* 2.4: part one with its picture; part two and Publish now return on wider screens. */
+  .mk-social--post {
+    width: 50%;
+  }
+  .mk-post .gr-media {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  /* 2.5: the live bars above the funnel. */
+  .mk-meas {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .mk-meas .ins-win {
+    padding: 12px 14px;
+  }
+  .mk-meas .ins-live__last {
+    display: none !important;
+  }
+  .mk-meas .ins-bars {
+    height: 30px;
+    margin-top: 6px;
+  }
+  .mk-meas .ins-fn__step {
+    row-gap: 4px;
+  }
+  .mk-meas .ins-env span {
+    display: none;
+  }
+  .mk-meas .ins-live__nums {
+    margin-top: 6px;
+  }
+  .mk-meas .ins-live__nums p {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .mk-meas .ins-live__nums b {
+    font-size: 22px;
+  }
+  .mk-meas .ins-fn__t small,
+  .mk-meas .ins-fn__drop {
+    display: none;
+  }
+  .mk-meas .ins-fn__steps {
+    margin-top: 8px !important;
+    gap: 2px;
+  }
+  .mk-meas .ins-fn__track {
+    height: 12px;
+  }
+  .mk-meas .ins-fn__now {
+    height: 8px;
+  }
+
+  /* 2.6: the drop, then the proposal; Now and Proposed become tabs. */
+  .mk-next__cmp {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: 10px;
+  }
+  .mk-next .ins-dp__lead {
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    column-gap: 10px;
+    padding: 0;
+  }
+  .mk-next .ins-dp__lead > span {
+    grid-column: 1 / -1;
+  }
+  .mk-next .ins-dp__lead > b {
+    font-size: 22px;
+  }
+  .mk-next__agent {
+    padding-top: 10px;
+  }
+  .mk-next__agent .mk-sent {
+    margin-bottom: 10px;
+  }
+  .mk-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mk-diff__now,
+  .mk-diff .mk-k {
+    display: none;
+  }
+  .mk .mk-diff__frame .dz-frame__box {
+    aspect-ratio: 390 / 210;
+  }
+  .mk-next__acts {
+    display: none;
+  }
+  .mk-next .mk-tabs {
+    margin-bottom: 8px;
+  }
+
+  /* Spotlights: the share sheet alone (the pinned comments are in the hero and the walkthrough). */
+  .mk-rev {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mk-rev__page {
+    display: none;
+  }
+  .mk-share {
+    padding: 11px;
+  }
+  .mk-share__rows small,
+  .mk-share__pub small {
+    font-size: 11px;
+  }
+
+}

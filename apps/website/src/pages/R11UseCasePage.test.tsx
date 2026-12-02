@@ -55,3 +55,25 @@ describe('a use-case page on phones', () => {
     expect(second.querySelector('.ed-fit > .ed-shot')).not.toBeNull();
   });
 });
+
+describe('a use-case page whose features have no capture yet', () => {
+  it('draws its demo figures as HTML in the hero, the walkthrough and the spotlights, with the stylesheets they need', () => {
+    const useCase = USE_CASES.find((uc) => uc.slug === 'marketing');
+    expect(useCase).toBeDefined();
+    const page = render(useCase as UseCaseRecord);
+
+    // The hero is the demo itself, not a capture.
+    expect(page.querySelector('.ed-hero__stage [role="img"]')).not.toBeNull();
+    expect(page.querySelector('.ed-hero__desk')).toBeNull();
+
+    // Every walkthrough stop and both spotlights fit their HTML figure like a capture.
+    const stops = page.querySelectorAll('#journey .ed-walk__screen .ed-layer');
+    expect(stops.length).toBe(useCase?.journeySteps.length);
+    stops.forEach((stop) => expect(stop.querySelector('.ed-fit--html [role="img"]')).not.toBeNull());
+    expect(page.querySelectorAll('#spotlights .ed-spot__pic .ed-fit--html [role="img"]').length).toBe(2);
+
+    // The feature pages' own stylesheets draw those figures.
+    const sheets = [...page.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute('href'));
+    expect(sheets).toEqual(expect.arrayContaining(useCase?.styles?.map((name) => `/r11/styles/${name}.css`) ?? []));
+  });
+});

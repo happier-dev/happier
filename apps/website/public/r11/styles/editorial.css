@@ -623,9 +623,10 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   /* A desktop frame is too small to read at phone width: show its top-left region near real size, bleeding off the frame. */
   .ed-walk__screen, .ed-lg__fig .ed-frame { aspect-ratio: 1 / 1.02; }
   .ed-walk__screen .ed-layer, .ed-lg__fig .ed-layer { --pad: 16px; place-items: start; padding-right: 0; padding-bottom: 0; }
-  .ed-walk__screen .ed-fit:not(.ed-fit--phone, [data-mcrop-fit]), .ed-lg__fig .ed-fit:not(.ed-fit--phone, .ed-fit--html, [data-mcrop-fit], .only-narrow > .ed-fit) { width: 175cqw; }
-  /* A figure with its own phone crop (mcrop) fits the frame instead of bleeding off it. */
-  .ed-walk__screen .ed-layer:has(> [data-mcrop-fit]), .ed-lg__fig .ed-layer:has(> [data-mcrop-fit], > .only-narrow) { place-items: center; padding: 16px; }
+  .ed-walk__screen .ed-fit:not(.ed-fit--phone, .ed-fit--html, [data-mcrop-fit]), .ed-lg__fig .ed-fit:not(.ed-fit--phone, .ed-fit--html, [data-mcrop-fit], .only-narrow > .ed-fit) { width: 175cqw; }
+  /* A figure with its own phone crop (mcrop), or an HTML recreation that lays itself out for phones, fits the frame instead of bleeding off it. */
+  .ed-walk__screen .ed-layer:has(> [data-mcrop-fit], > .ed-fit--html), .ed-lg__fig .ed-layer:has(> [data-mcrop-fit], > .only-narrow) { place-items: center; padding: 16px; }
+  .ed-walk__screen .ed-fit--html { width: 100%; max-width: none; }
   .ed-walk__screen .ed-shot, .ed-lg__fig .ed-shot { --cap-r: 12px 0 0 0; }
   .ed-lg__fig .ed-layer:has(.ed-code) { place-items: center; padding: 14px; }
   .ed-lg__fig .ed-fit .ed-code { width: 100%; }

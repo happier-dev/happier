@@ -30,6 +30,17 @@ export type UseCaseShot =
           mcrop?: [number, number, number, number];
           /** 1 for a 1x export, so the crop never renders past its pixels (default 2). */
           density?: number;
+      }
+    | {
+          /** An HTML recreation from `useCaseDemos/` (no capture shows the feature yet). It draws with the classes of the
+           *  feature pages it belongs to, so the record names their stylesheets in `styles`. `ar` and `w` size it like
+           *  editorialRenderer `fitted({ html })`; `alt` is carried by the demo's own `role="img"` label. */
+          kind: 'demo';
+          id: string;
+          ar: number;
+          w: number;
+          alt: string;
+          mcrop?: undefined;
       };
 
 export type UseCaseJourneyStep = {
@@ -102,6 +113,8 @@ export type UseCaseRecord = {
     outcomes: [UseCaseOutcome, UseCaseOutcome, UseCaseOutcome];
     usedFeatures: UseCaseFeatureLink[];
     faq: UseCaseFaq[];
+    /** Extra stylesheets under /r11/styles/ (without `.css`) that this page's demo figures draw with. */
+    styles?: string[];
 };
 
 export const USE_CASES: UseCaseRecord[] = [
@@ -1695,5 +1708,263 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Not yet. Temporary computers are part of Happier 0.3, now in alpha. Stable 0.2 can’t start one.',
             },
         ],
+    },    {
+        slug: 'marketing',
+        label: 'Marketing',
+        hint: 'Design, ship, crawl, post and measure a launch',
+        icon: 'target',
+        mood: 'ember',
+        palette: 'sand',
+        eyebrow: 'USE CASE · MARKETING',
+        title: 'Design it, ship it, grow it.',
+        lede: 'Design the landing page and campaign visuals on your real tokens, hand the chosen layout straight to a coding agent, catch SEO mistakes right after the deploy, approve and schedule social posts, and let live signup funnels guide the next change.',
+        heroShot: {
+            kind: 'demo',
+            id: 'marketing/hero',
+            ar: 1.6,
+            w: 1060,
+            alt: 'Happier Design Studio with a winter launch page open at desktop and phone widths and a comment pinned to the phone layout.',
+        },
+        heroCaption: 'Northwind’s winter launch page in Studio, at desktop and phone width, on the project’s own tokens.',
+        walkEyebrow: 'ONE LAUNCH, START TO FINISH',
+        walkTitle: 'From three landing page directions on Monday to the next change on Friday.',
+        walkLede: 'Step through one launch for Northwind, a coffee roaster: the page, the release, the crawl, the posts, the numbers, and the change the numbers asked for.',
+        metaTitle: 'Happier for Marketing · Design, Ship and Grow a Launch',
+        metaDescription:
+            'Design a landing page on your real tokens, ship it with a coding agent, catch SEO mistakes after the deploy, approve posts and watch the signup funnel.',
+        ogTitle: 'Happier for Marketing',
+        ogDescription:
+            'Design, ship and grow a launch in one place, with Happier Design, Growth and Insights. Every post and every fix waits for your approval.',
+        journeySteps: [
+            {
+                step: '01',
+                station: 'Design',
+                icon: 'palette',
+                time: 'Mon 10:00 AM',
+                title: 'Design the landing page and campaign visuals on your real tokens',
+                detail: 'Pull your design tokens from your repository, live site, or brand screenshots once, so every teammate and agent works inside the same visual system. Run a design panel to compare landing page and campaign visual variants side by side at desktop and phone widths, then blend the strongest parts into one layout.',
+                featureSlug: '/features/design',
+                featureLabel: 'Design',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/design',
+                    ar: 1.9,
+                    w: 960,
+                    alt: 'Three directions for a launch page, each with its social card, and a comment pinned to the chosen one.',
+                },
+            },
+            {
+                step: '02',
+                station: 'Ship',
+                icon: 'rocket',
+                time: 'Tue 2:10 PM',
+                title: 'Hand the approved layout to a coding agent and ship',
+                detail: 'Hand the approved frame to Claude Code, Codex, or Antigravity. The agent receives the exact tokens, layout, and responsive targets, builds the page in your codebase, and opens a pull request with a live preview to check in the browser panel. Approve it and ship through Deployments, with rollback ready.',
+                featureSlug: '/features/deployments',
+                featureLabel: 'Deployments',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/ship',
+                    ar: 1.25,
+                    w: 700,
+                    alt: 'The approved frame sent to Claude Code, a pull request with a preview, and the release live in Production.',
+                },
+            },
+            {
+                step: '03',
+                station: 'Crawl',
+                icon: 'search',
+                time: 'Tue 3:34 PM',
+                title: 'Catch SEO regressions right after the deploy',
+                detail: 'The moment the launch deploy succeeds, Growth crawls your site and diffs it against your last healthy release: status codes, noindex tags, canonicals, titles, Open Graph cards, JSON-LD, and robots.txt. Tap Fix with agent to open a session with the pages and the deploy commit attached, and review a draft pull request.',
+                featureSlug: '/features/growth',
+                featureLabel: 'Growth',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/crawl',
+                    ar: 1.6,
+                    w: 700,
+                    alt: 'A crawl after the deploy flagging a missing social card on /launch and a noindex tag on /pricing.',
+                },
+            },
+            {
+                step: '04',
+                station: 'Posts',
+                icon: 'chat',
+                time: 'Tue 4:20 PM',
+                title: 'Approve and schedule agent-drafted social posts',
+                detail: 'Ask an agent to turn your release notes and campaign visuals into posts for Bluesky, X, or LinkedIn. It checks each platform’s character limits, media rules, and thread support first, then shows the exact text, image, alt text, and character count. Nothing publishes without your approval.',
+                featureSlug: '/features/growth',
+                featureLabel: 'Growth',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/post',
+                    ar: 1.05,
+                    w: 560,
+                    alt: 'A two-part Bluesky thread with its campaign visual and alt text, waiting for approval.',
+                },
+            },
+            {
+                step: '05',
+                station: 'Measure',
+                icon: 'chart',
+                time: 'Wed 9:40 AM',
+                title: 'Watch visits, sources, and the signup funnel in Insights',
+                detail: 'Open Insights right after the posts go out to watch cookieless pageviews, referrers, and UTM campaigns on a live 30-minute graph. Follow the signup funnel to see conversion, drop-offs, and the median time from landing to signing up, and tap the launch marker to compare before and after the release.',
+                featureSlug: '/features/insights',
+                featureLabel: 'Insights',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/measure',
+                    ar: 1.6,
+                    w: 900,
+                    alt: 'Live visitors by source next to the signup funnel since the launch release.',
+                },
+            },
+            {
+                step: '06',
+                station: 'Next change',
+                icon: 'agent',
+                time: 'Fri 10:15 AM',
+                title: 'Let real numbers drive the next change',
+                detail: 'When Insights shows visitors stalling on /pricing, or Growth highlights a page with many impressions and few clicks, open a session straight from that finding. The agent sees the event shifts, errors, and commits together, and proposes the next variant in Design or opens a draft pull request for your review.',
+                featureSlug: '/features/design',
+                featureLabel: 'Design',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/next',
+                    ar: 1.35,
+                    w: 700,
+                    alt: 'A drop at the plan step after the release, and an agent’s proposed plan card beside the current one.',
+                },
+            },
+        ],
+        spotlights: [
+            {
+                eyebrow: 'TEAM AND CLIENT REVIEW',
+                title: 'Share a frozen preview and collect comments on the exact element.',
+                text: 'Invite collaborators to pin comments directly onto specific elements, or publish a frozen preview link so a client reviews the layout without creating a Happier account. It works the same for a small product team signing off on a launch and for a design studio reviewing a campaign with a client.',
+                points: [
+                    'The public link shows one revision; later edits and private comments stay in the project.',
+                    'Each client gets its own project, design system, Environment, and Growth site.',
+                    'A comment can ask an agent for a change that you accept or reject.',
+                ],
+                caption: 'Share the launch with your Team, a client, or anyone through a frozen public preview.',
+                palette: 'sand',
+                disc: '0.72,0.24,0.95',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/review',
+                    ar: 1.2,
+                    w: 600,
+                    alt: 'A share sheet with a frozen public preview beside the phone layout and two pinned comments.',
+                },
+                href: '/features/design',
+                linkLabel: 'Explore Design',
+            },
+            {
+                eyebrow: 'YOUR MACHINES OR HAPPIER CLOUD',
+                title: 'Run the whole loop on your own machines, or let Happier run it for you.',
+                text: 'Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. Run schedules and crawls on your own always-on computer or server, or let a Hosted Home and Always-On handle them, with no server setup and nothing to keep online.',
+                points: [
+                    'Scheduled posts go out from the machine you choose.',
+                    'Search Console and DataForSEO use your own credentials.',
+                    'Happier’s PostHog and Sentry integrations stay right beside Insights.',
+                ],
+                caption: 'Approved posts wait in the queue and go out from the machine you pick.',
+                palette: 'moss',
+                disc: '0.26,0.24,0.92',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/runs',
+                    ar: 1,
+                    w: 520,
+                    alt: 'The social queue with three approved posts and the machine they run on.',
+                },
+                href: '/features/always-on',
+                linkLabel: 'Explore Always-On',
+            },
+        ],
+        outcomes: [
+            {
+                icon: 'palette',
+                title: 'Designs that reach code intact',
+                detail: 'The agent builds from the exact tokens, layout, and widths you approved, and opens a pull request with a preview.',
+                href: '/features/design',
+            },
+            {
+                icon: 'search',
+                title: 'SEO mistakes caught after every deploy',
+                detail: 'Every release is crawled and compared with the last healthy one, and a fix starts as a draft pull request.',
+                href: '/features/growth',
+            },
+            {
+                icon: 'chart',
+                title: 'Numbers tied to each release',
+                detail: 'Traffic, sources, and the signup funnel share one timeline with your deploys, so you see what a launch changed.',
+                href: '/features/insights',
+            },
+        ],
+        usedFeatures: [
+            {
+                slug: '/features/design',
+                label: 'Design',
+                why: 'Explore landing pages and campaign visuals on your project’s tokens, then hand the chosen frame to a coding agent.',
+                icon: 'palette',
+            },
+            {
+                slug: '/features/deployments',
+                label: 'Deployments',
+                why: 'Ship the approved preview to production with rollback ready.',
+                icon: 'rocket',
+            },
+            {
+                slug: '/features/growth',
+                label: 'Growth',
+                why: 'Crawl after every deploy, follow Search Console history, and approve every social post.',
+                icon: 'target',
+            },
+            {
+                slug: '/features/insights',
+                label: 'Insights',
+                why: 'Cookieless pageviews, sources, and funnels, compared before and after each release.',
+                icon: 'chart',
+            },
+            {
+                slug: '/features/browser',
+                label: 'Browser',
+                why: 'Check the pull request preview in the browser panel beside the session.',
+                icon: 'browser',
+            },
+            {
+                slug: '/features/always-on',
+                label: 'Always-On',
+                why: 'Scheduled posts and crawls go out on time when you would rather not keep a laptop awake.',
+                icon: 'cloud',
+            },
+        ],
+        faq: [
+            {
+                q: 'Can an agent publish social posts or merge SEO fixes without our approval?',
+                a: 'No. Every social post, reply, and scheduled publish requires your explicit approval showing the exact account, text, media, and time. Code and SEO fixes open as draft pull requests or visual proposals in Design, so a person always decides what ships.',
+            },
+            {
+                q: 'Does this loop work for a design studio or agency running launches for clients?',
+                a: 'Yes. Each client lives in its own project with its own attached design system, breakpoints, deployment Environment, and Growth site. You can publish frozen public preview links so clients review layouts without creating a Happier account, while keeping internal drafts and comments private.',
+            },
+            {
+                q: 'Do we need Happier Cloud to run the whole marketing loop?',
+                a: 'No. Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. You can run schedules and collectors on your own always-on computer or server, or let Hosted Homes and Always-On handle them for you with no server setup and nothing to keep online.',
+            },
+            {
+                q: 'Which social platforms and search tools are supported?',
+                a: 'Growth connects to Bluesky (using an app password), and X and LinkedIn (using your own developer app credentials), plus Google Search Console through your own service account and optional DataForSEO credentials. Insights tracks cookieless pageviews and funnels natively, and Happier’s PostHog and Sentry integrations stay first-class right beside it.',
+            },
+            {
+                q: 'Can we use this with an existing website or Figma files?',
+                a: 'Yes. Import supported .fig files or Figma REST JSON into Happier Design with clear import diagnostics for any unsupported elements, and attach any live website URL to Growth crawls, Search Console sync, and Insights even if you deploy outside Happier.',
+            },
+        ],
+        styles: ['features/design', 'features/growth', 'features/insights', 'use-cases/marketing'],
     },
 ];
