@@ -18272,7 +18272,7 @@ const enSettingsAccount = {
   ...accountEncryptionRecoveryTranslations['en'],
   providerCatalogUnavailable: 'Couldn’t check available sign-in connections.',
   securityPageDescription:
-    'Sign-in methods, recovery, sessions and encryption for this Home.',
+    'Sign-in methods, recovery and sessions for this Home.',
   accountServiceUnsupportedTitle: ({
     accountService,
   }: {
@@ -18397,7 +18397,7 @@ const enSettingsAccount = {
   connect: 'Connect',
   viewRecoveryKey: 'View',
   moreSecurity: 'More security',
-  moreSecuritySummary: 'API tokens · encryption · sessions',
+  moreSecuritySummary: 'API tokens · sessions',
   allSecuritySettings: 'All sign-in & security settings',
   accountServiceDescription:
     'One account that connects your devices to your Homes.',
@@ -18419,6 +18419,8 @@ const enSettingsAccount = {
   deviceSignIns: {
       newSignIn: "New sign-in",
       itWasMe: "It was me",
+      notYouTitle: "Wasn’t you?",
+      notYouDescription: "Sign out everywhere ends every signed-in session on this Account, this device included.",
       signedInDevices: "Signed-in devices",
       addDevice: "Add device",
       logOut: "Log out",
@@ -18436,7 +18438,7 @@ const enSettingsAccount = {
       logoutConsequence: "This device will be signed out of your account. Sessions, Workflows and wakes it started on other people’s Machines will stop. It keeps anything it already downloaded, and your recovery key stays the same.",
       loadFailed: "Couldn’t load signed-in devices.",
       legacyTitle: "Signed in before this update",
-      legacyDescription: "Devices signed in before this update can be signed out here.",
+      legacyDescription: "They can’t be listed one by one. Signing them out keeps this device signed in.",
       legacySignInRequired: "Sign in again on this device to keep it signed in while ending older sign-ins.",
       legacyConfirmTitle: "Sign out devices from before this update?",
       legacyConsequence: "Devices signed in before this update will lose access. This device stays signed in.",

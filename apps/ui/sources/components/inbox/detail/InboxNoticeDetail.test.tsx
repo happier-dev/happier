@@ -37,11 +37,13 @@ it('offers Sign out and It was me on a sign-in notice', async () => {
   const onDismiss = vi.fn(async () => {});
   const screen = await renderScreen(<InboxNoticeDetail title="New sign-in" body="Work browser" source={null}
     createdAt={Date.now()} serverId="home-a" onDismiss={onDismiss}
-    accountSignIn={{ signOut, changePassword: false }} />);
+    accountSignIn={{ signOut }} />);
   const buttons = screen.findAllByType(RoundButton);
   const revoke = buttons.find(button => button.props.testID === 'inbox.notice.sign-out');
   const dismiss = buttons.find(button => button.props.testID === 'inbox.notice.dismiss');
-  expect(revoke).toBeDefined();
+  // One decision leads: signing the stranger out is the primary; "It was me" answers it quietly.
+  expect(revoke?.props.display ?? 'default').toBe('default');
+  expect(dismiss?.props.display).toBe('secondary');
   expect(dismiss?.props.title).toBe('settingsAccount.deviceSignIns.itWasMe');
   await act(async () => { await revoke?.props.onPress(); });
   expect(signOut).toHaveBeenCalledOnce();

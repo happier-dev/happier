@@ -93,4 +93,26 @@ describe('Account → Devices', () => {
     expect(hereIcon.type).toBe(Icon);
     expect(hereIcon.props.name).toBe('browsers');
   });
+  it('gives a CLI on a Machine one control and the older sign-ins a history glyph', async () => {
+    const cli: AccountSignIn = {
+      id: 'cli', kind: 'terminal', method: 'terminal_pairing', label: 'devbox', createdAt: now - 3_600_000,
+      lastSeenAt: now - 60_000, machineId: 'machine-1', current: false,
+    };
+    const screen = await renderScreen(
+      <AccountDevicesSectionView
+        signIns={[cli]}
+        legacySignIns="possible"
+        machineNames={{ 'machine-1': 'devbox' }}
+        onSignOutLegacy={vi.fn(async () => {})}
+        onLogout={vi.fn()}
+        onSignOut={vi.fn(async () => {})}
+      />,
+    );
+    // One row, one control: the row is not also a way to the Machine.
+    const row = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-device:cli' });
+    expect(row?.props.onPress).toBeUndefined();
+    expect(row?.props.showChevron).toBe(false);
+    const legacy = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-legacy-sign-ins' });
+    expect((legacy?.props.icon as React.ReactElement<{ name: string }>).props.name).toBe('clock-counter-clockwise');
+  });
 });

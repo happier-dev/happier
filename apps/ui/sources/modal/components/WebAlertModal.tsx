@@ -67,6 +67,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         gap: theme.space.s4,
     },
+    // Every text in the card names its ink: an unstyled label keeps the host's default (black), unreadable on a dark card.
+    toggleLabel: {
+        color: theme.colors.text.primary,
+    },
     toggleDescription: {
         color: theme.colors.text.secondary,
     },
@@ -184,7 +188,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                         >
                             <SelectionCheckGlyph state={checked ? 'checked' : 'unchecked'} />
                             <View style={styles.toggleCopy}>
-                                <Text variant="label">{config.toggle.label}</Text>
+                                <Text variant="label" style={styles.toggleLabel}>{config.toggle.label}</Text>
                                 {config.toggle.description ? (
                                     <Text variant="body" style={styles.toggleDescription}>{config.toggle.description}</Text>
                                 ) : null}

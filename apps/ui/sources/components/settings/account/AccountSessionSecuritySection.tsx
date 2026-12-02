@@ -103,21 +103,26 @@ export const AccountSignOutEverywhereButton = React.memo(function AccountSignOut
     );
 });
 
-/** Closes the security page: its own section, so the button belongs to something; its consequence reads above it. Render it last. */
+/**
+ * Closes the security page. Sessions is the devices row on its sheet, described by what that row does; ending every
+ * session is an action with its own subject, so it is a titled section without a sheet: its consequence above the
+ * button (`patterns.md` → Leaving and destroying, DR4 D25). Render it last.
+ */
 export const AccountSessionSecuritySection = React.memo(function AccountSessionSecuritySection() {
     const router = useRouter();
     return (
         <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.signOutEverywhere}>
             <>
-                {/* The devices row stands on the section's sheet like every sibling's rows; the page-closing button follows the sheet. */}
                 <ItemGroup title={t('settingsAccount.sessionsSectionTitle')}
-                    description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
+                    description={t('settingsAccount.deviceSignIns.description')}>
                     <SettingRow
                         setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
                         onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
                     />
                 </ItemGroup>
-                <ItemGroup surface="none">
+                <ItemGroup testID="settings-account-sign-out-everywhere-section" surface="none"
+                    title={t('settingsApiTokens.signOutEverywhere.title')}
+                    description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
                     <SectionButtonRow>
                         <AccountSignOutEverywhereButton />
                     </SectionButtonRow>

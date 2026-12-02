@@ -46,6 +46,8 @@ import { InvestigationAgentActionButtons } from './InvestigationAgentActionButto
 import { useBoundFailureInvestigation } from '@/hooks/inbox/useInvestigateFailure';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { AccountSignOutEverywhereButton } from '@/components/settings/account/AccountSessionSecuritySection';
+import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -217,7 +219,7 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     serverId={props.focus.serverId} subject={subject} investigation={investigation}
     subjectRoute={resolveInboxNoticeSubjectRoute(entry.header)}
     recovery={recovery}
-    accountSignIn={signInId ? { signOut: signInAction, changePassword: signIns?.ready === true } : undefined}
+    accountSignIn={signInId ? { signOut: signInAction, followUps: <SignInNoticeFollowUps /> } : undefined}
     onDismiss={async () => { await model.dismissAccountNotice(entry); props.onClose(); }} />;
   return entry.header.source.kind === 'plugin'
     ? <InboxPluginAvailability detail serverId={props.focus.serverId} pluginId={entry.header.source.pluginId}
@@ -246,7 +248,8 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
   subjectRoute?: string | null;
   /** The notice's recovery choices (Restart, Roll back…) as its owner offers and runs them. */
   recovery?: Readonly<{ entry: AccountNoticeArtifact; binding: React.ComponentProps<typeof AccountNoticeRecoveryChoices>['recovery'] }> | null;
-  accountSignIn?: Readonly<{ signOut?: () => Promise<void>; changePassword: boolean }>;
+  /** A new sign-in: Sign out leads, "It was me" answers it; `followUps` holds what to do if it wasn't (its own section). */
+  accountSignIn?: Readonly<{ signOut?: () => Promise<void>; followUps?: React.ReactNode }>;
 }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -288,7 +291,7 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
               }]} pending={investigation.pending} compact={false}
                 onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }} />
             ) : null}
-            {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out" display="secondary"
+            {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out"
               loading={signOutPending} disabled={pending} title={t('settingsAccount.deviceSignIns.signOut')} onPress={signOut} /> : null}
             <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
               title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />
@@ -296,13 +299,7 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
         )}
         actionsPlacement="page"
       />
-      {props.accountSignIn?.changePassword ? (
-        <ItemGroup surface="none">
-          <Item title={t('settingsAccount.nativePassword.changePassword')}
-            onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password))} />
-          <AccountSignOutEverywhereButton />
-        </ItemGroup>
-      ) : null}
+      {props.accountSignIn?.followUps ?? null}
       {investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome} serverId={props.serverId} onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending} /> : null}
       {props.recovery ? (
         // The decisions the notice offers lead; its owner decides which exist and runs them.
@@ -335,6 +332,28 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
     </ItemList>
   );
 });
+
+/**
+ * What to do if a new sign-in wasn't you: its own titled section without a sheet, the consequence above the
+ * buttons (`patterns.md` → Leaving and destroying). Change password is offered only to an Account that has a
+ * password, read through the Account Security projection owner; mounted only for a sign-in notice.
+ */
+function SignInNoticeFollowUps() {
+  const router = useRouter();
+  const security = useAccountSecurityProjection();
+  const hasPassword = security.kind === 'ready' && security.projection.password.status === 'enrolled';
+  return (
+    <ItemGroup testID="inbox.notice.not-you" surface="none" title={t('settingsAccount.deviceSignIns.notYouTitle')}
+      description={t('settingsAccount.deviceSignIns.notYouDescription')}>
+      <SectionButtonRow>
+        <AccountSignOutEverywhereButton />
+        {hasPassword ? <RoundButton testID="inbox.notice.change-password" size="small" display="secondary"
+          title={t('settingsAccount.nativePassword.changePassword')}
+          onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password))} /> : null}
+      </SectionButtonRow>
+    </ItemGroup>
+  );
+}
 
 const NO_MACHINES: readonly string[] = [];
 

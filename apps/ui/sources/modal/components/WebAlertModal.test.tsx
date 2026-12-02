@@ -63,6 +63,51 @@ describe('WebAlertModal', () => {
         expect(StyleSheet.flatten(label?.props.style)?.color).toBe(lightTheme.colors.state.danger.textForeground);
     });
 
+    it('draws a confirmation\'s option title in text ink so it reads on a dark card', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const { lightTheme } = await import('@/theme');
+        const { StyleSheet } = await import('react-native');
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'toggle', type: 'confirm', title: 'Sign out everywhere', message: 'All sessions end.',
+            toggle: { label: 'Also revoke all API tokens', description: 'Scripts stop working.' },
+            confirmText: 'Sign out everywhere', destructive: true,
+        }} onClose={() => {}} />);
+        const label = screen.findAllByType('Text').find(node => node.props.children === 'Also revoke all API tokens');
+        expect(StyleSheet.flatten(label?.props.style)?.color).toBe(lightTheme.colors.text.primary);
+    });
+
+    it('stacks a pair of choices once a label wraps beside the other, the decision above Cancel', async () => {
+        const { ModalChoiceRow } = await import('./card/ModalChoiceRow');
+        const { StyleSheet } = await import('react-native');
+        const { act } = await import('react');
+        const row = await renderScreen(<ModalChoiceRow choices={[
+            { text: 'Cancel', role: 'cancel', onPress: () => {} },
+            { text: 'Sign out everywhere', role: 'destructive', onPress: () => {} },
+        ]} />);
+        const direction = () => StyleSheet.flatten(row.findAllByType('View')[0]?.props.style)?.flexDirection;
+        const labels = () => row.findAllByType('Text').map(node => node.props.children);
+        expect(direction()).toBe('row');
+        const layout = (text: string, height: number) => row.findAllByType('Text')
+            .find(node => node.props.children === text)?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 100, height } } });
+        await act(async () => { layout('Cancel', 20); layout('Sign out everywhere', 40); });
+        expect(direction()).toBe('column');
+        expect(labels()).toEqual(['Sign out everywhere', 'Cancel']);
+    });
+
+    it('keeps a pair side by side while both labels sit on one line', async () => {
+        const { ModalChoiceRow } = await import('./card/ModalChoiceRow');
+        const { StyleSheet } = await import('react-native');
+        const { act } = await import('react');
+        const row = await renderScreen(<ModalChoiceRow choices={[
+            { text: 'Cancel', role: 'cancel', onPress: () => {} },
+            { text: 'Delete', role: 'destructive', onPress: () => {} },
+        ]} />);
+        const layout = (text: string, height: number) => row.findAllByType('Text')
+            .find(node => node.props.children === text)?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 60, height } } });
+        await act(async () => { layout('Cancel', 20); layout('Delete', 20); });
+        expect(StyleSheet.flatten(row.findAllByType('View')[0]?.props.style)?.flexDirection).toBe('row');
+    });
+
     it('draws a confirmation\'s facts as label and value pairs after its message', async () => {
         const { WebAlertModal } = await import('./WebAlertModal');
         const screen = await renderScreen(<WebAlertModal config={{

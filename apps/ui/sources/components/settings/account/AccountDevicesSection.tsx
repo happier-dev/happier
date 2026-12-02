@@ -4,9 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
-import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -35,9 +33,8 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
     disabled?: boolean;
     onLogout: () => void | Promise<void>;
     onSignOut: (id: string, name: string) => Promise<void>;
-    onMachinePress?: (id: string) => void;
 }>) {
-    const { signIn, machineName, onSignOut, onMachinePress } = props;
+    const { signIn, machineName, onSignOut } = props;
     const { theme } = useUnistyles();
     const { kind, kindName, name: deviceName, method } = describeAccountSignIn(signIn, machineName);
     const name = deviceName ?? kindName;
@@ -54,8 +51,7 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
     // One verb on every row, this device's included.
     const actionName = t('settingsAccount.deviceSignIns.signOut');
     const title = signIn.current ? t('settingsAccount.deviceSignIns.current', { name }) : name;
-    const machineId = signIn.machineId;
-    const openMachine = machineId && onMachinePress ? () => onMachinePress(machineId) : undefined;
+    // One row, one control: Sign out. The Machine a CLI runs on is named in the row, not a second way out of it.
     return (
         <Item
             testID={`settings-account-device:${signIn.id}`}
@@ -63,10 +59,7 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
             subtitle={[name === kindName ? null : kindName, method, lastSeen, signedIn, machineName && machineName !== name ? machineName : null].filter(Boolean).join(' · ')}
             subtitleLines={0}
             icon={<Icon name={kind === 'cli' ? 'terminal' : kind === 'accountDirectory' ? 'house' : signIn.current ? THIS_DEVICE_GLYPH : 'device-mobile'} size={20} color={theme.colors.text.secondary} />}
-            onPress={openMachine}
-            showChevron={Boolean(openMachine)}
-            keepChevronWithRightElement
-            rightElementOutsidePressable={Boolean(openMachine)}
+            showChevron={false}
             rightElement={(
                 <RoundButton
                     testID={`settings-account-device-action:${signIn.id}`}
@@ -95,7 +88,6 @@ export type AccountDevicesSectionViewProps = Readonly<{
     disabled?: boolean;
     onLogout: () => void | Promise<void>;
     onSignOut: (id: string, name: string) => Promise<void>;
-    onMachinePress?: (id: string) => void;
 }>;
 
 /** The same Account section renders in Settings and the development specimen. */
@@ -117,9 +109,8 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
             disabled={props.disabled}
             onLogout={props.onLogout}
             onSignOut={props.onSignOut}
-            onMachinePress={props.onMachinePress}
         />
-    )), [signIns, props.machineNames, props.disabled, props.onLogout, props.onSignOut, props.onMachinePress]);
+    )), [signIns, props.machineNames, props.disabled, props.onLogout, props.onSignOut]);
     return (
         <ItemGroup
             title={t(ACCOUNT_SETTINGS.settings.devices.titleKey)}
@@ -138,7 +129,8 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
                         ? 'settingsAccount.deviceSignIns.legacySignInRequired'
                         : 'settingsAccount.deviceSignIns.legacyDescription')}
                     subtitleLines={0}
-                    icon={<Icon name="device-mobile" size={20} color={theme.colors.text.secondary} />}
+                    // Older sign-ins are a time, not a device: the history glyph, never a phone's.
+                    icon={<Icon name="clock-counter-clockwise" size={20} color={theme.colors.text.secondary} />}
                     showChevron={false}
                     rightElement={legacySignIns === 'possible' && (
                         <RoundButton
@@ -182,14 +174,10 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
     onLogout: () => Promise<void>;
 }>) {
     const { signIns, legacySignIns, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope);
-    const router = useRouter();
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
     const machineIds = React.useMemo(() => (signIns ?? EMPTY_SIGN_INS).flatMap(row => row.machineId ? [row.machineId] : []), [signIns]);
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId });
-    const openMachine = React.useCallback((machineId: string) => {
-        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId } }));
-    }, [router, serverId]);
 
     return (
         <SettingAnchor setting={ACCOUNT_SETTINGS.settings.devices}>
@@ -205,7 +193,6 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
                 disabled={!ready}
                 onLogout={onLogout}
                 onSignOut={signOut}
-                onMachinePress={openMachine}
             />
         </SettingAnchor>
     );
