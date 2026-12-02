@@ -54,3 +54,34 @@ test('canonical verifier projects proof from its admitted run through the real d
   assert.match(projected, /^source_contracts_production=$/m);
   assert.match(projected, /^binary_smoke_preview=$/m);
 });
+
+
+test('dev CI producer supplies stable production contract proof, without granting binary smoke or another policy', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { parse } = await import('yaml');
+  const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+  for (const id of ['release-contracts', 'gate-compiler']) {
+  const producer = workflow.jobs[id];
+  assert.equal(producer.env.HAPPIER_EMBEDDED_POLICY_ENV, 'production');
+  assert.equal(producer.outputs.source_profile, 'stable');
+  assert.equal(producer.outputs.source_policy, producer.env.HAPPIER_EMBEDDED_POLICY_ENV);
+  const proof = summary();
+  proof.lanes[0].outputs = { ...producer.outputs, source_sha: expected.sourceSha };
+  const stable = { ...expected, profile: 'stable', policy: 'production' };
+  assert.equal(resolveSourceSuiteReuse(proof, stable), true);
+  assert.equal(resolveSourceSuiteReuse(proof, { ...stable, policy: 'preview' }), false);
+  assert.equal(resolveSourceSuiteReuse(proof, { ...stable, suite: 'binary-smoke' }), false);
+  }
+});
+
+test('binary smoke CI records its real stable production invocation for source reuse', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { parse } = await import('yaml');
+  const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+  const producer = workflow.jobs['binary-smoke'];
+  assert.equal(producer.env.HAPPIER_EMBEDDED_POLICY_ENV, 'production');
+  assert.equal(producer.outputs.source_profile, 'stable');
+  assert.equal(producer.outputs.source_policy, 'production');
+  const proof = summary(); proof.lanes[0].outputs = { ...producer.outputs, source_sha: expected.sourceSha };
+  assert.equal(resolveSourceSuiteReuse(proof, { ...expected, suite: 'binary-smoke', profile: 'stable', policy: 'production' }), true);
+});

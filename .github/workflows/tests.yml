@@ -222,12 +222,8 @@ on:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
-  # Push runs keep their complete exact-SHA verdict: nightly and release source
-  # validation consume dev/preview verdicts (verify-existing-ci.mjs), and on
-  # v0.3 several sessions push faster than a run lasts, so cancelling would
-  # leave no completed verdict at all. GitHub keeps one pending run per group,
-  # so the newest push still runs next. Superseded PR runs may stop.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # New pushes supersede source CI on the busy development branches only.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
 
 env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
@@ -607,11 +603,12 @@ jobs:
       contents: read
     outputs:
       source_suite: release-contracts
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      # This job runs the complete profile-independent source contract suite.
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ github.sha }}
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      HAPPIER_EMBEDDED_POLICY_ENV: production
 
     steps:
       - name: Require the shared workspace package build
@@ -2412,11 +2409,12 @@ jobs:
     timeout-minutes: 20
     outputs:
       source_suite: release-contracts
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      # This job runs the complete profile-independent source contract suite.
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ github.sha }}
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      HAPPIER_EMBEDDED_POLICY_ENV: production
 
     steps:
       - name: Checkout
@@ -2667,11 +2665,11 @@ jobs:
     timeout-minutes: 120
     outputs:
       source_suite: binary-smoke
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: preview
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: preview
+      HAPPIER_EMBEDDED_POLICY_ENV: production
 
     steps:
       - name: Checkout

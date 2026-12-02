@@ -11,7 +11,7 @@ permissions:
   actions: read
 concurrency:
   group: performance-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
 jobs:
   performance:
     runs-on: ubuntu-24.04

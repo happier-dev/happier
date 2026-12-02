@@ -42,7 +42,7 @@ test('shared source contracts consume matching proof and run each missing select
       PATH: `${scratch}:${process.env.PATH}`, CALL_LOG: log, GITHUB_OUTPUT: output,
       BASE_REFS: 'preview,main,preview', SOURCE_PROFILE: 'stable',
       PREVIEW_RESULT: preview, PRODUCTION_RESULT: production } });
-    assert.equal(readFileSync(log, 'utf8'), calls);
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), calls.trim().split('\n').sort());
     assert.equal(readFileSync(output, 'utf8'), 'source_contracts_preview=success\nsource_contracts_production=success\n');
   }
 });
@@ -62,5 +62,29 @@ test('publisher proof is available only to reusable calls and is projected by ch
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
     assert.equal(workflow.on.workflow_dispatch.inputs.source_contracts_result, undefined);
     assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.default, '');
+  }
+});
+
+test('missing policies overlap and a failed policy cannot publish aggregate proof', async (t) => {
+  const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { parse } = await import('yaml');
+  const { spawnSync } = await import('node:child_process');
+  const step = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8')).jobs.source_contracts.steps.find(step => step.id === 'contracts');
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-parallel-policy-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  // Package-manager processes are the system boundary. The readiness files make
+  // the serial implementation fail instead of merely comparing elapsed time.
+  const stub = '#!/bin/sh\ntouch "$PROBE/$HAPPIER_EMBEDDED_POLICY_ENV"\nsleep 1\ntest -f "$PROBE/preview" && test -f "$PROBE/production" || exit 12\nif [ "$HAPPIER_EMBEDDED_POLICY_ENV" = production ]; then exit "${POLICY_EXIT:-0}"; fi\n';
+  for (const command of ['pnpm', 'yarn']) writeFileSync(join(scratch, command), stub, { mode: 0o755 });
+  for (const failure of ['0', '1']) {
+    const output = join(scratch, 'output'); writeFileSync(output, '');
+    const result = spawnSync('bash', ['-c', step.run], { cwd: root, encoding: 'utf8', env: { ...process.env,
+      PATH: scratch + ':' + process.env.PATH, PROBE: scratch, POLICY_EXIT: failure,
+      BASE_REFS: 'preview,main', PREVIEW_RESULT: '', PRODUCTION_RESULT: '',
+      CONTROL_PREVIEW_RESULT: '', CONTROL_PRODUCTION_RESULT: '', GITHUB_OUTPUT: output } });
+    assert.equal(result.status, Number(failure), result.stderr);
+    assert.equal(readFileSync(output, 'utf8').includes('success'), failure === '0');
   }
 });
