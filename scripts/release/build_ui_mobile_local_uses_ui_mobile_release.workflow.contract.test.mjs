@@ -169,7 +169,7 @@ test('production APK publishing reuses an existing exact-source immutable releas
   const promoteExisting = workflow.jobs?.promote_existing_apk;
 
   assert.ok(resolveExisting);
-  assert.deepEqual(resolveExisting.needs, ['release_actor_guard']);
+  assert.deepEqual(resolveExisting.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.equal(resolveExisting.permissions?.contents, 'read');
   assert.equal(resolveExisting.outputs?.retry_version, '${{ steps.existing.outputs.retry_version }}');
 
@@ -194,7 +194,7 @@ test('production APK publishing reuses an existing exact-source immutable releas
 
   assert.ok(build.needs.includes('resolve_existing_apk'));
   assert.match(build.if, /needs\.resolve_existing_apk\.outputs\.retry_version == ''/);
-  assert.deepEqual(promoteExisting.needs, ['release_actor_guard', 'resolve_existing_apk']);
+  assert.deepEqual(promoteExisting.needs, ['release_actor_guard', 'resolve_existing_apk', 'trusted_ref_guard']);
   assert.match(promoteExisting.if, /needs\.resolve_existing_apk\.outputs\.retry_version != ''/);
   assert.ok(
     promoteExisting.steps

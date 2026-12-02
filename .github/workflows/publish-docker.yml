@@ -186,6 +186,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     name: Release actor guard
     needs: [trusted_ref_guard]
     permissions:
@@ -207,8 +208,9 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   prepare_candidate:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     name: Prepare exact Docker source candidate
-    needs: [release_actor_guard]
+    needs: ["release_actor_guard","trusted_ref_guard"]
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     permissions:
@@ -303,6 +305,7 @@ jobs:
           retention-days: 1
 
   publish:
+    if: ${{ !cancelled() && needs.prepare_candidate.result == 'success' }}
     name: Build and push exact candidate images
     needs: [prepare_candidate]
     timeout-minutes: 120

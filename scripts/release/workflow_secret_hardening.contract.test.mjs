@@ -102,8 +102,8 @@ test('manually dispatched secret-bearing workflows enforce trusted refs', async 
     'release-channel.yml',
     'build-ui-mobile-local.yml',
     'publish-docker.yml',
-    'publish-server-runtime.yml',
     'publish-github-release.yml',
+    'publish-server-runtime.yml',
     'publish-runner-binaries.yml',
     'publish-hstack-binaries.yml',
     'publish-ui-web.yml',
@@ -162,14 +162,12 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     'promote-website.yml',
     'publish-cli-binaries.yml',
     'publish-docker.yml',
-    'publish-github-release.yml',
     'publish-hstack-binaries.yml',
     'publish-server-runtime.yml',
     'publish-ui-mobile-dev.yml',
     'publish-ui-web.yml',
     'release-npm.yml',
     'release.yml',
-    'release-channel.yml',
   ];
 
   for (const file of files) {
@@ -213,7 +211,6 @@ test('secret-bearing workflows require release-admin actor guard before privileg
 
   const guardJob = 'release_actor_guard';
   const expectedWiring = [
-    ['release-channel.yml', 'release_preflight'],
     ['release-npm.yml', 'release'],
     ['promote-ui.yml', 'promote'],
     ['promote-server.yml', 'promote'],
@@ -221,7 +218,6 @@ test('secret-bearing workflows require release-admin actor guard before privileg
     ['promote-docs.yml', 'promote'],
     ['promote-branch.yml', 'promote'],
     ['build-tauri.yml', 'resolve_source'],
-    ['publish-github-release.yml', 'publish'],
     ['deploy.yml', 'deploy'],
     ['tests.yml', 'providers'],
   ];

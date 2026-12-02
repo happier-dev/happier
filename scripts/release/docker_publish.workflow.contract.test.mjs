@@ -301,7 +301,7 @@ test('Docker candidate source is prepared without release or registry secrets', 
   assert.ok(candidate, 'Docker publishing must prepare candidate source outside the privileged publisher');
   assert.equal(candidate.environment, undefined);
   assert.deepEqual(candidate.permissions, { contents: 'read' });
-  assert.deepEqual(candidate.needs, ['release_actor_guard']);
+  assert.deepEqual(candidate.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.doesNotMatch(
     JSON.stringify(candidate),
     /DOCKERHUB_TOKEN|GHCR_PAT|GHCR_TOKEN|RELEASE_BOT_PRIVATE_KEY|create-github-app-token|environment:/,

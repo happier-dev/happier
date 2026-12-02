@@ -1,3 +1,4 @@
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -84,10 +85,14 @@ function privileged(workflow, job) {
     || job.secrets === 'inherit' || job.environment !== undefined || writes(permissions);
 }
 
+// The full caller-identity and root-admission proof lives in guard_admission.contract.test.mjs.
+const admittedReleaseCaller = "github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)";
+const guardRequiredForCaller = '${{ !(' + admittedReleaseCaller + ') }}';
+
 function hasActorGuard(job) {
   const steps = job?.steps ?? [];
   const index = steps.findIndex((step) => (
-    step.uses === './.github/actions/release-actor-guard' && step.if === undefined
+    step.uses === './.github/actions/release-actor-guard' && (step.if === undefined || step.if === guardRequiredForCaller)
     && step['continue-on-error'] !== true
     && (step.with?.team_slug ?? guardAction.inputs.team_slug.default) === 'release-admins'
   ));
@@ -100,42 +105,6 @@ function hasActorGuard(job) {
 
 // Prove a required fact through conjunctions/disjunctions. Unknown atoms never
 // prove admission. This is deliberately not a general GitHub expression evaluator.
-function everyTruthyPathRequires(expression, requiredAtom) {
-  let text = String(expression).replace(/^\s*\$\{\{|\}\}\s*$/g, '').trim();
-  const split = (operator) => {
-    let depth = 0;
-    let quote = null;
-    const parts = [];
-    let start = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      const character = text[index];
-      if (quote) {
-        if (character === quote && text[index + 1] === quote) { index += 1; continue; }
-        if (character === quote) quote = null;
-        continue;
-      }
-      if (character === "'" || character === '"') { quote = character; continue; }
-      if (character === '(') depth += 1;
-      if (character === ')') depth -= 1;
-      if (depth === 0 && text.slice(index, index + operator.length) === operator) {
-        parts.push(text.slice(start, index));
-        start = index + operator.length;
-        index += operator.length - 1;
-      }
-    }
-    parts.push(text.slice(start));
-    return parts;
-  };
-  for (const [operator, combine] of [['||', 'every'], ['&&', 'some']]) {
-    const parts = split(operator);
-    if (parts.length > 1) return parts[combine]((part) => everyTruthyPathRequires(part, requiredAtom));
-  }
-  if (text.startsWith('(') && text.endsWith(')')) {
-    text = text.slice(1, -1);
-    return everyTruthyPathRequires(text, requiredAtom);
-  }
-  return requiredAtom(text);
-}
 
 function guardedByActor(jobs, id, seen = new Set()) {
   if (seen.has(id)) return false;
@@ -148,6 +117,7 @@ function guardedByActor(jobs, id, seen = new Set()) {
   // GitHub adds implicit success() unless a status function occurs in `if`.
   if (!/\b(?:always|cancelled|failure|success)\s*\(/.test(String(job.if ?? ''))) return needs(job).some(guarded);
   return everyTruthyPathRequires(job.if, (atom) => {
+    if (atom === admittedReleaseCaller) return true;
     if (/^success\(\)$/.test(atom)) return needs(job).some(guarded);
     const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*['"]success['"]$/)?.[1];
     return dependency !== undefined && needs(job).includes(dependency) && guarded(dependency);

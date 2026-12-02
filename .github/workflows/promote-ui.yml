@@ -202,6 +202,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     timeout-minutes: 240
     needs: [trusted_ref_guard]
     name: Release actor guard
@@ -223,8 +224,9 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     timeout-minutes: 240
-    needs: [release_actor_guard]
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -303,8 +305,9 @@ jobs:
             --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.resolve_source.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
     timeout-minutes: 240
-    needs: [release_actor_guard, resolve_source]
+    needs: ["release_actor_guard","resolve_source","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
@@ -379,6 +382,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
     timeout-minutes: 240
     needs: [apply_bump]
     runs-on: ubuntu-24.04
@@ -496,7 +500,7 @@ jobs:
           retention-days: 1
 
   publish_hosted:
-    if: inputs.deploy_web
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web) }}
     needs: [apply_bump, validate_candidate]
     permissions:
       contents: read
@@ -513,9 +517,9 @@ jobs:
       hosted_services: ui
 
   promote:
-    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped') }}
+    if: ${{ needs.trusted_ref_guard.result == 'success' && (!cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
     timeout-minutes: 240
-    needs: [release_actor_guard, resolve_source, apply_bump, validate_candidate, publish_hosted]
+    needs: ["release_actor_guard","resolve_source","apply_bump","validate_candidate","publish_hosted","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     environment: release-shared
     permissions:

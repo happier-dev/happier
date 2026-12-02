@@ -143,6 +143,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -165,8 +166,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_resume:
-    if: ${{ inputs.resume_run_id != '' }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' && (inputs.resume_run_id != '') }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     uses: ./.github/workflows/resolve-release-resume.yml
     with:
       origin_run_id: ${{ inputs.resume_run_id }}
@@ -179,8 +180,8 @@ jobs:
     name: Resolve source ref to SHA
     timeout-minutes: 15
     runs-on: ubuntu-24.04
-    needs: [release_actor_guard, resolve_resume]
-    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (needs.resolve_resume.result == 'success' || needs.resolve_resume.result == 'skipped') }}
+    needs: ["release_actor_guard","resolve_resume","trusted_ref_guard"]
+    if: ${{ needs.trusted_ref_guard.result == 'success' && (!cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.resolve_resume.result == 'success' || needs.resolve_resume.result == 'skipped')) }}
     permissions:
       contents: read
     outputs:

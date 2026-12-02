@@ -25,8 +25,8 @@ test('build-ui-mobile-local resumes TestFlight distribution from trusted control
 
   const retry = workflow?.jobs?.retry_testflight_distribution;
   assert.ok(retry, 'expected a dedicated TestFlight distribution retry job');
-  assert.equal(retry.if, "${{ inputs.action == 'retry_testflight_distribution' }}");
-  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_apple_api_private_key']);
+  assert.ok(retry.if.includes("inputs.action == 'retry_testflight_distribution'"));
+  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_apple_api_private_key', 'trusted_ref_guard']);
   assert.equal(retry['runs-on'], 'ubuntu-24.04');
   assert.equal(retry.permissions?.contents, 'read');
 
@@ -89,8 +89,8 @@ test('build-ui-mobile-local resubmits a preserved Android store artifact from tr
 
   const retry = workflow?.jobs?.retry_android_store_submit;
   assert.ok(retry, 'expected a dedicated Android store submission retry job');
-  assert.equal(retry.if, "${{ inputs.action == 'retry_android_store_submit' }}");
-  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_expo_token']);
+  assert.ok(retry.if.includes("inputs.action == 'retry_android_store_submit'"));
+  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_expo_token', 'trusted_ref_guard']);
   assert.equal(retry['runs-on'], 'ubuntu-24.04');
   assert.equal(retry.permissions?.actions, 'read');
   assert.equal(retry.permissions?.contents, 'read');
