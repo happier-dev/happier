@@ -409,9 +409,13 @@ Keep the text free of credentials. If the person has chosen how to deploy and
 has yet to select an existing resource, Setup can call Inspect with the draft's
 `sourceMethod` and any staged `providerEnvironment`. To support this read,
 declare a closed draft input alongside the existing-resource input and a closed
-notice-only result alongside the ordinary Inspect result. For example, the
+notice-only result alongside the ordinary Inspect result. Use
+`DeploymentTargetDraftInspectResultV1ProtocolSchema` from `@happier-dev/plugin-sdk`
+for the draft result. For example, the
 draft result can be `{ preparedNative: { reviewNotice: 'The provider builds the
-configured production branch.' } }`. Keep the same consequence in the ordinary
+configured production branch.' } }`. The optional `preparedNative.buildRuntime`
+describes the selected build toolchain with `name`, `version`, `pin`, `tool`, and
+`toolVersion`. Keep the same consequence in the ordinary
 preparation result when it still applies at approval. Cloudflare's deployment
 target uses these two Inspect arms.
 

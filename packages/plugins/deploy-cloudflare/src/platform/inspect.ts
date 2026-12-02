@@ -1,4 +1,4 @@
-import { DeploymentTargetPreparationBaseV1ProtocolSchema, type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { DeploymentTargetDraftInspectResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema, type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { workersPrepare, workerPrepareInput, workerLinkSchema } from './workersActions.js';
@@ -10,15 +10,7 @@ import { cloudflareReviewNotice } from './reviewNotice.js';
 import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
 
 const base = DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema;
-const noticeResult: PluginJsonSchema = { type: 'object', additionalProperties: false,
-  properties: { preparedNative: { type: 'object', additionalProperties: false,
-    properties: {
-      reviewNotice: { type: 'string' },
-      buildRuntime: { type: 'object', additionalProperties: false,
-        properties: { name: { type: 'string' }, version: { type: 'string' }, pin: { type: 'string' },
-          tool: { type: 'string' }, toolVersion: { type: 'string' } },
-        required: ['name', 'version', 'pin', 'tool', 'toolVersion'] },
-    }, required: ['reviewNotice'] } }, required: ['preparedNative'] };
+const noticeResult = DeploymentTargetDraftInspectResultV1ProtocolSchema.jsonSchema;
 
 /** Draft inspection describes consequences, without claiming a resource exists. */
 function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: PluginJsonSchema; resultSchema: PluginJsonSchema }, product?: 'workers' | 'pages') {

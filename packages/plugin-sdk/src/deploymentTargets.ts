@@ -92,6 +92,7 @@ export { DeploymentTargetLogsResultV1ProtocolSchema } from '@happier-dev/protoco
 export { DeploymentTargetDataRemovalResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetTeardownVolumePreviewV1ProtocolSchema } from '@happier-dev/protocol/deployments/deploymentVolumeRemovalV1';
 export { DeploymentTargetLinkProviderContentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+export { DeploymentTargetDraftInspectResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetDomainResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export type { DeploymentTargetDomainAddInputV1, DeploymentTargetDomainInputV1, DeploymentTargetDomainResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';

@@ -15195,7 +15195,10 @@ child operands together. [Deployment target authoring](../apps/docs/content/docs
 describes the field contract.
 
 The Inspect Action can declare a separate read-only draft arm that returns only
-`preparedNative.reviewNotice` before the provider resource exists. Link admission
+review facts before the provider resource exists. The SDK's
+`DeploymentTargetDraftInspectResultV1ProtocolSchema` owns that closed result,
+including `preparedNative.reviewNotice` and optional `preparedNative.buildRuntime`.
+Link admission
 still consumes the existing-resource preparation coordinates or the reviewed
 Create operands. The host owns the `alreadyLinked` result and projects it from
 the provider identity, so plugins return the identity on the ordinary Inspect

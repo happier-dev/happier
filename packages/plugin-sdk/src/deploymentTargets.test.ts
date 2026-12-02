@@ -27,6 +27,14 @@ it('publishes the canonical role and preparation contracts through public SDK au
     expect(Reflect.get(publicAuthoring, 'hasDeploymentTargetPreparationCoordinatesV1')).toBe(hasDeploymentTargetPreparationCoordinatesV1);
 });
 
+it('lets an external author declare and validate a notice before a deployment resource exists', () => {
+    const schema = publicAuthoring.DeploymentTargetDraftInspectResultV1ProtocolSchema;
+    const notice = { preparedNative: { reviewNotice: 'Builds the configured branch.' } };
+    expect(schema.safeParse(notice)).toEqual({ success: true, data: notice });
+    expect(schema.safeParse({ ...notice, providerIdentity: {} }).success).toBe(false);
+    expect(schema.safeParse({ preparedNative: { buildRuntime: { name: 'Node.js' } } }).success).toBe(false);
+});
+
 it('preserves an external data capability without authoring runtime Actions', () => {
     const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
     const runtime = {

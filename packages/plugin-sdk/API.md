@@ -89,6 +89,7 @@
 | `.` | `DeploymentTargetDomainInputV1` | type | any |
 | `.` | `DeploymentTargetDomainResultV1` | type | any |
 | `.` | `DeploymentTargetDomainResultV1ProtocolSchema` | value | any |
+| `.` | `DeploymentTargetDraftInspectResultV1ProtocolSchema` | value | any |
 | `.` | `DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema` | value | any |
 | `.` | `DeploymentTargetInspectInputV1` | type | any |
 | `.` | `DeploymentTargetLifecycleInputV1` | type | any |

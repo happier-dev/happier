@@ -13,7 +13,7 @@ import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.
 import { ScmBranchSourceRefSchema } from '../../scm/remoteNormalization.js';
 import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
-import { defineProtocolJsonValue } from '../actions/protocolComposableSchema.js';
+import { defineProtocolJsonValue, defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
 import { ManagedServiceNativeLogCursorV1Schema, ManagedServiceNativeLogResultV1Schema } from '../../local/services/nativeLogsV1.js';
 import { MachineDeploymentServiceIdentityV1Schema } from '../../local/services/serviceIdentityV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema } from '../../deployments/deploymentDomainProviderResultV1.js';
@@ -92,6 +92,20 @@ export const DeploymentTargetPreparedNativeV1Schema = lazyZodSchema(() => z.stri
 }));
 export type DeploymentTargetPreparedNativeV1 = z.infer<typeof DeploymentTargetPreparedNativeV1Schema>;
 export const DeploymentTargetPreparedNativeV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetPreparedNativeV1Schema);
+
+/** Review facts from Inspect before the provider has allocated a resource. */
+export const DeploymentTargetDraftInspectResultV1ProtocolSchema = defineProtocolObject({
+    preparedNative: defineProtocolObject({
+        reviewNotice: defineProtocolString(),
+        buildRuntime: defineProtocolObject({
+            name: defineProtocolString(),
+            version: defineProtocolString(),
+            pin: defineProtocolString(),
+            tool: defineProtocolString(),
+            toolVersion: defineProtocolString(),
+        }, { policy: 'closed' }).optional(),
+    }, { policy: 'closed' }),
+}, { policy: 'closed' });
 
 /** Inert provider facts captured with the protected data link, never connection credentials. */
 export const DeploymentManagedDataPresentationV1Schema = lazyZodSchema(() => z.strictObject({

@@ -69,6 +69,7 @@ export type { DeploymentTargetDomainAddInputV1 } from './deploymentTargets.js';
 export type { DeploymentTargetDomainInputV1 } from './deploymentTargets.js';
 export type { DeploymentTargetDomainResultV1 } from './deploymentTargets.js';
 export { DeploymentTargetDomainResultV1ProtocolSchema } from './deploymentTargets.js';
+export { DeploymentTargetDraftInspectResultV1ProtocolSchema } from './deploymentTargets.js';
 export { DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema } from './deploymentTargets.js';
 export type { DeploymentTargetInspectInputV1 } from './deploymentTargets.js';
 export type { DeploymentTargetLifecycleInputV1 } from './deploymentTargets.js';

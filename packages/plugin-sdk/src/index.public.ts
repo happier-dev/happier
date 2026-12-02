@@ -29,7 +29,7 @@ export type {
 } from './deploymentTargets.js';
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
     DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetLogsResultV1ProtocolSchema,
-    DeploymentTargetLinkProviderContentV1ProtocolSchema,
+    DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetDraftInspectResultV1ProtocolSchema,
     DeploymentTargetVariablesReadResultV1ProtocolSchema, DeploymentTargetVariablesSyncResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema,
     DeploymentTargetDataRemovalResultV1ProtocolSchema, DeploymentTargetTeardownVolumePreviewV1ProtocolSchema,
