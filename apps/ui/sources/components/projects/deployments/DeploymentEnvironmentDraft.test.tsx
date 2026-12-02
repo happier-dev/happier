@@ -1692,7 +1692,10 @@ describe('Environment draft Machine Home', () => {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
-      if (reviewNotice) homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({}) });
+      if (reviewNotice) homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: [{ id: 'checkout', serverId, machineId: 'runtime', rootPath: '/work/app', createdAtMs: 1,
+          source: { sourceId: 'source-app', revision: 3 } }],
+      }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0,
         execute: input => {
@@ -1838,6 +1841,11 @@ describe('Environment draft Machine Home', () => {
       const actions = reviewNotice ? { ...realActions,
         deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
           expect(input).toMatchObject({ sourceMethod: 'upload' });
+          if (attempts.length === 0) {
+            attempts.push('checkout-required');
+            return { ok: false as const, error: 'deployment_source_checkout_required' as const,
+              details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false };
+          }
           const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
             preview: { deploymentReview: {
               sourceIntent: { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 3, sha: 'a'.repeat(40) },
@@ -1924,9 +1932,9 @@ describe('Environment draft Machine Home', () => {
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
-        expect(attempts).toEqual([]);
+        expect(attempts).toEqual(['checkout-required']);
         await act(async () => frame().press());
-        await settle(() => expect(attempts, screen.getTextContent()).toEqual(['open', 'deploy']));
+        await settle(() => expect(attempts, screen.getTextContent()).toEqual(['checkout-required', 'open', 'deploy']));
         expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
         expect(creates).toBe(1);
         expect(links).toBe(1);
@@ -2094,7 +2102,7 @@ describe('Environment draft Machine Home', () => {
     }
   }
 
-  it('shows the provider notice before Create and deploys on that press after it was rendered', async () => {
+  it('carries the rendered provider notice through a controller checkout refusal and Deploy retry', async () => {
     await refusePlatformCreateAfterSave('draft-platform-rendered-notice',
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'providerNotice');
   });
