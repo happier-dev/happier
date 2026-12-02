@@ -63,7 +63,6 @@ concurrency:
 
 jobs:
   trusted_ref_guard:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref) }}
     name: Trusted workflow ref guard
     permissions:
       contents: read
@@ -87,9 +86,32 @@ jobs:
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
 
-  publish:
-    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+  release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
+    name: Release actor guard
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Authorize release actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+  publish:
+    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs: [trusted_ref_guard, release_actor_guard]
     timeout-minutes: 120
     runs-on: ubuntu-24.04
     environment: release-shared
