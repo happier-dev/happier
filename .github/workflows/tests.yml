@@ -219,6 +219,9 @@ on:
         required: false
         default: '{"target_mode":"light","base_url":"","repeat":"5","seed":"20260418","flake_retry":"true","users":"25","machines_per_user":"1","sessions_per_user":"1","rpc_listeners_per_user":"1","rpc_calls_per_second":"2","messages_per_second":"5","reconnect_rate":"0","duration_ms":"30000","warmup_ms":"1000","cooldown_ms":"1000","soak_ms":"0","api_replicas":"2","worker_replicas":"1","rolling_restart":"false","compose_metrics_enabled":"true","metrics_scrape_enabled":"false","keep_topology_on_failure":"false","save_artifacts_on_success":"false","socket_transport":"websocket","kill_target":"api"}'
         type: string
+    outputs:
+      suite_results:
+        value: ${{ jobs.ci_summary.outputs.suite_results }}
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
@@ -4150,11 +4153,14 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      suite_results: ${{ steps.summary.outputs.suite_results }}
     steps:
       - name: Checkout collector
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Collect every lane conclusion
+        id: summary
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           CI_INPUTS_JSON: ${{ toJSON(inputs) }}
@@ -4163,12 +4169,17 @@ jobs:
           CI_WORKFLOW: ${{ github.workflow }}
         run: |
           node --input-type=module <<'NODE'
-          import { writeFileSync } from 'node:fs';
-          import { collectCiSummary, jobsForSelectedInputs } from './scripts/release/ciSummaryCollector.mjs';
+          import { appendFileSync, writeFileSync } from 'node:fs';
+          import { collectCiSummary, jobsForSelectedInputs, SELECTOR_JOBS } from './scripts/release/ciSummaryCollector.mjs';
 
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const inputs = JSON.parse(process.env.CI_INPUTS_JSON || '{}');
           const requiredLanes = jobsForSelectedInputs({ inputs });
+          const suiteResults = Object.fromEntries(Object.entries(SELECTOR_JOBS).map(([input, ids]) => [
+            input, ids.every(id => needs[id]?.result === 'success' && needs[id]?.outputs?.command_executed !== 'false'),
+          ]));
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `suite_results=${JSON.stringify(suiteResults)}\n`);
+
           if (!inputs.select_jobs_explicitly) {
             requiredLanes.add('ci_plan');
             for (const [output, job] of Object.entries({
