@@ -112,7 +112,6 @@ export async function loadUsageMessageCountsBySessionInTx(
                 where: {
                     ...buildSessionMessagesPublicationWhere(rows),
                     createdAt: dateFilter,
-                    session: { accountId },
                 },
             });
             for (const row of grouped) counts.set(row.sessionId, row._count._all);

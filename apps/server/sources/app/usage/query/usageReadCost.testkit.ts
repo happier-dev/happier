@@ -62,9 +62,13 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
     const client = await createDbMaintenanceClient(provider, url, { log: [{ emit: 'event', level: 'query' }] });
     let publicationReads = 0;
     let messageReads = 0;
+    let messagePublicationJoins = 0;
     onDbClientQuery(client, ({ query }) => {
         if (query.startsWith('SELECT') && query.includes('acceptedThroughServerSeq')) publicationReads++;
-        if (query.startsWith('SELECT') && query.includes('GROUP BY') && query.includes('SessionMessage')) messageReads++;
+        if (query.startsWith('SELECT') && query.includes('GROUP BY') && query.includes('SessionMessage')) {
+            messageReads++;
+            if (/\bJOIN\s+(?:"[^"]+"\.)?"Session"(?=\s|$)/i.test(query)) messagePublicationJoins++;
+        }
     });
     const seed = async (ids: string[]) => {
         await db.session.createMany({ data: ids.map(id => ({ id, accountId: account.id, tag: id,
@@ -85,9 +89,9 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
     const outsideEvidence = { ...narrow, dateRange: { startMs: 165, endMs: 210 } };
     const broad = { ...narrow, filters: { sessionIds: [] } };
     const capture = async (queries: typeof narrow[]) => {
-        publicationReads = messageReads = 0;
+        publicationReads = messageReads = messagePublicationJoins = 0;
         const snapshot = await client.$transaction(tx => captureUsageAnalyticsBatchInTx(tx, account.id, queries));
-        const stats = { publicationReads, messageReads };
+        const stats = { publicationReads, messageReads, messagePublicationJoins };
         const counts = queries.map(query => snapshot.snapshots.get(getUsageAnalyticsQueryRequestKey(query))?.messageCountsBySession);
         const { results } = await projectUsageAnalyticsBatch(snapshot, queries, false);
         const messageStats = results.map(result => {
@@ -107,7 +111,7 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
         const expected = new Map([[sessionId, 1]]);
         expect(after.counts).toEqual([expected, expected, new Map()]);
         expect(after.messageStats.map(stats => stats?.messageCount)).toEqual([1, 1, 0]);
-        expect(after.stats).toEqual({ publicationReads: 3, messageReads: 2 });
+        expect(after.stats).toEqual({ publicationReads: 3, messageReads: 2, messagePublicationJoins: 0 });
         expect(after.stats).toEqual(before.stats);
         const mixed = await capture([narrow, overlapping, outsideEvidence, broad]);
         const broadOnly = await capture([broad]);
