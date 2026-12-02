@@ -180,3 +180,27 @@
 .vtw[data-mode="talk"] .vtw__feed .aui-feed__in { padding-bottom: 70px; }
 
 .ed--voice .vas__pick { padding: clamp(14px, 1.6vw, 20px); background: radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%), color-mix(in srgb, var(--bg-1) 90%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+
+/* R19 lane D · Phones, one idea per demo; desktop unchanged.
+   #two-ways: the same composer dictates a draft or starts a conversation. The window and the mode's note stay; the
+   note's four checks return on wider screens.
+   #pipeline: pick a service and see how it hears, thinks and speaks. The five services sit in one row you swipe.
+   #across-sessions: say one thing and Voice acts on any session. The phrases sit in one row you swipe, next one peeking;
+   the window still quotes what you said. */
+@media (max-width: 720px) {
+  .ed--voice .vtw__facts { display: none; }
+  /* The note's line changes as the walkthrough plays; it reserves its longest line (4 lines, 5 under 375px) so nothing below moves. */
+  .ed--voice .vtw__note-t { min-height: 5.8em; }
+  .ed--voice .vpipe__rail, .ed--voice .vas__rail { --gut: 20px; display: flex; flex-wrap: nowrap; gap: 8px; margin-inline: calc(-1 * var(--gut));
+    padding: 0 var(--gut) 2px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: var(--gut); scrollbar-width: none; }
+  .ed--voice .vas__rail { --gut: 14px; }
+  .ed--voice .vpipe__rail::-webkit-scrollbar, .ed--voice .vas__rail::-webkit-scrollbar { display: none; }
+  .ed--voice .vpipe__rail > li, .ed--voice .vas__rail > li { flex: none; scroll-snap-align: start; }
+  .ed--voice .vas__rail > li { min-height: 0; padding: 0; }
+  .ed--voice .vas__rail > li::before { display: none; }
+  .ed--voice .vas__rail button { white-space: nowrap; padding: 8px 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); }
+  .ed--voice .vas__rail button[data-on] { box-shadow: inset 0 0 0 1px var(--line-2); }
+}
+@media (max-width: 374px) {
+  .ed--voice .vtw__note-t { min-height: 7.25em; }
+}

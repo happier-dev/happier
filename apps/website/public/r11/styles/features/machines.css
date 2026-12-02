@@ -980,3 +980,31 @@
 @media (max-width: 720px) {
   .ed--machines .ms-pk__plate > .mp-orbit { display: none; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #places: pick where a session runs and see it running there. The place tiles sit as one compact line each (icon beside
+   the name); each place's three checks return on wider screens, its sentence and link stay.
+   #handoff: a live session moves to an always-on server, and you close the lid. The files choice, the composer, the three
+   facts and the files note return on wider screens; the hand-off, the two machines, the moved thread and the step bar stay.
+   The status line reserves three lines, so the walkthrough never moves the page below it. */
+@media (max-width: 720px) {
+  .ed--machines .ms-pl__rail { gap: 8px; }
+  .ed--machines .ms-pl__tab { grid-auto-flow: column; justify-content: start; align-items: center; gap: 8px; padding: 10px; }
+  .ed--machines .ms-pl__tab b { font-size: 14px; }
+  .ed--machines .ms-pl__tab .ms-svg { width: 20px; height: 20px; }
+  .ed--machines .ms-pl__copy ul { display: none; }
+  .ed--machines .ms-ho__files, .ed--machines .ms-ho__win .aui-comp, .ed--machines .ms-ho__facts, .ed--machines .ms-ho__note { display: none; }
+  .ed--machines .ms-ho__read { min-height: 4.5em; }
+  .ed--machines .ms-ho__win { height: 400px; }
+}
+
+/* R19 lane D · Phones, one idea per demo; desktop unchanged.
+   Hero: one menu picks where each session runs (its provider wall goes on phones in components/machine-picker.css).
+   #temporary: they review the exact request and press Allow. The journey keeps its five step titles (the lede already
+   tells it) and the Runner shows who asks, what, and Allow; the step explanations return on wider screens.
+   #security: each machine gets one grade, with the evidence and the fix in place. The four step titles stay; their
+   explanations return on wider screens. */
+@media (max-width: 720px) {
+  .ed--machines .ms-tc__flow .ed-steps > li > span, .ed--machines .ms-se__text .ed-steps > li > span { display: none; }
+  .ed--machines .ms-tc__flow .ed-steps > li, .ed--machines .ms-se__text .ed-steps > li { padding-bottom: 14px; }
+}

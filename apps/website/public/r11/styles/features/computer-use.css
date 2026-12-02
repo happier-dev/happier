@@ -102,3 +102,14 @@
 .cu-mx.ed-sheet, .cu-hl__srv.ed-glass { background: color-mix(in srgb, #141416 94%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.15); backdrop-filter: blur(20px) saturate(1.15); }
 :root[data-theme="light"] .cu-mx.ed-sheet, :root[data-theme="light"] .cu-hl__srv.ed-glass { background: #fff; }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .cu-mx.ed-sheet, :root:not([data-theme="dark"]) .cu-hl__srv.ed-glass { background: #fff; } }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #control-sim: you choose what the agent may do, and each action shows whether it asks you first. The badges carry the
+   outcome and flip with the controls; the per-action explanations return on wider screens.
+   #everywhere-tabs (Temporary Computer): the person whose computer it is reviews the exact request and presses Allow. The
+   panel's text already says so; its three point bullets return on wider screens. */
+@media (max-width: 720px) {
+  .csim__txt p { display: none; }
+  .csim__row { row-gap: 6px; padding: 12px 0 13px; }
+  #everywhere-tabs-p-happier-runner .ed-spot__pts { display: none; }
+}

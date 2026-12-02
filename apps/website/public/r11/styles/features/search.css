@@ -215,3 +215,10 @@
   .ed--search .sr-pal__q { white-space: normal; line-height: 1.35; }
   .ed--search .sr-pal__in { align-items: flex-start; }
 }
+
+/* R19 lane D · Phones, one idea: pick a way to search and see where your text is decrypted and what travels. The three
+   stops carry it; the facts list keeps Saved index, the one fact the stops do not show. Where text lives, What travels
+   and Offline machines repeat the stops and return on wider screens. */
+@media (max-width: 720px) {
+  .ed--search .psim__row:not(:nth-child(2)) { display: none; }
+}

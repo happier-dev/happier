@@ -77,3 +77,25 @@
   .ed--browser .br-net li { grid-template-columns: 38px minmax(0, 1fr) 30px 48px; }
   .ed--browser .br-net li > span:last-child { display: none; }
 }
+
+/* R19 · Phones show each tab's one idea; the full mock stays on wider screens.
+   #power-tabs: each mock keeps its rows and actions; the group help lines (which the panel text already says) return on
+   wider screens. Your logins: import sign-ins for the sites you name (the destination row returns on wider screens).
+   Extensions and device sizes: your extensions run in Browser and a page switches to a real device size (the store
+   buttons, the permission review and three of the six sizes return on wider screens). Password fill: you fill the field
+   and the agent never sees the value (the sheet's help line and "Save for next time" return on wider screens). */
+@media (max-width: 720px) {
+  .ed--browser #power-tabs .aui-group__d, .ed--browser #power-tabs .br-sheet__h small { display: none; }
+  .ed--browser #power-tabs-p-profiles .aui-group:has(> .aui-group__sheet:only-child) { display: none; }
+  .ed--browser #power-tabs-p-extensions .br-sheet__acts, .ed--browser #power-tabs-p-extensions .br-sheet__acts ~ .aui-group { display: none; }
+  .ed--browser #power-tabs-p-extensions .aui-pop__it:is(:nth-child(3), :nth-child(4), :nth-child(6)) { display: none; }
+  .ed--browser #power-tabs .br-cred__d, .ed--browser #power-tabs .br-cred__sheet .aui-row:last-child { display: none; }
+}
+
+/* R19 lane D · #power-tabs Share on phones: the live link keeps its whole address and state; Replace and Stop move under
+   it (two buttons beside a label truncated both to "quiet-…"). */
+@media (max-width: 720px) {
+  .ed--browser #power-tabs-p-shared .aui-row:has(> .aui-btn) { flex-wrap: wrap; row-gap: 8px; }
+  .ed--browser #power-tabs-p-shared .aui-row:has(> .aui-btn) > .aui-row__t { flex: 1 1 calc(100% - 40px); }
+  .ed--browser #power-tabs-p-shared .aui-row:has(> .aui-btn) > .aui-row__t + .aui-btn { margin-left: 32px; }
+}

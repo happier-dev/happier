@@ -1132,6 +1132,12 @@ button.rp-tab:hover { color: var(--fg); }
 .ed-runner__acts { display: flex; gap: 8px; margin-top: 10px; }
 .ed-runner__btn { display: inline-flex; align-items: center; min-height: 34px; padding: 0 16px; border-radius: 7px; border: 1px solid var(--rn-line); font-weight: 600; }
 .ed-runner__btn--primary { background: var(--rn-ink); color: var(--rn-paper); border-color: var(--rn-ink); }
+/* R19 · Phones read the Runner at a glance: who asks, what they ask, and Allow. The working folder, the Agent and AI
+   access group and Technical details return on wider screens (both consumers: Computer use and Machines). */
+@media (max-width: 720px) {
+  .ed-runner__main > dl:first-of-type > .ed-runner__row:nth-child(n + 3),
+  .ed-runner__main > p.ed-runner__k:nth-of-type(4), .ed-runner__main > dl:nth-of-type(2), .ed-runner__more { display: none; }
+}
 @media (max-width: 720px) {
   /* A loop figure drawn from app surfaces (a stop's `html`) needs a taller phone frame than a landscape capture. */
   .ed-loop__fig .ed-frame:has(.ed-loop__html) { aspect-ratio: .92; }

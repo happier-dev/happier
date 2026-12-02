@@ -220,6 +220,12 @@
     width: min(100%, calc(var(--nat-w) * 1px));
   }
 }
+/* R19 · Phones: the picker alone carries the idea (one menu picks where a session runs). The provider wall around it
+   returns on wider screens; every page that shows this picture also names the providers in its own wall or list
+   (Machines hero and tabs, Agents #where-sessions-run, Remote workspaces Fresh sandboxes). */
+@media (max-width: 720px) {
+  .mp-hx > .mp-orbit { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   .mp-orbit__logo {
     animation: none;

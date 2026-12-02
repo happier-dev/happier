@@ -200,3 +200,29 @@
   .ed--remote-workspaces .rw-nd__n { top: -2px; }
   .ed--remote-workspaces .rw-nd__cases li { padding: 18px 16px; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #needs: a remote folder needs nothing installed on a Linux server or Coder workspace. That first case keeps its
+   explanation; the Windows and offline-controller cases keep their state and title, and their explanations return on
+   wider screens. */
+@media (max-width: 720px) {
+  .ed--remote-workspaces .rw-nd__cases > li:not(:first-child) > span:not(.ed-chip) { display: none; }
+}
+
+/* R19 lane D · Phones, one idea per demo; desktop unchanged.
+   #project-first: a remote folder opens as a Project before any agent starts. The four step titles stay (the lede tells
+   the same story) beside the real Project; their explanations return on wider screens.
+   #workspace-tabs: a sleeping workspace keeps its files on screen with Start (phones crop the capture to that part, a
+   data `mcrop`); Fresh sandboxes: the picker's new-machine presets carry the idea (its mark row goes on phones in
+   components/machine-picker.css; the page's ecosystem wall names the same sandboxes). */
+@media (max-width: 720px) {
+  .ed--remote-workspaces .rw-pf__flow .ed-steps > li > span { display: none; }
+  .ed--remote-workspaces .rw-pf__flow .ed-steps > li { padding-bottom: 14px; }
+  /* Sleeping workspaces: the capture's phone crop (mcrop: the stopped line, Start and the first folders) takes the plate's
+     width, so it reads at a larger size than the whole portrait frame above. */
+  .ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit { width: 100%; }
+  /* #copy-back: pick a step to see what moves where. Rail, the step's reserved words and the picture all stay; the
+     stack takes the page's phone rhythm instead of the desktop's wider gaps. */
+  .ed--remote-workspaces .rw-cb__rail { margin-bottom: 16px; }
+  .ed--remote-workspaces .rw-cb__panel { row-gap: 18px; }
+}

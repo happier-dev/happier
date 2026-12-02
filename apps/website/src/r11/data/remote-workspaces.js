@@ -418,6 +418,8 @@ export default {
           text: 'When a Coder workspace sleeps, your files stay on screen with a Start button to wake it, and Happier doesn’t check on it in the background. When you are done, Forget removes the workspace from Happier without touching a single file on the server.',
           pic: {
             ...PROJECT_STOPPED_PHONE,
+            // Phones read the top of the screen at a larger size: the stopped line with Start and the first folders.
+            mcrop: [0, 90, 780, 850],
             alt: 'Phone view of a sleeping Coder workspace keeping the last-good file list visible with a one-tap Start button.',
           },
           cap: 'A sleeping workspace keeps its files on screen, with Start to wake it.',
