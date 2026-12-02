@@ -45,7 +45,7 @@ test('release workflow verifies immutable candidates before promoting preview or
     const verifier = workflow.jobs.verify_candidates;
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
     assert.equal(verifier.with.candidate_source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
-    assert.equal(verifier.with[`candidate_${product}_version`], `\${{ needs.publish_${publisher}.outputs.version }}`);
+    assert.match(verifier.with[`candidate_${product}_version`], new RegExp(`needs\\.publish_${publisher}\\.outputs\\.version`));
     const promotion = workflow.jobs[`promote_${publisher}`];
     assert.ok(promotion.needs.includes('verify_candidates'));
     assert.equal(promotion.with.retry_version, `\${{ needs.publish_${publisher}.outputs.version }}`);
