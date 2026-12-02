@@ -319,6 +319,10 @@ base/head dependency installations and refuses a native change without a fixed r
 bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). Both sources use the current fingerprint
 normalization so release labels and counters do not require a store build. A fixed
 runtime change itself requires a store build so that binaries can receive that runtime.
+The bump comparison excludes files sourced only from the app-config require graph
+(Expo’s `expoConfigPlugins` reason), while retaining resolved Expo config, native
+directories, autolinking, external native assets and build inputs. Runtime hashes
+used for OTA and native builds keep their existing normalization unchanged.
 
 ### Early preparation (release-control follow-up)
 
