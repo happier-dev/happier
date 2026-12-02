@@ -5,6 +5,8 @@ description: Run the Happier daemon in the background for remote sessions, termi
 
 Run the Happier **daemon** on a machine to keep sessions alive, start new sessions remotely from the app, and support embedded terminals, agent logins, and local memory search without keeping a terminal open. Install it as a **service** (`happier service`) so it starts automatically after login. Throughout this page, *relay* and *server* name the same sync service.
 
+The preview channel no longer receives updates. For an existing `hprev` installation, [switch to stable or dev](/releases#switching-from-preview) before following its update examples.
+
 ## How the daemon and service work
 
 - **Daemon** (`happier daemon`): the running background process on your machine that connects to your relay, starts and manages sessions, and answers remote requests.
@@ -116,7 +118,7 @@ Activity notifications can be missed while the daemon is unavailable, so an auto
 
 ### Side-by-side installs
 
-You can install all three public lanes side by side (`happier`, `hprev`, `hdev`) without overwriting each other. Runtime state and automatic startup entries (LaunchAgent, systemd unit, or Scheduled Task) stay separate per release lane. To inspect the exact service name, label, or unit on your platform:
+Stable and dev install side by side (`happier`, `hdev`); existing retired preview installations (`hprev`) remain separate. Runtime state and automatic startup entries (LaunchAgent, systemd unit, or Scheduled Task) stay separate per release lane. To inspect the exact service name, label, or unit on your platform:
 
 ```bash
 happier service paths

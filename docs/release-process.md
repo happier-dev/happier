@@ -32,8 +32,7 @@ only when the workflow is present on the repository's default branch, so landing
 these edits on another branch alone does not activate its nightly schedule.
 
 The nightly dev workflow publishes the promoted CLI candidate to npm with the same `-dev.N`
-version used by the GitHub release and the explicit `dev` dist-tag. Stable and preview npm
-publication remain owned by `release-channel.yml` (`latest` and `next`, respectively).
+version used by the GitHub release and the explicit `dev` dist-tag. Stable npm publication remains owned by `release-channel.yml` (`latest`); preview `next` stays frozen while retired.
 
 ## Opt-in plugin packages (0.3 development source)
 
@@ -53,8 +52,7 @@ as placeholders. As with public SDK version inputs, production supplies an
 approved exact version per selected plugin through the `plugin_versions` JSON
 map. The public dispatch carries it as `pluginVersions` in
 `public_sdk_release_approval`; the local release CLI accepts `--plugin-versions`.
-Combined preview/production requests apply that map to production and allocate
-preview versions independently. Preview and dev allocate rolling versions. Missing production versions
+Retained combined preview/production plumbing applies that map to production and allocates preview versions independently, but preview publication is refused while retired. Dev allocates rolling versions. Missing production versions
 fail before packing, rather than reusing the placeholder. Plugin outcomes are optional component entries in the release
 status projection, with version and integrity evidence for published packages.
 
@@ -65,8 +63,7 @@ canonical generated toolchain compatibility bindings for that SDK; publication
 does not bypass the packer's exact-version check. The normal `packLocalPlugin`
 path produces the archive, followed by temporary-host installation to check
 manifest admission and `engines.happier`, before `publish-tarball.mjs` publishes
-with provenance. Production, preview and dev use `latest`, `next` and `dev`
-respectively, under the public SDK approval policy. There is no post-publish
+with provenance. Production and dev use `latest` and `dev`; the retired preview `next` remains frozen, under the public SDK approval policy. There is no post-publish
 live smoke in this pipeline.
 
 Publication prerequisites remain real: a plugin requiring `>=0.3.0-0` cannot be
@@ -128,7 +125,7 @@ Preview is retired in the canonical release-ring catalog. New release plans, dis
 
 Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
 
-npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
+npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Starting with the next stable publication, Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
 
 The sections below preserve the previous preview topology and recovery context. Their preview publication instructions are inactive while the catalog marks preview retired; they are not an exception to release admission. A final notice-bearing preview release or pinned mobile OTA requires a separate release-owner decision because ordinary retirement admission refuses preview. Local source changes do not establish that either has shipped.
 
@@ -231,19 +228,7 @@ website-only or otherwise non-binary resume does not ultimately consume, but it
 cannot waive or bypass a required gate. Do not duplicate the resume resolver in
 the parent workflow to remove this conservative check.
 
-Issue availability is tracked by the mutually exclusive `stage:source`,
-`stage:dev`, `stage:preview`, and `stage:stable` labels documented in
-`docs/issue-triage.md`. Ordinary current-`dev` nightlies perform `source → dev`.
-Preview and production releases snapshot only stages proven by their selected
-source topology: `dev` → `preview` snapshots source/dev, `preview` → `main`
-snapshots preview, and direct `dev` → `main` snapshots source/dev. This lets an
-authorized channel bypass advance issues without attributing unrelated
-post-preview dev changes to a preview candidate. Failed channels and dry-run
-releases move nothing. Standalone surface retries do not establish channel
-completion; use the canonical release resume to verify the complete channel
-before stage advancement. The reconciler re-reads each snapshotted issue, preserves
-unrelated labels, and skips closed or manually restaged issues. It never
-comments on or closes an issue.
+Issue availability uses `stage:source` → `stage:dev` → `stage:stable`, as documented in `docs/issue-triage.md`. `stage:preview` remains recognized as historical evidence. Stable releases snapshot source/dev and historical preview queues, then use the existing candidate ancestry proof before advancement. Retirement alone never moves a label. Failed channels, dry runs, and standalone surface retries establish no new availability. Reconciliation re-reads each issue and preserves unrelated labels; it never comments or closes issues.
 
 Pinned issue snapshots check correction references in the exact candidate's
 cumulative ancestry, including references older than the target branch tip.
