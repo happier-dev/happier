@@ -134,7 +134,9 @@ describe('requester Account follow observation wakes', () => {
       accountId: 'account-full-follow-page', token: 'token-full-follow-page', serverBaseUrl: 'http://home.test',
     });
     const machines: string[] = [];
-    const release = observation.subscribeRunFollowAvailability(change => machines.push(change.machineId));
+    const release = observation.subscribeRunFollowAvailability(change => {
+      if (change.kind === 'machine') machines.push(change.machineId);
+    });
     try {
       await vi.waitFor(() => expect(socket).toBeDefined());
       socket!.trigger('connect');
