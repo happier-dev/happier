@@ -53,6 +53,7 @@ import { resolveEffectiveSessionAppearanceColor, sessionAppearanceColorKey, type
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { resolveGitPullRequestCardModel } from '../panes/git/pullRequest/gitPullRequestCardModel';
 import { buildSessionScmSummary } from '../sourceControl/status/statusSummary';
+import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 
 function appendUniqueSearchReason(
     reasons: SessionListContextualSearchReason[],
@@ -507,7 +508,7 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
         hasUnreadMessages: session?.hasUnreadMessages === true,
         activityAt: typeof activityAt === 'number' && activityAt > 0 ? activityAt : null,
         identityDisplay: input.identityDisplay === 'agentLogo' || input.identityDisplay === 'none' ? input.identityDisplay : 'avatar',
-        activeColorMode: normalizeActiveColorMode(input.activeColorMode),
+        activeColorMode: normalizeSessionListActiveColorMode(input.activeColorMode),
         hideInactiveSessions: input.hideInactiveSessions === true,
         subtitleOverride: contextualSearchSubtitle
             ?? (item.groupKind === 'project' && item.variant === 'no-path' ? null : (subtitle || null)),
@@ -706,12 +707,6 @@ function resolveEarliestFreshnessAtMs(
     if (first === null) return second;
     if (second === null) return first;
     return Math.min(first, second);
-}
-
-function normalizeActiveColorMode(
-    value: 'activityAndAttention' | 'attentionOnly' | 'allActive' | null | undefined,
-): 'activityAndAttention' | 'attentionOnly' | 'allActive' {
-    return value === 'attentionOnly' || value === 'allActive' ? value : 'activityAndAttention';
 }
 
 function resolveStableVibingIndex(key: string): number {

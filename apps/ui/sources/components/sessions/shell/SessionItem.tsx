@@ -75,6 +75,7 @@ import {
     normalizeSessionListActiveColorMode,
     resolveSessionRowTitleColorRole,
     sessionRowTitleInk,
+    type SessionListActiveColorModeV1,
 } from './row/sessionRowTitleColorRole';
 import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
@@ -198,8 +199,6 @@ function readHydratedSessionForRow(sessionId: string, serverId: string | null | 
     return selectSessionViewShellSessionForRouteState(storage.getState(), sessionId, serverId ?? null);
 }
 
-type SessionItemActiveColorMode = 'activityAndAttention' | 'attentionOnly' | 'allActive';
-
 export type SessionItemBaseProps = Readonly<{
     embedded?: boolean;
     session: Session | SessionListRenderableSession;
@@ -303,7 +302,7 @@ type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     attentionStandingEnabled?: boolean;
     rowAttentionAnimationEnabled: boolean;
     sessionListIdentityDisplay: SessionListIdentityDisplay;
-    sessionListActiveColorMode: SessionItemActiveColorMode;
+    sessionListActiveColorMode: SessionListActiveColorModeV1;
     hideInactiveSessions: boolean;
     draft: SessionListRowViewModel['draft'];
     reminder: SessionListRowViewModel['reminder'];
@@ -313,10 +312,6 @@ type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     rowContext?: SessionListRowViewModel['rowContext'];
     latestMessage?: string | null;
 }>;
-
-function normalizeSessionItemActiveColorMode(value: unknown): SessionItemActiveColorMode {
-    return value === 'attentionOnly' || value === 'allActive' ? value : 'activityAndAttention';
-}
 
 function hasPendingUserActionRequests(session: Session | SessionListRenderableSession): boolean {
     return 'hasPendingUserActionRequests' in session && session.hasPendingUserActionRequests === true;
@@ -2124,7 +2119,7 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
             attentionStandingEnabled={rowViewModel.attentionStandingEnabled}
             rowAttentionAnimationEnabled={itemProps.rowAttentionAnimationEnabled !== false}
             sessionListIdentityDisplay={normalizeSessionListIdentityDisplay(rowViewModel.identityDisplay)}
-            sessionListActiveColorMode={normalizeSessionItemActiveColorMode(rowViewModel.activeColorMode)}
+            sessionListActiveColorMode={normalizeSessionListActiveColorMode(rowViewModel.activeColorMode)}
             hideInactiveSessions={itemProps.hideInactiveSessions ?? rowViewModel.hideInactiveSessions}
             draft={rowViewModel.draft}
             reminder={rowViewModel.reminder}

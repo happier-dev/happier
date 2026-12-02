@@ -1,12 +1,16 @@
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { SessionRowTitleTone } from './resolveSessionRowPresentation';
 import { resolveSessionRowPaint } from './sessionRowPaint';
 
 export type SessionListActiveColorModeV1 = 'activityAndAttention' | 'attentionOnly' | 'allActive';
 export type SessionRowTitleColorRole = 'primary' | 'secondary' | 'tertiary';
 
+/** The one reading of the setting: a chosen mode stays, anything else takes the Account setting's own default. */
 export function normalizeSessionListActiveColorMode(value: unknown): SessionListActiveColorModeV1 {
-    return value === 'attentionOnly' || value === 'allActive' ? value : 'activityAndAttention';
+    return value === 'activityAndAttention' || value === 'attentionOnly' || value === 'allActive'
+        ? value
+        : settingsDefaults.sessionListActiveColorModeV1;
 }
 
 export function resolveSessionRowTitleColorRole(input: Readonly<{

@@ -164,6 +164,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                     testID={row.testID}
                     title={row.title}
                     titleLines={1}
+                    quietTitle
                     icon={<Icon name={row.icon} color={theme.colors.text.secondary} />}
                     rightElement={row.rightElement}
                     density="compact"
@@ -187,6 +188,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         testID={destinationRowTestId(destination)}
                         title={destination.title}
                         titleLines={1}
+                        quietTitle
                         subtitle={subtitle}
                         subtitleLines={1}
                         // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.

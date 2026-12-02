@@ -39,7 +39,7 @@ import { useBareSectionRowEdge, useListPresentation } from '@/components/ui/list
 import { useSectionRowBleedStyle } from '@/components/ui/lists/bareRowBleed';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
-import { resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
+import { normalizeSessionListActiveColorMode, resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
 
 import { resolveCollectionRowDensity, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
 import { isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
@@ -290,7 +290,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
                 title={<CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
                     numberOfLines={narrowTitleLines}
                     emphasis={props.selected ? 'semiBold' : undefined} color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
-                        mode: props.activeColorMode ?? 'activityAndAttention', selected: props.selected === true,
+                        mode: normalizeSessionListActiveColorMode(props.activeColorMode), selected: props.selected === true,
                         isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
                         titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
                     }))}>{name}</CollectionRowTitle>}

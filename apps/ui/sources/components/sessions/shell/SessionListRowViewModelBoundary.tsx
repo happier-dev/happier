@@ -49,6 +49,7 @@ import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAp
 import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organization/appearanceWorkspaceKey';
 import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
 import { readCollectionPluginDetails, type CollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
+import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 
 export type SessionListRowViewModelBoundaryProps = Readonly<{
     audience?: SessionAudiencePresentation | null;
@@ -175,9 +176,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         relativeNowMs,
         runtimeNowMs,
         identityDisplay: props.identityDisplay === 'agentLogo' || props.identityDisplay === 'none' ? props.identityDisplay : 'avatar',
-        activeColorMode: props.activeColorMode === 'attentionOnly' || props.activeColorMode === 'allActive'
-            ? props.activeColorMode
-            : 'activityAndAttention',
+        activeColorMode: normalizeSessionListActiveColorMode(props.activeColorMode),
         hideInactiveSessions: props.hideInactiveSessions === true,
         pinnedSessionKeys: props.pinnedSessionKeys,
         sessionTags: props.sessionTags,

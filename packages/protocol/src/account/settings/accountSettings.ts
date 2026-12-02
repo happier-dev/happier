@@ -1379,7 +1379,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     botMotion: accountPreference(BotMotionSchema, 'lively', 'Bot motion presentation'),
     botFacesLayout: withAccountSettingAnalytics(accountPreference(BotFacesLayoutSchema, 'row', 'Bot faces presentation'), trackAccountEnum),
     hideInactiveSessions: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session list presentation'), trackAccountBoolean),
-    sessionListActiveColorModeV1: withAccountSettingAnalytics(accountPreference(z.enum(['activityAndAttention', 'attentionOnly', 'allActive']), 'activityAndAttention', 'session list presentation'), trackAccountEnum),
+    sessionListActiveColorModeV1: withAccountSettingAnalytics(accountPreference(z.enum(['activityAndAttention', 'attentionOnly', 'allActive']), 'attentionOnly', 'session list presentation'), trackAccountEnum),
     sessionMessageSendMode: withAccountSettingAnalytics(accountPolicy(z.enum(['agent_queue', 'interrupt', 'server_pending']), 'server_pending', 'message delivery'), trackAccountEnum),
     sessionBusySteerSendPolicy: withAccountSettingAnalytics(accountPolicy(z.enum(['steer_immediately', 'server_pending']), 'steer_immediately', 'message delivery'), trackAccountEnum),
     sessionNonSteerableSendPrompt: withAccountSettingAnalytics(accountPreference(z.enum(['on', 'off']), 'on', 'message delivery'), trackAccountEnum),

@@ -86,7 +86,7 @@ describe('settings', () => {
             expect(settings.sessionListAttentionStandingDefaultV1).toBe(false);
             expect(settings).not.toHaveProperty('compactSessionView');
             expect(settings).not.toHaveProperty('compactSessionViewMinimal');
-            expect((settings as any).sessionListActiveColorModeV1).toBe('activityAndAttention');
+            expect((settings as any).sessionListActiveColorModeV1).toBe('attentionOnly');
         });
 
         it('accepts session list identity display preferences separately from avatar style', () => {

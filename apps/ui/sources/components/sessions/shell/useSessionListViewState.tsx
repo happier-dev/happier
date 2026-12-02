@@ -1158,9 +1158,7 @@ export function useSessionListViewStateFromPaneState(
         identityDisplay: sessionListIdentityDisplay === 'agentLogo' || sessionListIdentityDisplay === 'none'
             ? sessionListIdentityDisplay
             : 'avatar',
-        activeColorMode: sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
-            ? sessionListActiveColorMode
-            : 'activityAndAttention',
+        activeColorMode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
         hideInactiveSessions: hideInactiveSessions === true,
         rowSubscriptionKeys: paneRowSubscriptionKeys,
         clocksActive: surfaceOwnership.dataActive,
@@ -2265,9 +2263,7 @@ export function useSessionListViewStateFromPaneState(
                 attentionStandingEnabled={attentionStanding.actionEnabled}
                 attentionStandingPolicy={attentionStanding.policy}
                 tagsEnabled={sessionTagsEnabled === true}
-                activeColorMode={sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
-                    ? sessionListActiveColorMode
-                    : 'activityAndAttention'}
+                activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)}
                 compact={Boolean(densityViewState.compact)}
                 compactMinimal={Boolean(densityViewState.compact && densityViewState.compactMinimal)}
                 hideInactiveSessions={hideInactiveSessions === true}
@@ -2531,9 +2527,7 @@ export function useSessionListViewStateFromPaneState(
         pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         rowHeight,
         sessionFoldersSignature,
-        sessionListActiveColorMode: sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
-            ? sessionListActiveColorMode
-            : 'activityAndAttention',
+        sessionListActiveColorMode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
         sessionListHideInactiveSessions: hideInactiveSessions === true,
         sessionListIdentityDisplay: sessionListIdentityDisplay === 'agentLogo' || sessionListIdentityDisplay === 'none'
             ? sessionListIdentityDisplay

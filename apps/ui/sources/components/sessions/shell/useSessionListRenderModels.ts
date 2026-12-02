@@ -58,6 +58,7 @@ import { sessionTagKey } from './sessionTagUtils';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
+import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 
 type SessionReachableDisplay = Readonly<{
     machineId: string | null;
@@ -567,9 +568,7 @@ export function useSessionListRenderModels(input: Readonly<{
                 relativeNowMs,
                 runtimeNowMs,
                 identityDisplay: input.identityDisplay === 'agentLogo' || input.identityDisplay === 'none' ? input.identityDisplay : 'avatar',
-                activeColorMode: input.activeColorMode === 'attentionOnly' || input.activeColorMode === 'allActive'
-                    ? input.activeColorMode
-                    : 'activityAndAttention',
+                activeColorMode: normalizeSessionListActiveColorMode(input.activeColorMode),
                 hideInactiveSessions: input.hideInactiveSessions === true,
                 pinnedSessionKeys: pinnedKeySet,
                 sessionTags: normalizedShellState.sessionTags,
@@ -618,9 +617,7 @@ export function useSessionListRenderModels(input: Readonly<{
             relativeNowMs,
             runtimeNowMs,
             identityDisplay: input.identityDisplay === 'agentLogo' || input.identityDisplay === 'none' ? input.identityDisplay : 'avatar',
-            activeColorMode: input.activeColorMode === 'attentionOnly' || input.activeColorMode === 'allActive'
-                ? input.activeColorMode
-                : 'activityAndAttention',
+            activeColorMode: normalizeSessionListActiveColorMode(input.activeColorMode),
             hideInactiveSessions: input.hideInactiveSessions === true,
             pinnedSessionKeys: pinnedKeySet,
             sessionTags: normalizedShellState.sessionTags,

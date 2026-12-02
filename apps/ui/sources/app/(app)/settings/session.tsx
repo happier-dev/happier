@@ -33,6 +33,7 @@ import { useSettingActionFeedback } from '@/components/settings/shell/useSetting
 import { normalizeSessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { Icon } from '@/components/ui/icons/Icon';
+import { normalizeSessionListActiveColorMode } from '@/components/sessions/shell/row/sessionRowTitleColorRole';
 
 // View tiles are half the sheet and show a readable list; placement and density tiles are a third of it.
 const LAYOUT_PREVIEW_ASPECT_RATIO = 1.7;
@@ -195,10 +196,7 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
             subtitle: t('settingsSession.sessionList.activeColorAllActiveSubtitle'),
         },
     ], [preferredLanguage]);
-    const normalizedSessionListActiveColorMode =
-        sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
-            ? sessionListActiveColorMode
-            : 'activityAndAttention';
+    const normalizedSessionListActiveColorMode = normalizeSessionListActiveColorMode(sessionListActiveColorMode);
     const handleSessionListActiveColorModeSelect = React.useCallback((itemId: string) => {
         if (itemId !== 'activityAndAttention' && itemId !== 'attentionOnly' && itemId !== 'allActive') return;
         setSessionListActiveColorMode(itemId);

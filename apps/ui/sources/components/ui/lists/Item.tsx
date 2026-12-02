@@ -307,6 +307,11 @@ export interface ItemProps {
      * controls keep their full strength. Orthogonal to `disabled`, which also stops interaction.
      */
     dimmed?: boolean;
+    /**
+     * A navigation row whose title rests in secondary ink and lifts to primary while the pointer is on it or
+     * the row is selected (a sidebar column's destinations): the column stays calm, so unread news leads it.
+     */
+    quietTitle?: boolean;
     density?: 'comfortable' | 'cozy' | 'compact' | 'tight';
     /** Display mode: 'interactive' (default) enables press/hover feedback and chevron;
      *  'info' renders as a plain View with no press affordances (chevron is always hidden).
@@ -628,6 +633,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     titleNormal: {
         color: theme.colors.text.primary,
+    },
+    titleQuiet: {
+        color: theme.colors.text.secondary,
     },
     // A fact's label (an inspector row, a `facts` section) steps back and its value leads (`PageRowMetrics.valueLeads`).
     titleFact: {
@@ -997,6 +1005,7 @@ function ItemRow(props: ItemProps & Readonly<{
         selectedFill = true,
         destructive,
         dimmed = false,
+        quietTitle = false,
         density,
         mode,
         style,
@@ -1273,9 +1282,11 @@ function ItemRow(props: ItemProps & Readonly<{
         && sharedItemBehavior.navigationAccessoryVisible;
     const showSelectedBackground = sharedItemBehavior.selectionVisible && (selectedFill || focused === true);
 
+    const [isHovered, setIsHovered] = React.useState(false);
     // A selected column row carries its state in its title's weight too, as the column's navigation rows do.
     const titleColorBase = destructive ? styles.titleDestructive
         : selected ? (inCollectionColumn ? styles.titleSelectedInColumn : styles.titleSelected)
+        : quietTitle && !isHovered ? styles.titleQuiet
         : styles.titleNormal;
     const isCozy = resolvedDensity === 'cozy';
     const isCompact = resolvedDensity === 'compact';
@@ -1667,7 +1678,6 @@ function ItemRow(props: ItemProps & Readonly<{
         : isTight ? styles.detailTight : isCompact ? styles.detailCompact : isCozy ? styles.detailCozy : null;
     const detailFigures = metaFigureStyle(detail);
 
-    const [isHovered, setIsHovered] = React.useState(false);
     // The pointer over an accessory that sits beside the press target (a row's own menu) still engages the row.
     const [isAccessoryHovered, setIsAccessoryHovered] = React.useState(false);
     React.useEffect(() => {

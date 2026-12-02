@@ -1,13 +1,27 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveSessionRowTitleColorRole } from './sessionRowTitleColorRole';
+import { normalizeSessionListActiveColorMode, resolveSessionRowTitleColorRole } from './sessionRowTitleColorRole';
 
 const quiet = { state: 'waiting', bucket: 'idle', tone: 'neutral', word: 'Idle', attentionType: null } as const;
 const working = { state: 'thinking', bucket: 'working', tone: 'neutral', word: 'Working', attentionType: null } as const;
 const question = { state: 'action_required', bucket: 'needs_you', tone: 'neutral', word: 'Manager handling this', attentionType: 'decision' } as const;
 
+describe('normalizeSessionListActiveColorMode', () => {
+    it('defaults to attention only, so only unread, selected and needs-you titles lead (owner 2026-12-02)', () => {
+        expect(normalizeSessionListActiveColorMode(undefined)).toBe('attentionOnly');
+        expect(normalizeSessionListActiveColorMode(null)).toBe('attentionOnly');
+        expect(normalizeSessionListActiveColorMode('unknownMode')).toBe('attentionOnly');
+    });
+
+    it('keeps a mode the person chose', () => {
+        for (const mode of ['activityAndAttention', 'attentionOnly', 'allActive'] as const) {
+            expect(normalizeSessionListActiveColorMode(mode)).toBe(mode);
+        }
+    });
+});
+
 describe('resolveSessionRowTitleColorRole', () => {
-    it('keeps activity visible under the default policy without making it attention', () => {
+    it('keeps activity visible under the activity policy without making it attention', () => {
         expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: quiet, titleTone: 'quiet' })).toBe('secondary');
         expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: working, titleTone: 'normal' })).toBe('primary');
         expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: working, titleTone: 'normal' })).toBe('secondary');
