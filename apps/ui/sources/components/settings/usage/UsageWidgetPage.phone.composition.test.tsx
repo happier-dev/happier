@@ -561,21 +561,32 @@ it('only shows the quiet refusal for a fixed shared Session', async () => {
 
 it.each(['view', 'owner'] as const)('qualifies the scope of the Session Usage page for %s access', async level => {
   const sessionId = 'session-usage-scope';
-  const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+  const { createPlainSessionByIdResponseFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+  const session = createSessionFixture({ id: sessionId, access: createSessionAccessFixture(level) });
+  const sessionDetail = createPlainSessionByIdResponseFixture(session);
   const screen = await renderUsagePage('overview', {
     ...accounting,
     totals: { ...totals, eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   }, async serverId => {
     const { storage } = await import('@/sync/domains/state/storageStore');
-    storage.getState().applySessions([createSessionFixture({
-      id: sessionId, serverId, access: createSessionAccessFixture(level),
-    })]);
-  }, sessionId);
-  const sharedCaption = 'Your account’s usage in this session.';
-  const ownerCaption = t('usage.board.page.sessionSubtitle');
-  const text = screen.getTextContent();
-  expect(text.split(sharedCaption).length - 1).toBe(level === 'view' ? 1 : 0);
-  expect(text.includes(ownerCaption)).toBe(level === 'owner');
+    storage.getState().applySessions([{ ...session, serverId }]);
+  }, sessionId, undefined, undefined, {
+    period: { relative: 'all' },
+    timeZoneOffsetMinutes: 0,
+    read: body => {
+      const { requests } = UsageSessionEvidenceRequestSchema.parse(body);
+      return Response.json({
+        requests: requests.map(({ query }) => ({ query, sessionIds: [sessionId] })),
+        results: [{ sessionId, detail: { status: 200, body: sessionDetail } }],
+      });
+    },
+  });
+  const expected = t(level === 'view' ? 'usage.board.page.sessionRecipientSubtitle' : 'usage.board.page.sessionSubtitle');
+  const other = t(level === 'view' ? 'usage.board.page.sessionSubtitle' : 'usage.board.page.sessionRecipientSubtitle');
+  await waitForHomeGovernance(() => {
+    expect(screen.getTextContent()).toContain(expected);
+    expect(screen.getTextContent()).not.toContain(other);
+  });
 });
 
 it('shows offline Work in the Usage header without Retry', async () => {
