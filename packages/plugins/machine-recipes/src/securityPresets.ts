@@ -6,7 +6,8 @@ type SecurityPreset = Omit<MachineSetupPresetContributionV1, 'id'>;
  * Inputs belong to each recipe's review, which starts from the recipe's own defaults; a bundle selects pinned recipes in
  * order and states only what makes it this bundle (a web host opens 80 and 443 beside SSH).
  */
-function recipeSetup(recipeIds: readonly string[], inputs: Readonly<Record<string, Record<string, unknown>>> = {}): SecurityPreset['setup'] {
+type RecipeInputs = Extract<NonNullable<SecurityPreset['setup']['items']>[number], { kind: 'setupRecipe' }>['selection']['inputs'];
+function recipeSetup(recipeIds: readonly string[], inputs: Readonly<Record<string, RecipeInputs>> = {}): SecurityPreset['setup'] {
   return { items: recipeIds.map(recipeId => ({ kind: 'setupRecipe' as const, selection: {
     ref: { pluginId: 'happier.machine.recipes', recipeId, revision: '1' }, inputs: inputs[recipeId] ?? {},
   } })) };
