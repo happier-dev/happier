@@ -177,13 +177,13 @@ const groups = {
 const keyOf = (item: Entry) => item.key;
 const neighborSection = <ItemGroup title="Neighbor section"><Item title="Neighbor item"
     icon={<View testID="neighbor-mark" style={{ width: 18, height: 18 }} />} /></ItemGroup>;
-function ToolbarCollection({ presentation, withAge = true }: { presentation: 'list' | 'table'; withAge?: boolean }) {
+function ToolbarCollection({ presentation, withAge = true, minListWidth = 300 }: { presentation: 'list' | 'table'; withAge?: boolean; minListWidth?: number }) {
     const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
     return <CoreCollectionScope>
         <Collection model={model} anatomy={{ ...anatomy, age: () => withAge ? '6d' : null,
             ...(!withAge ? { titleMeta: () => '6d' } : {}), peek: () => <PluginText value="Preview" />, testID: keyOf }}
             accessibilityLabel="Entries" presentation={presentation} detail="none"
-            minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+            minListWidth={minListWidth} minDetailWidth={300} preferredListRatio={0.5}
             useRowActions={() => ({ secondaryActions: [{ id: 'pin', label: 'Pin' }],
                 onSecondaryAction: () => {}, secondaryActionAccessibilityLabel: 'Entry actions' })}
             header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
@@ -215,6 +215,22 @@ it('uses the collection header gap between a toolbar and its desktop table', asy
             expect(getComputedStyle(edge).borderTopWidth || '0px').toBe('0px');
             expect(getComputedStyle(edge).borderTopLeftRadius || '0px').toBe('0px');
         }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('keeps the header gap when a table recomposes as a phone list', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<View style={{ width: 390, height: 800 }}><ToolbarCollection presentation="table" minListWidth={420} /></View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 390, height: 900 }, texts: ['Name'], settle: replay => act(replay) });
+        // Recomposed as a list: no column titles, and the first row keeps the header gap.
+        expect(layout.textRects('Name')).toHaveLength(0);
+        expect(layout.rect('a').top - layout.rect('toolbar').bottom).toBeGreaterThanOrEqual(HAPPIER_PAGE_METRICS.collectionHeaderGapPx);
     } finally {
         await act(async () => root.unmount());
         host.remove();

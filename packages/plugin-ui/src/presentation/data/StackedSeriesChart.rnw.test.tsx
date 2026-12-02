@@ -452,6 +452,39 @@ describe('neutral series dataset', () => {
       expect(dots[0]!.getAttribute('fill')).not.toBe(theme.colors.danger);
     } finally { view.unmount(); }
   });
+  it('keeps a lone sample at the plot maximum and at the x-domain ends whole inside the plot', () => {
+    // DBW-75-VISUAL cut 75: p95 bursts at the window's first and last bucket, at the chart's maximum, drew as clipped slivers.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: [9, null, null, null, 9].map((y, x) => ({ id: String(x), x, y })) }]}
+      width={200} viewportHeight={100} variant="line" size="tile" testID="edge" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="edge-lone-"]')];
+      expect(dots).toHaveLength(2);
+      for (const dot of dots) {
+        const r = Number(dot.getAttribute('r'));
+        const cx = Number(dot.getAttribute('cx'));
+        const cy = Number(dot.getAttribute('cy'));
+        expect(cx - r).toBeGreaterThanOrEqual(0);
+        expect(cx + r).toBeLessThanOrEqual(200);
+        expect(cy - r).toBeGreaterThanOrEqual(0);
+        expect(cy + r).toBeLessThanOrEqual(100);
+      }
+    } finally { view.unmount(); }
+  });
+  it('draws a run bunched inside one dot as that dot, whole, never a sub-pixel speck at the plot edge', () => {
+    // DBW-75-VISUAL cut 75 live: a 24-hour p95 drew a burst of three samples seconds apart as `M0 1 L0 1 L0.12 1`.
+    const points = [{ x: 0, y: 9 }, { x: 1, y: 9 }, { x: 2, y: 9 }, { x: 500, y: null }, { x: 1000, y: 1 }];
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: points.map((point, index) => ({ id: String(index), ...point })) }]}
+      width={200} viewportHeight={100} variant="line" size="tile" testID="bunch" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="bunch-lone-"]')];
+      expect(dots).toHaveLength(2);
+      const first = dots[0]!;
+      expect(Number(first.getAttribute('cx')) - Number(first.getAttribute('r'))).toBeGreaterThanOrEqual(0);
+      expect(Number(first.getAttribute('cy')) - Number(first.getAttribute('r'))).toBeGreaterThanOrEqual(0);
+    } finally { view.unmount(); }
+  });
   it('draws a run too short to read as a solid area as a line only, with no mark between runs', () => {
     const draw = (values: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Memory, last hour"
       series={[{ id: 'memory', label: 'Memory', points: values.map((y, x) => ({ id: String(x), x, y })) }]}

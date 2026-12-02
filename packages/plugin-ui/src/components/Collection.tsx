@@ -3776,8 +3776,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     ? HAPPIER_PAGE_METRICS.columnMaxWidthPx[props.pageColumn]
     : pageSections ? pageChrome?.columnMaxWidthPx : undefined;
   const headerOverList = props.headerPlacement === 'list' && !pageScroll;
-  const toolbarTableGapPx = header != null && rowGeometry === 'table' && !pushedPage && !panePushed && loneGroup === null
-    ? HAPPIER_PAGE_METRICS.collectionHeaderGapPx : 0;
+  // A table keeps the gap under its header when it recomposes as a list (a phone, a narrow pane beside its detail).
+  const toolbarTableGapPx = header != null && (rowGeometry === 'table' || presentation === 'table') && !pushedPage && !panePushed
+    && loneGroup === null ? HAPPIER_PAGE_METRICS.collectionHeaderGapPx : 0;
   const stageLeadPx = sheetLeadPx || (headerOverList ? 0 : toolbarTableGapPx);
   // The narrowings in force stand on one quiet line under whatever header placed the search (lab `spfield` B).
   const headerTokenLine = headerPlacesSearch ? search.tokenLine : null;

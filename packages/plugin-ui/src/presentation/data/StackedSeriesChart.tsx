@@ -592,6 +592,31 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       // chart's line stroke, with no fill beneath it. A wash is faint enough to sit under any run. A run stacked on other
       // series keeps its ribbon: alone, its upper edge would float over the stack as a stray stroke.
       const stacked = indexes.some((bucketIndex) => geometry.buckets[bucketIndex]!.values[seriesIndex]!.lower !== 0);
+      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline, and as a line a dash a
+      // few pixels wide. So is a run bunched inside one dot (a burst of samples seconds apart on a day's axis): drawn as a
+      // path it is a sub-pixel speck. A lone sample stacked on other series keeps its sliver in the stack: as a dot it
+      // floats above the curve as a speck (USAGE-ACCEPT 1121 #11). A line drawn by the caller's renderer keeps that
+      // renderer's mark.
+      const lineDot = variant === 'line' && !props.renderLinePath;
+      const r = Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx);
+      // A whole run (never one ink's stretch of a longer line) whose ends sit inside one dot's width.
+      const bunched = runLength === indexes.length
+        && Math.abs(geometry.xAt(indexes[indexes.length - 1]!) - geometry.xAt(indexes[0]!)) < r * 2;
+      if (bunched && (variant === 'area' || lineDot) && !stacked && entry.fillPattern !== 'hatch') {
+        const xs = indexes.map((bucketIndex) => geometry.xAt(bucketIndex));
+        const ys = indexes.map((bucketIndex) => inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper));
+        const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        if (indexes.length === 1 || (right - left < r * 2 && bottom - top < r * 2)) {
+          // A sample at the plot's maximum or at either end of the x-domain stands whole inside the plot, its centre
+          // moved in by at most its radius, rather than clipped to a sliver by the plot's edge.
+          const cy = Math.min(Math.max(r, (top + bottom) / 2), Math.max(r, height - r));
+          const cx = Math.min(Math.max(r, (left + right) / 2), Math.max(r, plotWidth - r));
+          // Above a line chart's limit, the dot takes the limit's ink, as the stretch of a line above it does.
+          const dotInk = lineDot && threshold && cy < thresholdY ? thresholdColor : ink;
+          return <Circle key={`${entry.id}:${index}`} testID={props.testID ? `${props.testID}-lone-${seriesIndex}-${index}` : undefined}
+            cx={cx} cy={cy} r={r} fill={dotInk} />;
+        }
+      }
       if (indexes.length > 1 && variant === 'area' && !washed && !stacked && entry.fillPattern !== 'hatch' && runLength < MIN_AREA_RUN_SAMPLES && runLength < geometry.buckets.length) {
         const points = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper) }));
         const linePath = buildHappierSeriesPath(points, 0);
@@ -602,18 +627,6 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
           strokeLinecap="round" strokeLinejoin="round" />);
         return <Path key={lineKey} testID={props.testID ? `${props.testID}-short-run-${seriesIndex}-${index}` : undefined}
           d={linePath} fill="none" stroke={ink} strokeWidth={HAPPIER_DATA_METRICS.lineStrokePx} strokeLinecap="round" strokeLinejoin="round" />;
-      }
-      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline, and as a line a dash a
-      // few pixels wide. A lone sample stacked on other series keeps its sliver in the stack: as a dot it floats above the
-      // curve as a speck (USAGE-ACCEPT 1121 #11). A line drawn by the caller's renderer keeps that renderer's mark.
-      const lineDot = variant === 'line' && !props.renderLinePath;
-      if (indexes.length === 1 && (variant === 'area' || lineDot) && !stacked && entry.fillPattern !== 'hatch') {
-        const only = geometry.buckets[indexes[0]!]!.values[seriesIndex]!;
-        const cy = inset + geometry.yAt(only.upper);
-        // Above a line chart's limit, the dot takes the limit's ink, as the stretch of a line above it does.
-        const dotInk = lineDot && threshold && cy < thresholdY ? thresholdColor : ink;
-        return <Circle key={`${entry.id}:${index}`} testID={props.testID ? `${props.testID}-lone-${seriesIndex}-${index}` : undefined}
-          cx={geometry.xAt(indexes[0]!)} cy={cy} r={Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx)} fill={dotInk} />;
       }
       const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper) }));
       if (indexes.length === 1) {
