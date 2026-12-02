@@ -657,7 +657,14 @@ describe('deployment storage real SQLite boundary', () => {
             expect(await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } })).toBe(0);
             expect(await db.artifact.count()).toBe(initialArtifactCount);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(initialSequence);
-            const created = await create(input);
+            const linkRepeatRequests: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: request => {
+                if (request.model === 'RepeatKey'
+                    && JSON.stringify(request.args).includes('deployments.targets.link:')) {
+                    linkRepeatRequests.push(request.action);
+                }
+            } });
+            const created = await create(input).finally(stopObserving);
             expect(created.statusCode, created.body).toBe(200);
             const result = DeploymentEnvironmentCreateResultV1Schema.parse(created.json());
             expect(result).toMatchObject({ ok: true, revision: 2 });
@@ -681,6 +688,7 @@ describe('deployment storage real SQLite boundary', () => {
             expect(refused.json()).toMatchObject({ ok: false, error: 'machine_unavailable', role: 'target' });
             expect(await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } })).toBe(1);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(seq);
+            expect(linkRepeatRequests).toEqual([]);
         });
     });
 

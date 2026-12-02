@@ -324,18 +324,23 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const contentFailure = preparation?.creatingEnvironment ? null
         : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
     if (contentFailure) return contentFailure;
-    const now = await readTransactionDatabaseTime(tx);
-    const repeatKey = `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`;
-    const digest = deploymentIntentDigest(input);
-    const repeated = await fetchRepeatKey(tx, repeatKey, now);
-    if (repeated) {
-        const [originalDigest, targetLinkId] = repeated.split(':');
-        if (originalDigest !== digest || !targetLinkId) return deploymentFailure('deployment_conflict');
-        const link = preparation?.activeLinks
-            ? preparation.activeLinks.find(row => row.id === targetLinkId) ?? null
-            : await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null } });
-        return link ? { ok: true as const, environmentId: input.environmentId, revision: loaded.row.revision,
-            targetLinkId: link.id, targetLinkRevision: link.revision } : deploymentFailure('deployment_conflict');
+    // The Environment create intent already records these first links atomically with the new row.
+    const standaloneRepeat = preparation?.creatingEnvironment ? null : {
+        now: await readTransactionDatabaseTime(tx),
+        key: `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`,
+        digest: deploymentIntentDigest(input),
+    };
+    if (standaloneRepeat) {
+        const repeated = await fetchRepeatKey(tx, standaloneRepeat.key, standaloneRepeat.now);
+        if (repeated) {
+            const [originalDigest, targetLinkId] = repeated.split(':');
+            if (originalDigest !== standaloneRepeat.digest || !targetLinkId) return deploymentFailure('deployment_conflict');
+            const link = preparation?.activeLinks
+                ? preparation.activeLinks.find(row => row.id === targetLinkId) ?? null
+                : await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null } });
+            return link ? { ok: true as const, environmentId: input.environmentId, revision: loaded.row.revision,
+                targetLinkId: link.id, targetLinkRevision: link.revision } : deploymentFailure('deployment_conflict');
+        }
     }
     const previous = input.replacesLinkId
         ? (preparation?.activeLinks
@@ -441,12 +446,11 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             additionalPublicationAccountIds,
         });
     }
-    if (!preparation?.creatingEnvironment) {
+    if (standaloneRepeat) {
         await updateDeploymentEnvironmentForLinkedTargetsInTx(tx, loaded.row.id, input.expectedRevision, 1,
             input.role === 'runtime' ? link.id : undefined);
-    }
-    await saveRepeatKey(tx, repeatKey, `${digest}:${link.id}`, defaultRepeatKeyExpiresAt(now));
-    if (!preparation?.creatingEnvironment) {
+        await saveRepeatKey(tx, standaloneRepeat.key, `${standaloneRepeat.digest}:${link.id}`,
+            defaultRepeatKeyExpiresAt(standaloneRepeat.now));
         if (willPublishTelemetry) {
             await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
         }
