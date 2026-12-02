@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import {
+  createDeploymentReadControllerV1,
+  createDeploymentReceiptArtifactHeaderV1,
+  projectDeploymentReceiptFactsV1,
+  projectDeploymentReceiptHistoryPageV1,
+} from '@happier-dev/deployments';
+import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { act, createDeferred, createMachineFixture } from '@/dev/testkit';
@@ -33,6 +39,46 @@ afterEach(() => {
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentStepLogs } = await import('./DeploymentStepLogs');
+
+it('shows a failed first deploy from opened History without demanding its exact receipt', async () => {
+  const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');
+  const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://first-deploy.test', accountId: 'alice',
+    serverIdentityId: `srv_${'h'.repeat(32)}`, currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const environment = { ...base, targetLinks: base.targetLinks.map(({ targetLink: { activeDeploymentId: _active, ...targetLink }, content }) =>
+    ({ targetLink, content })) };
+  const fixture = createDeploymentReceiptDetailV1();
+  const deployment = { ...fixture.deployment, state: 'failed' as const };
+  if (!hasDeploymentReceiptContentV1(deployment)) throw new Error('Expected the fixture receipt Artifact');
+  const content = { ...fixture.content, steps: [{ id: 'build', label: 'Build app image', state: 'failed' as const }] };
+  const history = projectDeploymentReceiptHistoryPageV1({ items: [deployment], nextCursor: null }, [{
+    artifactId: deployment.contentArtifactId, header: createDeploymentReceiptArtifactHeaderV1('First deployment', content),
+    revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: deployment.contentBodyVersion }, body: JSON.stringify(content),
+  }]);
+  const readReceipt = vi.fn(async () => ({ ok: true as const, value: { deployment, content } }));
+  const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'alice' }, transport: {
+    listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    readEnvironment: async () => ({ ok: true, value: environment }),
+    listHistory: async () => ({ ok: true, value: history }),
+    readReceipt,
+  } });
+  const onPhase = vi.fn();
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    screen = await renderScreen(<DeploymentFirstDeployCardView serverId={serverId} environmentId={deployment.environmentId}
+      accountId="alice" phone={false} platformTitle={null} controller={controller} readLogs={null}
+      demand={{ mounted: true, visible: true, focused: true }}
+      subject={{ appName: 'Store', builder: null, what: null, environmentTitle: 'Staging' }}
+      onOpenEnvironment={() => {}} onPhase={onPhase} />);
+    await vi.waitFor(() => expect(onPhase).toHaveBeenLastCalledWith('failed', null));
+    expect(screen.getTextContent()).toContain('Build app image');
+    expect(readReceipt).toHaveBeenCalledTimes(0);
+  } finally {
+    await screen?.unmount();
+    controller.retire();
+    await homes.reset();
+  }
+});
 
 it('keeps the receipt’s pending log read visible when pushed presence is online after a request failure', async () => {
   const serverId = await homes.addHome({ name: 'Live logs', serverUrl: 'https://deploy-live-logs.test',

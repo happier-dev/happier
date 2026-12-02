@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { readOpenedDeploymentHistoryReceiptFactsV1 } from '@happier-dev/deployments';
 
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -133,7 +134,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // The running deploy's own receipt carries whether it can still stop; its one card action is Cancel (lab dt10).
   // Open environment stays in the dialog's footer in every phase, so it never moves between card and footer (R5 E3).
   const runningRead = useReceiptRead(controller, props.environmentId, phase === 'deploying' ? latest?.id ?? null : null, demand);
-  const runningReceipt = useDeploymentReceiptWithContext(runningRead, environment, history).snapshot.value;
+  const runningReceipt = runningRead.snapshot.value;
   const cancellation = useDeploymentCancellation({
     receipt: runningReceipt?.content ? runningReceipt : null,
     cancel: props.cancel ?? null,
@@ -173,6 +174,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
           deploymentId={latest.id}
           demand={demand}
           running={kind === 'running'}
+          facts={readOpenedDeploymentHistoryReceiptFactsV1(latest)}
           readLogs={readLogs}
           lines={RUN_LOG_LINES}
           style={placement}
