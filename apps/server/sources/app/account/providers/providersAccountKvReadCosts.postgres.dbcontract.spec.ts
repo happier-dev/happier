@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import {
@@ -21,19 +21,7 @@ import { mutateNotificationChannelCatalog } from '../notifications/channelRows';
 import { mutateConfiguredAgentCatalogRow } from '../agents/configuredAgentRows';
 import { inTx } from '@/storage/inTx';
 
-const statements = vi.hoisted(() => [] as string[]);
-
-vi.mock('@/storage/prismaClientConstruction', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/storage/prismaClientConstruction')>();
-    return {
-        ...actual,
-        createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
-            actual.createDefaultPrismaClient(url, provider, {
-                ...options,
-                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
-            }),
-    };
-});
+const statements: string[] = [];
 
 function accountContentReads(): string[] {
     return statements.filter(sql =>
@@ -51,7 +39,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             throw new Error('Run with the disposable PostgreSQL DB-contract harness');
         }
         process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST = 'none';
-        initDbPostgres();
+        initDbPostgres({
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        });
         await db.$connect();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;

@@ -207,13 +207,16 @@ export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
     },
 }) as PrismaClientType;
 
-export function initDbPostgres(): void {
+export function initDbPostgres(
+    options: Pick<PrismaClientConstructionOptions, "onDriverStatement"> = {},
+): void {
     if (_db || _pglite || _pgliteServer) {
         throw new Error("Database client is already initialized.");
     }
     _provider = "postgres";
     const { client, poolStats } = createDefaultPrismaClient(undefined, "postgres", {
         ...runtimeClientOptions(),
+        ...options,
         postgresApplicationName: resolvePostgresServerApplicationName(),
     });
     _db = withSharedQaSchemaDiagnostics(client);

@@ -13,19 +13,7 @@ const INSTALLATION_ID = "webhook-route-move-installation";
 const PLUGIN_ID = "acme.webhook-route-move-costs";
 const VERSION = "1.0.0";
 const NOW = new Date("2026-08-10T00:00:00.000Z");
-const statements = vi.hoisted(() => [] as string[]);
-
-vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/storage/prismaClientConstruction")>();
-    return {
-        ...actual,
-        createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
-            actual.createDefaultPrismaClient(url, provider, {
-                ...options,
-                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
-            }),
-    };
-});
+const statements: string[] = [];
 
 function readsFrom(table: string): string[] {
     return statements.filter(sql => new RegExp(`^\\s*SELECT\\b[\\s\\S]*\\bFROM\\s+"(?:public"\\.)?"?${table}"`, "i").test(sql));
@@ -50,7 +38,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://happier.example");
         vi.stubEnv("HANDY_MASTER_SECRET", "plugin-webhook-route-move-cost-key");
         await initEncrypt();
-        initDbPostgres();
+        initDbPostgres({
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        });
         await db.$connect();
         accountId = (await db.account.create({ data: { encryptionMode: "plain" } })).id;
         machineId = (await db.machine.create({

@@ -11,19 +11,7 @@ import {
 } from './usageRepository';
 import { upsertProviderAccountUsageRecord } from '../providerAccountUsage/recordStorage';
 
-const statements = vi.hoisted(() => [] as string[]);
-
-vi.mock('@/storage/prismaClientConstruction', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/storage/prismaClientConstruction')>();
-    return {
-        ...actual,
-        createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
-            actual.createDefaultPrismaClient(url, provider, {
-                ...options,
-                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
-            }),
-    };
-});
+const statements: string[] = [];
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H5-S8 qualified Connected Services admission costs and ordered refusals (PostgreSQL)', () => {
     let accountId: string;
@@ -39,7 +27,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         }
         vi.stubEnv('HANDY_MASTER_SECRET', 'h5s8-admission-cost-test-key');
         await initEncrypt();
-        initDbPostgres();
+        initDbPostgres({
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        });
         await db.$connect();
 
         accountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;

@@ -11,19 +11,7 @@ import { openTeamCredentialProviderBroker } from './providerBrokerAdmission';
 import { writeSessionTeamCredentialBindingsInTx } from './sessionBinding';
 import { setTeamCredentialAudienceInTx } from './resourceAudience';
 
-const statements = vi.hoisted(() => [] as string[]);
-
-vi.mock('@/storage/prismaClientConstruction', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/storage/prismaClientConstruction')>();
-    return {
-        ...actual,
-        createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
-            actual.createDefaultPrismaClient(url, provider, {
-                ...options,
-                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
-            }),
-    };
-});
+const statements: string[] = [];
 
 function readsFrom(table: string): string[] {
     return statements.filter(sql => new RegExp(`^\\s*SELECT\\b[\\s\\S]*\\bFROM\\s+"(?:public"\\.)?"?${table}"`, 'i').test(sql));
@@ -52,7 +40,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             throw new Error('Use the disposable PostgreSQL DB-contract harness');
         }
         vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
-        initDbPostgres();
+        initDbPostgres({
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        });
         await db.$connect();
         const [requester, custodian, team] = await Promise.all([
             db.account.create({ data: { encryptionMode: 'plain' } }),
