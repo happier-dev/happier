@@ -12,7 +12,7 @@ test('expo submit preserves exact build ids and the selected wait policy in fina
   const buildId = '123e4567-e89b-12d3-a456-426614174000';
   for (const wait of ['true', 'false']) {
     const result = spawnSync(process.execPath, [
-      'scripts/pipeline/expo/submit.mjs', '--environment', 'preview', '--platform', 'android',
+      'scripts/pipeline/expo/submit.mjs', '--environment', 'publicdev', '--platform', 'android',
       '--id', buildId, '--wait', wait, '--dry-run',
     ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, CI: '1', EXPO_TOKEN: 'fixture' } });
     assert.equal(result.status, 0, result.stderr);

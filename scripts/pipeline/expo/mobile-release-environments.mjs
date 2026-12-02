@@ -32,8 +32,6 @@ const MOBILE_RELEASE_PROFILE_SUFFIXES = {
   production: ['', '-apk'],
 };
 
-export { resolveAlphaExpoRuntimeVersion };
-
 function titleCase(value) {
   return value.slice(0, 1).toUpperCase() + value.slice(1);
 }
@@ -317,7 +315,7 @@ export function resolveMobileImmutableReleaseMetadata({ environment, appVersion 
 
 /** @param {string} environment */
 export function usesMobileFingerprintRuntime(environment) {
-  return environment === 'publicdev';
+  return environment === 'publicdev' || environment === 'internaldev';
 }
 
 /** @param {string} environment @param {string} [fingerprintRuntimeVersion] */

@@ -9,7 +9,7 @@ import { createAndroidAabFixture } from './android-elf.mjs';
 const submit = fileURLToPath(new URL('../submit.mjs', import.meta.url));
 
 export function createExpoSubmitFixture(t, { cloud = false, sourceMismatch = false, versionMismatch = false, commitFailure = false, dryRun = false, wrongTrack = false, misaligned = false, nonproduction = false, latest = false, pendingLatest = false, environment, platform = 'android', submitFailure = false } = {}) {
-  const selectedEnvironment = environment ?? (nonproduction ? 'preview' : 'production');
+  const selectedEnvironment = environment ?? (nonproduction ? 'publicdev' : 'production');
   const dir = mkdtempSync(path.join(tmpdir(), 'play-submit-flow-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bundlePath = path.join(dir, 'notes.json');

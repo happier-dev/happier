@@ -974,6 +974,8 @@ async function main() {
     const requestedPlatforms = platform === 'all' ? ['android', 'ios'] : [/** @type {'android' | 'ios'} */ (platform)];
     /** @type {('android' | 'ios')[]} */
     let platformsToBuild = requestedPlatforms;
+    /** @type {Map<'android' | 'ios', string>} */
+    const admittedFingerprints = new Map();
 
     if (fingerprintMode === 'if-changed') {
       /** @type {('android' | 'ios')[]} */
@@ -1019,7 +1021,10 @@ async function main() {
         console.log(
           `[pipeline] expo native fingerprint: platform=${p} current=${currentHash || '<missing>'} latest=${previousHash || '<missing>'} changed=${changed}`,
         );
-        if (changed) needed.push(p);
+        if (changed) {
+          needed.push(p);
+          admittedFingerprints.set(p, currentHash);
+        }
       }
 
       platformsToBuild = needed;
@@ -1040,6 +1045,17 @@ async function main() {
     /** @type {any[]} */
     const scheduled = [];
     for (const p of platformsToBuild) {
+      let platformBuildEnv = easCommandEnv;
+      if (usesMobileFingerprintRuntime(profileAppEnv)) {
+        const fingerprint = admittedFingerprints.get(p) ?? await generateCurrentProjectFingerprintHash({
+          opts, uiDir, platform: p, profile, env: easCommandEnv,
+        });
+        platformBuildEnv = {
+          ...easCommandEnv,
+          HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, fingerprint),
+          EXPO_UPDATES_FINGERPRINT_OVERRIDE: fingerprint,
+        };
+      }
       const easJson = (
         await runCaptureWithHeartbeat(
           opts,
@@ -1056,7 +1072,7 @@ async function main() {
             '--non-interactive',
             '--json',
           ],
-          { cwd: uiDir, env: easCommandEnv, heartbeatLabel: `Expo cloud build scheduling (${p})` },
+          { cwd: uiDir, env: platformBuildEnv, heartbeatLabel: `Expo cloud build scheduling (${p})` },
         )
       ).trim();
 

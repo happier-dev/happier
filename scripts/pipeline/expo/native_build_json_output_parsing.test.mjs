@@ -374,7 +374,7 @@ export function execFileSync(cmd, args, options = {}) {
 
 export function spawn(cmd, args, options = {}) {
   log({ kind: 'spawn', cmd, args, cwd: options.cwd ?? null });
-  if (cmd === 'npx' && args.includes('fingerprint:generate')) {
+  if (cmd === 'pnpm' && args.includes('fingerprint:generate')) {
     return createChild(JSON.stringify({ hash: 'fp-same', sources: [] }));
   }
   throw new Error(\`Unexpected spawn call: \${cmd} \${args.join(' ')}\`);

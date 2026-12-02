@@ -938,12 +938,19 @@ mobile flows or change the failed parent operation's status.
 ### Native compatibility and OTA targets
 
 The mobile runtime owner is `scripts/pipeline/expo/mobile-release-environments.mjs`.
+Stable and preview build profiles use the fixed `happierExpoRuntimeVersion` from
+`apps/ui/package.json`, including APK profiles. Public preview publication is retired.
+Alpha native builds and OTA use the same manifest version with `-alpha` appended
+(`0.3.4-native-alpha` in the current source). Alpha accepts an explicit OTA target
+only when it matches that runtime. Public and internal Dev native release builds
+and per-platform OTA use canonical fingerprints of the native inputs.
+
 Stable OTA publishes to the current fixed `happierExpoRuntimeVersion` and any legacy
 store runtimes in the same native compatibility family. The installed 0.2.25 Play AAB,
 App Store IPA and GitHub APK runtimes belong to `0.2.14-native`; 0.3's newer native
 runtime does not receive those targets. Remove a legacy runtime only after EAS shows
 no launches on it following a new store build. An explicit `--runtime-version` targets
-only that runtime.
+only that runtime. Installed binaries keep the runtime embedded at build time.
 
 Source CI compares canonical production iOS and Android fingerprints using independent
 base/head dependency installations and the current normalization on both sources.

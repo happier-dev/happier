@@ -12,7 +12,8 @@ import { createExpoSubmitFixture as submissionFixture } from './fixtures/expo-su
 const submit = fileURLToPath(new URL('./submit.mjs', import.meta.url));
 
 test('0.3 nonproduction submissions preserve EAS profile status when no override is requested', (t) => {
-  for (const [environment, configuredStatus] of [['preview', undefined], ['publicdev', 'draft']]) {
+  const environment = 'publicdev';
+  for (const configuredStatus of [undefined, 'draft']) {
     const dir = mkdtempSync(path.join(tmpdir(), 'play-submit-profile-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const marker = path.join(dir, 'profile.json');
