@@ -630,7 +630,7 @@ export default {
           icon: 'pulse',
           label: 'Telemetry',
           title: 'See how Production behaves after a deploy',
-          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, masked logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>.',
+          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, masked logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>. For search, <a href="/features/growth">Growth</a> crawls the site after each deploy and flags new <code>noindex</code> tags, 404s and broken canonicals.',
           pic: {
             ...TELEMETRY_PANEL,
             crop: [930, 100, 1790, 1470],

@@ -157,6 +157,7 @@ export const R11_MEGA_GROUPS: MegaGroup[] = [
             { slug: 'monitoring', href: '/features/monitoring', icon: 'pulse', label: 'Monitoring', hint: 'Health checks, alerts & triage' },
             { slug: 'telemetry', href: '/features/telemetry', icon: 'capture', label: 'Telemetry', hint: 'Traces, logs & queries from your apps' },
             { slug: 'insights', href: '/features/insights', icon: 'chart', label: 'Insights', hint: 'Product analytics tied to every deploy' },
+            { slug: 'growth', href: '/features/growth', icon: 'target', label: 'Growth', hint: 'SEO checks after deploys & approved posts' },
             { slug: 'self-hosting', href: '/features/self-hosting', icon: 'cloud', label: 'Self-hosting and Home', hint: 'Run your own Home, one command', menu: 'door' },
         ],
     },

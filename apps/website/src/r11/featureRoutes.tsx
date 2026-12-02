@@ -31,6 +31,7 @@ import mobileData from './data/mobile.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
 import insightsData from './data/insights.js';
+import growthData from './data/growth.js';
 import pluginsData from './data/plugins.js';
 import profilesData from './data/profiles.js';
 import providersData from './data/providers.js';
@@ -350,6 +351,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Cookieless pageviews and events, live traffic, click-to-filter breakdowns, funnels and automatic before-and-after deploy comparison, with agents to investigate a drop.',
         data: insightsData,
+    },
+    {
+        slug: 'growth',
+        title: 'Growth — SEO checks after deploys, approved posts | Happier',
+        description:
+            'Crawl your site after each deploy, line Search Console history up with releases, and publish agent-drafted posts only after you approve them.',
+        ogTitle: 'Catch SEO regressions after every deploy and publish with approval',
+        ogDescription:
+            'A crawl after each release compared with the last, Search Console history with deploy markers, draft fixes from your agent, and social posts that wait for your yes.',
+        data: growthData,
     },
     {
         slug: 'self-hosting',

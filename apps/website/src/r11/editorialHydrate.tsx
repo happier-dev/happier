@@ -35,6 +35,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     monitoring: () => import('./data/monitoring.js'),
     telemetry: () => import('./data/telemetry.js'),
     insights: () => import('./data/insights.js'),
+    growth: () => import('./data/growth.js'),
     plugins: () => import('./data/plugins.js'),
     profiles: () => import('./data/profiles.js'),
     providers: () => import('./data/providers.js'),
