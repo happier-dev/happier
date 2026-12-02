@@ -52,8 +52,8 @@ const ADMISSION_CODES = new Set([
   'admission_unavailable',
 ]);
 /** What "Failed only" keeps: the steps the receipt recorded as failed or left unresolved. */
-const isFailedStep = (step: DeploymentStepV1) =>
-  step.state === 'failed' || step.state === 'outcome_unknown';
+const isFailedStep = (step: DeploymentStepV1 | null | undefined) =>
+  step?.state === 'failed' || step?.state === 'outcome_unknown';
 
 /** A receipt's step rows with the log each opens, then the operation logs no step recorded (the whole deploy log). */
 function deploymentStepLogRows(
@@ -124,6 +124,7 @@ export function DeploymentLogBand(
     reference: open?.log ?? null,
     readLogs: props.readLogs,
     followable: props.running && open !== null && (open.step === null || open.step.state === 'running'),
+    failedStep: isFailedStep(open?.step),
     active: props.active && open !== null,
     fileName: `deploy-${open?.log?.deploymentId ?? ''}-${open?.id ?? 'step'}.log`,
     view,
@@ -278,6 +279,7 @@ export function DeploymentStepLogs(
     reference: open?.log ?? null,
     readLogs: props.readLogs,
     followable,
+    failedStep: isFailedStep(open?.step),
     active: open !== null,
     fileName: `${props.fileStem}-${open?.id ?? 'step'}.log`,
     view,

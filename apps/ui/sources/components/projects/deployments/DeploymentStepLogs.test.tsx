@@ -225,7 +225,7 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
   }
 });
 
-it('leads a failed band with the error that stopped it, never code fences, log paths or the throw site (R7 #7)', async () => {
+it.each(['already settled', 'following'] as const)('leads a failed Build band with the error that stopped it (%s)', async initial => {
   const { DeploymentLogBand } = await import('./DeploymentStepLogs');
   const serverId = await homes.addHome({ name: 'Band failure', serverUrl: 'https://deploy-band-failure.test',
     accountId: 'alice', serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });
@@ -235,7 +235,7 @@ it('leads a failed band with the error that stopped it, never code fences, log p
   const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
   receipt.content.machines = [machine.id];
   receipt.content.steps = [];
-  const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+  const reference = { kind: 'build' as const, ref: 'build', environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
     targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
   const facts = projectDeploymentReceiptFactsV1(receipt);
   // A Wrangler upload that found no entry point, then the controller's wrapper threw (the R7 field-guide log's shape).
@@ -246,17 +246,27 @@ it('leads a failed band with the error that stopped it, never code fences, log p
     "  if (result.error || result.status !== 0) throw new Error('Cloudflare preparation command failed');",
     '                                                  ^', '', 'Error: Cloudflare preparation command failed',
     '    at file:///workspace/controller/prepare.mjs:9:51', 'Node.js v22.12.0'].join('\n');
+  let logText = initial === 'following' ? 'Compiling Worker\n' : text;
   const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
     ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
-      sourceRevision: 'page-1', text, truncated: false, nextCursor: null,
+      sourceRevision: 'page-1', text: logText, truncated: false, nextCursor: null,
     } } }));
+  const renderBand = (running: boolean) => <DeploymentLogBand testID="band" serverId={serverId} running={running}
+    facts={{ ...facts, placement: 'platform', steps: [{ id: 'build', label: 'Build', state: running ? 'running' : 'failed',
+      logs: [], stageLogs: [{ ref: 'build', range: { start: 0, end: null }, reference }] }] }}
+    readLogs={readLogs} lines={6} active />;
   let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
   try {
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
-    screen = await renderScreen(<DeploymentLogBand testID="band" serverId={serverId} running={false}
-      facts={{ ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
-      readLogs={readLogs} lines={6} active />);
-    await vi.waitFor(() => expect(screen!.findByTestId('band.log.lines')).not.toBeNull());
+    screen = await renderScreen(renderBand(initial === 'following'));
+    if (initial === 'following') {
+      await vi.waitFor(() => expect(screen!.getTextContent()).toContain('Compiling Worker'));
+      logText = text;
+      await screen.update(renderBand(false));
+    }
+    await vi.waitFor(() => expect(screen!.getTextContent()).toContain('Missing entry-point to Worker script'));
+    await screen.update(renderBand(false));
+    expect(readLogs.mock.calls.map(([input]) => input.ref)).toEqual(initial === 'following' ? ['build', 'build'] : ['build']);
     const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
       .map(node => node.props.children as string));
     // Line 2 is Wrangler's cause and line 16 the wrapper's error: those two, and nothing else.

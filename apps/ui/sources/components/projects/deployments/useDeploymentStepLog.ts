@@ -42,11 +42,12 @@ export function useDeploymentStepLog(
       readLogs: DeploymentReadLogs | null;
       /** The step is still running: its log can grow, so Follow can attach. */
       followable: boolean;
+      failedStep: boolean;
       active: boolean;
       fileName: string;
     }>,
 ) {
-  const { reference, readLogs, serverId } = input;
+  const { reference, readLogs, serverId, followable, failedStep } = input;
   const key = reference
     ? JSON.stringify([
         serverId,
@@ -57,8 +58,8 @@ export function useDeploymentStepLog(
       ])
     : null;
   const [record, setRecord] = React.useState<
-    Readonly<{ key: string | null; state: MachineServiceFirstLogRead }>
-  >({ key, state: { kind: 'idle' } });
+    Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readForFailedStep: boolean }>
+  >({ key, state: { kind: 'idle' }, readForFailedStep: false });
   const generation = React.useRef(0);
   React.useEffect(
     () => () => {
@@ -69,7 +70,7 @@ export function useDeploymentStepLog(
   const read = React.useCallback(async () => {
     if (!reference || !readLogs) return;
     const current = ++generation.current;
-    setRecord({ key, state: { kind: 'reading' } });
+    setRecord({ key, state: { kind: 'reading' }, readForFailedStep: failedStep });
     let state: MachineServiceFirstLogRead;
     try {
       const result = await readLogs({ ...reference, tail: true });
@@ -82,11 +83,16 @@ export function useDeploymentStepLog(
     } catch (error) {
       state = { kind: 'failed', error: readError(error) };
     }
-    if (current === generation.current) setRecord({ key, state });
-  }, [key, reference, readLogs]);
+    if (current === generation.current) setRecord({ key, state, readForFailedStep: failedStep });
+  }, [key, reference, readLogs, failedStep]);
+  // Follow detaches when a step fails. Read its final tail while the viewer keeps its last good lines.
+  const needsFailedTail = failedStep && record.key === key && record.state.kind !== 'idle' && !record.readForFailedStep;
+  React.useEffect(() => {
+    if (input.active && needsFailedTail) void read();
+  }, [input.active, needsFailedTail, read]);
   // A newly selected step is unread in this render, before any reset effect can run.
   const first: MachineServiceFirstLogRead =
-    record.key === key ? record.state : { kind: 'idle' };
+    needsFailedTail ? { kind: 'reading' } : record.key === key ? record.state : { kind: 'idle' };
   const page =
     first.kind === 'read' && first.value.kind === 'page'
       ? first.value.page
@@ -96,14 +102,14 @@ export function useDeploymentStepLog(
   latestReference.current = reference;
   const follow = React.useMemo<FollowReference | null>(
     () =>
-      pageSourceRevision !== null && key !== null && latestReference.current && input.followable
+      pageSourceRevision !== null && key !== null && latestReference.current && followable
         ? {
             hostRead: 'deployments.logs',
             input: { ...latestReference.current, serverId, tail: true },
             sourceRevision: pageSourceRevision,
           }
         : null,
-    [key, pageSourceRevision, serverId, input.followable],
+    [key, pageSourceRevision, serverId, followable],
   );
   const logs = useNativeLogViewer({
     ...input,
@@ -113,7 +119,7 @@ export function useDeploymentStepLog(
     reference: follow,
     sourceKey: key ?? '',
     active: input.active && reference !== null && readLogs !== null,
-    followable: input.followable,
+    followable,
   });
   const latest = React.useRef({
     reference,
