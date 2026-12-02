@@ -162,12 +162,20 @@ it('keeps an unattributed 0.2-shaped retained Run readable, resumable and stoppa
   const owner = context('installed-owner');
   const foreign = context('foreign');
   const invoke = (method: string, input: object, rpcContext: RpcHandlerContext) => rpc.invokeLocal(method, input, { rpcContext });
+  const discovery = vi.spyOn(store, 'recoverRetainedRuns');
   for (const actionId of ['execution.run.get', 'execution.run.stop', 'execution.run.ensure'] as const) {
     expect(await invoke(actionId, { runId: run.runId, ...(actionId.endsWith('ensure') ? { resume: true } : {}) }, foreign))
       .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
   }
   expect(await invoke('execution.run.get', { runId: run.runId }, owner))
     .toMatchObject({ run: { runId: run.runId } });
+  await retainExecutionRunState({ ...run, finishedAtMs: 3 });
+  expect(await invoke('execution.run.get', { runId: run.runId, waitForInputId: 'settled-input',
+    waitForOutput: { kind: 'review_walkthrough', comparisonId: 'comparison' } }, owner))
+    .toMatchObject({ run: { runId: run.runId, status: 'cancelled', finishedAtMs: 3 } });
+  expect(await invoke('execution.run.wait', { runId: run.runId }, owner))
+    .toMatchObject({ ok: true, status: 'cancelled', result: { run: { runId: run.runId, finishedAtMs: 3 } } });
+  expect(discovery).not.toHaveBeenCalled();
   const admitted = await store.getForRequest(run.runId, null, projectRpcRequesterWorkAttribution(owner, 'home'));
   if (!admitted) throw new Error('Installed owner lost its predecessor Run');
   expect(store.listPublicForRequest({}, null, projectRpcRequesterWorkAttribution(owner, 'home')))

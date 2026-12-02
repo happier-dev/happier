@@ -759,9 +759,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunGetRequestSchema.parse(request);
-      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1);
+      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!admittedRun) return executionRunNotFound();
       opts?.signal?.throwIfAborted();
       if (parsed.waitForInputId && opts?.permissionRequestStore !== undefined) {
@@ -778,6 +777,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1)
         : admittedRun;
       if (!run) return executionRunNotFound();
+      // The structured review view can incorporate other Runs in this Session.
+      if (parsed.includeStructured && run.intent === 'review') await params.manager.recoverRetainedRuns();
       const response = projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
       if (!observedInputTurn) return response;
       const projectedTurns = response.run.inputTurns;
@@ -852,10 +853,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunEnsureRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1)) return executionRunNotFound();
+      const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      if (!admittedRun) return executionRunNotFound();
       const ensured = await params.manager.ensure(parsed.runId, {
+        admittedRun,
         actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, 'execution.run.ensure'),
         resume: parsed.resume,
         ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
@@ -881,9 +883,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunEnsureOrStartRequestSchema.parse(request);
       const runId = typeof parsed.runId === 'string' ? parsed.runId.trim() : '';
       if (runId) {
-        await params.manager.recoverRetainedRuns();
-        if (!await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1)) return executionRunNotFound();
+        const admittedRun = await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+        if (!admittedRun) return executionRunNotFound();
         const ensured = await params.manager.ensure(runId, {
+          admittedRun,
           actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, 'execution.run.ensure_or_start'),
           resume: parsed.resume,
           ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
@@ -912,9 +915,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunTurnStreamStartRequestSchema.parse(request);
-      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1);
+      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority);
       if (refusal) return refusal;
@@ -938,9 +940,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunTurnStreamReadRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1)) return executionRunNotFound();
+      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
       const read = await params.manager.readTurnStream(parsed.runId, {
         streamId: parsed.streamId,
         cursor: parsed.cursor,
@@ -958,9 +959,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunTurnStreamCancelRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1)) return executionRunNotFound();
+      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
       const cancelled = await params.manager.cancelTurnStream(parsed.runId, { streamId: parsed.streamId });
       if (!cancelled.ok) {
         return { ok: false, error: cancelled.error, errorCode: cancelled.errorCode };
@@ -971,9 +971,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunCancelTurnRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1)) return executionRunNotFound();
+      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
       return await params.manager.cancelCurrentTurn(parsed.runId, parsed);
     },
     executionRunStop: async (sessionId, request, actionOptions) => {
@@ -1125,8 +1124,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
-
       const runId = typeof request.runId === 'string' ? request.runId.trim() : '';
       if (!runId) return invalidParams();
 
@@ -1144,10 +1141,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         },
         waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
         readRun: async ({ runId: observedRunId }) => {
-          const run = await params.manager.getForRequest(observedRunId, sessionId, opts?.requesterWorkAttributionV1);
+          const run = await params.manager.getForRequest(observedRunId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
           if (!run) {
             return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           }
+          if (run.intent === 'review') await params.manager.recoverRetainedRuns();
           const result = projectExecutionRunGetResponse(run, true);
           return result
             ? { ok: true, data: result } as const

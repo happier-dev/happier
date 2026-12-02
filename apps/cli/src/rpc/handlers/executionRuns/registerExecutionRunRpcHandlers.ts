@@ -417,8 +417,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunTurnStreamStartV2RequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      await manager.recoverRetainedRuns();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId));
+      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
+        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
@@ -448,8 +448,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunUserTranscriptCommitRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      await manager.recoverRetainedRuns();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId));
+      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
+        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }

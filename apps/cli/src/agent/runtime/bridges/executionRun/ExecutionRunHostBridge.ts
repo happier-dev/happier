@@ -2051,7 +2051,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
-  /** Baseline recovery at the existing owner, before reads, waits or resume admission. */
+  /** Corpus recovery for inventory and consumers that need more than one Run. */
   async recoverRetainedRuns(): Promise<void> {
     if (!this.retainedRunRecovery) {
       this.retainedRunRecovery = (async () => {
@@ -2110,7 +2110,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const localController = this.controllers.get(runId);
     // An admitted local occurrence already owns terminal publication. Unrelated
     // retained-state discovery cannot supply or withdraw that settlement.
-    if (!localController) await this.recoverRetainedRuns();
+    if (!localController && !this.runs.has(runId)) await this.recoverRetainedRun(runId);
     while (this.runs.get(runId)?.status === 'running') {
       const wait = this.waitForRunStateChange(runId, options?.signal);
       // Close the lost-wakeup window between reading state and registering.
@@ -2139,7 +2139,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   async waitForOutput(runId: string, observation: ExecutionRunOutputObservation, signal?: AbortSignal): Promise<void> {
-    await this.recoverRetainedRuns();
+    if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const settled = (): boolean => {
       const run = this.runs.get(runId);
       if (!run || run.status !== 'running') return true;
@@ -2185,7 +2185,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     localInputId: string,
     signal?: AbortSignal,
   ): Promise<ExecutionRunObservedInputTurn | null> {
-    await this.recoverRetainedRuns();
+    if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const readSettledOrUnobservable = (): Readonly<{
       settled: boolean;
       observation: ExecutionRunObservedInputTurn | null;
@@ -3791,7 +3791,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     }>,
   ): Promise<{ ok: true; streamId: string } | { ok: false; errorCode: string; error: string }> {
-    await this.recoverRetainedRuns();
+    if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     if (params.resume === true) {
       const ensured = await this.ensure(runId, {
         resume: true,
@@ -3899,7 +3899,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ occurrenceId: string; turnId: string }>,
   ): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse> {
-    await this.recoverRetainedRuns();
+    if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     return await cancelCurrentExecutionRunTurn({
       runId,
       ...params,
