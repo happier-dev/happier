@@ -4,6 +4,10 @@ import { InstallCommand } from '../components/InstallCommand';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
+import { shot } from '../r11/editorialRenderer';
+
+/** The hero capture's live session list (Working and Sessions in the sidebar), in home.hero's 2880 x 1800 pixels. */
+const HERO_PHONE_CROP = [444, 768, 576, 576];
 
 const MARK_MAP: Record<string, string> = {
     claude: 'claude',
@@ -51,6 +55,9 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
     const docsUrl = `${DOCS_URL.replace(/\/$/, '')}${agent.happierDocsPath}`;
     const siblings = AGENTS.filter((a) => a.slug !== agent.slug).slice(0, 6);
     const cmd = `happier ${agent.id}`;
+    // The desktop shows the whole Home window; a phone shows its live session list (Working and Sessions), which stays
+    // readable at 390px where the whole window would not.
+    const hero = shot({ real: 'home.hero', mcrop: HERO_PHONE_CROP, alt: `${agent.name} running inside Happier on desktop` }, { eager: true });
 
     return (
         <R11Layout activeSlug="agents" mood="warm">
@@ -88,27 +95,11 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                         <figure className="ed-hero__fig">
                             <div className="ed-plate ed-hero__plate" data-palette="daybreak" data-disc="0.5,0.12,1.1">
                                 <canvas className="art" aria-hidden="true" />
-                                <div className="ed-hero__desk" style={{ '--har': '1.6029' } as React.CSSProperties}>
-                                    <div
-                                        className="cap win ed-shot"
-                                        data-cap="home.hero"
-                                        data-armed=""
-                                        role="img"
-                                        aria-label={`${agent.name} running inside Happier on desktop`}
-                                        style={
-                                            {
-                                                '--ar': '1.6029',
-                                                '--cw': '0.77917',
-                                                '--ch': '0.77778',
-                                                '--cx': '0.11042',
-                                                '--cy': '0.12333',
-                                            } as React.CSSProperties
-                                        }
-                                    >
-                                        <img className="t-dark" src="/r11/real/home.hero-dark.webp" alt="" width={2880} height={1800} loading="lazy" />
-                                        <img className="t-light" src="/r11/real/home.hero-light.webp" alt="" width={2880} height={1800} loading="lazy" />
-                                    </div>
-                                </div>
+                                <div
+                                    className="ed-hero__desk"
+                                    style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
+                                    dangerouslySetInnerHTML={{ __html: hero.html }}
+                                />
                             </div>
                             <figcaption className="ed-cap">
                                 <span>

@@ -506,20 +506,19 @@
 
 /* R19 · Phones keep each demo to one idea in about one screen; the full composition stays on wider screens.
    #switch-agent: switch the agent mid-session and the session carries over. The thread is shorter (its empty top band goes)
-   and three carry-over rows stay; the model/account and switch-back rows return on wider screens.
+   and three carry-over rows stay; the model/account and switch-back rows return on wider screens. These two rules are
+   unscoped because the comparison pages (/vs/*) mount the same demo outside `.ed--agents`.
    #terminal-mirror: a session started in the terminal shows live on your phone. The terminal keeps its last lines, the wire
    is short and the phone is a little narrower.
-   #where-sessions-run: choose where the agent runs. The provider wall returns on wider screens; the picker lists machines.
    #subagents-vs-sessions: the fact pills restate the tab and the caption under the stage, so they return on wider screens.
    #attention-routing: the side note under the outcome returns on wider screens. */
 @media (max-width: 720px) {
-  .ed--agents .sw__feed { height: 300px; }
-  .ed--agents .sw__keeps li:nth-child(n+4) { display: none; }
+  .sw__feed { height: 300px; }
+  .sw__keeps li:nth-child(n+4) { display: none; }
   .ed--agents .tm__body { height: 156px; }
   .ed--agents .tm__link { padding: 8px 0; }
   .ed--agents .tm__wire { height: 32px; }
   .ed--agents .tm__phone { width: min(236px, 66vw); }
-  .ed--agents #where-sessions-run .mp-hx > .mp-orbit { display: none; }
   .ed--agents .sx__facts { display: none; }
   .ed--agents .ar__note { display: none; }
   /* #rotation: the session moves to the account with quota left before the limit. The pool's explanatory footnote

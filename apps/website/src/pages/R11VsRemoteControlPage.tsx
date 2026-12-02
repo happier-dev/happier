@@ -7,34 +7,8 @@ import { rich } from '../i18n/rich';
 import { Island } from '../islands';
 import { AgentSwitchIsland } from '../r11/components/AgentSwitchIsland';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
+import { Ticks, VsComparisonTable } from '../r11/components/VsComparison';
 import { R11Layout } from '../r11/components/R11Layout';
-
-function Ticks({ text }: { text: string }) {
-    const parts = text.split('`');
-    return (
-        <>
-            {parts.map((part, index) =>
-                index % 2 === 1 ? (
-                    <code
-                        key={index}
-                        className="mono"
-                        style={{
-                            fontSize: '0.9em',
-                            padding: '1px 5px',
-                            borderRadius: 5,
-                            background: 'var(--fill-2)',
-                            color: 'var(--fg)',
-                        }}
-                    >
-                        {part}
-                    </code>
-                ) : (
-                    part
-                ),
-            )}
-        </>
-    );
-}
 
 const ARGUMENT_META: Record<string, { icon: string; href: string }> = {
     oneApp: { icon: 'sessions', href: '/features/agents' },
@@ -185,108 +159,11 @@ export function R11VsRemoteControlPage() {
                             <h2 id="rc-table-h">{rich(PAGE_PROSE.vsRemoteControlPage.p13)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.vsRemoteControlPage.p3)}</p>
                         </div>
-                        <div
-                            style={{
-                                overflowX: 'auto',
-                                background: 'var(--sheet)',
-                                border: '1px solid var(--sheet-edge)',
-                                borderRadius: 'var(--r-4)',
-                            }}
-                        >
-                            <table
-                                style={{
-                                    width: '100%',
-                                    minWidth: 640,
-                                    borderCollapse: 'collapse',
-                                    textAlign: 'left',
-                                    fontSize: 15,
-                                    lineHeight: 1.5,
-                                }}
-                            >
-                                <caption
-                                    style={{
-                                        padding: '18px 24px 12px',
-                                        textAlign: 'left',
-                                        fontSize: 13.5,
-                                        color: 'var(--fg-3)',
-                                    }}
-                                >
-                                    {rich(PAGE_PROSE.vsRemoteControlPage.p14)}
-                                </caption>
-                                <thead>
-                                    <tr style={{ borderTop: '1px solid var(--line)' }}>
-                                        <th
-                                            scope="col"
-                                            style={{
-                                                padding: '14px 24px',
-                                                fontWeight: 500,
-                                                color: 'var(--fg)',
-                                                width: '30%',
-                                            }}
-                                        >
-                                            {rich(PAGE_PROSE.vsRemoteControlPage.p15)}
-                                        </th>
-                                        <th
-                                            scope="col"
-                                            style={{
-                                                padding: '14px 24px',
-                                                fontWeight: 500,
-                                                color: 'var(--fg-2)',
-                                                width: '35%',
-                                            }}
-                                        >
-                                            {rich(PAGE_PROSE.vsRemoteControlPage.p16)}
-                                        </th>
-                                        <th
-                                            scope="col"
-                                            style={{
-                                                padding: '14px 24px',
-                                                fontWeight: 500,
-                                                color: 'var(--sun-ink)',
-                                                width: '35%',
-                                            }}
-                                        >
-                                            {rich(PAGE_PROSE.vsRemoteControlPage.p17)}
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {COMPARISON_ROWS.map((row) => (
-                                        <tr key={row.id} style={{ borderTop: '1px solid var(--line)' }}>
-                                            <th
-                                                scope="row"
-                                                style={{
-                                                    padding: '16px 24px',
-                                                    fontWeight: 500,
-                                                    color: 'var(--fg)',
-                                                    verticalAlign: 'top',
-                                                }}
-                                            >
-                                                {row.capability}
-                                            </th>
-                                            <td
-                                                style={{
-                                                    padding: '16px 24px',
-                                                    color: 'var(--fg-2)',
-                                                    verticalAlign: 'top',
-                                                }}
-                                            >
-                                                <Ticks text={row.rc} />
-                                            </td>
-                                            <td
-                                                style={{
-                                                    padding: '16px 24px',
-                                                    color: 'var(--fg)',
-                                                    verticalAlign: 'top',
-                                                }}
-                                            >
-                                                <Ticks text={row.happier} />
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
+                        <VsComparisonTable
+                            caption={rich(PAGE_PROSE.vsRemoteControlPage.p14)}
+                            head={[rich(PAGE_PROSE.vsRemoteControlPage.p15), rich(PAGE_PROSE.vsRemoteControlPage.p16), rich(PAGE_PROSE.vsRemoteControlPage.p17)]}
+                            rows={COMPARISON_ROWS.map((row) => ({ id: row.id, capability: row.capability, them: row.rc, happier: row.happier }))}
+                        />
                     </div>
                 </section>
 

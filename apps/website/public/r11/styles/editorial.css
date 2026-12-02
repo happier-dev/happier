@@ -272,6 +272,32 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-cmp__col.is-accent ul { border-bottom-color: var(--line-2); }
 .ed-cmp__col.is-accent li { border-top-color: var(--line-2); }
 
+/* ── Versus table (the comparison pages, markup in src/r11/components/VsComparison.tsx): one fact a row, their documented
+   answer, then Happier's. On phones the fact heads its row and the two answers sit side by side under the column names,
+   so the Happier column stays on screen instead of scrolling off to the right. ──────────────────────────────────────── */
+.ed-vt { overflow-x: auto; background: var(--sheet); border: 1px solid var(--sheet-edge); border-radius: var(--r-4); }
+.ed-vt table { width: 100%; min-width: 640px; border-collapse: collapse; text-align: left; font-size: 15px; line-height: 1.5; }
+.ed-vt caption { padding: 18px 24px 12px; text-align: left; font-size: 13.5px; color: var(--fg-3); }
+.ed-vt tr { border-top: 1px solid var(--line); }
+.ed-vt thead th { width: 35%; padding: 14px 24px; font-weight: 500; color: var(--fg-2); }
+.ed-vt thead th:first-child { width: 30%; color: var(--fg); }
+.ed-vt thead th:last-child { color: var(--sun-ink); }
+.ed-vt tbody th, .ed-vt td { padding: 16px 24px; vertical-align: top; }
+.ed-vt tbody th { font-weight: 500; color: var(--fg); }
+.ed-vt td { color: var(--fg-2); }
+.ed-vt td:last-child { color: var(--fg); }
+@media (max-width: 720px) {
+  .ed-vt { overflow: visible; }
+  .ed-vt table, .ed-vt tbody, .ed-vt thead { display: block; min-width: 0; font-size: 13.5px; line-height: 1.45; }
+  .ed-vt caption { display: block; padding: 14px 16px 10px; font-size: 12.5px; line-height: 1.4; }
+  .ed-vt tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; padding: 12px 16px; }
+  .ed-vt thead tr { padding-block: 10px; }
+  .ed-vt thead th { width: auto; padding: 0; font-size: 12.5px; line-height: 1.3; }
+  .ed-vt thead th:first-child { display: none; }
+  .ed-vt tbody th { grid-column: 1 / -1; padding: 0 0 6px; }
+  .ed-vt td { padding: 0; text-wrap: pretty; }
+}
+
 /* ── Cards: a big title, one sentence, the thing itself on a plate, bleeding off the card ───────────────────────────── */
 .ed-cards { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
 .ed-cd { grid-column: span var(--span, 4); display: flex; flex-direction: column; min-width: 0; min-height: 600px; overflow: hidden;
