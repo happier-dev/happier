@@ -47,7 +47,7 @@ describe('product Browser Session stop', () => {
         })({ machineId: 'stop-fixture' });
         if (!runtime.ok || !runtime.contextCapture) throw new Error('Browser fixture unavailable');
         const view = { browserSessionId: 'fixture-session', viewId: 'fixture-view' };
-        const open = () => runtime.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'open', platform: 'web',
+        const open = () => runtime.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'open', platform: 'web', focus: true,
             ...(mode === 'private' ? {} : { profileId: 'retained' }),
             target: { kind: 'externalUrl', targetId: 'fixture-page', url: `http://127.0.0.1:${address.port}/` } });
         const pageCommand = (method: string, params?: Record<string, unknown>) => {
