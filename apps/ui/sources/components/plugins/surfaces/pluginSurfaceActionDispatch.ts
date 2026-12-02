@@ -2384,12 +2384,14 @@ export async function dispatchPluginSurfaceAction(
 }
 
 /** Exact routing retains the original caller's Home and Account constraints. */
-function routePluginActionSessionContext(context: ActionExecutorContext, address: ActionSessionAddressV1): ActionExecutorContext | null {
+function routePluginActionSessionContext(context: ActionExecutorContext, address: ActionSessionAddressV1,
+    workflowOrigin?: true): ActionExecutorContext | null {
     const constrained = context.surface === 'agent' || context.actionCaller?.kind === 'session'
         || context.sessionListAccess === 'current_session' || context.sessionListAccess === 'led_subtree'
         || context.sessionListAccess === 'unavailable';
     if (constrained && (!context.serverId || !areServerProfileIdentifiersEquivalent(address.serverId, context.serverId))) return null;
-    return { ...context, serverId: address.serverId, expectedSessionAddress: address };
+    return { ...context, serverId: address.serverId,
+        ...(workflowOrigin ? { defaultSessionId: address.sessionId } : { expectedSessionAddress: address }) };
 }
 
 async function executeHostAction(
@@ -2417,10 +2419,11 @@ async function executeHostAction(
     const originSurface = actionId === 'action.invoke' ? readActionOriginSurface(input) : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     if (input.sessionAddress !== undefined) {
-        const address = validateActionSessionAddressV1({ sessionTarget: getActionSpec(actionId).sessionTarget,
-            input: input.input, sessionAddress: input.sessionAddress });
+        const address = validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,
+            input: input.input, sessionAddress: input.sessionAddress,
+            admittedParentSessionTargets: input.admittedParentSessionTargetsV1 });
         if (!address.ok) return failure('invalid_payload', address.errorCode);
-        const routedContext = routePluginActionSessionContext(context, address.sessionAddress);
+        const routedContext = routePluginActionSessionContext(context, address.sessionAddress, address.workflowOrigin);
         if (!routedContext) return failure('unavailable', 'action_scope_restricted');
         context = routedContext;
     }
@@ -2691,6 +2694,7 @@ async function executeContributedAction(
         value: PluginUiJsonValueV1 | undefined,
         readOnly: boolean,
         sourceMachineId?: string,
+        portableMachinePlacement?: true,
     ): Promise<PluginSurfaceActionDispatchOutcome> {
         if (action.execution.target !== 'account') return clientActionFailure('plugin_surface_account_action_unavailable');
         const execution = action.execution;
@@ -2702,8 +2706,9 @@ async function executeContributedAction(
                 input.onInvocationAdmitted?.();
                 const result = await executeAccountActionAtRuntimeHost({ accountScope, action: identity, execution,
                     input: value, sourceMachineId, readOnly,
-                    expectedContributorOccurrenceId: action.occurrenceId,
-                    ...(isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
+                    // A portable Account custody id is outside the admitting Machine's occurrence namespace.
+                    expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
+                    ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
                     signal: input.signal ?? new AbortController().signal,
                     context: { ...context, surface: input.invocationSurface ?? 'ui',
                         ...(context.actionCaller?.kind === 'plugin' ? {} : { authority }) },
@@ -2718,14 +2723,18 @@ async function executeContributedAction(
     // Machine-hosted Account effects enter their existing whole-Action owner.
     // Browser executable preparation belongs only to Account-local handlers.
     const machineOrigin = readPluginUiContributionOrigin(projectedAction);
+    const accountOrigin = readPluginUiAccountExecutableOrigin(projectedAction);
     if (projectedAction.execution.target === 'account' && !projectedAction.execution.invokingUi
-        && !readPluginUiAccountExecutableOrigin(projectedAction) && machineOrigin && !input.readObservation) {
+        && !input.readObservation && (!accountOrigin && machineOrigin
+            || accountOrigin && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
+            && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
+                execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
         if (input.resourceCaller?.sessionId && isActionSessionReadSetV1(projectedAction.sessionTarget)) {
             return failure('unavailable', 'plugin_action_resource_placement_unavailable');
         }
         if (settlement.relay) return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
         const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
-        const serverId = lifetime?.scope.serverId ?? input.hostAction?.context?.serverId ?? machineOrigin.serverId;
+        const serverId = lifetime?.scope.serverId ?? input.hostAction?.context?.serverId ?? machineOrigin?.serverId;
         const accountId = lifetime?.scope.accountId ?? input.hostAction?.context?.expectedAccountId;
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
         const readOnly = pluginActionDeclarationIsReadOnlyForInput(
@@ -2734,7 +2743,7 @@ async function executeContributedAction(
             return clientActionFailure('plugin_action_read_only_required');
         }
         return runMachineAccountAction(input, projectedAction, { serverId, accountId }, settlement.input, readOnly,
-            machineOrigin.machineId);
+            machineOrigin?.machineId, accountOrigin ? true : undefined);
     }
     // Missing confidential operands enter the existing request producer before
     // either placement's executable schema can reject the value-free input.

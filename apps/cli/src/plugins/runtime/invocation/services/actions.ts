@@ -718,12 +718,14 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const actionId = parsedActionId.data;
         const spec = getActionSpec(actionId);
         let sessionAddress: import('@happier-dev/plugin-sdk/sessions').ActionSessionAddressV1 | undefined;
+        let workflowOrigin: true | undefined;
         if (options?.sessionAddress !== undefined) {
             const scoped = contributionRef
                 ? validateContributedActionSessionAddressV1({ sessionAddress: options.sessionAddress,
                     admittedSessionTargets: params.seed.approvalContext?.sessionTargetsV1 })
-                : validateActionSessionAddressV1({ sessionTarget: spec.sessionTarget,
-                    input: canonicalInput, sessionAddress: options.sessionAddress });
+                : validateActionSessionAddressV1({ actionId, sessionTarget: spec.sessionTarget,
+                    input: canonicalInput, sessionAddress: options.sessionAddress,
+                    admittedParentSessionTargets: params.seed.approvalContext?.sessionTargetsV1 });
             if (!scoped.ok) throw createPluginActionHandlerNotStartedError({ code: scoped.errorCode, message: scoped.error });
             const source = params.seed.approvalContext;
             const home = source?.serverId?.trim();
@@ -735,6 +737,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     message: 'The exact Session address is outside this invocation\'s bound Home' });
             }
             sessionAddress = scoped.sessionAddress;
+            workflowOrigin = 'workflowOrigin' in scoped ? scoped.workflowOrigin : undefined;
         }
         if (spec.surfaces.plugin !== true && !contributionRef) {
             throw new PluginError({
@@ -863,7 +866,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(params.seed.session && !params.seed.sessionListAccess
                 ? { sessionListAccess: 'current_session' as const }
                 : {}),
-            ...(sessionAddress ? { serverId: sessionAddress.serverId, expectedSessionAddress: sessionAddress } : {}),
+            ...(sessionAddress ? { serverId: sessionAddress.serverId,
+                ...(workflowOrigin ? { defaultSessionId: sessionAddress.sessionId } : { expectedSessionAddress: sessionAddress }) } : {}),
             ...(params.seed.processOwner?.kind === 'run' ? { runtimeRunId: params.seed.processOwner.runId } : {}),
             surface: executionSurface,
             ...(canonicalActionId !== 'action.invoke' || requestId === undefined ? {} : { operationRequestId: requestId }),

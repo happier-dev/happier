@@ -105,7 +105,7 @@ export type WidgetActionInputResolverPortsV1 = Readonly<{
 /** Host ports supply current facts; neutral binding/schema/options rules have one owner. */
 export function createWidgetActionInputResolverV1(ports: WidgetActionInputResolverPortsV1): WidgetActionInputResolverV1 {
     return { readSizeDeclaration: async initialRequest => {
-        const request = { ...initialRequest };
+        const request = { ...initialRequest, admission: 'configuration' as const };
         request.signal?.throwIfAborted();
         const descriptor = await ports.readDescriptor(request);
         request.signal?.throwIfAborted();

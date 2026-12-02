@@ -6,7 +6,9 @@ import { expect, it } from 'vitest';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { z } from 'zod';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
@@ -14,6 +16,9 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { DESIGN_ACTION_IDS } from '../../../../../packages/plugins/design/src/actions/designActionIds';
 import { PLUGIN_MANIFEST as designManifest } from '../../../../../packages/plugins/design/src/manifest';
+import { DESIGN_PANEL_WORKFLOW } from '../../../../../packages/plugins/design/src/workflows/designPanel';
+import { work } from '../../../../../packages/plugins/design/testkit/designMixFixture';
+import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
@@ -83,10 +88,16 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
         const invoke = (localId: string, input: unknown) => bridge.executeActionByToolName('action_execute', {
             actionId: formatQualifiedPluginActionId({ pluginId: designManifest.id, localId }), input,
         }, undefined);
-        const created = await invoke(DESIGN_ACTION_IDS.create, { title: 'Detached variant' });
+        const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_WORKFLOW, designManifest.id);
+        const variants = definition.blocks.find(block => block.id === 'variants');
+        const step = variants?.kind === 'loop' ? variants.body[0] : undefined;
+        if (step?.kind !== 'step') throw new Error('Expected the detached Panel variant');
+        const primaryFrame = 'frame';
+        const variantWork = work('An independent variant');
+        const created = await invoke(DESIGN_ACTION_IDS.create, { title: 'Detached variant', work: variantWork });
         expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
         if (!created.ok) throw new Error(created.errorCode);
-        const output = z.object({ artifactId: z.string() }).parse(created.result);
+        const output = ArtifactActionOutputSchemasV1['artifact.create'].parse(created.result);
         const ref = { serverId, artifactId: output.artifactId };
         const stored = authored.artifacts.read(ref.artifactId);
         expect(stored).toMatchObject({ ownerAccountId: accountId, headerVersion: 1, bodyVersion: 1 });
@@ -98,6 +109,24 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
         expect(decodePlainArtifactStoredContent(updated!.header)).toMatchObject({
             kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Edited detached variant',
         });
+        const savedBody = ArtifactBodyEnvelopeV1Schema.parse(decodePlainArtifactStoredContent(stored!.body)).body;
+        if (typeof savedBody !== 'string') throw new Error('Expected a Design Work snapshot');
+        expect(JSON.parse(savedBody)).toMatchObject({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, frames: { [primaryFrame]: { frameId: primaryFrame } } });
+        const start = { instructions: step.document.text, intentInput: {}, resultContract: step.result };
+        const contractPrompt = AgentProfile.buildPrompt(start as Parameters<typeof AgentProfile.buildPrompt>[0]);
+        const complete = (rawText: string) => AgentProfile.onBoundedComplete!({
+            start, rawText,
+        } as Parameters<NonNullable<typeof AgentProfile.onBoundedComplete>>[0]);
+        for (const rawText of [
+            "The standard search isn't surfacing it — I'll try a broader lookup.",
+            'Creating your Northstar variant page — building the independent desktop frame now.',
+        ]) {
+            expect(await complete(rawText)).toMatchObject({ status: 'failed',
+                toolResultOutput: { error: { code: 'invalid_output', reason: 'not_json' } } });
+        }
+        const answer = { variant: { ...ref, revision: output.revision }, frameIds: [primaryFrame] };
+        expect(await complete(JSON.stringify(answer))).toMatchObject({ status: 'succeeded', toolResultOutput: answer });
+        expect(contractPrompt).toContain(formatQualifiedPluginActionId({ pluginId: designManifest.id, localId: DESIGN_ACTION_IDS.create }));
     } finally {
         restore();
         await app.close();

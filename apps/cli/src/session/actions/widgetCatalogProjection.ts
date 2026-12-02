@@ -40,8 +40,14 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         if (entry.connectedAccountPurposeBindings !== undefined && !Array.isArray(entry.connectedAccountPurposeBindings)
             || purposeBindings.some(value => !value.success)) return [];
         const technical = entry.availability;
-        const available = technical === undefined || technical !== null && typeof technical === 'object' && !Array.isArray(technical)
-            && Reflect.get(technical, 'state') === 'available' && Reflect.get(technical, 'when') === undefined && Reflect.get(technical, 'disabledWhen') === undefined;
+        const unconditional = technical !== null && typeof technical === 'object' && !Array.isArray(technical)
+            && Reflect.get(technical, 'when') === undefined && Reflect.get(technical, 'disabledWhen') === undefined;
+        const state = unconditional ? Reflect.get(technical, 'state') : undefined;
+        const available = technical === undefined || state === 'available';
+        // A hosted renderer can be unavailable on this daemon and still have a
+        // complete installed descriptor for validating what the Board stores.
+        const hostedFallback = state === 'fallback' && entry.renderer !== null && typeof entry.renderer === 'object'
+            && Reflect.get(entry.renderer, 'kind') === 'hostedWeb';
         return [{ surface: entry.binding.surface, key: buildQualifiedPluginContributionKey(entry.binding.surface),
             sizeDeclaration: sizeDeclaration.data,
             ...(publicPresentation.success ? { publicPresentation: publicPresentation.data } : {}),
@@ -58,6 +64,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
             target: entry.binding.targetKind,
             // Without mounted host facts a conditional row remains discoverable but unavailable.
             availability: available ? 'available' as const : 'unavailable' as const,
+            ...(hostedFallback ? { configurationAvailable: true as const } : {}),
         }];
     });
     return [...BUILTIN_WIDGET_DESCRIPTORS_V1.map(descriptor => ({ ...descriptor, fields: descriptor.inputs?.fields ?? [], connectedAccountPurposeBindings: [] })), ...installed];

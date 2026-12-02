@@ -3,7 +3,7 @@ import { FollowRulePreviewResultV1Schema } from '../../sessions/follow/sessionFo
 import { parseSessionFollowActionResponse } from '../../sessions/follow/actionTransport.js';
 import { OpenedSessionFollowRuleV1Schema, type OpenedSessionFollowRuleV1 } from '../../sessions/follow/actions.js';
 import { DiscussionParticipantsListResponseV1Schema } from '../../discussions/participants.js';
-import type { ActionId } from '../actionIds.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionSessionAddress, ActionSessionReferenceResolution } from './types.js';
 import { readActionCallerLedSubtreeSessions } from './sessionLedSubtree.js';
@@ -276,7 +276,7 @@ export function validateContributedActionSessionAddressV1(input: Readonly<{
   sessionAddress: unknown;
   selectionScope?: object;
   callerPluginId?: string;
-  admittedSessionTargets?: ActionResolvedSessionTargetsV1;
+  admittedSessionTargets?: Pick<ActionResolvedSessionTargetsV1, 'targets'>;
 }>): Readonly<{ ok: true; sessionAddress: ActionSessionAddressV1 }> | ActionExecuteFailure {
   const parsed = ActionSessionAddressV1Schema.safeParse(input.sessionAddress);
   if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -291,12 +291,20 @@ export function validateContributedActionSessionAddressV1(input: Readonly<{
   return { ok: true, sessionAddress: address };
 }
 
-/** An exact routing option can bind only the same one concrete declared operand. */
+/** Bind a declared operand or carry the parent Action's exact Workflow origin. */
 export function validateActionSessionAddressV1(input: Readonly<{
+  actionId?: ActionId;
   sessionTarget: ActionSessionTargetDeclarationV1 | undefined;
   input: unknown;
   sessionAddress: unknown;
-}>): Readonly<{ ok: true; sessionAddress: ActionSessionAddressV1 }> | ActionExecuteFailure {
+  admittedParentSessionTargets?: Pick<ActionResolvedSessionTargetsV1, 'targets'>;
+}>): Readonly<{ ok: true; sessionAddress: ActionSessionAddressV1; workflowOrigin?: true }> | ActionExecuteFailure {
+  if (input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !input.sessionTarget) {
+    const binding = validateContributedActionSessionAddressV1({
+      sessionAddress: input.sessionAddress, admittedSessionTargets: input.admittedParentSessionTargets,
+    });
+    return binding.ok ? { ...binding, workflowOrigin: true } : binding;
+  }
   const address = ActionSessionAddressV1Schema.safeParse(input.sessionAddress);
   if (!address.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (!input.sessionTarget) return { ok: false, errorCode: 'session_address_unsupported', error: 'session_address_unsupported' };

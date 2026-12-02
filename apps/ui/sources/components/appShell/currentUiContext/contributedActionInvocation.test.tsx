@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -24,7 +24,9 @@ const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
-it.each(['mounted', 'captured'] as const)('executes a cold Account Action from the %s web front door', async mode => {
+it.each([
+    ['mounted', 'machine'], ['captured', 'machine'], ['captured', 'portable'],
+] as const)('executes a cold Account Action from the %s web front door with a %s declaration', async (mode, declarationSource) => {
     await account.restore({ machines: [], currentAccount: true, serverIdentityId: 'srv_cold_account_action' });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected Account lifetime');
@@ -32,7 +34,7 @@ it.each(['mounted', 'captured'] as const)('executes a cold Account Action from t
     const authored = definePlugin({ id: 'example.cold-account-action', version: '1.0.0', actions: {
         start: { title: 'Start', surfaces: ['ui'], readOnly: true,
             execution: { target: 'account', account: execution },
-            inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+            inputSchema: defineProtocolObject(declarationSource === 'portable' ? { sessionId: defineProtocolString() } : {}, { policy: 'closed' }),
             run: async () => { throw new Error('The browser should dispatch to the Account Machine'); },
         },
     } });
@@ -51,10 +53,13 @@ it.each(['mounted', 'captured'] as const)('executes a cold Account Action from t
         manifest: authored.manifest, accountLifetime: lifetime, publishProjection: false,
         activate: api => authored.activateAccount(api, execution),
     });
+    if (declarationSource === 'portable') {
+        await getInstalledPluginUiClientExecutableComposition().invalidatePlugin(authored.manifest.id);
+    }
     const declaration = Object.values(installed.projection.actionsById)[0]!;
     const machineAction = PluginProjectedActionV2Schema.parse(Object.fromEntries(Object.entries(declaration)
         .filter(([key]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, key))));
-    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: {
+    if (declarationSource === 'machine') rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: {
         v: 2, generation: 1, installedPackagesById: installed.projection.installedPackagesById,
         actionsById: { [buildQualifiedPluginContributionKey(action)]: machineAction },
     } }));
@@ -69,12 +74,15 @@ it.each(['mounted', 'captured'] as const)('executes a cold Account Action from t
             installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const execute = createFrontDoorActionExecute();
-        await expect(execute('action.invoke', { action, input: {} }, {
+        const input = declarationSource === 'portable' ? { sessionId: 'panel-session' } : {};
+        const result = await execute('action.invoke', { action, input }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: machineId,
             serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
             ...(mode === 'captured' ? { interactivePresentation: 'unavailable' } : {}),
-        })).resolves.toMatchObject({ ok: true, result: { accountId: lifetime.scope.accountId } });
-        expect(effects).toEqual([{ input: expect.objectContaining({ action, input: {} }),
+            ...(declarationSource === 'portable' ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { accountId: lifetime.scope.accountId } });
+        expect(effects).toEqual([{ input: expect.objectContaining({ action, input }),
             target: { kind: 'machine', machineId } }]);
     } finally {
         rpc.state.interceptors.delete(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);

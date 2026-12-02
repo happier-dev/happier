@@ -2,6 +2,7 @@ import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import { document, input, literal, result } from '@happier-dev/plugin-sdk/automations';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
@@ -25,6 +26,8 @@ export function designPanelPublication(runId: string, session: { serverId: strin
 }
 
 const judgeCandidates = result('prepareJudge', ['judgeCandidates']);
+const readWorkAction = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.read });
+const createWorkAction = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.create });
 
 export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
     id: 'panel',
@@ -64,7 +67,12 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                 repetition: { kind: 'items', items: input('engines'), execution: 'parallel', failurePolicy: 'collect_outcomes' },
                 body: [{
                     kind: 'step', id: 'variant', name: 'Design an independent variant',
-                    document: document('Use the pinned Design Work, design system, evidence and brief to create one independent variant. Save it as a new authorized Design Artifact. Return only that exact Artifact revision and its frame IDs. Keep the original Design Work unchanged.'),
+                    document: document([
+                        'Create one independent Design Work variant for the supplied brief, pinned target, design system and evidence.',
+                        `Use Happier action_execute to call ${readWorkAction} with ref and revision from the pinned target. Use action_spec_get with the qualified Action id to inspect any input schema you need.`,
+                        `Edit a copy of the returned work. Preserve the original and save the copy with Happier action_execute using ${createWorkAction} and its title and work inputs. The Work must contain at least one frame.`,
+                        'Use the successful create result for variant.artifactId and variant.revision, the target Home for variant.serverId, and the saved Work’s frame IDs for frameIds. Return that single JSON object as the final answer after the create succeeds.',
+                    ].join('\n')),
                     input: [input('brief'), input('target'), input('system'), input('evidence')],
                     execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
                         conversation: { kind: 'fresh' }, permissionMode: 'default' },

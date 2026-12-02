@@ -23,7 +23,10 @@ import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets/wi
 type Request = Parameters<WidgetActionInputResolverV1['resolve']>[0];
 type Descriptor = WidgetInputDescriptorV1 & Readonly<{ resources?: readonly PluginContributionIdentityV1[]; resourceDeclarations?: readonly PluginProjectedResourceV2[];
     connectedAccountDescriptors?: readonly ConnectedAccountUiProjectionEntryV1[] }>;
-type Candidate = Descriptor & WidgetCandidateIdentityV1 & Readonly<{ availability: 'available' | 'unavailable' | 'denied' }>;
+type Candidate = Descriptor & WidgetCandidateIdentityV1 & Readonly<{
+    availability: 'available' | 'unavailable' | 'denied';
+    configurationAvailable?: true;
+}>;
 
 /** Host-specific transport reads feed the same binding/schema/options owner used by the UI. */
 export function createCliWidgetInputActionDepsV1(input: Readonly<{
@@ -169,7 +172,8 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
                 return descriptor;
             }
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
-            const matches = (candidate: Candidate) => candidate.availability === 'available'
+            const matches = (candidate: Candidate) => (candidate.availability === 'available'
+                || request.admission === 'configuration' && candidate.configurationAvailable === true)
                 && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
             const ownerSession = readWidgetActionSessionTargetV1(request.ref.surface);
             const requiredPluginId = definition.kind === 'installed' ? definition.surface.pluginId : undefined;

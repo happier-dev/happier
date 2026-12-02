@@ -11,6 +11,7 @@ import { createSessionBoardFailureV1, SessionBoardItemUpsertInputV1Schema } from
 import { applySessionBoardItemPlacementV1, resolveSessionBoardItemPlacementDestinationV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -19,6 +20,13 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../../apps/cli/src/daemon/workflows/workflowCoordinator.testkit';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliWidgetInputActionDepsV1 } from '../../../../../apps/cli/src/session/actions/widgetInputActionDeps';
+import { readCliWidgetCatalogProjectionV1 } from '../../../../../apps/cli/src/session/actions/widgetCatalogProjection';
+import { loadBundledPluginLocatorResult } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/locators';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../../../../../apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { projectLoadedPluginContributes } from '../../../../../apps/cli/src/plugins/projection/registry/fullProjection';
+import { createResolvedContributionRegistry } from '../../../../../apps/cli/src/plugins/projection/registry/createResolvedContributionRegistry';
+import { buildPluginProjectionV2 } from '../../../../../apps/cli/src/plugins/projection/registry/projection/v2';
+import { createPluginRuntimeOccurrenceId } from '../../../../../apps/cli/src/plugins/runtime/runtimeSlots';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { createDesignMixFixture, parentMessageRef, pinned, work } from '../../testkit/designMixFixture.js';
@@ -57,6 +65,16 @@ it.each([
     if (panelPlacement?.container !== 'widget') throw new Error('Expected the Design Panel widget placement');
     const { inputs, inputSchema, sizeDeclaration, sessionInputPath } = panelPlacement;
     const descriptor = { inputs, inputSchema, sizeDeclaration, sessionInputPath };
+    const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === DESIGN_PLUGIN_ID);
+    if (!locator) throw new Error('Expected the bundled Design plugin');
+    const loaded = loadBundledPluginLocatorResult([locator]);
+    expect(loaded.pluginFailures).toEqual([]);
+    const projection = buildPluginProjectionV2({ generation: 1, registry: createResolvedContributionRegistry(
+        { ...projectLoadedPluginContributes({ loadResult: { loadedPlugins: loaded.loadedPlugins, diagnosticsByPluginId: {} },
+            admittedGraph: loaded.admittedGraph, provenance: 'first_party' }),
+        occurrenceIdsByPluginId: { [DESIGN_PLUGIN_ID]: createPluginRuntimeOccurrenceId(DESIGN_PLUGIN_ID) } },
+    ) });
+    const widgetCandidates = readCliWidgetCatalogProjectionV1(projection);
     const declarations = manifest.contributes.actions.filter(action => Object.hasOwn(designPanelResultActions, action.id))
         .map(action => projectDaemonContributedActionDefinition(manifest, action));
     const listDeclarations = () => declarations;
@@ -92,10 +110,7 @@ it.each([
         widgetAccountScope: () => ({ serverId: 'home', accountId: 'requester' }),
         ...createCliWidgetInputActionDepsV1({
             getDeps: () => deps, serverId: session.serverId, accountId,
-            readCandidates: async (_signal, owner) => owner?.sessionId === originSessionId ? [{
-                surface: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_CARD_ID }, availability: 'available',
-                ...descriptor,
-            }] : [],
+            readCandidates: async (_signal, owner) => owner?.sessionId === originSessionId ? widgetCandidates : [],
             validateSession: async address => address.serverId === session.serverId && address.sessionId === session.sessionId,
         }),
         sessionBoardAction: async ({ actionId, input }) => {
@@ -131,11 +146,10 @@ it.each([
         const boardContext = { surface: 'agent', serverId: session.serverId, defaultSessionId: originSessionId,
             expectedAccountId: accountId, bypassApprovals: true } as const;
         await expect(executor.execute(SESSION_BOARD_ACTION_IDS_V1[1], { ...boardInput, item: { ...boardInput.item,
-            input: { session, panelRunId: runId }, source: { ...source, instance: { ...source.instance, bindings: {} } },
+            source: { ...source, instance: { ...source.instance, definition: { kind: 'installed',
+                surface: { pluginId: DESIGN_PLUGIN_ID, localId: 'missing-widget' } } } },
         } }, boardContext)).resolves.toMatchObject({ ok: false, errorCode: 'widget_inputs_invalid',
             details: { fields: [{ path: 'input', reasonCode: 'widget_type_unavailable' }] } });
-        await expect(executor.execute(SESSION_BOARD_ACTION_IDS_V1[1], boardInput, boardContext))
-            .resolves.toMatchObject({ ok: false, errorCode: 'session_board_invalid' });
     }
     const firstEngine = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
     const secondEngine = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -185,13 +199,24 @@ it.each([
             expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
             expect(options.sessionAddress).toEqual(session);
             const start = WorkflowRunStartRequestV1Schema.parse(value);
+            const route = { actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                sessionTarget: getActionSpec(WORKFLOW_RUN_START_ACTION_ID_V1).sessionTarget, input: start,
+                sessionAddress: options.sessionAddress, admittedParentSessionTargets: { targets: [session] } };
+            const binding = validateActionSessionAddressV1(route);
+            expect(binding).toMatchObject({ ok: true, sessionAddress: session, workflowOrigin: true });
+            if (judge === 'absent') {
+                expect(validateActionSessionAddressV1({ ...route, sessionAddress: { ...session, sessionId: 'unadmitted' } }))
+                    .toMatchObject({ ok: false, errorCode: 'session_address_unsupported' });
+            }
+            if (!binding.ok) throw new Error(binding.errorCode);
+            const admittedOriginSessionId = binding.sessionAddress.sessionId;
             expect(start.source).toMatchObject({ kind: 'catalog', workflow: formatWorkflowDefinitionRefV1({
                 kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id },
             }) });
             const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
                 context: { source: { kind: 'inline' }, inputs: start.inputs ?? {}, machineId: workspace.machineId,
                     executionTarget: start.executionTarget ?? { kind: 'session' }, workspaceTarget: { project: workspace },
-                    origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' } } },
+                    origin: { kind: 'direct', originSessionId: admittedOriginSessionId }, authorization: { principal: { kind: 'host' } } },
                 admission: { kind: 'user' }, effects: {
                     resolveTargetAvailability: async () => true,
                     async readActionContract(id) {
@@ -203,7 +228,7 @@ it.each([
                 },
             });
             if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-            return coordinator.run({ ...accepted.snapshot, runId: start.runId, originSessionId, signal });
+            return coordinator.run({ ...accepted.snapshot, runId: start.runId, originSessionId: admittedOriginSessionId, signal });
         } } },
     } as unknown as PluginAccountActionContext;
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: 3 },
