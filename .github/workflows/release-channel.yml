@@ -443,7 +443,8 @@ jobs:
       publish_cli_binaries_needed: ${{ needs.resolve_resume.outputs.cli_requested == 'true' || (inputs.validation_profile == 'hotfix' && contains(format(',{0},', inputs.deploy_targets), ',cli,')) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true')) }}
       publish_homebrew_tap_needed: ${{ inputs.environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (needs.resolve_resume.outputs.cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true') }}
       publish_runner_binaries_needed: ${{ needs.resolve_resume.outputs.runner_requested == 'true' || inputs.force_deploy == true || steps.plan.outputs.changed_runner == 'true' }}
-      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || (inputs.validation_profile == 'hotfix' && inputs.publish_ui_web == true) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.ui_web_requested == 'true' || contains(format(',{0},', inputs.deploy_targets), ',ui,') || inputs.force_deploy == true || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_shared == 'true')) }}
+      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true' }}
+      reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
       checks_profile: ${{ needs.resolve_validation_profile.outputs.checks_profile }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -660,6 +661,9 @@ jobs:
           BUMP_PLUGIN_SDK_OVERRIDE: preset
           BUMP_SDK_OVERRIDE: preset
           DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
+          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
+          DESKTOP_MODE: ${{ inputs.desktop_mode }}
+          PUBLISH_UI_WEB: ${{ inputs.publish_ui_web }}
           CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
           CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
           CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
@@ -689,6 +693,9 @@ jobs:
             --bump-plugin-sdk-override "${BUMP_PLUGIN_SDK_OVERRIDE}" \
             --bump-sdk-override "${BUMP_SDK_OVERRIDE}" \
             --deploy-targets "${DEPLOY_TARGETS}" \
+            --ui-expo-action "${UI_EXPO_ACTION}" \
+            --desktop-mode "${DESKTOP_MODE}" \
+            --publish-ui-web "${PUBLISH_UI_WEB}" \
             --changed-ui "${CHANGED_UI}" \
             --changed-cli "${CHANGED_CLI}" \
             --changed-stack "${CHANGED_STACK}" \
@@ -707,6 +714,22 @@ jobs:
             --resume-cli-version "${RESUME_CLI_VERSION}" \
             --resume-stack-version "${RESUME_STACK_VERSION}" \
             --resume-server-version "${RESUME_SERVER_VERSION}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Resolve immutable UI-web candidate
+        id: ui_web_candidate
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          WEB_SELECTED: ${{ steps.bump_plan.outputs.publish_ui_web }}
+          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+          RESUME_VERSION: ${{ needs.resolve_resume.outputs.ui_web_version }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release/resolve-ui-web-candidate.mjs \
+            --environment "$ENVIRONMENT" \
+            --web-selected "$WEB_SELECTED" \
+            --source-sha "$SOURCE_SHA" \
+            --resume-version "$RESUME_VERSION" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Resolve selected public SDK versions before approval admission
@@ -965,8 +988,8 @@ jobs:
       deploy_website_needed: ${{ steps.plan.outputs.deploy_website_needed }}
       deploy_docs_needed: ${{ steps.plan.outputs.deploy_docs_needed }}
       deploy_ui_requested: ${{ needs.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (steps.plan.outputs.deploy_ui_needed == 'true' || needs.plan.outputs.bump_app != 'none' || inputs.force_deploy == true || inputs.ui_expo_action != 'none' || inputs.desktop_mode != 'none')) }}
-      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_intent_recorded == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.publish_ui_web == true && inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested) && needs.resolve_resume.outputs.deploy_ui_expo_action == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action) && needs.resolve_resume.outputs.deploy_ui_desktop_mode == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode) }}
-      deploy_ui_web: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.publish_ui_web == true && inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested }}
+      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_intent_recorded == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (needs.plan.outputs.publish_ui_web_needed == 'true' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested) && needs.resolve_resume.outputs.deploy_ui_expo_action == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action) && needs.resolve_resume.outputs.deploy_ui_desktop_mode == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode) }}
+      deploy_ui_web: ${{ needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' || needs.plan.outputs.publish_ui_web_needed == 'true' }}
       deploy_ui_expo_action: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action }}
       deploy_ui_desktop_mode: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode }}
     steps:
@@ -1234,7 +1257,7 @@ jobs:
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.ui_web_version }}
+      resume_version: ${{ needs.resolve_resume.outputs.ui_web_version || needs.plan.outputs.reuse_ui_web_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
       release_message: ${{ needs.prepare_release_candidate.outputs.release_notes_github_markdown }}
       publish_rolling: false

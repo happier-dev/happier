@@ -17,6 +17,8 @@ import { resolveAuthorizedReleaseSource } from './github/resolve-authorized-rele
 import { resolveGitHubRepoSlug } from './github/resolve-github-repo-slug.mjs';
 import { admitNpmPublication } from './release/admit-release.mjs';
 import { resolveRemoteReleasePlanningRefs } from './release/lib/release-planning-remote-refs.mjs';
+import { shouldPublishUiWeb } from './release/lib/ui-release-selection.mjs';
+import { resolveUiWebCandidate } from './release/resolve-ui-web-candidate.mjs';
 import { createAnsiStyle } from './cli/ansi-style.mjs';
 import { renderCommandHelp, renderPipelineHelp } from './cli/help.mjs';
 import { isDockerChannel } from './docker/docker-channels.mjs';
@@ -4907,6 +4909,14 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             };
           };
 
+          if (!resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
+            deployTargets, uiExpoAction, desktopMode,
+            publishUiWeb: releaseProfile.id === 'hotfix' ? publishUiWeb : true,
+          }) && ['production', 'preview-and-production'].includes(deployEnvironment)) {
+            const source = plannedSource ?? await resolvePromotionSource();
+            resolveUiWebCandidate({ repoRoot, sourceSha: source.sha, environment: deployEnvironment, selected: true });
+          }
+
           if (jsonOutput) {
             const promotionSource = plannedSource ?? await resolvePromotionSource();
             const dispatchPlan = {
@@ -5087,6 +5097,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'preset',
               '--deploy-targets',
               deployTargets.join(','),
+              '--ui-expo-action',
+              uiExpoAction,
+              '--desktop-mode',
+              desktopMode,
+              '--publish-ui-web',
+              String(releaseProfile.id === 'hotfix' ? publishUiWeb : true),
               '--changed-ui',
               changed.changed_ui ? 'true' : 'false',
               '--changed-cli',

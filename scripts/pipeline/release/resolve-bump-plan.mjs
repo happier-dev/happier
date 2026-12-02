@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
 import { releaseTargets } from './component-registry.mjs';
+import { shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
 
 function fail(message) {
   console.error(message);
@@ -108,6 +109,9 @@ function main() {
       'bump-plugin-sdk-override': { type: 'string', default: 'preset' },
       'bump-sdk-override': { type: 'string', default: 'preset' },
       'deploy-targets': { type: 'string', default: '' },
+      'ui-expo-action': { type: 'string', default: 'none' },
+      'desktop-mode': { type: 'string', default: 'none' },
+      'publish-ui-web': { type: 'string', default: 'true' },
       'changed-ui': { type: 'string' },
       'changed-cli': { type: 'string' },
       'changed-stack': { type: 'string' },
@@ -189,6 +193,12 @@ function main() {
   const resumeStackVersion = String(values['resume-stack-version'] ?? '').trim();
   const resumeServerVersion = String(values['resume-server-version'] ?? '').trim();
 
+  const publishUiWeb = shouldPublishUiWeb({
+    deployTargets,
+    uiExpoAction: String(values['ui-expo-action']),
+    desktopMode: String(values['desktop-mode']),
+    publishUiWeb: parseBoolString(values['publish-ui-web'], '--publish-ui-web'),
+  });
   const publishCli = deployTargets.includes('cli');
   const publishStack = deployTargets.includes('stack');
   const publishServer = deployTargets.includes('server_runner');
@@ -294,6 +304,7 @@ function main() {
   const shouldBump = [bumpApp, bumpCli, bumpStack, bumpServer, bumpWebsite, bumpPluginSdk, bumpSdk].some((v) => v !== 'none');
 
   const result = {
+    publish_ui_web: publishUiWeb,
     publish_cli: publishCli,
     publish_stack: publishStack,
     publish_server: publishServer,
@@ -310,6 +321,7 @@ function main() {
   };
 
   writeGithubOutput(String(values['github-output'] ?? '').trim(), {
+    publish_ui_web: publishUiWeb ? 'true' : 'false',
     publish_cli: publishCli ? 'true' : 'false',
     publish_stack: publishStack ? 'true' : 'false',
     publish_server: publishServer ? 'true' : 'false',

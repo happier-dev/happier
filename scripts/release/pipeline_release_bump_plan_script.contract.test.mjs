@@ -182,6 +182,7 @@ test('resolve-bump-plan computes bump + publish flags from changed components an
 
   const parsed = JSON.parse(out);
   assert.deepEqual(parsed, {
+    publish_ui_web: true,
     publish_cli: true,
     publish_stack: true,
     publish_server: false,
@@ -312,6 +313,7 @@ test('resolve-bump-plan honors per-component versioned change inputs over global
 
   const parsed = JSON.parse(out);
   assert.deepEqual(parsed, {
+    publish_ui_web: true,
     publish_cli: true,
     publish_stack: true,
     publish_server: true,
@@ -365,6 +367,7 @@ test('resolve-bump-plan treats cli-common host-shared changes as cli and stack r
 
   const parsed = JSON.parse(out);
   assert.deepEqual(parsed, {
+    publish_ui_web: true,
     publish_cli: true,
     publish_stack: true,
     publish_server: true,
