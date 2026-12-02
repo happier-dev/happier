@@ -236,14 +236,14 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
   assert.equal(parsed.jobs.publish_npm.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
   for (const product of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
-    assert.equal(parsed.jobs[`verify_${product}_candidate`].with[`verify_${product}_release`], true);
+    assert.equal(parsed.jobs.verify_candidates.with[`verify_${product}_release`], `\${{ needs.publish_${{ cli: 'cli_binaries', stack: 'hstack_binaries', server: 'server_runtime', runner: 'runner_binaries', ui_web: 'ui_web' }[product]}.result == 'success' }}`);
   }
   const statusSource = parsed.jobs.release_status.steps.map((step) => step.run ?? '').join('\n');
   assert.match(statusSource, /project-release-status\.mjs[\s\S]*--mode standard/);
   const projection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status facts'));
-  assert.equal(projection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_cli_candidate.result == 'success' }}");
-  assert.equal(projection.env.SERVER_RESUME_VERIFIED, "${{ needs.verify_server_candidate.result == 'success' }}");
-  assert.equal(projection.env.RUNNER_RESUME_VERIFIED, "${{ needs.verify_runner_candidate.result == 'success' }}");
+  assert.equal(projection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.cli_verified == 'true' }}");
+  assert.equal(projection.env.SERVER_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.server_verified == 'true' }}");
+  assert.equal(projection.env.RUNNER_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.runner_verified == 'true' }}");
 });
 
 test('failed aggregate verification independently certifies successful immutable siblings for resume', () => {

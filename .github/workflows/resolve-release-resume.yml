@@ -26,6 +26,8 @@ on:
         default: ''
         type: string
     outputs:
+      verification_risks_json:
+        value: ${{ jobs.resolve.outputs.verification_risks_json }}
       desktop_run_number:
         value: ${{ jobs.resolve.outputs.desktop_run_number }}
       desktop_artifacts:
@@ -108,6 +110,7 @@ jobs:
       contents: read
       actions: read
     outputs:
+      verification_risks_json: ${{ steps.resume.outputs.verification_risks_json }}
       desktop_run_number: ${{ steps.resume.outputs.desktop_run_number || steps.empty.outputs.desktop_run_number }}
       desktop_artifacts: ${{ steps.resume.outputs.desktop_artifacts || steps.empty.outputs.desktop_artifacts }}
       desktop_finalized_artifacts: ${{ steps.resume.outputs.desktop_finalized_artifacts || '{}' }}

@@ -2,6 +2,7 @@
 
 // @ts-check
 
+import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -460,7 +461,12 @@ export function resolveReleaseResume(input) {
     if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
     console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
   }
-  return { sourceSha: statusSourceSha, versions: validated.versions, requested, completed, uiExpoAction,
+  const snapshot = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification')?.identity?.verificationRisks;
+  // Only historical statuses without a snapshot keep the prior conservative recovery behavior.
+  const verificationRisks = snapshot === undefined
+    ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
+    : parseReleaseVerificationRisks(snapshot);
+  return { sourceSha: statusSourceSha, verificationRisks, versions: validated.versions, requested, completed, uiExpoAction,
     ...(STANDARD_RELEASE_WORKFLOWS.has(input.expected.workflowPath)
       ? { requestedDeployUi: desktopRequested, uiIntentRecorded, resumeInputs } : {}),
     uiCompleted: resolveUiFlowCompletion(input.jobs, {
@@ -613,6 +619,7 @@ export async function main(argv = process.argv.slice(2)) {
     });
     await writeOutputs(outputPath, {
       source_sha: resolved.sourceSha,
+      verification_risks_json: JSON.stringify(resolved.verificationRisks),
       ui_ota_complete: resolved.uiCompleted.ota,
       ui_native_ios_complete: resolved.uiCompleted.nativeIos,
       ui_native_android_complete: resolved.uiCompleted.nativeAndroid,

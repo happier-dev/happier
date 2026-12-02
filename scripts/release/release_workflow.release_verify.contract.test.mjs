@@ -8,12 +8,13 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
-test('release resume rechecks risk-selected suites after the target branch has advanced', async () => {
+test('release resume consumes the original admitted risks after the target branch has advanced', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
-  const verification = YAML.parse(raw).jobs.verify_cli_candidate.with;
+  const verification = YAML.parse(raw).jobs.verify_candidates.with;
   for (const risk of ['cli_upgrade', 'session_continuity', 'relay_upgrade']) {
     assert.match(String(verification[`risk_${risk}`]), /needs\.plan\.outputs\.risk_/);
-    assert.match(String(verification[`risk_${risk}`]), /inputs\.resume_run_id != ''/);
+    assert.doesNotMatch(String(verification[`risk_${risk}`]), /resume_run_id/);
+    assert.match(YAML.parse(raw).jobs.plan.outputs[`risk_${risk}`], /needs\.resolve_resume\.outputs\.verification_risks_json/);
   }
 });
 
@@ -30,21 +31,22 @@ test('release workflow verifies immutable candidates before promoting preview or
   assert.equal(workflow.jobs.publish_ui_web.with.publish_rolling, false);
   assert.equal(candidateVerify.uses, undefined, 'aggregate consumes product results without re-downloading artifacts');
   for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['runner', 'runner_binaries'], ['ui_web', 'ui_web']]) {
-    const verifier = workflow.jobs[`verify_${product}_candidate`];
+    const verifier = workflow.jobs.verify_candidates;
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
     assert.equal(verifier.with.candidate_source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
-    assert.equal(verifier.with[`candidate_${product}_version`], `\${{ needs.publish_${publisher}.outputs.version }}`);
-    assert.ok(workflow.jobs[`promote_${publisher}`].needs.includes(`verify_${product}_candidate`));
+    assert.match(verifier.with[`candidate_${product}_version`], new RegExp(`needs\\.publish_${publisher}\\.outputs\\.version`));
+    assert.ok(workflow.jobs[`promote_${publisher}`].needs.includes('verify_candidates'));
   }
 
-  assert.equal(releaseVerify.uses, './.github/workflows/release-verify.yml');
+  assert.equal(releaseVerify.uses, undefined, 'final signoff does not rerun tests.yml');
+  const finalIdentity = releaseVerify.steps.find(step => step.name === 'Verify release candidate identity');
   assert.ok(releaseVerify.needs.includes('publish_runner_binaries'));
   assert.ok(releaseVerify.needs.includes('promote_runner_binaries'));
   assert.ok(releaseVerify.needs.includes('resolve_resume'), 'rolling completion facts require direct resume dependency');
   for (const product of ['cli', 'stack', 'runner', 'server', 'ui_web']) {
-    assert.equal(releaseVerify.with['candidate_' + product + '_version'], undefined, 'final verification must select rolling ' + product + ' refs');
+    assert.equal(finalIdentity.env['CANDIDATE_' + product.toUpperCase() + '_VERSION'], '', 'final verification must select rolling ' + product + ' refs');
   }
-  assert.equal(releaseVerify.with.verify_runner_release, "${{ needs.plan.outputs.publish_runner_binaries_needed == 'true' }}");
+  assert.equal(finalIdentity.env.VERIFY_RUNNER_RELEASE, "${{ needs.plan.outputs.publish_runner_binaries_needed == 'true' }}");
   assert.match(
     releaseVerify.if,
     /needs\.promote_runner_binaries\.result == 'success' \|\| \(needs\.promote_runner_binaries\.result == 'skipped' && \(needs\.plan\.outputs\.publish_runner_binaries_needed != 'true' \|\| needs\.resolve_resume\.outputs\.runner_rolling_complete == 'true'\)\)/,
@@ -56,7 +58,7 @@ test('release workflow verifies immutable candidates before promoting preview or
   );
   assert.match(
     raw,
-    /release_verify:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'production' \|\| 'preview'\s*\}\}/,
+    /release_verify:[\s\S]*?RELEASE_CHANNEL:\s*\$\{\{\s*inputs\.environment == 'production' && 'production' \|\| 'preview'\s*\}\}/,
     'release.yml should map production releases to production verification and preview releases to preview verification',
   );
   assert.match(
@@ -139,7 +141,7 @@ test('issue-stage bookkeeping is best effort and never gates product publication
 test('post-promotion verification receives the selected server runtime probe URL', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8'));
   assert.equal(
-    workflow.jobs.release_verify.with.server_api_version_url,
+    workflow.jobs.release_verify.steps.find(step => step.name === 'Verify loaded server API revision').env.SERVER_API_VERSION_URL,
     "${{ inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL || vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL }}",
   );
 });
@@ -175,10 +177,10 @@ test('release validation delegates one risk-selected pre-publication platform ga
       assert.equal(actual, inputName === 'run_self_host_schtasks' ? runSchtasks : prePublicationGate,
         'platform gates stay selected unless the exact source suite was already proved');
     }
-    assert.equal(workflow.jobs.release_verify.with[inputName], undefined);
+    assert.equal(workflow.jobs.release_verify.with?.[inputName], undefined);
   }
 
-  assert.equal(workflow.jobs.release_verify.with.validation_profile, 'integrated');
+  assert.equal(workflow.jobs.release_verify.uses, undefined, 'post-publication signoff runs references and loaded identity only');
 
   assert.equal(prePublicationGate, true);
 
@@ -533,20 +535,21 @@ test('one bound candidate identity flows through every publisher and post-public
   ]) {
     assert.ok(verify.needs.includes(dependency), `release verification must wait for ${dependency}`);
   }
+  const identity = verify.steps.find(step => step.name === 'Verify release candidate identity');
   assert.equal(
-    verify.with.candidate_source_sha,
+    identity.env.CANDIDATE_SOURCE_SHA,
     '${{ needs.prepare_release_candidate.outputs.source_sha }}',
   );
   assert.equal(
-    verify.with.candidate_build_run_id,
+    identity.env.CANDIDATE_BUILD_RUN_ID,
     '${{ needs.prepare_release_candidate.outputs.build_run_id }}',
   );
   assert.equal(
-    verify.with.cli_candidate_build_run_id,
+    identity.env.CLI_CANDIDATE_BUILD_RUN_ID,
     '${{ inputs.candidate_run_id }}',
     'an exact prior CLI candidate should retain its original build run identity during verification',
   );
-  assert.equal(verify.with.publication_run_id, '${{ github.run_id }}');
+  assert.equal(identity.env.PUBLICATION_RUN_ID, '${{ github.run_id }}');
 });
 
 test('release workflow consumes the public validation profile, projects exact-candidate notes, and emits a terminal status artifact', async () => {
@@ -556,7 +559,7 @@ test('release workflow consumes the public validation profile, projects exact-ca
   const inputs = root.on.workflow_dispatch.inputs;
   const plan = workflow.jobs.plan;
   const candidate = workflow.jobs.prepare_release_candidate;
-  const candidateVerifier = workflow.jobs.verify_cli_candidate;
+  const candidateVerifier = workflow.jobs.verify_candidates;
   const status = workflow.jobs.release_status;
   const preflightScripts = workflow.jobs.release_preflight.steps.map((step) => step.run ?? '').join('\n');
   const sourceValidation = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-source-validation.yml'), 'utf8'));
@@ -650,4 +653,10 @@ test('release workflow consumes the public validation profile, projects exact-ca
     status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name,
     "${{ inputs.combined_preview_production == true && format('happier-release-status-{0}', inputs.environment) || 'happier-release-status' }}",
   );
+});
+
+test('one channel verification resolves the selected product suite union once', async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
+  const verifiers = Object.values(workflow.jobs).filter((job) => job.uses === './.github/workflows/release-verify.yml');
+  assert.equal(verifiers.length, 1, 'one admitted channel must resolve and run its artifact suite union once');
 });

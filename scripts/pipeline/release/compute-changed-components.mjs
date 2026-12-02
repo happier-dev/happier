@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { classifyChangedPaths, deriveVersionedComponentChanges, publishablePlugins } from './component-registry.mjs';
-import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
+import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 
 function fail(msg) {
   process.stderr.write(`[compute-changed-components] ${msg}\n`);
@@ -95,6 +95,7 @@ function main() {
     changed_sdk: String(Boolean(versioned.sdk)),
     changed_runner: String(Boolean(versioned.runner)),
     compatibility_analysis_required: String(risks.compatibilityAnalysisRequired),
+    verification_risks_json: JSON.stringify(parseReleaseVerificationRisks(risks)),
     risk_cli_upgrade: String(risks.cliUpgrade),
     risk_session_continuity: String(risks.sessionContinuity),
     risk_relay_upgrade: String(risks.relayUpgrade),

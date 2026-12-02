@@ -37,7 +37,7 @@ test('release-verify forwards canonical continuity and update suites from the re
     );
     assert.equal(
       verify.with[outputName],
-      `\${{ needs.resolve_validation_profile.outputs.${outputName} }}`,
+      `\${{ fromJSON(needs.resolve_validation_profile.outputs.${outputName}) }}`,
       `release-verify should forward ${outputName} to tests.yml`,
     );
   }
@@ -73,11 +73,11 @@ test('release-verify executes every automatic profile suite against the exact ca
 
   assert.equal(profile.outputs.run_artifact_verify, '${{ steps.profile.outputs.run_artifact_verify }}');
   assert.match(profile.steps.find((step) => step.id === 'profile').run, /resolve-validation-plan\.mjs/);
-  assert.equal(verify.with.run_artifact_verify, '${{ needs.resolve_validation_profile.outputs.run_artifact_verify }}');
+  assert.equal(verify.with.run_artifact_verify, '${{ fromJSON(needs.resolve_validation_profile.outputs.run_artifact_verify) }}');
   assert.equal(verify.with.checkout_sha, '${{ inputs.candidate_source_sha }}');
   assert.equal(
     verify.with.run_release_assets_docker,
-    '${{ needs.resolve_validation_profile.outputs.run_release_assets_docker }}',
+    '${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}',
   );
 });
 
@@ -86,8 +86,8 @@ test('release-verify selects expensive candidate checks only for affected immuta
   const workflow = YAML.parse(raw);
   const resolver = workflow.jobs.resolve_validation_profile.steps.find((step) => step.id === 'profile');
 
-  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, '${{ inputs.candidate_cli_version }}');
-  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, '${{ inputs.candidate_server_version }}');
+  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, "${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}");
+  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, "${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}");
   assert.equal(resolver.env.RELEASE_CHANNEL, '${{ inputs.channel }}');
   assert.match(resolver.run, /resolve-validation-plan\.mjs/);
   assert.doesNotMatch(resolver.run, /resolveAutomaticReleaseValidationExecution|node --input-type=module -e/);
@@ -141,7 +141,7 @@ test('release-verify forwards real platform and service validation from the reso
     );
     assert.equal(
       verify.with[inputName],
-      `\${{ needs.resolve_validation_profile.outputs.${inputName} }}`,
+      `\${{ fromJSON(needs.resolve_validation_profile.outputs.${inputName}) }}`,
       `release-verify should forward ${inputName} to tests.yml`,
     );
   }
@@ -357,4 +357,31 @@ test('release-verify delegates immutable bytes to one exact-download tokenless-v
   assert.match(tokenless.run, /verify-artifacts\.mjs/);
   assert.match(tokenless.run, /--checksums/);
   assert.match(tokenless.run, /--public-key/);
+});
+
+test('shared verification retains independent run provenance and signed artifact verdicts', async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8'));
+  const candidate = workflow.jobs.verify_candidate_identity;
+  for (const product of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
+    const identity = candidate.steps.find(step => step.id === `identity_${product}`);
+    assert.ok(identity, `${product} retains its full manifest and build/publication run check`);
+    assert.match(identity.run, /verify-release-candidate-identity\.mjs/);
+    assert.equal(identity.env.CANDIDATE_BUILD_RUN_ID, '${{ inputs.candidate_build_run_id }}');
+    assert.equal(identity.env.PUBLICATION_RUN_ID, '${{ inputs.publication_run_id }}');
+    assert.equal(identity.env[`CANDIDATE_${product.toUpperCase()}_VERSION`], `\${{ inputs.candidate_${product}_version }}`);
+    for (const other of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
+      assert.equal(identity.env[`VERIFY_${other.toUpperCase()}_RELEASE`], product === other ? `\${{ inputs.verify_${product}_release }}` : 'false');
+    }
+    assert.match(identity.if, /always\(\)/, 'a failed sibling cannot skip this check');
+    assert.equal(identity['continue-on-error'], undefined, 'real provenance failure still fails the workflow');
+    const verdict = candidate.outputs[`${product}_verified`];
+    const evaluate = (identityResult, artifactResult) => Function('steps', `return (${verdict.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)({
+      [`identity_${product}`]: { outcome: identityResult }, [`verify_${product}`]: { outcome: artifactResult },
+    });
+    assert.equal(evaluate('success', 'success'), true);
+    assert.equal(evaluate('failure', 'success'), false);
+    assert.equal(evaluate('success', 'failure'), false);
+  }
+  assert.match(workflow.jobs.verify.if, /!cancelled\(\)/);
+  assert.match(workflow.jobs.product_results.if, /!cancelled\(\)/);
 });

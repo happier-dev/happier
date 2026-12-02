@@ -114,6 +114,17 @@ on:
         default: true
         type: boolean
   workflow_call:
+    outputs:
+      cli_verified:
+        value: ${{ jobs.product_results.outputs.cli_verified }}
+      stack_verified:
+        value: ${{ jobs.product_results.outputs.stack_verified }}
+      server_verified:
+        value: ${{ jobs.product_results.outputs.server_verified }}
+      runner_verified:
+        value: ${{ jobs.product_results.outputs.runner_verified }}
+      ui_web_verified:
+        value: ${{ jobs.product_results.outputs.ui_web_verified }}
     inputs:
       source_binary_smoke_validated:
         required: false
@@ -250,6 +261,12 @@ env:
 
 jobs:
   verify_candidate_identity:
+    outputs:
+      cli_verified: ${{ steps.identity_cli.outcome == 'success' && steps.verify_cli.outcome == 'success' }}
+      stack_verified: ${{ steps.identity_stack.outcome == 'success' && steps.verify_stack.outcome == 'success' }}
+      server_verified: ${{ steps.identity_server.outcome == 'success' && steps.verify_server.outcome == 'success' }}
+      runner_verified: ${{ steps.identity_runner.outcome == 'success' && steps.verify_runner.outcome == 'success' }}
+      ui_web_verified: ${{ steps.identity_ui_web.outcome == 'success' && steps.verify_ui_web.outcome == 'success' }}
     name: Verify exact deployed and artifact candidate identities
     runs-on: ubuntu-24.04
     steps:
@@ -279,6 +296,7 @@ jobs:
           release-tooling: 'true'
 
       - name: Verify release candidate identity
+        if: ${{ inputs.verify_channel_ref || inputs.verify_deploy_ui || inputs.verify_deploy_server || inputs.verify_deploy_website || inputs.verify_deploy_docs || !(inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -306,6 +324,316 @@ jobs:
           VERIFY_STACK_RELEASE: ${{ inputs.verify_stack_release }}
           VERIFY_SERVER_RELEASE: ${{ inputs.verify_server_release }}
           VERIFY_RUNNER_RELEASE: ${{ inputs.verify_runner_release }}
+          VERIFY_UI_WEB_RELEASE: ${{ inputs.verify_ui_web_release }}
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+            --repository "$REPOSITORY" \
+            --channel "$RELEASE_CHANNEL" \
+            --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-stack-version "$CANDIDATE_STACK_VERSION" \
+            --candidate-server-version "$CANDIDATE_SERVER_VERSION" \
+            --candidate-runner-version "$CANDIDATE_RUNNER_VERSION" \
+            --candidate-ui-web-version "$CANDIDATE_UI_WEB_VERSION" \
+            --candidate-build-run-id "$CANDIDATE_BUILD_RUN_ID" \
+            --cli-candidate-build-run-id "$CLI_CANDIDATE_BUILD_RUN_ID" \
+            --publication-run-id "$PUBLICATION_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --retained-cli-version "$RETAINED_CLI_VERSION" \
+            --retained-stack-version "$RETAINED_STACK_VERSION" \
+            --retained-server-version "$RETAINED_SERVER_VERSION" \
+            --retained-runner-version "$RETAINED_RUNNER_VERSION" \
+            --derive-targets true \
+            --verify-channel-ref "$VERIFY_CHANNEL_REF" \
+            --verify-deploy-ui "$VERIFY_DEPLOY_UI" \
+            --verify-deploy-server "$VERIFY_DEPLOY_SERVER" \
+            --verify-deploy-website "$VERIFY_DEPLOY_WEBSITE" \
+            --verify-deploy-docs "$VERIFY_DEPLOY_DOCS" \
+            --verify-cli-release "$VERIFY_CLI_RELEASE" \
+            --verify-stack-release "$VERIFY_STACK_RELEASE" \
+            --verify-server-release "$VERIFY_SERVER_RELEASE" \
+            --verify-runner-release "$VERIFY_RUNNER_RELEASE" \
+            --verify-ui-web-release "$VERIFY_UI_WEB_RELEASE"
+
+      - name: Verify cli candidate run and manifest identity
+        id: identity_cli
+        if: ${{ always() && inputs.candidate_cli_version != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
+          CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
+          RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ inputs.retained_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ inputs.retained_runner_version }}
+          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          CANDIDATE_STACK_VERSION: ""
+          CANDIDATE_SERVER_VERSION: ""
+          CANDIDATE_RUNNER_VERSION: ""
+          CANDIDATE_UI_WEB_VERSION: ""
+          VERIFY_CHANNEL_REF: "false"
+          VERIFY_DEPLOY_UI: "false"
+          VERIFY_DEPLOY_SERVER: "false"
+          VERIFY_DEPLOY_WEBSITE: "false"
+          VERIFY_DEPLOY_DOCS: "false"
+          VERIFY_CLI_RELEASE: ${{ inputs.verify_cli_release }}
+          VERIFY_STACK_RELEASE: "false"
+          VERIFY_SERVER_RELEASE: "false"
+          VERIFY_RUNNER_RELEASE: "false"
+          VERIFY_UI_WEB_RELEASE: "false"
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+            --repository "$REPOSITORY" \
+            --channel "$RELEASE_CHANNEL" \
+            --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-stack-version "$CANDIDATE_STACK_VERSION" \
+            --candidate-server-version "$CANDIDATE_SERVER_VERSION" \
+            --candidate-runner-version "$CANDIDATE_RUNNER_VERSION" \
+            --candidate-ui-web-version "$CANDIDATE_UI_WEB_VERSION" \
+            --candidate-build-run-id "$CANDIDATE_BUILD_RUN_ID" \
+            --cli-candidate-build-run-id "$CLI_CANDIDATE_BUILD_RUN_ID" \
+            --publication-run-id "$PUBLICATION_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --retained-cli-version "$RETAINED_CLI_VERSION" \
+            --retained-stack-version "$RETAINED_STACK_VERSION" \
+            --retained-server-version "$RETAINED_SERVER_VERSION" \
+            --retained-runner-version "$RETAINED_RUNNER_VERSION" \
+            --derive-targets true \
+            --verify-channel-ref "$VERIFY_CHANNEL_REF" \
+            --verify-deploy-ui "$VERIFY_DEPLOY_UI" \
+            --verify-deploy-server "$VERIFY_DEPLOY_SERVER" \
+            --verify-deploy-website "$VERIFY_DEPLOY_WEBSITE" \
+            --verify-deploy-docs "$VERIFY_DEPLOY_DOCS" \
+            --verify-cli-release "$VERIFY_CLI_RELEASE" \
+            --verify-stack-release "$VERIFY_STACK_RELEASE" \
+            --verify-server-release "$VERIFY_SERVER_RELEASE" \
+            --verify-runner-release "$VERIFY_RUNNER_RELEASE" \
+            --verify-ui-web-release "$VERIFY_UI_WEB_RELEASE"
+
+      - name: Verify stack candidate run and manifest identity
+        id: identity_stack
+        if: ${{ always() && inputs.candidate_stack_version != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
+          CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
+          RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ inputs.retained_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ inputs.retained_runner_version }}
+          CANDIDATE_CLI_VERSION: ""
+          CANDIDATE_STACK_VERSION: ${{ inputs.candidate_stack_version }}
+          CANDIDATE_SERVER_VERSION: ""
+          CANDIDATE_RUNNER_VERSION: ""
+          CANDIDATE_UI_WEB_VERSION: ""
+          VERIFY_CHANNEL_REF: "false"
+          VERIFY_DEPLOY_UI: "false"
+          VERIFY_DEPLOY_SERVER: "false"
+          VERIFY_DEPLOY_WEBSITE: "false"
+          VERIFY_DEPLOY_DOCS: "false"
+          VERIFY_CLI_RELEASE: "false"
+          VERIFY_STACK_RELEASE: ${{ inputs.verify_stack_release }}
+          VERIFY_SERVER_RELEASE: "false"
+          VERIFY_RUNNER_RELEASE: "false"
+          VERIFY_UI_WEB_RELEASE: "false"
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+            --repository "$REPOSITORY" \
+            --channel "$RELEASE_CHANNEL" \
+            --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-stack-version "$CANDIDATE_STACK_VERSION" \
+            --candidate-server-version "$CANDIDATE_SERVER_VERSION" \
+            --candidate-runner-version "$CANDIDATE_RUNNER_VERSION" \
+            --candidate-ui-web-version "$CANDIDATE_UI_WEB_VERSION" \
+            --candidate-build-run-id "$CANDIDATE_BUILD_RUN_ID" \
+            --cli-candidate-build-run-id "$CLI_CANDIDATE_BUILD_RUN_ID" \
+            --publication-run-id "$PUBLICATION_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --retained-cli-version "$RETAINED_CLI_VERSION" \
+            --retained-stack-version "$RETAINED_STACK_VERSION" \
+            --retained-server-version "$RETAINED_SERVER_VERSION" \
+            --retained-runner-version "$RETAINED_RUNNER_VERSION" \
+            --derive-targets true \
+            --verify-channel-ref "$VERIFY_CHANNEL_REF" \
+            --verify-deploy-ui "$VERIFY_DEPLOY_UI" \
+            --verify-deploy-server "$VERIFY_DEPLOY_SERVER" \
+            --verify-deploy-website "$VERIFY_DEPLOY_WEBSITE" \
+            --verify-deploy-docs "$VERIFY_DEPLOY_DOCS" \
+            --verify-cli-release "$VERIFY_CLI_RELEASE" \
+            --verify-stack-release "$VERIFY_STACK_RELEASE" \
+            --verify-server-release "$VERIFY_SERVER_RELEASE" \
+            --verify-runner-release "$VERIFY_RUNNER_RELEASE" \
+            --verify-ui-web-release "$VERIFY_UI_WEB_RELEASE"
+
+      - name: Verify server candidate run and manifest identity
+        id: identity_server
+        if: ${{ always() && inputs.candidate_server_version != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
+          CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
+          RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ inputs.retained_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ inputs.retained_runner_version }}
+          CANDIDATE_CLI_VERSION: ""
+          CANDIDATE_STACK_VERSION: ""
+          CANDIDATE_SERVER_VERSION: ${{ inputs.candidate_server_version }}
+          CANDIDATE_RUNNER_VERSION: ""
+          CANDIDATE_UI_WEB_VERSION: ""
+          VERIFY_CHANNEL_REF: "false"
+          VERIFY_DEPLOY_UI: "false"
+          VERIFY_DEPLOY_SERVER: "false"
+          VERIFY_DEPLOY_WEBSITE: "false"
+          VERIFY_DEPLOY_DOCS: "false"
+          VERIFY_CLI_RELEASE: "false"
+          VERIFY_STACK_RELEASE: "false"
+          VERIFY_SERVER_RELEASE: ${{ inputs.verify_server_release }}
+          VERIFY_RUNNER_RELEASE: "false"
+          VERIFY_UI_WEB_RELEASE: "false"
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+            --repository "$REPOSITORY" \
+            --channel "$RELEASE_CHANNEL" \
+            --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-stack-version "$CANDIDATE_STACK_VERSION" \
+            --candidate-server-version "$CANDIDATE_SERVER_VERSION" \
+            --candidate-runner-version "$CANDIDATE_RUNNER_VERSION" \
+            --candidate-ui-web-version "$CANDIDATE_UI_WEB_VERSION" \
+            --candidate-build-run-id "$CANDIDATE_BUILD_RUN_ID" \
+            --cli-candidate-build-run-id "$CLI_CANDIDATE_BUILD_RUN_ID" \
+            --publication-run-id "$PUBLICATION_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --retained-cli-version "$RETAINED_CLI_VERSION" \
+            --retained-stack-version "$RETAINED_STACK_VERSION" \
+            --retained-server-version "$RETAINED_SERVER_VERSION" \
+            --retained-runner-version "$RETAINED_RUNNER_VERSION" \
+            --derive-targets true \
+            --verify-channel-ref "$VERIFY_CHANNEL_REF" \
+            --verify-deploy-ui "$VERIFY_DEPLOY_UI" \
+            --verify-deploy-server "$VERIFY_DEPLOY_SERVER" \
+            --verify-deploy-website "$VERIFY_DEPLOY_WEBSITE" \
+            --verify-deploy-docs "$VERIFY_DEPLOY_DOCS" \
+            --verify-cli-release "$VERIFY_CLI_RELEASE" \
+            --verify-stack-release "$VERIFY_STACK_RELEASE" \
+            --verify-server-release "$VERIFY_SERVER_RELEASE" \
+            --verify-runner-release "$VERIFY_RUNNER_RELEASE" \
+            --verify-ui-web-release "$VERIFY_UI_WEB_RELEASE"
+
+      - name: Verify runner candidate run and manifest identity
+        id: identity_runner
+        if: ${{ always() && inputs.candidate_runner_version != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
+          CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
+          RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ inputs.retained_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ inputs.retained_runner_version }}
+          CANDIDATE_CLI_VERSION: ""
+          CANDIDATE_STACK_VERSION: ""
+          CANDIDATE_SERVER_VERSION: ""
+          CANDIDATE_RUNNER_VERSION: ${{ inputs.candidate_runner_version }}
+          CANDIDATE_UI_WEB_VERSION: ""
+          VERIFY_CHANNEL_REF: "false"
+          VERIFY_DEPLOY_UI: "false"
+          VERIFY_DEPLOY_SERVER: "false"
+          VERIFY_DEPLOY_WEBSITE: "false"
+          VERIFY_DEPLOY_DOCS: "false"
+          VERIFY_CLI_RELEASE: "false"
+          VERIFY_STACK_RELEASE: "false"
+          VERIFY_SERVER_RELEASE: "false"
+          VERIFY_RUNNER_RELEASE: ${{ inputs.verify_runner_release }}
+          VERIFY_UI_WEB_RELEASE: "false"
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+            --repository "$REPOSITORY" \
+            --channel "$RELEASE_CHANNEL" \
+            --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
+            --candidate-cli-version "$CANDIDATE_CLI_VERSION" \
+            --candidate-stack-version "$CANDIDATE_STACK_VERSION" \
+            --candidate-server-version "$CANDIDATE_SERVER_VERSION" \
+            --candidate-runner-version "$CANDIDATE_RUNNER_VERSION" \
+            --candidate-ui-web-version "$CANDIDATE_UI_WEB_VERSION" \
+            --candidate-build-run-id "$CANDIDATE_BUILD_RUN_ID" \
+            --cli-candidate-build-run-id "$CLI_CANDIDATE_BUILD_RUN_ID" \
+            --publication-run-id "$PUBLICATION_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --retained-cli-version "$RETAINED_CLI_VERSION" \
+            --retained-stack-version "$RETAINED_STACK_VERSION" \
+            --retained-server-version "$RETAINED_SERVER_VERSION" \
+            --retained-runner-version "$RETAINED_RUNNER_VERSION" \
+            --derive-targets true \
+            --verify-channel-ref "$VERIFY_CHANNEL_REF" \
+            --verify-deploy-ui "$VERIFY_DEPLOY_UI" \
+            --verify-deploy-server "$VERIFY_DEPLOY_SERVER" \
+            --verify-deploy-website "$VERIFY_DEPLOY_WEBSITE" \
+            --verify-deploy-docs "$VERIFY_DEPLOY_DOCS" \
+            --verify-cli-release "$VERIFY_CLI_RELEASE" \
+            --verify-stack-release "$VERIFY_STACK_RELEASE" \
+            --verify-server-release "$VERIFY_SERVER_RELEASE" \
+            --verify-runner-release "$VERIFY_RUNNER_RELEASE" \
+            --verify-ui-web-release "$VERIFY_UI_WEB_RELEASE"
+
+      - name: Verify ui_web candidate run and manifest identity
+        id: identity_ui_web
+        if: ${{ always() && inputs.candidate_ui_web_version != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          CANDIDATE_BUILD_RUN_ID: ${{ inputs.candidate_build_run_id }}
+          CLI_CANDIDATE_BUILD_RUN_ID: ${{ inputs.cli_candidate_build_run_id }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RETAINED_CLI_VERSION: ${{ inputs.retained_cli_version }}
+          RETAINED_STACK_VERSION: ${{ inputs.retained_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ inputs.retained_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ inputs.retained_runner_version }}
+          CANDIDATE_CLI_VERSION: ""
+          CANDIDATE_STACK_VERSION: ""
+          CANDIDATE_SERVER_VERSION: ""
+          CANDIDATE_RUNNER_VERSION: ""
+          CANDIDATE_UI_WEB_VERSION: ${{ inputs.candidate_ui_web_version }}
+          VERIFY_CHANNEL_REF: "false"
+          VERIFY_DEPLOY_UI: "false"
+          VERIFY_DEPLOY_SERVER: "false"
+          VERIFY_DEPLOY_WEBSITE: "false"
+          VERIFY_DEPLOY_DOCS: "false"
+          VERIFY_CLI_RELEASE: "false"
+          VERIFY_STACK_RELEASE: "false"
+          VERIFY_SERVER_RELEASE: "false"
+          VERIFY_RUNNER_RELEASE: "false"
           VERIFY_UI_WEB_RELEASE: ${{ inputs.verify_ui_web_release }}
         run: |
           set -euo pipefail
@@ -412,6 +740,8 @@ jobs:
           echo 'The server deployment was accepted, but this environment has no canonical API version URL configured; loaded-runtime identity remains unobserved.' >> "$GITHUB_STEP_SUMMARY"
 
   resolve_validation_profile:
+    needs: [verify_candidate_identity]
+    if: ${{ !cancelled() }}
     name: Resolve bounded validation profile
     timeout-minutes: 15
     runs-on: ubuntu-24.04
@@ -449,8 +779,8 @@ jobs:
         env:
           SOURCE_BINARY_SMOKE_VALIDATED: ${{ inputs.source_binary_smoke_validated }}
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
-          CANDIDATE_SERVER_VERSION: ${{ inputs.candidate_server_version }}
+          CANDIDATE_CLI_VERSION: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}
+          CANDIDATE_SERVER_VERSION: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RISK_CLI_UPGRADE: ${{ inputs.risk_cli_upgrade }}
           RISK_SESSION_CONTINUITY: ${{ inputs.risk_session_continuity }}
@@ -478,6 +808,7 @@ jobs:
       actions: read
       pull-requests: read
     name: Verify (tests.yml)
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
     needs: [verify_candidate_identity, resolve_validation_profile]
     uses: ./.github/workflows/tests.yml
     with:
@@ -495,22 +826,72 @@ jobs:
       run_server_db_contract: false
       run_providers: false
       run_release_contracts: false
-      run_installers_smoke: ${{ needs.resolve_validation_profile.outputs.run_installers_smoke }}
-      run_artifact_verify: ${{ needs.resolve_validation_profile.outputs.run_artifact_verify }}
+      run_installers_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_installers_smoke) }}
+      run_artifact_verify: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_artifact_verify) }}
       installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || inputs.channel == 'alpha' && 'alpha' || 'preview' }}
-      installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
-      installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
-      run_binary_smoke: ${{ needs.resolve_validation_profile.outputs.run_binary_smoke }}
+      installers_source: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && 'published-tag' || 'published-channel' }}
+      installers_ref: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
+      run_binary_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_binary_smoke) }}
       checkout_sha: ${{ inputs.candidate_source_sha }}
-      run_cli_update_continuity: ${{ needs.resolve_validation_profile.outputs.run_cli_update_continuity }}
-      cli_update_to_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'local-build' }}
-      cli_update_to_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
-      run_daemon_continuity: ${{ needs.resolve_validation_profile.outputs.run_daemon_continuity }}
-      run_session_continuity: ${{ needs.resolve_validation_profile.outputs.run_session_continuity }}
-      run_release_assets_docker: ${{ needs.resolve_validation_profile.outputs.run_release_assets_docker }}
-      relay_upgrade_to_source: ${{ inputs.candidate_server_version != '' && 'published-tag' || 'local-build' }}
-      relay_upgrade_to_ref: ${{ inputs.candidate_server_version != '' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
-      run_self_host_systemd: ${{ needs.resolve_validation_profile.outputs.run_self_host_systemd }}
-      run_self_host_launchd: ${{ needs.resolve_validation_profile.outputs.run_self_host_launchd }}
-      run_self_host_schtasks: ${{ needs.resolve_validation_profile.outputs.run_self_host_schtasks }}
-      run_self_host_daemon: ${{ needs.resolve_validation_profile.outputs.run_self_host_daemon }}
+      run_cli_update_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_cli_update_continuity) }}
+      cli_update_to_source: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && 'published-tag' || 'local-build' }}
+      cli_update_to_ref: ${{ needs.verify_candidate_identity.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
+      run_daemon_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_daemon_continuity) }}
+      run_session_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_session_continuity) }}
+      run_release_assets_docker: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}
+      relay_upgrade_to_source: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && 'published-tag' || 'local-build' }}
+      relay_upgrade_to_ref: ${{ needs.verify_candidate_identity.outputs.server_verified == 'true' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
+      run_self_host_systemd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_systemd) }}
+      run_self_host_launchd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_launchd) }}
+      run_self_host_schtasks: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_schtasks) }}
+      run_self_host_daemon: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_daemon) }}
+
+  product_results:
+    name: Project independent product results from verified artifacts and shared suites
+    needs: [verify_candidate_identity, resolve_validation_profile, verify]
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      cli_verified: ${{ steps.products.outputs.cli_verified }}
+      stack_verified: ${{ steps.products.outputs.stack_verified }}
+      server_verified: ${{ steps.products.outputs.server_verified }}
+      runner_verified: ${{ steps.products.outputs.runner_verified }}
+      ui_web_verified: ${{ steps.products.outputs.ui_web_verified }}
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .release-control/.node-version
+      - name: Resolve independently verified products
+        id: products
+        env:
+          VERIFICATION_INPUTS: ${{ toJSON(inputs) }}
+          CANDIDATE_RESULTS: ${{ toJSON(needs.verify_candidate_identity.outputs) }}
+          SUITE_RESULTS: ${{ needs.verify.outputs.suite_results || '{}' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { resolveReleaseValidationProductResults } from './.release-control/scripts/pipeline/release-validation/resolve-validation-plan.mjs';
+          const inputs = JSON.parse(process.env.VERIFICATION_INPUTS);
+          const csv = value => String(value ?? '').split(',').map(value => value.trim()).filter(Boolean);
+          const result = resolveReleaseValidationProductResults({
+            plan: {
+              profileId: inputs.validation_profile,
+              sourceBinarySmokeValidated: inputs.source_binary_smoke_validated,
+              hasPublishedRelayPredecessor: ['preview', 'production'].includes(inputs.channel),
+              risks: { cliUpgrade: inputs.risk_cli_upgrade, sessionContinuity: inputs.risk_session_continuity, relayUpgrade: inputs.risk_relay_upgrade },
+              includeSuiteIds: csv(inputs.include_validation_suites), waiveSuiteIds: csv(inputs.waive_validation_suites),
+            },
+            candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
+            suiteResults: JSON.parse(process.env.SUITE_RESULTS),
+          });
+          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));
+          NODE

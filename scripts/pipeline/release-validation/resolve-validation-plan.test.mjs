@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resolveReleaseValidationPlan } from './resolve-validation-plan.mjs';
+import * as validation from './resolve-validation-plan.mjs';
 
 test('validation plan keeps fast evidence and selects heavy suites only from changed seams', () => {
   assert.deepEqual(resolveReleaseValidationPlan({
@@ -72,4 +73,23 @@ test('matching admitted source Binary Smoke replaces only the general source-bui
   const reused = resolveReleaseValidationPlan({ ...input, sourceBinarySmokeValidated: true });
   assert.equal(reused.run_binary_smoke, 'false');
   assert.equal(reused.run_artifact_verify, 'true');
+});
+
+test('one suite union preserves each product verdict when a sibling artifact or suite fails', () => {
+  assert.equal(typeof validation.resolveReleaseValidationProductResults, 'function');
+  const input = {
+    plan: { profileId: 'integrated', hasPublishedRelayPredecessor: true,
+      risks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true } },
+    candidateResults: { cli: 'true', stack: 'true', server: 'true', runner: 'true', ui_web: 'true' },
+    suiteResults: { run_binary_smoke: true, run_cli_update_continuity: false,
+      run_session_continuity: true, run_release_assets_docker: true },
+  };
+  assert.deepEqual(validation.resolveReleaseValidationProductResults(input),
+    { cli: false, stack: true, server: true, runner: true, ui_web: true });
+  input.suiteResults.run_cli_update_continuity = true;
+  input.candidateResults.server = 'false';
+  assert.deepEqual(validation.resolveReleaseValidationProductResults(input),
+    { cli: true, stack: true, server: false, runner: true, ui_web: true });
+  delete input.suiteResults.run_binary_smoke;
+  assert.equal(validation.resolveReleaseValidationProductResults(input).cli, false, 'missing selected evidence fails closed');
 });
