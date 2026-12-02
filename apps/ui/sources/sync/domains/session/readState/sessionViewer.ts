@@ -19,6 +19,9 @@ type NormalizedSessionViewerCompatibility =
     | Readonly<{ kind: 'legacy_owner' }>
     | Readonly<{ kind: 'untracked' }>;
 
+const UNTRACKED_VIEWER = Object.freeze({ kind: 'untracked' } as const);
+const admittedViewerBySnapshot = new WeakMap<object, NormalizedSessionViewerCompatibility>();
+
 /**
  * Single UI compatibility decision for current viewer facts and released
  * pre-viewer rows. A malformed current projection is evidence of neither a
@@ -27,11 +30,20 @@ type NormalizedSessionViewerCompatibility =
 export function normalizeSessionViewerCompatibility(
     session: SessionViewerTrackingInput,
 ): NormalizedSessionViewerCompatibility {
-    if (session.viewer === undefined) return projectAdmittedSessionViewerCompatibility(undefined, session);
-    const parsed = createStoredReadSchema(SessionViewerProjectionV1Schema).safeParse(session.viewer);
-    return parsed.success
+    const snapshot = session.viewer;
+    if (snapshot === undefined) return projectAdmittedSessionViewerCompatibility(undefined, session);
+    if (snapshot === null || typeof snapshot !== 'object') return UNTRACKED_VIEWER;
+
+    // List pages, cache projections and notification readers share immutable viewer
+    // facts. Parse each snapshot once. Access and legacy tracking are resolved per row.
+    const admitted = admittedViewerBySnapshot.get(snapshot);
+    if (admitted) return admitted;
+    const parsed = createStoredReadSchema(SessionViewerProjectionV1Schema).safeParse(snapshot);
+    const projected = parsed.success
         ? projectAdmittedSessionViewerCompatibility(parsed.data, session)
-        : { kind: 'untracked' };
+        : UNTRACKED_VIEWER;
+    admittedViewerBySnapshot.set(snapshot, projected);
+    return projected;
 }
 
 /** Applies released viewer compatibility after the caller has admitted the current viewer. */

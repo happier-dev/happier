@@ -83,6 +83,20 @@ describe('isSessionPersonallyTrackedForViewer', () => {
         })).toEqual({ kind: 'untracked' });
     });
 
+    it('reuses the parsed viewer across row updates and recomputes tracking against current access', () => {
+        const retained = { ...trackedViewerWithReasons(['unread']), retiredViewerField: true };
+        const ownerRow = { viewer: retained, access: accessFor('owner') };
+        const recipientRow = { ...ownerRow, access: accessFor('recipient') };
+        const admitted = normalizeSessionViewerCompatibility(ownerRow);
+        expect(admitted).toEqual({ kind: 'current', viewer: trackedViewerWithReasons(['unread']) });
+        expect(normalizeSessionViewerCompatibility(recipientRow)).toBe(admitted);
+        expect(isSessionPersonallyTrackedForViewer(ownerRow)).toBe(true);
+        expect(isSessionPersonallyTrackedForViewer(recipientRow)).toBe(false);
+        expect(normalizeSessionViewerCompatibility({ ...recipientRow, viewer: {
+            ...retained, follow: { follows: 'yes', notificationLevel: null },
+        } })).toEqual({ kind: 'untracked' });
+    });
+
     it('keeps the released owner/access-level fallback only when normalized access is absent', () => {
         expect(isSessionPersonallyTrackedForViewer({})).toBe(true);
         expect(isSessionPersonallyTrackedForViewer({ accessLevel: 'view' })).toBe(false);
