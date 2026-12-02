@@ -120,21 +120,35 @@ describe('Rhythm and planet chart datum targets', () => {
       expect(mount.container.textContent).not.toContain('Peak $2.00');
     } finally { mount.unmount(); }
   });
-  it('says the Week tide peak above a phone-width drawing, never over the ridge above it', () => {
-    // USAGE-ACCEPT 1121 #17: on the phone the "Sun 20:00" label sat over the Sat lane.
-    const grid = Array.from({ length: 7 }, (_, day) => Array.from({ length: 24 }, (_, hour) => day === 6 && hour === 20 ? 9 : 1));
-    const labels = { weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const, clock: String,
-      peak: () => 'Sun 20:00 · 9', values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } };
-    const phone = datums(<UsageWeekTide {...base} width={358} labels={labels} model={{ encoding: 'amount', grid }} />);
+  it('names the Week tide peak beside its dot on the side its label fits, wide or on a narrow card\'s top lane (design acceptance 72B N8)', () => {
+    // 72B: the 1440 half-column card pinned "lun. 12:00 · Très chargé" to its top-left instead of beside the peak.
+    const tide = (day: number, peakHour: number) => Array.from({ length: 7 }, (_, row) => Array.from({ length: 24 }, (_, hour) => row === day && hour === peakHour ? 9 : 1));
+    const labels = (text: string) => ({ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const, clock: String,
+      peak: () => text, values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } });
+    const peakLabel = (container: HTMLElement, text: string) => [...container.querySelectorAll('svg text')].find(node => node.textContent === text);
+    for (const [width, day, hour, anchor] of [[450, 0, 12, 'start'], [720, 6, 12, 'start'], [720, 6, 20, 'end'], [358, 0, 1, 'start']] as const) {
+      const mount = datums(<UsageWeekTide {...base} width={width} labels={labels('Mon 12:00 · Busy')} model={{ encoding: 'amount', grid: tide(day, hour) }} />);
+      try {
+        expect(mount.container.querySelector('[data-testid="chart-peak"]'), `${width}px keeps no line above the drawing`).toBeNull();
+        expect(peakLabel(mount.container, 'Mon 12:00 · Busy')?.getAttribute('text-anchor'), `${width}px, hour ${hour}`).toBe(anchor);
+      } finally { mount.unmount(); }
+    }
+    // USAGE-ACCEPT 1121 #17: below a narrow card's top lane the label would print over the ridge above (the phone's
+    // "Sun 20:00" over the Sat lane), so it is said on the line above the drawing.
+    for (const [day, hour] of [[6, 20], [2, 1]] as const) {
+      const phone = datums(<UsageWeekTide {...base} width={358} labels={labels('Sun 20:00 · 9')} model={{ encoding: 'amount', grid: tide(day, hour) }} />);
+      try {
+        expect(phone.container.querySelector('[data-testid="chart-peak"]')?.textContent).toBe('Sun 20:00 · 9');
+        expect(peakLabel(phone.container, 'Sun 20:00 · 9')).toBeUndefined();
+      } finally { phone.unmount(); }
+    }
+    // A label that fits on neither side of its dot is said once above the drawing, never clipped or over the weekday names.
+    const long = 'Wednesday 12:00 · the busiest hour of the whole typical week';
+    const narrow = datums(<UsageWeekTide {...base} width={300} labels={labels(long)} model={{ encoding: 'amount', grid: tide(2, 12) }} />);
     try {
-      expect(phone.container.querySelector('[data-testid="chart-peak"]')?.textContent).toBe('Sun 20:00 · 9');
-      expect([...phone.container.querySelectorAll('svg text')].some(node => node.textContent === 'Sun 20:00 · 9')).toBe(false);
-    } finally { phone.unmount(); }
-    const wide = datums(<UsageWeekTide {...base} width={720} labels={labels} model={{ encoding: 'amount', grid }} />);
-    try {
-      expect(wide.container.querySelector('[data-testid="chart-peak"]')).toBeNull();
-      expect([...wide.container.querySelectorAll('svg text')].some(node => node.textContent === 'Sun 20:00 · 9')).toBe(true);
-    } finally { wide.unmount(); }
+      expect(narrow.container.querySelector('[data-testid="chart-peak"]')?.textContent).toBe(long);
+      expect(peakLabel(narrow.container, long)).toBeUndefined();
+    } finally { narrow.unmount(); }
   });
   it('uses the highest eligible Daylight hour in the caption while retaining the partial amount', () => {
     const model = { encoding: 'amount' as const, hours: [2, 1.5], night: null, peakIneligibleHours: [0] };

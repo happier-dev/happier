@@ -3,6 +3,7 @@ import { Circle, G, Path, Rect } from 'react-native-svg';
 import { ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import { HappierText } from '../../text/Text.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
   UsageDecorativeSvg as Svg,
@@ -54,10 +55,17 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
     const curve = usageSmoothPath(points);
     return { base, points, curve, area: `${curve}L${r1(axis + plot)},${r1(base)}L${axis},${r1(base)}Z` };
   });
-  // A narrow card has no room beside the dot: the label would print over the ridge above it (USAGE-ACCEPT 1121 #17, the
-  // phone's "Sun 20:00" over the Sat lane). It reads as one line above the drawing; the dot still marks the hour.
-  const peakAbove = width !== null && width < 460;
   const peakText = peak.value > 0 ? props.labels.peak(peak.row, peak.hour, peak.value) : null;
+  // The peak is named beside its dot, on the side its label fits between the weekday names and the drawing's right
+  // edge. A narrow card puts it beside the dot only on the top lane, where no ridge is drawn above it (72B N8);
+  // below that it would print over the ridge above (USAGE-ACCEPT 1121 #17, the phone's "Sun 20:00" over the Sat
+  // lane), so it reads as one line above the drawing, as does a label that fits on neither side.
+  const px = axis + (peak.hour / 23) * plot;
+  const peakTextWidth = (peakText?.length ?? 0) * (svgText.styles.body.fontSize ?? svgText.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
+  const fitSide = width === null || !peakText ? null
+    : px + 7 + peakTextWidth <= width ? 'start' as const : px - 7 - peakTextWidth >= axis ? 'end' as const : null;
+  const peakSide = fitSide !== null && width !== null && (width >= 460 || peak.row === 0) ? fitSide : null;
+  const peakAbove = width !== null && peakText !== null && peakSide === null;
   const columns = Array.from({ length: 24 }, (_, hour) => props.labels.clock(hour));
   const rows = grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
     : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)))] as const);
@@ -76,15 +84,13 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
             </G>;
           });
           const peakBase = 8 + rowHeight * 2.2 + peak.row * rowHeight;
-          const px = axis + (peak.hour / 23) * plot;
           const py = peakBase - Math.pow(Math.max(0, peak.value) / max, 0.9) * rowHeight * 2.2;
-          const right = px > width - 200;
           // A peak on the top ridge sits near the drawing's edge: its label's baseline stays a line below the top, so the
           // label is never clipped; it still sits beside the dot (R135 N4).
           const labelY = Math.max(py - 5, (svgText.styles.body.fontSize ?? svgText.fontSize) + 1);
           return [...shapes,
             peak.value > 0 ? <Circle key="peak" cx={r1(px)} cy={r1(py)} r={3} fill={props.paint.accent} /> : null,
-            peakText && !peakAbove ? svgText.draw({ x: right ? px - 7 : px + 7, y: labelY, anchor: right ? 'end' : 'start', tone: 'text', size: 'body', halo: props.paint.paper,
+            peakText && peakSide ? svgText.draw({ x: peakSide === 'end' ? px - 7 : px + 7, y: labelY, anchor: peakSide, tone: 'text', size: 'body', halo: props.paint.paper,
               text: peakText }, 'peak-label') : null,
             ...[0, 6, 12, 18, 24].filter((hour) => hour < 24 || width >= 380).map((hour) => svgText.draw({ x: axis + (Math.min(hour, 23) / 23) * plot, y: height - 3,
               anchor: hour === 24 ? 'end' : 'start', text: props.labels.clock(hour) }, `t${hour}`)),
