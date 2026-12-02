@@ -3135,8 +3135,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const multipleSnapshot = useListMultiSelectionStoreSnapshot(multipleStore);
   const navigationKeys = useMemo(() => drawnSections.flatMap(section => section.items)
     .filter(item => props.selection?.isItemActivatable?.(item) !== false && singleChoice?.isItemSelectable?.(item) !== false).map(model.keyOf), [drawnSections, model.keyOf, props.selection?.isItemActivatable, singleChoice?.isItemSelectable]);
-  const selectableKeys = useMemo(() => drawnSections.flatMap(section => section.items)
-    .filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf), [authorMultiple?.isItemSelectable, drawnSections, model.keyOf]);
+  // The bulk-selection inventory exists only for its consumer, the selection store (and the selection mode it drives):
+  // a Collection without one (Store Discover, DBW Tables) reads no keys for it on a drawn-content recompute.
+  const selectableKeys = useMemo(() => multipleStore === null ? NO_CELLS : drawnSections.flatMap(section => section.items)
+    .filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf),
+  [authorMultiple?.isItemSelectable, drawnSections, model.keyOf, multipleStore]);
   // Right opens a closed parent or enters an open one; Left closes an open parent or returns to its parent.
   const treeNodes = useMemo<readonly HappierTreeNode[] | null>(() => (!nestedTable || tree === null ? null
     : drawnSections.flatMap(section => section.items).map((item): HappierTreeNode => {
@@ -3153,9 +3156,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         };
       })), [drawnSections, model.keyOf, nestedTable, openBranches, tree]);
   const eligibleKeys = useMemo(() => {
+    if (multipleStore === null) return NO_CELLS;
     const present = new Set(model.sections.flatMap(section => section.items.map(model.keyOf)));
     return [...selectableKeys, ...(authorMultiple?.retainedSelectionKeys ?? []).filter(key => !present.has(key))];
-  }, [authorMultiple?.retainedSelectionKeys, model.keyOf, model.sections, selectableKeys]);
+  }, [authorMultiple?.retainedSelectionKeys, model.keyOf, model.sections, multipleStore, selectableKeys]);
   useEffect(() => {
     // One inventory for author and model stores across all presentations.
     // Retention preserves hidden rows, never overrides a present row's exclusion.

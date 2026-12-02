@@ -3703,6 +3703,47 @@ describe('list row lines (title meta, description, status takes the facts line)'
 });
 
 describe('render scope', () => {
+  it('builds the bulk-selection inventory only for a selection consumer (ui-refinements r7 P2 #1)', async () => {
+    // Store Discover and DBW Tables pass no selection: a drawn-content recompute reads no keys for a selection inventory
+    // (the drawn rows' key list, the model rows' key Set). A Collection with a selection store still builds it. Counted
+    // through the language built-ins (Set, Array.prototype.map), not Collection logic.
+    const modelKeys = entries.map((entry) => entry.id);
+    const isModelKeys = (value: unknown) => Array.isArray(value) && value.length === modelKeys.length
+      && value.every((key, index) => key === modelKeys[index]);
+    const RealSet = Set;
+    const realMap = Array.prototype.map;
+    const counted = { sets: 0, keyLists: 0 };
+    const measure = async (selection: boolean) => {
+      const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+      const view = mount(selection ? { presentation: 'table', selection: { multiple: { store } } } : { presentation: 'table' });
+      try {
+        view.measure(1440);
+        vi.stubGlobal('Set', class extends RealSet<unknown> {
+          constructor(values?: Iterable<unknown> | null) { super(values); if (isModelKeys(values)) counted.sets += 1; }
+        });
+        const spy = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], ...args: Parameters<typeof realMap>) {
+          const result = realMap.apply(this, args) as unknown[];
+          if (this !== modelKeys && isModelKeys(result)) counted.keyLists += 1;
+          return result;
+        });
+        counted.sets = 0; counted.keyLists = 0;
+        try {
+          await view.update({ items: [...entries] });
+        } finally {
+          spy.mockRestore();
+          vi.unstubAllGlobals();
+        }
+        return { ...counted };
+      } finally {
+        view.unmount();
+      }
+    };
+    const without = await measure(false);
+    const withStore = await measure(true);
+    expect(without.sets, 'no model-key Set without a selection consumer').toBe(0);
+    expect(withStore.sets, 'the selection store still gets its eligible keys').toBeGreaterThan(0);
+    expect(withStore.keyLists - without.keyLists, 'the drawn-row key list is built only for the store').toBeGreaterThan(0);
+  });
   it('finds the roving tab stop from the memoized keys, building no per-render entry inventory (ui-refinements r5 P2 #2)', async () => {
     // Every navigation key is selectable, so a render with unchanged keys builds no `{ disabled: false }` per row. The
     // counter wraps Array.prototype.map (the language built-in, not Collection logic) and counts arrays of roving entries.
