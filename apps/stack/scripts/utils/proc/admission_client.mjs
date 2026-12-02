@@ -378,7 +378,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                     || !payload || payloadSettled || cancellation.signal.aborted
                     || !Number.isSafeInteger(decision.idleForMs) || !Number.isSafeInteger(decision.learnedMaxMs)) return;
                   const error = new StalledAdmission(
-                    `no focused test progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
+                    `no Vitest progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
                   console.error(`[preferred-execution] ${error.code}: ${error.message}`);
                   cancellation.abort(error);
                 });
@@ -534,17 +534,55 @@ function commandArgv(command, args) {
   return separator >= 0 ? args.slice(separator + 1) : [command, ...args];
 }
 
-export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [] }) {
-  let tokens = commandArgv(command, args);
-  const program = index => String(tokens[index] ?? '').split('/').at(-1);
-  // The identity is the program that runs: `env NAME=value …` and a package
-  // manager's exec launcher (`pnpm exec node x.mjs`, `npx vitest`) only start it.
+function admissionExecutableName(token) {
+  return String(token ?? '').split(/[/\\]/u).at(-1).replace(/\.(?:cmd|exe)$/iu, '');
+}
+
+function admissionPayloadArgv(commandArgs) {
+  let tokens = commandArgs;
+  // Environment and package-manager launchers only start the admitted payload.
   for (;;) {
-    if (program(0) === 'env') { tokens = tokens.slice(1); while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) tokens = tokens.slice(1); continue; }
-    if (['pnpm', 'npm', 'yarn'].includes(program(0)) && ['exec', 'x', 'dlx'].includes(tokens[1])) { tokens = tokens.slice(2); continue; }
-    if (['npx', 'bunx'].includes(program(0))) { tokens = tokens.slice(1); continue; }
-    break;
+    const executable = admissionExecutableName(tokens[0]);
+    if (executable === 'env') {
+      tokens = tokens.slice(1);
+      while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[0] ?? '')) tokens = tokens.slice(1);
+    } else if (['corepack', 'npx', 'bunx'].includes(executable)) {
+      tokens = tokens.slice(1);
+    } else if (['pnpm', 'npm', 'yarn'].includes(executable)) {
+      let index = 1;
+      while (/^(?:--(?:dir|cwd|filter|prefix)|-[CF])(?:=|$)/u.test(tokens[index] ?? '')) {
+        index += tokens[index].includes('=') ? 1 : 2;
+      }
+      if (!['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
+      tokens = tokens.slice(index + 1);
+    } else {
+      return tokens;
+    }
   }
+}
+
+function isFiniteDirectVitestCommand(commandArgs) {
+  const [executable, ...args] = admissionPayloadArgv(commandArgs);
+  const program = admissionExecutableName(executable);
+  let vitestArgs = args;
+  if (program !== 'vitest') {
+    // The executable path in a direct Node invocation precedes Vitest's argv.
+    if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
+    vitestArgs = args.slice(1);
+  }
+  const [subcommand] = vitestArgs;
+  if (subcommand === 'watch' || subcommand === 'dev') return false;
+  let finite = subcommand === 'run';
+  for (const arg of vitestArgs) {
+    if (['--run', '--run=true', '--watch=false', '--no-watch'].includes(arg)) finite = true;
+    else if (/^(?:--watch(?:=|$)|--no-run$|--run=)/u.test(arg)) return false;
+  }
+  return finite;
+}
+
+export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [] }) {
+  const tokens = admissionPayloadArgv(commandArgv(command, args));
+  const program = index => admissionExecutableName(tokens[index]);
   const entry = [program(0)];
   // A package manager names the script it runs (`pnpm run test`) and a script runner
   // the file (`node x.mjs`); any other program is its own identity, so its arguments
@@ -646,10 +684,12 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
   let payloadStartedAt;
   try {
     const identity = options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
-    const admission = { ...identity, ...options, commandArgs: authoredArgs ?? commandArgv(command, args),
+    const commandArgs = authoredArgs ?? commandArgv(command, args);
+    const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
+      && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
+        || (options.className === 'validation' && isFiniteDirectVitestCommand(commandArgs)));
+    const admission = { ...identity, ...options, commandArgs, settleStalledPayload,
       cpuCost: resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
-      settleStalledPayload: FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
-        && !process.stdout.isTTY && !process.stderr.isTTY,
     };
     const launch = (env, signal, onProgress) => {
       payloadStarted = true;

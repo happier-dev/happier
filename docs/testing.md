@@ -1166,8 +1166,8 @@ window of attributable observations. Every transition into the stalled list
 appends to the private broker root's `stalled-slot-cpu.jsonl`, even with no
 snapshot consumer.
 
-A noninteractive focused-test launcher also receives a terminal stall signal on
-its existing admission socket. Settlement requires a learned class maximum and
+A noninteractive focused-test launcher or an ordinary validation launcher for a
+direct finite Vitest run receives a terminal stall signal on its existing admission socket. Settlement requires a learned class maximum and
 no test output or active CPU samples for longer than twice that maximum, with
 at least the full 30-minute attributable idle window. Each one-minute CPU
 sample uses the same 1% progress rule. The launcher prints

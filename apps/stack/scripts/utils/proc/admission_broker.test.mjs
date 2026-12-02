@@ -223,14 +223,14 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
-test('a silent finite Vitest job yields its admission only after progress stops', { ...linux, timeout: 12_000 }, async t => {
+test('a silent finite Vitest job in ordinary validation yields its admission only after progress stops', { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.timers.enable({ apis: ['setInterval'] });
   let cpuUsec = 0;
   const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
   const minute = 60_000;
-  const history = JSON.stringify(['focused-validation', '.', 'vitest', []]);
+  const history = JSON.stringify(['validation', '.', 'vitest', []]);
   await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [20 * minute] }));
   const vitest = join(root, 'vitest');
   const ready = join(root, 'ready');
@@ -245,7 +245,9 @@ setInterval(() => {}, 1e6);
   await chmod(vitest, 0o700);
   const child = spawn(process.execPath, [
     fileURLToPath(new URL('./admission_client.mjs', import.meta.url)), '--run', `--root=${root}`,
-    '--class=focused-validation', '--floor-kib=75', '--machine=fixture', `--repo=${root}`,
+    '--class=validation', '--floor-kib=75', '--machine=fixture', `--repo=${root}`,
+    '--identity-arg=pnpm', '--identity-arg=--dir', '--identity-arg=apps/cli',
+    '--identity-arg=exec', '--identity-arg=vitest', '--identity-arg=run',
     '--', vitest, 'run',
   ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
     HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' } });
@@ -257,7 +259,7 @@ setInterval(() => {}, 1e6);
       assert.equal(child.exitCode, null, stderr);
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    const waiter = await acquire(root, 75, t, { pid: 302 });
+    const waiter = await acquire(root, 75, t, { className: 'native-source-test', cpuCost: 1 });
     const advance = (minutes, progress = false) => {
       for (let index = 0; index < minutes; index++) {
         now += minute;
