@@ -25,8 +25,8 @@ export function isProviderActionIdV1(value: string): value is ProviderActionIdV1
 /** Signed Machine roots that the receiver can run with the requester's Account catalog. */
 export function readRequesterProviderMachineActionRoleV1(actionId: string | undefined): 'use' | 'manage' | undefined {
   switch (actionId) {
-    case 'providers.connections.describe': return 'use';
-    case 'providers.connections.enabled.set': return 'manage';
+    case 'providers.connections.describe':
+    case 'providers.connections.enabled.set': return 'use';
     default: return undefined;
   }
 }

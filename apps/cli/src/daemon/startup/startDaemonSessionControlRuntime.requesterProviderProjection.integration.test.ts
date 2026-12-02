@@ -29,8 +29,15 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each(['providers.models.projection', 'providers.models.refresh', 'providers.connections.describe', 'providers.connections.enabled.set', 'providers.models.list', 'sessions.spawn.connected_services.list'] as const)(
-  'uses requester Account policy through the real daemon factory without ambient disclosure (%s)', async actionId => {
+it.each([
+  ['providers.models.projection', 'requester'],
+  ['providers.models.refresh', 'requester'],
+  ['providers.connections.describe', 'requester'],
+  ['providers.connections.enabled.set', 'requester'],
+  ['providers.connections.enabled.set', 'custodian only'],
+  ['providers.models.list', 'requester'],
+  ['sessions.spawn.connected_services.list', 'requester'],
+] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
   // Inventory consumes the executing daemon's active Agent declaration.
@@ -55,7 +62,10 @@ it.each(['providers.models.projection', 'providers.models.refresh', 'providers.c
   let providerDispatches = 0;
   const snapshot = fixture.snapshot.providerConnectionsCatalog;
   if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
-  let requesterCatalog = { ...snapshot.catalog, machineGrants: enable ? [] : snapshot.catalog.machineGrants };
+  let requesterCatalog = { ...snapshot.catalog,
+    connections: catalogOwner === 'custodian only' ? [] : snapshot.catalog.connections,
+    machineGrants: enable ? [] : snapshot.catalog.machineGrants,
+  };
   let catalogRevision = 1;
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
@@ -214,6 +224,12 @@ it.each(['providers.models.projection', 'providers.models.refresh', 'providers.c
           serverId: homeId, defaultSessionMachineId: fixture.machineId, actionRequestId: envelope.requestId,
           externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: operation.signal });
         const result = await execute();
+        if (catalogOwner === 'custodian only') {
+          expect(result).toMatchObject({ ok: true, result: { status: 'error', error: { code: 'provider_connection_not_found' } } });
+          expect(catalogRevision).toBe(1);
+          expect(privateCustodianReads).toBe(0);
+          return;
+        }
         const expected = inventory ? { supportedServiceIds: ['acme.managed-run/accounts'], items: [] }
           : actionId === 'providers.connections.describe' ? { connections: [{ connectionId: 'run-gateway', authorized: true }] }
           : enable ? { action: 'setEnabled', connection: { connectionId: 'run-gateway', authorized: true,

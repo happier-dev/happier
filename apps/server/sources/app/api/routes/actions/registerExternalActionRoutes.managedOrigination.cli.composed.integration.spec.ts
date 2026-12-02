@@ -639,36 +639,53 @@ describe('ordinary Account managed Action origination', () => {
         },
     );
 
-    it('admits a Main gateway enable on another Account’s Machine only with Manage', async () => {
+    it.each(['Account', 'agent Session'] as const)(
+        'admits %s requester enablement for their Provider on a shared Use Machine', async requesterKind => {
         const selected = await fixture(true);
-        const requester = await fixture(false);
+        const requester = await fixture(true);
+        const source = requesterKind === 'agent Session' ? await sourceFixture(requester) : undefined;
         const actionId = 'providers.connections.enabled.set';
         const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
-        const mint = (instance: AppFastify) => {
-            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target,
+        const principal = { kind: 'account' as const, accountId: requester.account.id };
+        const grantTarget = { actorAccountId: selected.account.id, machineId: target.machineId, principal };
+        const instance = await app(async () => { throw new Error('Minting cannot run the effect'); }, undefined, source);
+        const mint = async () => {
+            const requestId = crypto.randomUUID();
+            const envelope = { v: 1 as const, requestId, target,
                 input: { action: 'setEnabled', connectionId: 'pc_main', enabled: true, scope: 'machine',
                     machineId: target.machineId } };
-            return instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+            const origin = source && SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: source.session.id, starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'provider-enable-turn', callerPermissionMode: 'default', requestId });
+            const installationProof = origin && signMachineInstallationProof({ privateKey: requester.keys.secretKey,
+                payload: { version: 1, accountId: requester.account.id, ...requester.controller,
+                    externalActionOrigin: { homeId, actionId, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            const response = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${requester.token}` },
-                payload: { v: 1, machineId: target.machineId, envelope } });
+                payload: { v: 1, machineId: target.machineId, envelope,
+                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: requester.controller, installationProof } : {}) } });
+            return { response, origin };
         };
-        const grant = (level: 'view' | 'admin') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-            actorAccountId: selected.account.id, machineId: target.machineId,
-            principal: { kind: 'account', accountId: requester.account.id }, level,
-        }));
-        const instance = await app(async () => { throw new Error('Minting cannot run the effect'); });
         try {
-            await grant('admin');
-            const accepted = await mint(instance);
-            expect(accepted.statusCode, accepted.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(accepted.json()).binding).toMatchObject({
+            const outside = await mint();
+            expect(outside.response.statusCode, outside.response.body).toBe(409);
+            expect(outside.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grantTarget, level: 'view' }));
+            const accepted = await mint();
+            expect(accepted.response.statusCode, accepted.response.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(accepted.response.json());
+            expect(authorization.binding).toMatchObject({
                 actionId, target, machineId: target.machineId, accountId: requester.account.id,
                 custodianAccountId: selected.account.id,
+                ...(accepted.origin ? { sessionActionOrigin: accepted.origin, sessionActionSource: requester.controller } : {}),
             });
-            await grant('view');
-            const refused = await mint(instance);
-            expect(refused.statusCode).toBe(403);
-            expect(refused.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+
+            await inTx(tx => removeMachineAccessGrantInTx(tx, grantTarget));
+            const revoked = await mint();
+            expect(revoked.response.statusCode, revoked.response.body).toBe(409);
+            expect(revoked.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
         } finally { await instance.close(); }
     });
 
