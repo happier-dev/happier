@@ -23,6 +23,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
@@ -1443,8 +1444,12 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     } catch {
         header = null;
     }
+    // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
+    // toolbars, sheets and editors stand on the page edge its header already keeps.
     const placementHost = (
         <PluginSurfaceFocusEligibilityProvider active>
+            <View style={pluginPageContentFrameStyle}>
+            <PluginPageColumnEdges>
             <PluginSurfacePlacementHost
                 {...props.mount}
                 placement={resolution.placement}
@@ -1456,6 +1461,8 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 mountInstanceKey={resource.instanceKey}
                 subPath={undefined}
             />
+            </PluginPageColumnEdges>
+            </View>
         </PluginSurfaceFocusEligibilityProvider>
     );
     return viewerChoice || header

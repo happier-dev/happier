@@ -302,6 +302,7 @@ import { usePaneHeaderSlotBinding } from '@/components/appShell/panes/paneHeader
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { HEADER_BAND_HORIZONTAL_PADDING_PX } from '@/components/ui/layout/headerBand';
+import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { openPluginConnectedAccountSheet } from './openPluginConnectedAccountSheet';
 
 type PluginSurfaceHostDescriptor = PluginUiPhysicalSurfacePlacementProjection | PluginUiSettingsPageProjection;
@@ -319,7 +320,6 @@ const surfaceHostStyles = StyleSheet.create({
     },
     executionOriginBand: {
         paddingVertical: 8,
-        paddingHorizontal: HEADER_BAND_HORIZONTAL_PADDING_PX,
         alignItems: 'flex-start',
     },
     executionOriginBandInWidget: { paddingHorizontal: 0 },
@@ -2098,6 +2098,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     }) : 'none', [accountUnionMount, descriptor, mountedPluginId, props.contextualExecutionTarget, props.pluginUiProjection]);
     const needsMachineExecution = machineDemand !== 'none';
     const insideWidgetFrame = useWidgetPresentation() !== undefined;
+    // Inside a page column that already pads its edge (a Details tab's body), the chip band keeps only the rest.
+    const executionOriginBandInsetPx = Math.max(0, HEADER_BAND_HORIZONTAL_PADDING_PX - React.useContext(HappierColumnEdgeContext));
     // A widget is a glance: it offers the plugin-wide Run-on choice only when it reads its own data on a
     // Machine (Channels' conversations). One bound only by its plugin's daemon Actions or contributed sources
     // (My tasks: Account tasks) keeps the automatic choice and leaves choosing to the plugin's page, so an
@@ -4448,7 +4450,8 @@ function PluginSurfaceHostMount(props: Readonly<(
                         presentation="chip" compact={inHeader} groupTitle={t('settingsPlugins.executionOriginTitle')}
                         testIDPrefix="plugin-surface-execution" />;
                     return inHeader ? chip : (
-                        <View style={[surfaceHostStyles.executionOriginBand, insideWidgetFrame ? surfaceHostStyles.executionOriginBandInWidget : null]}>
+                        <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
+                            insideWidgetFrame ? surfaceHostStyles.executionOriginBandInWidget : null]}>
                             {chip}
                         </View>
                     );

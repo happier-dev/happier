@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS, HAPPIER_SEARCH_FIELD_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HAPPIER_SEARCH_FIELD_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
 import { Text } from '@/components/ui/text/Text';
@@ -11,6 +11,7 @@ import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/det
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PagePinnedBarGutterContext } from '@/components/ui/layout/PagePinnedBar';
 
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -23,6 +24,23 @@ export const pluginPageContentFrameStyle = {
     width: '100%',
     paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
 } as const;
+
+/**
+ * A plugin page's column: an App page, and a Details tab beside the Session, pad its body by the sheet gutter.
+ * That gutter is already the page's sheet edge (as on a core page, `CoreCollectionScope`): a plain block the plugin
+ * composes (a toolbar, a banner, a facts strip, a card) stands on it beside the sheets, and the self-insetting
+ * anatomy (sheets, section titles, the page header, states) subtracts it instead of insetting again. A pinned bar
+ * still spans the whole column.
+ */
+export function PluginPageColumnEdges(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    return (
+        <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
+            <PagePinnedBarGutterContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
+                {props.children}
+            </PagePinnedBarGutterContext.Provider>
+        </HappierColumnEdgeContext.Provider>
+    );
+}
 
 /** Reserve the App page toolbar while its declaration and title are still loading. */
 export function PluginAppPageLoadingFrame(props: Readonly<{ testID: string; entryDetail?: boolean }>): React.ReactElement {

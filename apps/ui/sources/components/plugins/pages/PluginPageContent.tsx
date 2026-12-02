@@ -17,7 +17,7 @@ import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import {
-    PluginAppPageLoadingFrame, PluginPageIdentityHeaderProvider, pluginPageContentFrameStyle,
+    PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -26,7 +26,6 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
-import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -50,7 +49,6 @@ import { buildPluginPageWebRecoveryUrl, pluginPageTargetKey } from './pluginPage
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
-import { PagePinnedBarGutterContext } from '@/components/ui/layout/PagePinnedBar';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import {
     PluginPageHeaderActions,
@@ -71,13 +69,6 @@ import {
  * route renders the canonical unavailable surface rather than a blank screen or
  * a redirect that would hide the fact from the user.
  */
-/**
- * The page gutter is already the page's sheet edge (as on a core page, `CoreCollectionScope`): a plain block the
- * plugin composes (a toolbar, a banner, a facts strip, a card) stands on it beside the sheets, and the
- * self-insetting anatomy (sheets, section titles, the page header, states) subtracts it instead of insetting again.
- */
-const PLUGIN_PAGE_COLUMN_EDGE_PX = HAPPIER_PAGE_METRICS.sheetInsetPx;
-
 /** Machine presentation updates belong to route controls, not the page identity. */
 function PluginPageRouteActions(props: Readonly<{
     pluginId: string;
@@ -519,8 +510,7 @@ export function PluginPageContent(props: Readonly<{
                 {/* The Home line stands on the screen's own edge, as on every main screen, not on the page's inset. */}
                 {mainScreenHead ? <PhoneMainTabLine /> : null}
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={pluginPageContentFrameStyle}>
-                    <HappierColumnEdgeContext.Provider value={PLUGIN_PAGE_COLUMN_EDGE_PX}>
-                    <PagePinnedBarGutterContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
+                    <PluginPageColumnEdges>
                     <PluginPageBackStepProvider owner={locationOwner}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} description={page.description} headerStyle={page.headerStyle}
@@ -556,8 +546,7 @@ export function PluginPageContent(props: Readonly<{
                     </PluginPageIdentityHeaderProvider>
                     </NavigationLargeTitleProvider>
                     </PluginPageBackStepProvider>
-                    </PagePinnedBarGutterContext.Provider>
-                    </HappierColumnEdgeContext.Provider>
+                    </PluginPageColumnEdges>
                 </FloatingChromeClearedFrame>
         </RetainedPanelSurface>
     );

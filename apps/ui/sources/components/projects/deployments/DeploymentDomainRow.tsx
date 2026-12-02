@@ -645,7 +645,9 @@ function credentialChoiceTitle(role: DomainCredentialRole): string {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  rowEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  // Never wider than its column: a long state ("Needs a look · DNS points elsewhere") truncates instead of running
+  // left over the Certificate beside it.
+  rowEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minWidth: 0, maxWidth: '100%' },
   menuSlot: { width: HAPPIER_ICON_BUTTON_SIZE },
   controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   investigate: { flexShrink: 1, minWidth: 0, maxWidth: '100%' },
