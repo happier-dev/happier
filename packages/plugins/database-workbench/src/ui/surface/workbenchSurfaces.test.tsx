@@ -702,7 +702,7 @@ describe('Database workbench surfaces', () => {
         });
         try {
           const retry = await fixture.findByRole('button', { name: 'Try again' });
-          expect(document.body.textContent).toContain('check that the database is running and reachable');
+          expect(document.body.textContent).toContain('running and reachable');
           expect(document.body.textContent).not.toContain('Something went wrong');
           expect(await fixture.queryByRole('button', { name: 'Start' })).toBeUndefined();
           await fixture.press(retry);
@@ -741,6 +741,41 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('invoices')).toBeTruthy();
       const reads = executeAction.mock.calls.filter(([request]) => request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)).length;
       expect({ reads, subscriptions: subscriptions?.() }).toEqual({ reads: 1, subscriptions: 1 });
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps keyboard focus on a schema disclosure that folds and unfolds its tables', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    function MountedRail(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      return <WorkbenchProvider instance={instance}>
+        <WorkbenchRailList targetKey={targetKey} header={null} selected={null} onOpen={() => {}} showOverview />
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-fold-focus', mountNonce: 'rail-fold-focus' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedRail),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: vi.fn(daemonAnswers([descriptor])) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      const disclosure = document.querySelector<HTMLElement>('[role="button"][aria-label="public"]')!;
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+      disclosure.focus();
+      await act(async () => { disclosure.click(); });
+      await settle(5);
+      expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(disclosure);
+      await act(async () => { disclosure.click(); });
+      await settle(20);
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(disclosure);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 

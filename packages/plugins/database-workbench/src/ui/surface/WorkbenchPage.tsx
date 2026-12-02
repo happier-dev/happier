@@ -183,9 +183,10 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
           : undefined} />;
     }
     if (isPluginError(linked.error) && linked.error.code === 'database_target_unavailable') {
+      // A short title names the state; the description says the next step (lab dbFind/offline).
       return <SurfaceState kind="unavailable" icon="database" size="page"
-        title={t('plugins.database.failure.database_connection_unavailable',
-          'The database connection is unavailable, so check that the database is running and reachable before trying again.')}
+        title={t('plugins.database.targetUnavailable.title', 'The database isn’t answering')}
+        description={t('plugins.database.targetUnavailable.body', 'Check that it’s running and reachable, then try again.')}
         note={display?.label}
         action={{ label: t('plugins.database.retry', 'Try again'), onPress: linked.retry }} />;
     }

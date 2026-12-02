@@ -231,13 +231,15 @@ export function DatabaseIdentity(
 }
 
 /**
- * An open schema's group: its count is the relations its first page read, said only when that page is the whole
- * schema. An unopened schema reads nothing, so it shows no count (no catalogue-count query, DBW-UILOGIC 23:39Z).
+ * A schema's group. Its label stays one mounted disclosure whether the schema is open or folded, so Enter on it keeps
+ * keyboard focus where it was (2b9c9ee3e74 rail traversal). Only an open schema reads its relations: an unopened schema
+ * reads nothing and shows no count (no catalogue-count query, DBW-UILOGIC 23:39Z).
  */
-function OpenSchemaGroup(
+function SchemaGroup(
   props: Readonly<{
     targetKey: string;
     schema: string;
+    open: boolean;
     onExpandedChange: (expanded: boolean) => void;
     translate: PluginTranslate;
     selected: DatabaseRelationV1 | undefined;
@@ -245,24 +247,32 @@ function OpenSchemaGroup(
     mode: RailIntent['mode'] | undefined;
   }>,
 ) {
-  const view = useDatabaseSchemaRelations(props.targetKey, props.schema);
-  const { relations, nextPageAfter, previousPage, status } = view;
-  const count = (status === 'ready' || status === 'empty') && !previousPage && nextPageAfter === undefined
-    ? relations.length : undefined;
+  // The count is the relations the open schema's first page read, said only when that page is the whole schema.
+  const [count, setCount] = React.useState<number | undefined>(undefined);
   return (
     <NavigationList.Group
       title={props.schema}
-      {...(count === undefined ? {} : { count })}
-      expanded
+      {...(props.open && count !== undefined ? { count } : {})}
+      expanded={props.open}
       onExpandedChange={props.onExpandedChange}
     >
-      {renderSchemaRelations(props, view)}
+      {props.open ? <SchemaRelations {...props} onCount={setCount} /> : null}
     </NavigationList.Group>
   );
 }
 
+function SchemaRelations(props: Readonly<RelationNavigation & { targetKey: string; schema: string; onCount: (count: number | undefined) => void }>) {
+  const view = useDatabaseSchemaRelations(props.targetKey, props.schema);
+  const { relations, nextPageAfter, previousPage, status } = view;
+  const count = (status === 'ready' || status === 'empty') && !previousPage && nextPageAfter === undefined
+    ? relations.length : undefined;
+  const { onCount } = props;
+  React.useLayoutEffect(() => { onCount(count); }, [count, onCount]);
+  return renderSchemaRelations(props, view);
+}
+
 type RelationPage = ReturnType<typeof useDatabaseSchemaRelations>;
-type RelationNavigation = Pick<Parameters<typeof OpenSchemaGroup>[0], 'selected' | 'onOpen' | 'translate' | 'mode'>;
+type RelationNavigation = Pick<Parameters<typeof SchemaGroup>[0], 'selected' | 'onOpen' | 'translate' | 'mode'>;
 
 function renderSchemaRelations(props: RelationNavigation, view: RelationPage) {
   return renderRelationCatalogue(view, () => renderRelationRows(props, view.relations));
@@ -458,11 +468,9 @@ export function WorkbenchRailList(
         {schemas.map((schema) => {
           const open = expanded.has(schema.name);
           const onExpandedChange = (next: boolean) => setSchemaOpen(schema.name, next);
-          return open ? (
-            <OpenSchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} onExpandedChange={onExpandedChange}
+          return (
+            <SchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} open={open} onExpandedChange={onExpandedChange}
               translate={translate} selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
-          ) : (
-            <NavigationList.Group key={schema.name} title={schema.name} expanded={false} onExpandedChange={onExpandedChange} />
           );
         })}
         <CataloguePagination kind="schemas" nextPage={nextPage} previousPage={previousPage} />
