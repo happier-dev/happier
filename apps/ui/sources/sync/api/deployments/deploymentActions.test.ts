@@ -852,8 +852,11 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
     it.each(['build', 'runtime'] as const)('reads addressed %s logs through the public front door while the focused Home is signed out', async kind => {
         const detail = createDeploymentEnvironmentDetailV1();
         const machineId = 'retained-log-machine';
-        homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
-            ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+        let environmentReads = 0;
+        homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { select: () => {
+            environmentReads++;
+            return { body: { ok: true, environment: detail.environment,
+                targetLinks: detail.targetLinks.map(item => item.targetLink) } };
         } });
         const target = { environmentId: detail.environment.id, deploymentId: 'retained-receipt',
             targetLinkId: detail.targetLinks[0]!.targetLink.id, machineId, installationId: `installation-${machineId}` };
@@ -881,6 +884,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         const addressed = await execute('deployments.logs.read', input,
             { ...uiHost, serverId, expectedAccountId: 'owner' });
         expect(addressed, JSON.stringify(addressed)).toMatchObject({ ok: true, result });
+        expect(environmentReads).toBe(kind === 'build' ? 2 : 4);
         expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(2);
         expect(homes.requests.filter(request => request.serverId === focusedHome)).toHaveLength(0);
     });
