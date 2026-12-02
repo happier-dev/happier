@@ -199,7 +199,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
                     machineId: binding.machineId, installationId: binding.installationId,
                 }, undefined, binding);
-                if (selected?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId)) return null;
+                if (selected?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication)) return null;
                 return selected?.ok ? { ...selected, deploymentDatabaseAccess } : selected;
             }
         }
@@ -212,7 +212,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
         const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission);
         const scopeTargetLinkId = scope?.receiptTargetLinkId ?? ('databaseTarget' in admission ? admission.targetLinkId : undefined);
-        return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId))
+        return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication))
             ? { ok: true, artifactIds: scope.artifactContents.map(reference => reference.contentArtifactId),
             ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}) } : null;
     }
@@ -269,13 +269,13 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if (!loaded.ok) return null;
     const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
     const effectiveLinkId = target?.ok ? (target.receiptTargetLinkId ?? targetLinkId) : undefined;
-    return target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId)
+    return target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)
         ? null : target;
 }
 
-async function mayReadReceiptLinkInTx(tx: Tx, accountId: string, fullHistory: boolean, linkId?: string): Promise<boolean> {
+async function mayReadReceiptLinkInTx(tx: Tx, accountId: string, fullHistory: boolean, linkId?: string, authentication?: DeploymentAuthentication): Promise<boolean> {
     if (fullHistory || linkId === undefined) return true;
-    return hasReceiptLinkGrantInTx(tx, linkId, accountId);
+    return hasReceiptLinkGrantInTx(tx, linkId, accountId, authentication);
 }
 
 /** One metadata selector serves read roots and native member admission after Source authority is decided. */

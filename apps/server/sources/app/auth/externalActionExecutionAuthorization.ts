@@ -556,9 +556,10 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
     actorAccountId: string,
     machineId: string,
     scope: DeploymentReadAdmissionV1,
+    authentication?: Partial<import('@/app/teams/actorContext').TeamOperationAuthenticationContext>,
 ): Promise<boolean> {
     if ('databaseTarget' in scope) {
-        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId)) return false;
+        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId, authentication)) return false;
         if (scope.databaseTarget.kind === 'managed_deployment') {
             return await reader.deploymentEnvironment.findFirst({
                 where: {
@@ -597,12 +598,12 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
             select: { id: true },
         });
         if (!environment) return false;
-        const grantees = await readReceiptLinkGranteesInTx(reader, { environmentId: scope.environmentId }, actorAccountId);
+        const grantees = await readReceiptLinkGranteesInTx(reader, { environmentId: scope.environmentId }, actorAccountId, authentication);
         return [...grantees.values()].some(accounts => accounts.has(actorAccountId));
     }
     if (scope.actionId === 'deployments.health.current') {
         if (scope.machineId !== machineId) return false;
-        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId)) return false;
+        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId, authentication)) return false;
         return await reader.deploymentEnvironment.findFirst({
             where: {
                 id: scope.environmentId,
@@ -620,7 +621,7 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
     });
     const targetLinkId = 'targetLinkId' in scope && scope.targetLinkId !== undefined ? scope.targetLinkId : receipt?.targetLinkId;
     if (!receipt || !targetLinkId || receipt.targetLinkId !== targetLinkId) return false;
-    if (!await hasReceiptLinkGrantInTx(reader, targetLinkId, actorAccountId)) return false;
+    if (!await hasReceiptLinkGrantInTx(reader, targetLinkId, actorAccountId, authentication)) return false;
     if (scope.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1) {
         if (receipt.acceptedControllerMachineId === machineId || receipt.acceptedBuildMachineId === machineId) return true;
         return await reader.deploymentEnvironment.findFirst({
@@ -767,13 +768,23 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         // First try ordinary Machine Use admission. Only when absent AND the actor holds
         // a Link View grant targeting this exact carrier Machine do we select the installed
         // carrier (zero cross-account Machine existence/availability/capability oracle).
+        const resolvedAuthority = input.callerAuthority ?? input.authentication?.authenticationAuthority
+            ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined);
+        const isDatabaseScope = deploymentReadScope !== undefined && isEnvironmentDatabaseAdmissionV1(deploymentReadScope);
         const ordinaryCarrier = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
-            callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
-                ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
+            callerAuthority: resolvedAuthority,
             sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
-            executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false });
+            executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false,
+            ...(deploymentReadScope && !isDatabaseScope ? { actionId: input.actionId } : {}) });
         if (ordinaryCarrier.kind === 'admitted' || !deploymentReadScope) return ordinaryCarrier;
-        if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope)) {
+        const linkAuthentication = {
+            ...input.authentication,
+            authenticationAuthority: resolvedAuthority,
+            ...(input.authentication?.authenticationEvidence === undefined && input.executionBinding && 'authentication' in input.executionBinding
+                ? { authenticationEvidence: input.executionBinding.authentication.evidence }
+                : {}),
+        };
+        if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, linkAuthentication)) {
             return ordinaryCarrier;
         }
         return selectInstalledCarrierInTx();

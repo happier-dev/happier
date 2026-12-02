@@ -1100,4 +1100,174 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect((await readReceipt(receipt1.id)).statusCode).toBe(404);
         });
     });
+
+    it('HIGH H1: excludes owner-Team custody grants from Link grantees and enforces Team sign-in qualification on Team/Group Link grants', async () => {
+        const owner = await e2eeAccount();
+        const ownerTeamMember = await e2eeAccount();
+        const guest = await e2eeAccount();
+
+        const ownerTeam = await db.team.create({ data: { name: 'H1 Owner Team' } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: ownerTeam.id, accountId: ownerTeamMember.id, role: 'member' },
+            ],
+        });
+
+        const guestTeam = await db.team.create({ data: { name: 'H1 Guest Team' } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: guestTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: guestTeam.id, accountId: guest.id, role: 'member' },
+            ],
+        });
+        const guestGroup = await db.teamGroup.create({
+            data: { teamId: guestTeam.id, name: storedPlainPrivateLabel('H1 DBW Guests') },
+        });
+        const guestMembership = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: guestTeam.id, accountId: guest.id } },
+        });
+        await db.teamGroupMembership.create({
+            data: { teamId: guestTeam.id, teamGroupId: guestGroup.id, teamMembershipId: guestMembership.id },
+        });
+
+        const machine = await createMachine(owner.id, `inst-h1-${crypto.randomUUID()}`);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'h1-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        const envContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'h1-env');
+        const linkContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'h1-link');
+        const receiptContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'h1-receipt');
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                dataEditorMode: 'managers',
+                dataAgentAccess: 'read',
+                ...envContent.ref,
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const receipt = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: link.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receiptContent.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
+
+        // Grant Link View to guestGroup (note: linkContent ALSO has the ownerTeam admin custody grant!).
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'group',
+                artifactId: linkContent.id,
+                teamGroupId: guestGroup.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            await createWake(app, owner)();
+
+            const unqualifiedAuth = { legacyHomeCredential: true as const };
+            const qualifiedAuth = { authenticationAuthority: 'present_user' as const };
+            const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const dbTarget = {
+                kind: 'deployment_service' as const,
+                environment: { serverId, projectSourceId: sourceId, environmentId: environment.id },
+                deploymentId: receipt.id,
+                targetLinkId: link.id,
+                serviceId: 'postgres',
+                database: 'app',
+            };
+            const dbReadInput = {
+                action: statementAction,
+                input: { operation: 'statement.run', mode: 'read', target: dbTarget, statement: { sql: 'SELECT 1', parameters: [] } },
+            };
+
+            // (a) Owner-Team member with unqualified sign-in MUST be refused everywhere (cannot bypass via owner-Team custody grant).
+            expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, ownerTeamMember.id, { serverId, environmentId: environment.id }, unqualifiedAuth))).ok).toBe(false);
+            expect((await inTx(tx => readDeploymentReceiptInTx(tx, ownerTeamMember.id, { serverId, environmentId: environment.id, deploymentId: receipt.id }, unqualifiedAuth))).ok).toBe(false);
+            const unqualifiedMemberList = await inTx(tx => listDeploymentEnvironmentsInTx(tx, ownerTeamMember.id, { serverId }, unqualifiedAuth));
+            assert(unqualifiedMemberList.ok);
+            expect(unqualifiedMemberList.items).toEqual([]);
+            const unqualifiedMemberCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: ownerTeamMember.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target, input: dbReadInput },
+                authentication: unqualifiedAuth,
+            }));
+            expect(unqualifiedMemberCarrier).toEqual({ kind: 'denied', code: 'access_denied' });
+
+            // (b) Guest with Team-Group Link View grant whose sign-in fails Team qualification MUST be refused everywhere.
+            expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }, unqualifiedAuth))).ok).toBe(false);
+            expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.id, deploymentId: receipt.id }, unqualifiedAuth))).ok).toBe(false);
+            const unqualifiedGuestList = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, { serverId }, unqualifiedAuth));
+            assert(unqualifiedGuestList.ok);
+            expect(unqualifiedGuestList.items).toEqual([]);
+            const unqualifiedGuestCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: guest.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target, input: dbReadInput },
+                authentication: unqualifiedAuth,
+            }));
+            expect(unqualifiedGuestCarrier).toEqual({ kind: 'denied', code: 'access_denied' });
+
+            // Qualified Guest with Team-Group Link View grant STILL succeeds!
+            expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }, qualifiedAuth))).ok).toBe(true);
+            expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.id, deploymentId: receipt.id }, qualifiedAuth))).ok).toBe(true);
+            const qualifiedGuestList = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, { serverId }, qualifiedAuth));
+            assert(qualifiedGuestList.ok);
+            expect(qualifiedGuestList.items.map(item => item.id)).toEqual([environment.id]);
+            const qualifiedGuestCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: guest.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target, input: dbReadInput },
+                authentication: qualifiedAuth,
+            }));
+            expect(qualifiedGuestCarrier).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, machineId: machine.id });
+        });
+    });
 });

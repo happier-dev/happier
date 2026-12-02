@@ -243,10 +243,10 @@ export async function loadDeploymentEnvironmentForReadInTx(
             where: { id: options.linkGrant.targetLinkId, environmentId: row.id },
             select: { id: true },
         });
-        if (!link || !await hasReceiptLinkGrantInTx(tx, link.id, actorAccountId)) return loaded;
+        if (!link || !await hasReceiptLinkGrantInTx(tx, link.id, actorAccountId, authentication)) return loaded;
         grantedLinkIds = new Set([link.id]);
     } else {
-        const grantees = await readReceiptLinkGranteesInTx(tx, { environmentId: row.id }, actorAccountId);
+        const grantees = await readReceiptLinkGranteesInTx(tx, { environmentId: row.id }, actorAccountId, authentication);
         const ids = [...grantees].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []);
         if (ids.length === 0) return loaded;
         grantedLinkIds = new Set(ids);
@@ -265,6 +265,25 @@ export async function loadDeploymentEnvironmentForReadInTx(
         linkGrantOnly: true as const,
         grantedLinkIds,
     };
+}
+
+/**
+ * A Link View grant alone admits a Guest's read of that Link's database and receipts, so only a
+ * manager of the Link's Environment may mint, change or remove one. A Team-admin custody grant on
+ * the Link Artifact is storage custody, not Environment management. Other Artifacts are unaffected.
+ */
+export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string;
+}>): Promise<boolean> {
+    const links = await tx.deploymentTargetLink.findMany({ where: { contentArtifactId: input.artifactId },
+        select: { environmentId: true } });
+    if (links.length === 0) return true;
+    const serverId = await readCurrentServerIdentityId(process.env, tx);
+    for (const environmentId of new Set(links.map(link => link.environmentId))) {
+        const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId);
+        if (!loaded.ok || !loaded.admission.canManage) return false;
+    }
+    return true;
 }
 
 /** Captured receipt admission needs current Environment/Source custody, without re-admitting its work. */

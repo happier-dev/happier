@@ -294,6 +294,9 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     }
     const databasePolicy = acceptedOrRegistryRead ? loaded.row : await readDeploymentDatabasePolicyInTx(tx, loaded.row);
     // Redact Environment-wide and ungranted-Link metadata for standalone Link View grant Guests.
+    const hidePreviewRelation = loaded.linkGrantOnly
+        && Boolean(loaded.row.previewTargetLinkId)
+        && !loaded.grantedLinkIds.has(loaded.row.previewTargetLinkId!);
     const visibleRow = loaded.linkGrantOnly
         ? {
             ...loaded.row,
@@ -304,6 +307,14 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             runtimeTargetLinkId: loaded.row.runtimeTargetLinkId && loaded.grantedLinkIds.has(loaded.row.runtimeTargetLinkId)
                 ? loaded.row.runtimeTargetLinkId
                 : null,
+            ...(hidePreviewRelation ? {
+                purpose: 'standard' as const,
+                previewTemplateEnvironmentId: null,
+                previewRepositoryId: null,
+                previewPullRequestId: null,
+                previewTargetLinkId: null,
+                previewCompanionOfEnvironmentId: null,
+            } : {}),
         }
         : loaded.row;
     const visibleDatabasePolicy = loaded.linkGrantOnly && databasePolicy
@@ -335,7 +346,7 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
         linkGrant: { kind: 'link', targetLinkId: row.targetLinkId },
     });
     if (!loaded.ok) return loaded;
-    if (!admitted && !loaded.admission.canDeployMember && !loaded.linkGrantOnly && !await hasReceiptLinkGrantInTx(tx, row.targetLinkId, actorAccountId)) {
+    if (!admitted && !loaded.admission.canDeployMember && !loaded.linkGrantOnly && !await hasReceiptLinkGrantInTx(tx, row.targetLinkId, actorAccountId, authentication)) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: 'access_denied' });
     }
     const contentFailure = !hasDeploymentReceiptContentV1(row) || admitted && acceptedRead?.contentCustody
@@ -451,7 +462,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
         const unsourced = candidates.filter(row => !sources.get(row.projectSourceId) && !linkGrantAdmissions.has(row.id));
         if (unsourced.length) {
-            const envGrantees = await readEnvironmentReceiptLinkGranteesInTx(tx, unsourced.map(row => row.id), actorAccountId);
+            const envGrantees = await readEnvironmentReceiptLinkGranteesInTx(tx, unsourced.map(row => row.id), actorAccountId, authentication);
             const matched = unsourced.flatMap(row => {
                 const links = envGrantees.get(row.id);
                 const grantedIds = links ? [...links].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []) : [];
@@ -577,7 +588,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         if (admissionForRow(row)!.canDeployMember) return [];
         return [...row.deployments ?? [], ...(row.runtimeTargetLink?.activeDeployment ? [row.runtimeTargetLink.activeDeployment] : [])]
             .map(receipt => receipt.targetLinkId);
-    }) }, actorAccountId);
+    }) }, actorAccountId, authentication);
     let coverage: 'complete' | 'partial' = 'complete';
     for (const row of selected) {
         const source = admissionForRow(row)!;
@@ -585,6 +596,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         const mayReadReceipt = (targetLinkId: string) => source.canDeployMember
             || receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId);
         if (row.runtimeTargetLink && row.runtimeTargetLink.environmentId !== row.id) { coverage = 'partial'; continue; }
+        const hidePreviewRelation = Boolean(grantedLinkIds && row.previewTargetLinkId && !grantedLinkIds.has(row.previewTargetLinkId));
         const visibleRow = grantedLinkIds
             ? {
                 ...row,
@@ -595,6 +607,14 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 runtimeTargetLinkId: row.runtimeTargetLinkId && grantedLinkIds.has(row.runtimeTargetLinkId)
                     ? row.runtimeTargetLinkId
                     : null,
+                ...(hidePreviewRelation ? {
+                    purpose: 'standard' as const,
+                    previewTemplateEnvironmentId: null,
+                    previewRepositoryId: null,
+                    previewPullRequestId: null,
+                    previewTargetLinkId: null,
+                    previewCompanionOfEnvironmentId: null,
+                } : {}),
             }
             : row;
         const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source));
@@ -696,7 +716,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
     }
     const guestLinkIds = loaded.admission.canDeployMember || acceptedEnvironmentRead(acceptedRead, environmentId) ? undefined
         : loaded.linkGrantOnly ? [...loaded.grantedLinkIds]
-        : [...(await readReceiptLinkGranteesInTx(tx, { environmentId }, actorAccountId))]
+        : [...(await readReceiptLinkGranteesInTx(tx, { environmentId }, actorAccountId, authentication))]
             .flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []);
     const linkScope = guestLinkIds === undefined ? {} : { targetLinkId: { in: guestLinkIds } };
     const filters: Prisma.DeploymentWhereInput = { environmentId: input.environmentId,

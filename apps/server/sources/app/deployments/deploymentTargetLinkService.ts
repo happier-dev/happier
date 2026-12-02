@@ -17,7 +17,7 @@ import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
-import { readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { isDeploymentTargetLinkCustodyGrant, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 
@@ -258,11 +258,7 @@ async function migrateTargetLinkArtifactGrantsInTx(
             requiredByTeamPolicy: true,
         },
     });
-    const isCustodyGrant = (grant: (typeof sourceGrants)[number]) =>
-        grant.requiredByTeamPolicy
-        || (input.owner.kind === 'team' && grant.principalKind === 'team' && grant.teamId === input.owner.teamId && grant.accessLevel === 'admin')
-        || (input.owner.kind === 'account' && grant.principalKind === 'account' && grant.accountId === input.owner.accountId && grant.accessLevel === 'admin');
-    const toMigrate = sourceGrants.filter(grant => !isCustodyGrant(grant));
+    const toMigrate = sourceGrants.filter(grant => !isDeploymentTargetLinkCustodyGrant(grant, input.owner));
     if (toMigrate.length === 0) return;
     const existing = await tx.artifactGrant.findMany({
         where: { artifactId: input.toArtifactId },
