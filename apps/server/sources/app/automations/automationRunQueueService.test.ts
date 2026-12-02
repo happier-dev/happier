@@ -148,6 +148,7 @@ function txFixture(params: Readonly<{
                     remainingOccurrences: null,
                     sourceSessionId: null,
                     sourceTurnId: null,
+                    automation: { accountId: "account", scopeSessionId: null },
                 }))),
             findFirst: vi.fn(async ({ where }: { where: {
                 id: string;
@@ -183,13 +184,22 @@ function txFixture(params: Readonly<{
                 return run ? { ...run, claimedByMachineId: null,
                     assignments: runAssignments.filter(assignment => assignment.runId === run.id) } : null;
             }),
-            findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => created.filter((run) => (
-                (where.accountId === undefined || run.accountId === where.accountId)
-                && (typeof where.causeTriggerKind !== "string" || run.causeTriggerKind === where.causeTriggerKind)
-                && (!Array.isArray(where.OR) || where.OR.some((discriminator: Record<string, unknown>) => (
-                    Object.entries(discriminator).every(([key, value]) => run[key] === value)
-                )))
-            ))),
+            findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => created.filter((run) => {
+                const triggerIdFilter = where.triggerId as string | { in?: readonly string[] } | undefined;
+                const stateFilter = where.state as { notIn?: readonly string[] } | undefined;
+                return (
+                    (where.accountId === undefined || run.accountId === where.accountId)
+                    && (triggerIdFilter === undefined
+                        || (typeof triggerIdFilter === "string"
+                            ? run.triggerId === triggerIdFilter
+                            : Array.isArray(triggerIdFilter.in) && triggerIdFilter.in.includes(String(run.triggerId))))
+                    && (typeof where.causeTriggerKind !== "string" || run.causeTriggerKind === where.causeTriggerKind)
+                    && (!Array.isArray(stateFilter?.notIn) || !stateFilter.notIn.includes(String(run.state)))
+                    && (!Array.isArray(where.OR) || where.OR.some((discriminator: Record<string, unknown>) => (
+                        Object.entries(discriminator).every(([key, value]) => run[key] === value)
+                    )))
+                );
+            })),
             findFirst: vi.fn(async ({ where }: { where: Readonly<{
                 triggerId?: string;
                 causeTriggerKind?: string;

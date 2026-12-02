@@ -458,8 +458,10 @@ describe("Automation schedule trigger firing (integration)", () => {
         const timers = spyScheduleWorkerTimers();
         let failed = false;
         const release = observePrismaRequests(db, { before: request => {
-            const where = (request.args as { where?: { id?: string } }).where;
-            if (!failed && request.model === "AutomationTrigger" && request.action === "findFirst" && where?.id === fastTriggerId) {
+            const where = (request.args as { where?: { id?: string | { in?: readonly string[] } } }).where;
+            const targetsFastTrigger = where?.id === fastTriggerId
+                || (typeof where?.id === "object" && where.id !== null && Array.isArray(where.id.in) && where.id.in.includes(fastTriggerId));
+            if (!failed && request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany") && targetsFastTrigger) {
                 failed = true; throw new Error("Temporary admission database failure");
             }
         } });
@@ -947,7 +949,8 @@ describe("Automation schedule trigger firing (integration)", () => {
             ],
         });
 
-        const fencedTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const fencedTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const fencedTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
         const readyTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
         const readyTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
 
@@ -959,7 +962,10 @@ describe("Automation schedule trigger firing (integration)", () => {
                 enabled: true,
                 executionRecipe: executionRecipe(),
                 assignments: [{ machineId: fencedMachine, enabled: true, priority: 1 }],
-                triggers: [{ triggerId: fencedTrigger, trigger: intervalTrigger(60_000) }],
+                triggers: [
+                    { triggerId: fencedTrigger1, trigger: intervalTrigger(60_000) },
+                    { triggerId: fencedTrigger2, trigger: intervalTrigger(120_000) },
+                ],
             },
         });
         const autoReady = await createAutomation({
@@ -982,13 +988,26 @@ describe("Automation schedule trigger firing (integration)", () => {
             where: { id: fencedAccount.id },
             data: { encryptionMode: "e2ee", contentPublicKey: null, contentPublicKeySig: null },
         });
-        await db.automationTrigger.update({ where: { id: fencedTrigger }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: fencedTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: fencedTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 250) } });
         await db.automationTrigger.update({ where: { id: readyTrigger1 }, data: { nextRunAt: dueAt } });
         await db.automationTrigger.update({ where: { id: readyTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 500) } });
 
-        const passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 500) });
+        const txIds = new Set<string>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.transactionId) txIds.add(request.transactionId);
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 500) });
+        } finally {
+            release();
+        }
         expect(passResult.progressed).toBe(true);
         expect(passResult.failed).toBe(false);
+        expect(txIds.size).toBe(2);
 
         await expect(db.automationRun.count({ where: { automationId: autoFenced.id } })).resolves.toBe(0);
         const readyRuns = await db.automationRun.findMany({

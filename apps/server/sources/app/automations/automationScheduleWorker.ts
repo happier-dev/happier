@@ -7,10 +7,7 @@ import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
 
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
-import {
-    admitDueAutomationScheduleTriggerTx,
-    admitDueAutomationScheduleTriggersTx,
-} from "./automationRunQueueService";
+import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
 
@@ -115,96 +112,77 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
     let progressed = false;
     let failed = false;
     const page = await findEligibleDueScheduleTriggerPage(params);
-    const candidatesByAccount = new Map<string, Array<{
-        id: string;
-        revision: number;
-        nextRunAt: Date;
-        accountId: string;
-    }>>();
+    type DueScheduleCandidate = Readonly<{ id: string; revision: number; nextRunAt: Date }>;
+    const candidatesByAccount = new Map<string, DueScheduleCandidate[]>();
     for (const candidate of page.eligible) {
         if (!candidate.nextRunAt) continue;
         const accountId = candidate.automation.accountId;
-        const entry = {
+        const entry: DueScheduleCandidate = {
             id: candidate.id,
             revision: candidate.revision,
             nextRunAt: candidate.nextRunAt,
-            accountId,
         };
         const group = candidatesByAccount.get(accountId);
         if (group) group.push(entry);
         else candidatesByAccount.set(accountId, [entry]);
     }
-    const admitSingleCandidate = async (candidate: Readonly<{
-        id: string;
-        revision: number;
-        nextRunAt: Date;
-        accountId: string;
-    }>): Promise<void> => {
-        try {
-            const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
-                await acquireWorkflowPublicationLocksInTx(tx, { accountId: candidate.accountId, triggerIds: [candidate.id] });
-                const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-                    tx,
-                    candidate.accountId, "content",
-                );
-                if (accountFence.status !== "ready") return null;
-                return await admitDueAutomationScheduleTriggerTx({
-                    tx,
+    const admitCandidatesInTx = async (
+        accountId: string,
+        candidates: readonly DueScheduleCandidate[],
+    ): Promise<boolean> => {
+        const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
+            await acquireWorkflowPublicationLocksInTx(tx, {
+                accountId,
+                triggerIds: candidates.map((candidate) => candidate.id),
+            });
+            const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+            if (accountFence.status !== "ready") return [];
+            return await admitDueAutomationScheduleTriggersTx({
+                tx,
+                accountId,
+                candidates: candidates.map((candidate) => ({
                     triggerId: candidate.id,
                     expectedRevision: candidate.revision,
                     expectedNextRunAt: candidate.nextRunAt,
-                    now: params.now,
-                });
-            }, { transactionClass: "automation-schedule-admit" }));
-            // A rejoined open occurrence intentionally leaves the cursor parked.
-            // It is durable progress only after its canonical terminal transition.
-            progressed ||= admitted?.kind === "admitted";
-        } catch {
-            failed = true;
-            warn(
-                { module: "automation-schedule-worker", triggerId: candidate.id },
-                "Automation schedule occurrence admission failed",
-            );
-        }
+                })),
+                now: params.now,
+                shouldStop: params.shouldStop,
+            });
+        }, { transactionClass: "automation-schedule-admit" }));
+        // A rejoined open occurrence intentionally leaves the cursor parked.
+        // It is durable progress only after its canonical terminal transition.
+        return admitted.some((result) => result.kind === "admitted");
     };
     for (const [accountId, candidates] of candidatesByAccount) {
         if (params.shouldStop?.()) break;
-        if (candidates.length === 1) {
-            await admitSingleCandidate(candidates[0]!);
-            continue;
-        }
         try {
-            const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
-                await acquireWorkflowPublicationLocksInTx(tx, {
-                    accountId,
-                    triggerIds: candidates.map((candidate) => candidate.id),
-                });
-                const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-                    tx,
-                    accountId, "content",
-                );
-                if (accountFence.status !== "ready") return [];
-                return await admitDueAutomationScheduleTriggersTx({
-                    tx,
-                    accountId,
-                    candidates: candidates.map((candidate) => ({
-                        triggerId: candidate.id,
-                        expectedRevision: candidate.revision,
-                        expectedNextRunAt: candidate.nextRunAt,
-                    })),
-                    now: params.now,
-                    shouldStop: params.shouldStop,
-                });
-            }, { transactionClass: "automation-schedule-admit" }));
-            // A rejoined open occurrence intentionally leaves the cursor parked.
-            // It is durable progress only after its canonical terminal transition.
-            progressed ||= admitted.some((result) => result.kind === "admitted");
+            if (await admitCandidatesInTx(accountId, candidates)) progressed = true;
         } catch {
+            if (candidates.length === 1) {
+                failed = true;
+                warn(
+                    { module: "automation-schedule-worker", triggerId: candidates[0]!.id },
+                    "Automation schedule occurrence admission failed",
+                );
+                continue;
+            }
+            warn(
+                { module: "automation-schedule-worker", accountId, candidateCount: candidates.length },
+                "Automation schedule batch admission failed; retrying candidates individually",
+            );
             // Isolate per-candidate persistence or collision failures so one
             // failing trigger never blocks or rolls back valid siblings.
             for (const candidate of candidates) {
                 if (params.shouldStop?.()) break;
-                await admitSingleCandidate(candidate);
+                try {
+                    if (await admitCandidatesInTx(accountId, [candidate])) progressed = true;
+                } catch {
+                    failed = true;
+                    warn(
+                        { module: "automation-schedule-worker", triggerId: candidate.id },
+                        "Automation schedule occurrence admission failed",
+                    );
+                }
             }
         }
     }

@@ -9,7 +9,7 @@ import type { Tx } from "@/storage/inTx";
 import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { admitAutomationRunTx, admitAutomationRunsTx, type AutomationRunAdmissionRequest } from "./automationRunAdmissionService";
+import { admitAutomationRunsTx, type AutomationRunAdmissionRequest } from "./automationRunAdmissionService";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
@@ -133,9 +133,15 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
     if (changed) afterTx(params.tx, emitAutomationScheduleWake);
 }
 
+export type DueAutomationScheduleTriggerCandidate = Readonly<{
+    triggerId: string;
+    expectedRevision: number;
+    expectedNextRunAt: Date;
+}>;
+
 /**
- * Admits one exact due cursor through the sole Run admission owner, then
- * advances that cursor with an exact trigger revision/current-cursor CAS.
+ * Admits one exact due cursor through the canonical batch schedule-trigger
+ * admission owner.
  */
 export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     tx: Tx;
@@ -144,63 +150,17 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     expectedNextRunAt: Date;
     now: Date;
 }>): Promise<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }> | null> {
-    const trigger = await params.tx.automationTrigger.findFirst({
-        where: {
-            id: params.triggerId,
-            revision: params.expectedRevision,
-            kind: "schedule",
-            enabled: true,
-            deletedAt: null,
-            nextRunAt: params.expectedNextRunAt,
-            automation: { enabled: true, deletedAt: null },
-        },
-        select: {
-            id: true, automationId: true, revision: true, scheduleKind: true,
-            scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-            automation: { select: { accountId: true, scopeSessionId: true } },
-        },
-    });
-    if (!trigger || trigger.scheduleKind === null || trigger.nextRunAt === null) return null;
-    // The one physical-row to branded trigger-identity boundary for this owner.
-    const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
-    const scheduledFor = trigger.nextRunAt.getTime();
-    const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-        triggerId,
-        evidence: { v: 1, kind: "schedule", scheduledFor },
-    });
-    const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
-    const open = oneOpen ? await params.tx.automationRun.findFirst({
-        where: { ...openScheduleOccurrencesWhere(trigger.id), automationId: trigger.automationId },
-        select: { occurrenceKey: true },
-    }) : null;
-    if (open && open.occurrenceKey !== occurrenceKey) return null;
-    const result = await admitAutomationRunTx({
+    const [result] = await admitDueAutomationScheduleTriggersTx({
         tx: params.tx,
-        accountId: trigger.automation.accountId,
-        automationId: trigger.automationId,
+        candidates: [{
+            triggerId: params.triggerId,
+            expectedRevision: params.expectedRevision,
+            expectedNextRunAt: params.expectedNextRunAt,
+        }],
         now: params.now,
-        cause: {
-            kind: "trigger", triggerId, triggerRevision: trigger.revision,
-            triggerKind: "schedule", occurrenceKey, occurredAt: scheduledFor,
-            evidence: { scheduledFor },
-        },
     });
-    if (result.kind === "ineligible") return null;
-    if (trigger.scheduleKind === "once" || !oneOpen || isTerminalAutomationRunState(result.run.state)) {
-        await advanceAutomationScheduleCursorTx({
-            tx: params.tx,
-            run: result.run,
-            now: params.now,
-        });
-    }
-    return { kind: result.kind, run: result.run };
+    return result ?? null;
 }
-
-export type DueAutomationScheduleTriggerCandidate = Readonly<{
-    triggerId: string;
-    expectedRevision: number;
-    expectedNextRunAt: Date;
-}>;
 
 /**
  * Admits a same-Account batch of due schedule triggers through the sole Run
@@ -209,22 +169,12 @@ export type DueAutomationScheduleTriggerCandidate = Readonly<{
  */
 export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     tx: Tx;
-    accountId: string;
+    accountId?: string;
     candidates: readonly DueAutomationScheduleTriggerCandidate[];
     now: Date;
     shouldStop?: () => boolean;
 }>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
     if (params.candidates.length === 0) return [];
-    if (params.candidates.length === 1) {
-        const single = await admitDueAutomationScheduleTriggerTx({
-            tx: params.tx,
-            triggerId: params.candidates[0]!.triggerId,
-            expectedRevision: params.candidates[0]!.expectedRevision,
-            expectedNextRunAt: params.candidates[0]!.expectedNextRunAt,
-            now: params.now,
-        });
-        return single ? [single] : [];
-    }
 
     const triggerRows = (await Promise.all(portableQueryChunks({
         values: [...new Set(params.candidates.map((candidate) => candidate.triggerId))],
@@ -236,7 +186,11 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             kind: "schedule",
             enabled: true,
             deletedAt: null,
-            automation: { accountId: params.accountId, enabled: true, deletedAt: null },
+            automation: {
+                ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+                enabled: true,
+                deletedAt: null,
+            },
         },
         select: {
             id: true, automationId: true, revision: true, scheduleKind: true,
@@ -267,6 +221,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         return [{ trigger, triggerId, scheduledFor, occurrenceKey, oneOpen }];
     });
     if (matched.length === 0) return [];
+    const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
 
     const oneOpenTriggerIds = [...new Set(matched.flatMap((item) => (item.oneOpen ? [item.trigger.id] : [])))];
     const openRuns = oneOpenTriggerIds.length === 0
@@ -314,7 +269,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     }));
     const results = await admitAutomationRunsTx({
         tx: params.tx,
-        accountId: params.accountId,
+        accountId,
         admissions,
         ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
     });
