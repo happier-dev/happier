@@ -1,8 +1,117 @@
-# Incomplete · Database Workbench completeness R5
+# Incomplete · Database Workbench completeness R6
 
-**Verified 196/255 requirements and QA 69/81. Release checks 8. Open 52.** Six rows are dedicated to release acceptance, two verified rows carry an additional release check, and 13 approved supersessions are closed. Open work splits into 42 unowned rows and 10 held rows.
+**Verified 224/256 requirements and 76/82 QA scenarios. Named release checks 1/8 verified, 4 partial, 2 blocked, 1 open.** There are 32 distinct open rows with named holders and prerequisites, comprising 19 requirements or QA scenarios outside dedicated release acceptance, six dedicated release rows and seven performance follow-ups. Q019 contributes to QA and hosted release acceptance and is counted once among the 32. The 13 owner-approved superseded requirements remain in the denominator.
 
-Audited all 336 rows against HEAD `042a5ec210e8`, the November 27–29 lane verdicts and tables, and the cited passing tests and live replays. Sampled 36 verified claims against retained raw evidence. QA PASS labels are now VERIFIED. The historical summary above the matrix was preserved as requested. [Matrix](../reviews/COMPLETENESS-1125.md) [Tracking](../TRACKING.md) [Per-row audit](../../../tmp/DBW-COMPLETENESS-R5-1129/regrade.json)
+R6 regraded all 336 inherited matrix rows against HEAD `cf5603ecf20`, P1–P8, PROGRAM §9 and the cited lane evidence. R256 and Q082 cover the December 1 SQLite viewer decision. The sample below checks 52 inherited VERIFIED claims against raw evidence. The R6 section governs current status and the R5 tables beneath it retain the earlier evidence and subsequent lane annotations. [Matrix and history](../reviews/COMPLETENESS-1125.md) [R5 row inventory](../../../tmp/DBW-COMPLETENESS-R5-1129/regrade.json) [Tracking](../TRACKING.md)
+
+## R6 regrade
+
+VERIFIED requires a reachable implementation commit and a cited passing test or live replay for the row's acceptance scope. Component passes still count as evidence for their own rows when a required joined replay remains open. This was an evidence audit with no new product replays.
+
+| Plan | Verified requirements | Remaining requirement rows |
+| --- | ---: | --- |
+| [P1 · Targets, engines and operations](../P1-targets-engines-operations.md) | 32/36 | R035, R036 and two superseded |
+| [P2 · Workbench surfaces and Actions](../P2-workbench-surfaces-actions.md) | 39/44 | R042, R048, R071, R079 and one superseded |
+| [P3 · Access, writes and agents](../P3-access-writes-agents.md) | 34/36 | R114 and one superseded |
+| [P4 · Insights, briefs and automations](../P4-insights-briefs-automations.md) | 38/41 | R121, R147 and one superseded |
+| [P5 · Local capture](../P5-local-capture.md) | 25/26 | One superseded |
+| [P6 · Production telemetry](../P6-production-telemetry.md) | 20/29 | R187, R198, R201, R204, R207–R209 and two superseded |
+| [P7 · Observability extensions](../P7-observability-extensions.md) | 24/28 | R238 and three superseded |
+| [P8 · Extensible columns](../P8-extensible-columns.md) | 12/16 | R253, R255 and two superseded |
+| [PROGRAM §9](../PROGRAM.md) | R035 and Q081 open | The latest cut puts the Agent leg in a second Session. Both rows are included in the counts above. |
+
+### Open requirements and QA
+
+Q019 is listed with the release checks.
+
+| Row | Holder | Exact remaining check |
+| --- | --- | --- |
+| R035 | DBW ORCH / Providers ORCH | On a cut carrying `d1de73d84c3`, perform §9 from reviewed Worktree Investigate and the 3→1 repair through deployed sentinel and typed write refusal in the **original** Session. Keep the chosen editor and non-editor controls and record the carrying compiler result. Cut 62 passed, but Cut 74 failed the same-Session join. [Cut 74](DBW-FINAL-PROGRAM9-2.md) |
+| R042 | DBW VISUAL / P03-PLUGINS-FIX | Judge the complete populated Project and Session Workbench in both themes and widths, including the corrected unavailable and viewer states, Action parity and disabled coverage. The Connect confirmation frame is one subcheck. [Cut 74](DBW-FINAL-VISUAL.md) |
+| R048 | UI SYSTEM / DBW VISUAL | Replay Project and Session Database/Insights chooser remounts on the export carrying the host fixes. Show independent choices and focused opened Details at phone, overlay and docked widths. [Design fixes](DBW-FINAL-DESIGN-FIX-1202.md) |
+| R071 | DBW VISUAL / P03-GATES | Confirm current whole-page viewport and keyboard behavior and the carrying generated-declaration/build result. The normalized SQL cast passed on Cut 68. [Cut 68](DBW-CUT68-LIVE-A.md) [Native findings](DBW-FINAL-NATIVE.md) |
+| R114 | P03-GATES / DBW-P3-ACCESS | Obtain the carrying entry-graph and compiler verdict after SDK Action/declaration generation recovers. The older aggregate had zero new attributable diagnostics but only six of seven entry graphs passed. [Access validation](DBW-P3-ACCESS-1129.md#carrying-r114-validation) |
+| R121 | DBW VISUAL / DBW-P4-INSIGHTS | Finish the independent populated whole-page Insights comparison in both themes at 1440 and 390. Keep the verified loaded F8/F9/F11 and build controls. [Insights](DBW-P4-INSIGHTS-R3-1130.md) [Cut 72b](DBW-VISUAL-CUT72.md) |
+| R147 | UI SYSTEM / DBW VISUAL | Confirm an opened table stays in the Session Details pane, with a working rail Tab walk, separate Project/Session choices and setup state on the loaded host fix. [Cut 74](DBW-FINAL-VISUAL.md) |
+| R198 | DBW-P6-COLLECTOR | Repeat raw/gzip bounds, 20 concurrent requests with zero premature reads or ACKs, native 503 and quota 507, retained mounted Full and Clear/retry on one enrolled listener. The quota and held-writer passes used separate runs. [Collector R2](DBW-P6-COLLECTOR-R2-1130.md) |
+| R201 | DBW-P6-COLLECTOR / O-DEPLOY | Join the provider-stub setup through first local SDK delivery over the approved HTTPS route, four selected views and mounted typed loss/Retry on one fixture. Own-server passed. Real vendor execution also appears under R209/Q055. [Collector R2](DBW-P6-COLLECTOR-R2-1130.md#r201-own-server-and-hosted-evidence) |
+| R204 | DBW-P6-COLLECTOR / O-DEPLOY | On the carrying Store/App deployment, read the first selected trace through the auto-enrolled child with its active Telemetry role and exact Team Environment. Enrollment and activation passed. [Cut 73b](DBW-CUT73-COLLECTOR.md) |
+| R207 | DBW-P6-COLLECTOR / DBW-P7-MONITORING | Join the loaded 100-Environment, 3-collector, 1,000-series and 20-exporter lifecycle with selected, idle, equal, foreign, dismissed and finding Event counts across Move/Off. Focused scale tests and the two-event Home census passed independently. [Collector R2](DBW-P6-COLLECTOR-R2-1130.md) [Cut 71 counts](DBW-COLLECTOR-2-1201.md#r207-real-home-event-census) |
+| R208 | O-DEPLOY / DBW-P6-COLLECTOR | Use a non-root controller with native Domain preauthorization and a carrying export including `f80ba497ba3`. After Move, require the same-host SDK flush to return 200, retain the exact finding and show selected scope, Rotate/Off and the joined G2 counts. Cut 74 attached the Domain and redeployed but flush returned 503 and retained zero rows. [Cut 74](DBW-FINAL-COLLECTOR-2.md) |
+| R238 | DBW ORCH / DBW-P7-MONITORING / P03-GATES | Accept the remaining integrated P7 §17 docs and package/typecheck boundary on the carrying tree and settle its dependency on the current §9 replay (R035/Q081). Cut 74 closes J2 and J3, including the successful scheduled run and version C. [Final telemetry](DBW-FINAL-TELEMETRY-1202.md) |
+| R253 | DBW VISUAL / UI SYSTEM | Capture 390 XXL failing-row wrap in both themes and the live Monitoring/Services lone-sample chart after-frame with `94359f04581` and `5aa884a024f`. Cut 74 only checked nonwrapping with the bed stopped. [Cut 72b](DBW-VISUAL-CUT72.md) [Cut 74](DBW-FINAL-VISUAL.md) |
+| R255 | DBW-P7-MONITORING / DBW VISUAL / P03-GATES | Close the R253 carrying frames, rejudge the F-E check on `ec0c91d0dff` with sparse traffic, and obtain the integration-wave UI diagnostic delta for P8 §16. The saved breach and distinct Check now passed. [Final telemetry](DBW-FINAL-TELEMETRY-1202.md) |
+| Q020 | O-DEPLOY / DBW-P3-COMPANION | On a carrying E2EE cut with the exact Link share UI and corrected receipt succession, grant only the selected Companion Link and prove the Guest can read, cannot write, cannot reach the sibling, and retains access through Move and Unlink→Link. Pair with the watcher admission, Member Apply and exact wrong-engine/database checks. Cut 74 needed extra Project Source/Machine grants and lost access on relink. [Cut 74](DBW-FINAL-PROGRAM9-2.md) [Binding decision](../TRACKING.md#L1952) |
+| Q047 | DBW VISUAL / UI SYSTEM | Replay populated Insights across desktop and phone with large text, schema disclosure focus and keyboard navigation into the opened table pane. The Cut 74 rail Tab walk passed up to table open. [Cut 74](DBW-FINAL-VISUAL.md) |
+| Q081 | DBW ORCH / Providers ORCH | Replay R035 on a carrying E2EE cut. Retain the mounted operation receipt, the same Session's approved repair/Stats and deployed Agent Read/refusal plus native editor/refusal readbacks. [Cut 62](DBW-P1-SHIP-1129.md#completed-joined-cut-62-replay) [Cut 74](DBW-FINAL-PROGRAM9-2.md) |
+
+### Named release checks
+
+| Check | R6 status | Holder | Exact remaining check |
+| --- | --- | --- | --- |
+| R036 | OPEN · fixture engines passed | DBW release validation | Run released binaries on the shipped platform matrix and authorized real managed tenants, including the Supabase prerequisite in Q019. |
+| R079 | PARTIAL · embedded iOS/Android Console, Stop/recovery and rail passed | DBW native QA / KBD ORCH / P03-BIG-FLEET / Systemic | Pair a carrying iOS build and read Columns after `a34d97191fc`. Check first-open reconnect, hardware navigation out of native editor, large Unicode fidelity and installed signed Desktop/physical phone. Ctrl/Cmd+Enter remains a KBD design decision. [Native continuation](DBW-NATIVE-SHARED-FIX-1202.md) [Cut 74](DBW-FINAL-NATIVE.md) |
+| R187 | BLOCKED · public Pages passed | DBW ORCH / O-DEPLOY | Relaunch hosted QA with an authorized connected Free Cloudflare Account and exact Store collector source. Create the owned public Domain, run selected Move/Off and verify token and resource retirement. [Hosted final](DBW-HOSTED-FINAL-1202.md) |
+| R209 | PARTIAL · Free Worker served over HTTPS | DBW ORCH / O-DEPLOY | Use the approved Free fixture and an enrolled collector with a public route. Retain the first real Worker trace and log in the exact Happier Environment and check tenant/platform combinations. [Hosted final](DBW-HOSTED-FINAL-1202.md) |
+| Q019 | BLOCKED · hosted Neon passed | Project owner / DBW hosted QA | Upgrade the named QA Supabase organization to Pro, then prove hosted Preview and Production setup/attach, provider failure and same-target Retry. The composed Supabase selector test passes without the hosted branching/Retry journey. [Tracking](../TRACKING.md#L1984) [Hosted lane](DBW-HOSTED-JOURNEYS-1130.md) |
+| Q055 | PARTIAL · hosted first exit classified | DBW ORCH / O-DEPLOY | Start Docker events before activation, load `8f128b736ec`, then demonstrate enrollment startup and native delivery → outage → mounted Retry → retained and fresh delivery on the same hosted partition. The original lost history was superseded by the fresh exit-1 observation. [Collector replay](DBW-FINAL-COLLECTOR-2.md) [Hosted final](DBW-HOSTED-FINAL-1202.md) |
+| Q080 | PARTIAL · embedded native runs passed in part | Systemic / DBW release validation | Run signed installed Desktop and shipped iOS/Android builds with the platform drivers. Check the R079 native and hardware gaps on builds carrying the landed fixes. [Cut 74](DBW-FINAL-NATIVE.md) |
+| R234 | VERIFIED | DBW-R234-GITHUB-1201 | Cut 71 native exception triggered the Workflow, mounted approval returned 200, the real GitHub issue was created once and both Triage and Workflow retained the association. [Replay and cleanup](DBW-R234-GITHUB-1201.md) |
+
+### Open performance follow-ups
+
+These seven follow-ups have no separate requirement or QA ID in the matrix.
+
+| Row | Holder | Exact remaining check |
+| --- | --- | --- |
+| Workbench open | P03-PLUGINS-FIX / P03-BIG-FLEET | On a carrying cold Workbench open, attribute repeated read-batch/exec-auth traffic to the producer and record completed new-Machine startup on the same native reconnect path. Cut 69b repeated one identical batch and Cut 74 native settled late. [Cut 69b](DBW-CUT69B-LIVE-A.md) [Native diagnosis](DBW-NATIVE-DIAG-1202.md) |
+| R3 Exceptions | DBW-P7-MONITORING / P03-PLUGINS-FIX | Measure cold declaration bytes, populated list/detail commits and selected decryption on the same fixture after the owner R4 fixes. Include unrelated arrival and drawer-close controls. [R4 reads](DBW-PERF-R4-READS.md) [Cut 72b](DBW-CUT72-PERF-AFTER.md) |
+| Cut 68 machinery census | DBW-PERF-R4 / O-MACH BACKLOG | Repeat the synchronized 182-operation, 4,550-wire-query run with the mounted workload completing within its measured window. Capture paired worker starts/joins and RSS/PSS, native SQL/row and Home/Artifact counts, approval HTTP/decrypt counts, Project Back and widget Retry. Cut 72b finished 182/182 but only 121 were in the 30-minute window. [Census and outstanding item numbers](DBW-CUT72-PERF-AFTER.md) |
+| Cut 68 idle census | P03-RESOURCE-FIX | Join the marked 60-second single-tab Workbench-closed browser and daemon traces on one carrying cut, including classification of the Profile 500s. Browser watch and preload counts reached zero. [Cut 69b](DBW-CUT69B-LIVE-A.md) |
+| R4 #2 | Account Collection owner | Prove relevant owner/selector invalidation exactly once and unrelated Environment update zero in the mounted exception list on current producer hints. [R4 reads](DBW-PERF-R4-READS.md) |
+| R4 #22 | O-DEPLOY | Run the proposed owner-side settlement-ordered receipt query on a populated deployment history and verify comparison selects the same qualifying windows with bounded pages. [R4 ingest](DBW-PERF-R4-INGEST.md) |
+| R4 #25 | P03-RESOURCE-FIX | Provide exact-key multi-read through the daemon store and measure one selected snapshot with no target/content-key aliasing or loss of dismissals at 50 findings. [R4 Workbench](DBW-PERF-R4-WORKBENCH.md) |
+
+### Verified changes and owner decisions
+
+| Rows | Evidence supporting the R6 grade |
+| --- | --- |
+| R045, R076 | Cut 67 on nl3 showed typed offline recovery and exact SQLite read in one Session. Cut 66 passed the mounted lifecycle replay. [Cut 67](DBW-CUT67-LIVE-1130.md) [R5 row citations](#open-rows) |
+| R084, R105, R112 | The published content check passed at `516a7f80560`. Cut 62 supplied joined Plain/E2EE Agent Read and Off, plus same-request editor withdrawal refusal and the closed native reader. [Access](DBW-P3-ACCESS-1129.md) |
+| R155 | The carrying PostgreSQL replay and build passed. It measured zero disabled/closed selected reads and checked the phone Waiting row and desktop alignment after `6992122a2fc` and `a7160d247f9`. [Insights](DBW-P4-INSIGHTS-R3-1130.md) |
+| R158, R160, R164, R165, Q031, Q032 | Recorder `50d5ccf698b`, fixture `d84d6d30968`, C5 fix `c42d1e6188b` and the distinct-Account fixture `70c5b9589d1` passed the retained statement and rollback, wire, startup and admission checks. [Capture](DBW-P5-CAPTURE-1129.md) |
+| R161, R171, R179 | Build `f583ea08adb` carried the joined native capture and mounted detail lifetime replay. The correlated trace arrived, close released demand and subsequent reads stayed at zero. [Capture replay](DBW-CAPTURE-LIVE-1130.md) |
+| R185, R203 | Mounted Cut 67 policy, Save/Rotate/Move/Off and first Save after role recovery passed. `a9b8a142557` carries the abort fix. [Collector R2](DBW-P6-COLLECTOR-R2-1130.md) |
+| R188 | Cut 59 retained the Production finding and verified the original capture in a real Team Muse Session. Cut 61 confirmed the exact issue link. Cut 71 used bundled Telemetry and passed both themes and widths, with the corrected occurrence count, brand mark and recurrence copy. [Send](DBW-CUT59-QAB-1128.md) [Cut 61](DBW-VISUAL-CUT61-1129.md) [Cut 71](DBW-VISUAL-CUT71.md) |
+| R256 · P2 · Workspace SQLite Files viewer | **VERIFIED.** December 1 approved read-only linked viewer for `.sqlite`, `.db` and `.sqlite3`, with default Files selection and the same exact Machine-owned target for the Open Database Workbench Action. Implementation, declarations and activation fixes `20103606d09`, `2eff3881b9e`, `7f99e7bd048` are on HEAD. The Workbench owner's tests, generated projections and B30 cross-Account/path escape check passed. [Owner decision](../TRACKING.md#L2043) [Implementation and checks](DBW-SQLITE-VIEWER-1201.md) [Independent security](../reviews/SECURITY-1202-B30.md) |
+| Q082 · P2 · Mounted SQLite viewer and agent parity | **VERIFIED.** The Cut 71 production overlay opened the exact Worktree file at 1440 and 390, showed Read only and the `cut-71` row, then closed. The mounted Agent CLI used the same target, the write probe returned `database_editing_off`, and the final native readback retained the original row. [Files replay](../../../tmp/DBW-SQLITE-VIEWER-1201/cut71-final-files.log) [Agent replay](../../../tmp/DBW-SQLITE-VIEWER-1201/cut71-final-action-mounted.log) [Lane](DBW-SQLITE-VIEWER-1201.md) |
+
+| Tracking decision | Row coverage |
+| --- | --- |
+| Existing owner decisions on collector key binding, managed MySQL, Railway explicit login choice and user-chosen public HTTPS Domain | R058/Q017, R083/R111, R186–R187, R201/R208–R209. The December 1 decision keeps the explicit Set up read-only login CTA. Cut 74 passed the distinct Railway existing-login and create-role choices with vendor readback and cleanup. [Tracking](../TRACKING.md) [Railway replay](DBW-FINAL-RAILWAY-2-1202.md) |
+| Shared drivers, SDK-owned schemas, Plan 85, retained Environment subject, scoped usage app sources and cross-Account saved checks | P1’s shared engine contract, P4 F11, R143, R199 and Q059 carry these decisions. Q059 exercises owner-Machine due work with a distinct collector Account. [Tracking](../TRACKING.md#L1485) [Matrix](../reviews/COMPLETENESS-1125.md) |
+| Review drafts and HypoPG remain under the approved November 27 authority | R050 and R131 cover person review and the exact native hypothetical-index path. [P3](../P3-access-writes-agents.md) [Matrix](../reviews/COMPLETENESS-1125.md) |
+| Capture coalescing, Clear/Off and scope of unshipped DBW renames | R167/R171/R175 cover bounded coalescing and visible overflow on `f167fc2c524`. R174/Q028 cover Clear and Off. R180/R182/R236 cover the 0.3 wire decision. [Capture native log](../../../tmp/DBW-CAPTURE-COALESCE-1130/native-green.log) [Tracking](../TRACKING.md) |
+| Shared Collection pattern and Forget placement | R042, R056 and R121 track the host and complete visual disposition. The Collection owner supplies filters, tokens and page tables. Forget stays in database Details with its existing review. [Tracking](../TRACKING.md#L1687) [Collection ruling](../TRACKING.md#L1898) |
+| November 30 present-user approval and Companion grant decisions | FINISH-1130 permits mounted approvals on a disposable QA Account created by the lane. This informs evidence admission. Q020 carries Team and Guest receipt scope, Environment grant grouping and persistence through Move and relink. It remains open. [Brief](../briefs/FINISH-1130.md) [Tracking](../TRACKING.md#L1952) |
+| Scheduled F16 once, paid fixture restrictions, GitHub QA authorization and Workers Free | R223/Q060 carry F16 scheduling. R234 passed against the approved disposable GitHub repository. R187/R209/Q055 carry the scoped Free hosted replay, including the fresh collector exit history and the decision about the subscription-read 403. [Tracking](../TRACKING.md) [GitHub](DBW-R234-GITHUB-1201.md) [Hosted](DBW-HOSTED-FINAL-1202.md) |
+
+W9, W7, W10, R3 Insights Tables and I2 retain their passing results. The cited lane records one selected W9 read, zero W7 peer authorization on warm remounts, W10 draft writes 15,492 → 773 bytes, native ordering with selected table refresh, and zero I2 home Automation Event reads. [R5 detailed evidence](#open-rows) [Cut 72 performance](DBW-CUT72-PERF-AFTER.md)
+
+### Raw evidence sample
+
+Checked 52 inherited VERIFIED claims across P1–P8 by inspecting named test results, mounted stages and signed/native readbacks in the cited logs. The row-by-row evidence references are in the [matrix](../reviews/COMPLETENESS-1125.md).
+
+- P1/P2 — R004, R010, R012, R013, R016, R019, R020, R023, R031, R039, R041, R044, R046, R050, R052, R054, R056, R074, R075, R078.
+- P3/P4 — R082, R083, R090, R093, R096, R101, R111, R117, R130, R138, R139, R143, R146.
+- P5–P8 — R159, R163, R166, R168, R175, R191, R205, R206, R221, R242, R245, R247, R251.
+- QA — Q019, Q045, Q059, Q061, Q067, Q069.
+
+Q019 did not hold as VERIFIED. The composed Supabase log has one selected test pass and one skip. The hosted signed restoration and Retry log is Neon. The real Supabase Preview remains blocked on Pro. The R245 earlier timeouts and R251 mixed-failure run have later passing scoped evidence. [Supabase raw](../../../tmp/DBW-MANAGED-ACCESS-R2-1127/f4-supabase-postcommit.log#L26116) [Neon raw](../../../tmp/DBW-ACCEPT-P1B-R3-1128/hosted-neon/mounted-neon-carrying.log#L95) [R245 evidence](../reviews/COMPLETENESS-1125.md#L339) [R251 green](../../../tmp/DBW-COMPLETE-P8-1125/p8-focused-final.log)
+
+Additional refutations reopen R035/Q081 and R198/R207. The Cut 74 signed Session trace has the deployed check in a second Session after the original got `resource_changed`. The collector records show separate bounds, backpressure, quota and mounted retry runs. The scale case and signed Home Event census are also separate. Q020 still has the failed exact-grant and relink observations. [Program §9 replay](DBW-FINAL-PROGRAM9-2.md) [Collector bounds](DBW-P6-COLLECTOR-R2-1130.md) [Event census](DBW-COLLECTOR-2-1201.md)
+
+The latest independent review batches B28–B31 were sound for their reviewed surfaces. They cover authority and refusal at those boundaries. The joined §9, Companion, hosted, installed-native and loaded performance acceptance remain open as listed above. [B28](../reviews/SECURITY-1201-B28.md) [B29](../reviews/SECURITY-1201-B29.md) [B30](../reviews/SECURITY-1202-B30.md) [B31](../reviews/SECURITY-1202-B31.md)
 
 ## Open rows
 
