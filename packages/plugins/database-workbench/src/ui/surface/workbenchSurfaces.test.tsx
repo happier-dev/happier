@@ -665,7 +665,7 @@ describe('Database workbench surfaces', () => {
         expect(consoleRun).toHaveBeenCalledTimes(1);
       }
       const recovery = failure === 'stopped' ? 'Start' : 'Try again';
-      const title = failure === 'stopped' ? 'The dev server for this database is stopped'
+      const title = failure === 'stopped' ? 'The dev server is stopped'
         : failure === 'removed' ? 'The database isn’t answering' : 'The Saved Secret for this database is unavailable';
       const button = await fixture.findByRole('button', { name: recovery });
       expect(await fixture.getByText(title)).toBeTruthy();
@@ -3479,6 +3479,30 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('~48K rows · 31 MB')).toBeTruthy();
       expect(await fixture.getByText('~12K rows · 4.2 MB')).toBeTruthy();
       expect(executeAction.mock.calls.some(([call]) => call.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1))).toBe(false);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+  it('says a database without row estimates or table sizes lists its tables by name, never "biggest first"', async () => {
+    // DBW-FINAL-VISUAL cut 74: a SQLite file's Overview promised a size order and estimates it never showed.
+    const answers = daemonAnswers([descriptor]);
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await answers(call) as { operation?: string; relations?: { relation: unknown; kind: string }[] };
+      if (answer?.operation !== 'relations.list' || !answer.relations) return answer as JsonValue;
+      return projectNativeJsonValueForTransport({ ...answer, relations: answer.relations.map(({ relation, kind }) => ({ relation, kind })) });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'unmeasured', mountNonce: 'unmeasured' }, authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail, launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'overview' }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' }, container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-unmeasured' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      expect(document.body.textContent).toContain('doesn’t estimate row counts or table sizes');
+      expect(document.body.textContent).not.toContain('Biggest first.');
     } finally {
       await fixture.dispose();
     }

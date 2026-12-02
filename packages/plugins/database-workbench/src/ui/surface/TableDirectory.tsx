@@ -77,6 +77,9 @@ function SchemaDirectory(
         .sort(bySize),
     [page.relations],
   );
+  // A database that keeps no row estimates or table sizes (SQLite) has nothing to say beside a name: its rows are names
+  // alone, and the header says so instead of promising an order by size (lab p7AddNow/directory).
+  const measured = rows.some((row) => approxRowsLabel(row.approxRows) !== undefined || row.size !== undefined);
   const model = useHappierCollection({
     items: rows,
     keyOf: (row) => row.name,
@@ -109,7 +112,7 @@ function SchemaDirectory(
       title: (row) => row.name,
       titleIdentifier: true,
       // Narrow (phone): the figures drop, so the row says its estimate and total under the name (lab directoryp).
-      byline: (row, layout) =>
+      byline: measured ? (row, layout) =>
         layout?.fieldColumns
           ? null
           : [
@@ -118,8 +121,8 @@ function SchemaDirectory(
               bytesLabel(row.size?.bytes),
             ]
               .filter(Boolean)
-              .join(' · ') || null,
-      fields: [
+              .join(' · ') || null : undefined,
+      fields: measured ? [
         figure(
           'rows',
           translate('plugins.database.directory.rows', 'Rows'),
@@ -148,13 +151,13 @@ function SchemaDirectory(
           88,
           3,
         ),
-      ],
+      ] : [],
       accessibilityLabel: (row) => row.name,
       columnTitles: {
         title: translate('plugins.database.directory.table', 'Table'),
       },
     };
-  }, [translate]);
+  }, [measured, translate]);
   if (page.status === 'unavailable') {
     return (
       <CatalogueReadFailure error={page.error} refresh={page.refresh} />
@@ -177,10 +180,12 @@ function SchemaDirectory(
           </Row>
           <Text
             tone="secondary"
-            value={translate(
-              'plugins.database.directory.description',
-              'Biggest first. Row counts are the database’s own estimates, so they can be a little behind.',
-            )}
+            value={measured || rows.length === 0
+              ? translate(
+                'plugins.database.directory.description',
+                'Biggest first. Row counts are the database’s own estimates, so they can be a little behind.',
+              )
+              : translate('plugins.database.directory.unmeasured', 'This database doesn’t estimate row counts or table sizes.')}
           />
         </Stack>
       )}

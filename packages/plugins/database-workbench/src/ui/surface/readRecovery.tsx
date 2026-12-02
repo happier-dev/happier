@@ -35,8 +35,9 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string 
   }> = {}) {
     if (code === 'database_service_stopped' && worktreeService?.source.kind === 'service') {
       return <SurfaceState kind="unavailable" icon="database" size={size}
-        title={t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
-        description={t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
+        // A short title names the state; the description carries the database and when it returns (lab dbFind/offline).
+        title={t('plugins.database.serviceStopped.titleUnnamed', 'The dev server is stopped')}
+        description={t('plugins.database.serviceStopped.bodyUnnamed', 'This database opens here again as soon as its dev server runs.')}
         body={host?.renderWorktreeServiceStart
           ? <Stack align="center">{host.renderWorktreeServiceStart({ ...worktreeService, source: worktreeService.source })}</Stack>
           : undefined} />;
