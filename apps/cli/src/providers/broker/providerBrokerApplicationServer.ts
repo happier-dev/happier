@@ -84,16 +84,30 @@ function matchesQuotaHeader(name: string, pattern: string): boolean {
 
 type ProviderQuotaTelemetry = NonNullable<ProviderContributionV1['quotaTelemetry']>;
 
-/** Retain the provider's error type, code and message when removing quota details. */
+/** Remove the declared quota details while retaining the provider's error classification. */
 function redactQuotaErrorDetails(data: Record<string, unknown>, fields: NonNullable<ProviderQuotaTelemetry['errorFields']>): boolean {
     const errors = [data, data.error, isRecord(data.body) ? data.body.error : undefined,
         isRecord(data.response) ? data.response.error : undefined];
     let changed = false;
     for (const error of errors) {
-        if (!isRecord(error) || typeof error.type !== 'string' || !Object.hasOwn(fields, error.type)) continue;
-        for (const key of fields[error.type] ?? []) {
-            if (!Object.hasOwn(error, key)) continue;
-            delete error[key];
+        if (!isRecord(error)) continue;
+        const typeFields = typeof error.type === 'string' && Object.hasOwn(fields, error.type) ? fields[error.type] : undefined;
+        const code = typeof error.code === 'number' ? String(error.code) : '';
+        const errorFields = typeFields ?? (Object.hasOwn(fields, code) ? fields[code] : undefined);
+        for (const path of errorFields ?? []) {
+            if (Object.hasOwn(error, path)) {
+                delete error[path];
+                changed = true;
+                continue;
+            }
+            const segments = path.split('.');
+            const key = segments.pop()!;
+            let parent: unknown = error;
+            for (const segment of segments) {
+                parent = isRecord(parent) && Object.hasOwn(parent, segment) ? parent[segment] : undefined;
+            }
+            if (!isRecord(parent) || !Object.hasOwn(parent, key)) continue;
+            delete parent[key];
             changed = true;
         }
     }

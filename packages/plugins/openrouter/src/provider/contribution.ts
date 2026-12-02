@@ -53,6 +53,12 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: 'https://openrouter.ai/settings/management-keys',
         destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
   ],
-  quotaTelemetry: { headers: ['retry-after', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset'] },
+  quotaTelemetry: {
+    headers: ['retry-after', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset'],
+    errorFields: {
+      '429': ['message', 'metadata.headers', 'metadata.previous_errors', 'metadata.raw'],
+      '402': ['message'],
+    },
+  },
   requestCost: { endpointTemplateIds: ['openrouter-openai-chat'] },
 } satisfies ProviderContributionV1;

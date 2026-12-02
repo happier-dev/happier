@@ -237,13 +237,40 @@ describe('Provider broker target application integration', () => {
     }
   });
 
-  it.each<{ contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION;
-    headers: Record<string, string>; budgetError?: boolean }>([
-    { contribution: OPENROUTER_PROVIDER_CONTRIBUTION, headers: {
-      'Retry-After': '8', 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000',
-    } },
-    { contribution: VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION, headers: { 'Retry-After': '8' }, budgetError: true },
-  ])('applies quota visibility to $contribution.id inference headers', async ({ contribution, headers, budgetError }) => {
+  it.each<{
+    contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION;
+    status: number;
+    headers: Record<string, string>;
+    visibleError: Record<string, unknown>;
+    hiddenError: Record<string, unknown>;
+  }>([
+    {
+      contribution: OPENROUTER_PROVIDER_CONTRIBUTION,
+      status: 429,
+      headers: { 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000' },
+      visibleError: { code: 429, message: 'Daily free-model limit reached. Add 10 credits to unlock 1000 requests.',
+        metadata: { limit_source: 'openrouter_free_tier_daily',
+          headers: { 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000' },
+          previous_errors: [{ code: 429, message: 'Daily free-model limit reached', metadata: { headers: { 'X-RateLimit-Limit': '20' } } }],
+        } },
+      hiddenError: { code: 429, metadata: { limit_source: 'openrouter_free_tier_daily' } },
+    },
+    {
+      contribution: OPENROUTER_PROVIDER_CONTRIBUTION,
+      status: 402,
+      headers: { 'Retry-After': '8' },
+      visibleError: { code: 402, message: 'You requested 900000 tokens but can only afford 664657.',
+        metadata: { limit_source: 'openrouter_key_limit' } },
+      hiddenError: { code: 402, metadata: { limit_source: 'openrouter_key_limit' } },
+    },
+    {
+      contribution: VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION,
+      status: 402,
+      headers: { 'Retry-After': '8' },
+      visibleError: { type: 'quota_for_entity_exceeded', message: 'Current spend: $173.00, limit: $172.00' },
+      hiddenError: { type: 'quota_for_entity_exceeded' },
+    },
+  ])('applies quota visibility to $contribution.id HTTP $status refusals', async ({ contribution, status, headers, visibleError, hiddenError }) => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
       connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
     const definition = ProviderContributionV1Schema.parse(contribution);
@@ -254,18 +281,15 @@ describe('Provider broker target application integration', () => {
       application: providerPayload.application, source, policy: null,
       modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
     let quotaVisible = true;
-    let response: { status: number; headers: Record<string, string>; body: string } = {
-      status: 429, headers, body: '{"error":{"message":"Rate limited"}}',
-    };
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       resolveRequestPolicy: async () => requestPolicy,
       createRequestId: () => 'broker-quota-visibility',
       admit: async () => ({ ok: true, quotaVisible, access: {
         endpointUrl: () => 'http://127.0.0.1:43120/v1',
         quotaTelemetry: definition.quotaTelemetry,
-        request: async () => ({ ok: false, status: response.status, statusText: 'Provider refusal',
-          headers: { ...response.headers, 'x-request-id': 'upstream-request', 'content-type': 'application/json' },
-          body: new Response(response.body).body }),
+        request: async () => ({ ok: false, status, statusText: 'Provider refusal',
+          headers: { ...headers, 'x-request-id': 'upstream-request', 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ error: visibleError })).body }),
       } }),
     }) });
     try {
@@ -274,28 +298,18 @@ describe('Provider broker target application integration', () => {
         authenticatedRemoteEndpointId: providerPayload.initiator.endpointId,
         authority, expected: { ...expectedBinding, application: providerPayload.application },
       }));
-      const visible = (await send()).toLowerCase();
+      const visible = await send();
+      expect(visible).toContain(`HTTP/1.1 ${status}`);
+      expect(visible).toContain(JSON.stringify({ error: visibleError }));
       quotaVisible = false;
-      const hidden = (await send()).toLowerCase();
+      const hidden = await send();
       for (const [name, value] of Object.entries(headers)) {
-        expect(visible).toContain(`${name.toLowerCase()}: ${value}`);
-        expect.soft(hidden).not.toContain(`${name.toLowerCase()}:`);
+        expect(visible.toLowerCase()).toContain(`${name.toLowerCase()}: ${value}`);
+        expect(hidden.toLowerCase()).not.toContain(`${name.toLowerCase()}:`);
       }
-      expect(hidden).toContain('http/1.1 429');
+      expect(hidden).toContain(`HTTP/1.1 ${status}`);
       expect(hidden).toContain('x-request-id: upstream-request');
-      expect(hidden).toContain('"message":"rate limited"');
-      if (budgetError) {
-        response = { status: 402, headers: {},
-          body: '{"error":{"type":"quota_for_entity_exceeded","message":"Current spend: $173.00, limit: $172.00"}}' };
-        quotaVisible = true;
-        expect(await send()).toContain('$173.00');
-        quotaVisible = false;
-        const hiddenBudget = await send();
-        expect(hiddenBudget).toContain('HTTP/1.1 402');
-        expect(hiddenBudget).toContain('quota_for_entity_exceeded');
-        expect(hiddenBudget).not.toContain('$173.00');
-        expect(hiddenBudget).not.toContain('$172.00');
-      }
+      expect(hidden).toContain(JSON.stringify({ error: hiddenError }));
     } finally { await server.close(); }
   });
 

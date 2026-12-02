@@ -805,6 +805,12 @@ source, with rendered and real-model acceptance owned by the editor UI boundary.
 - safe local-process detection descriptors for local providers;
 - optional legacy-profile migration descriptors.
 
+In 0.3 development, the broker looks up `quotaTelemetry.errorFields` by the upstream
+error type or numeric error code. Field names can identify a top-level property
+or a nested path such as `metadata.headers`. OpenRouter declares the rate-limit
+details in its 429 body and the credit details in its 402 body. Recipients with
+hidden quota still receive the error code and `metadata.limit_source`.
+
 The canonical schema is `packages/protocol/src/providers/contributions/v1.ts`. First-party contributions live in `packages/plugins/<providerId>/src/provider/contribution.ts` and are projected through the same plugin contribution registry used by third-party plugins. Built-in providers must not bypass this path.
 
 ### Provider connections
