@@ -8,7 +8,9 @@ import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PRO
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionBoardAuthoredItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
+import { bindSessionBoardMutationRequestV1, SessionBoardAuthoredItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
+import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
+import { applySessionBoardItemPlacementV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/registerSessionSystemRecordRoutes';
@@ -25,23 +27,23 @@ import { inTx } from '@/storage/inTx';
 import { readPublishedSessionSurfaceItemInTx } from '@/app/session/systemRecords/sessionSystemRecordService';
 import { mutateSessionBoard } from './service';
 
-async function importCliModule<T>(specifier: string): Promise<T> {
+async function importWorkspaceSource<T>(specifier: string): Promise<T> {
     // Exercise workspace source without widening the server compiler's root.
     return import(specifier) as Promise<T>;
 }
 
 function readCliModules() {
     return Promise.all([
-        importCliModule<{
+        importWorkspaceSource<{
             runWithServerHttpBaseUrl: <T>(url: string, run: () => Promise<T>) => Promise<T>;
         }>('../../../../../cli/src/api/client/serverHttpBaseUrl'),
-        importCliModule<{
+        importWorkspaceSource<{
             createSessionBoardActionDeps: (options: unknown) => Pick<ActionExecutorDeps, 'sessionBoardAction' | 'sessionBoardPrepareItem'>;
         }>('../../../../../cli/src/session/board/sessionBoardActionDeps'),
-        importCliModule<{
+        importWorkspaceSource<{
             createCliApprovalsArtifactStore: (options: unknown) => Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsGet' | 'approvalsUpdate'>;
         }>('../../../../../cli/src/session/actions/approvals/artifactStore'),
-        importCliModule<{
+        importWorkspaceSource<{
             RpcHandlerManager: new (options: unknown) => {
                 registerHandler: (method: string, handler: (input: unknown) => Promise<unknown>) => void;
                 invokeLocal: {
@@ -50,10 +52,10 @@ function readCliModules() {
                 };
             };
         }>('../../../../../cli/src/api/rpc/RpcHandlerManager'),
-        importCliModule<{
+        importWorkspaceSource<{
             registerApprovalRpcHandlers: (options: unknown) => void;
         }>('../../../../../cli/src/rpc/handlers/approvals'),
-        importCliModule<{
+        importWorkspaceSource<{
             createUnavailableActionTransportDeps: () => ActionExecutorDeps;
         }>('../../../../../cli/src/testkit/actionTransportDeps'),
     ]);
@@ -71,6 +73,46 @@ describe('Session visual creator persistence', () => {
         cliModules = await readCliModules();
     }, 300_000);
     afterAll(async () => { resetSessionSystemRecordsProtocolV1ActivationForTests(); await harness?.close(); });
+
+    it('stores the installed Design Panel widget and its Session and Run bindings through the Board route', async () => {
+        const account = await db.account.create({ data: { publicKey: `design-panel-${randomUUID()}`, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const address = { serverId: 'design-home', sessionId: session.id };
+        const runId = randomUUID();
+        const { designPanelPublication } = await importWorkspaceSource<{
+            designPanelPublication: (runId: string, session: typeof address) => { source: SessionSurfaceItemV1['source'] };
+        }>('../../../../../../packages/plugins/design/src/workflows/designPanel');
+        const { source } = designPanelPublication(runId, address);
+        const content = { v: 1, title: 'Design panel', frame: 'card', destination: 'both',
+            height: { mode: 'auto', fallback: 'regular' }, source } satisfies SessionSurfaceItemV1;
+        const placement = applySessionBoardItemPlacementV1({ v: 1, tabs: [] }, {
+            itemId: runId, placement: { tabId: 'happier.design', tabTitle: 'Design' },
+        });
+        if (!placement.ok) throw new Error(placement.error);
+        const headers = { 'x-test-user-id': account.id,
+            [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE };
+        const mutation = bindSessionBoardMutationRequestV1({ sessionId: session.id, mutation: {
+            operation: 'upsert_item', itemId: runId, expectedItemRevision: null, destination: content.destination,
+            itemContent: { t: 'plain', v: content },
+            placement: { expectedLayoutRevision: null, layoutContent: { t: 'plain', v: placement.layout } },
+        } });
+        const app = createAuthenticatedTestApp();
+        registerSessionBoardRoutes(app);
+        registerSessionSystemRecordRoutes(app);
+        try {
+            const write = await app.inject({ method: mutation.method, url: mutation.path, headers, payload: mutation.body });
+            expect(write.statusCode, write.body).toBe(200);
+            expect(write.json()).toMatchObject({ operation: 'upsert_item', itemId: runId, outcome: 'created', layoutRevision: expect.any(String) });
+            const read = await app.inject({ method: 'GET', headers,
+                url: `/v2/sessions/${session.id}/system-records/record?owner=host&namespace=surface&kind=item.v1&localId=${runId}` });
+            expect(read.statusCode, read.body).toBe(200);
+            const record = SessionSystemRecordStoredReadResponseSchema.parse(read.json()).record;
+            expect(record?.content).toMatchObject({ t: 'plain', v: { destination: 'both', source: { kind: 'widget', instance: {
+                id: runId, definition: { kind: 'installed', surface: { pluginId: 'happier.design', localId: 'panel-card' } },
+                bindings: { session: { kind: 'value', value: address }, panelRunId: { kind: 'value', value: runId } },
+            } } } });
+        } finally { await app.close(); }
+    });
 
     it('persists an approved CLI visual through registered HTTP routes and replays its exact transcript reference', async () => {
         const account = await db.account.create({ data: { publicKey: `visual-action-${randomUUID()}`, encryptionMode: 'plain' } });
