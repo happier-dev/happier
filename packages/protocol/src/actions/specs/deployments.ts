@@ -507,6 +507,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1, 'Change environment controller', '/v1/deployments/environments/:environmentId/controller', 'Move coordination of Environment jobs and checks to the selected controller Machine. The running workload stays on its existing target.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, 'Link deployment target', '/v1/deployments/environments/:environmentId/targets', 'Link a reviewed runtime or data target to an Environment at its expected revision. Use the target catalog to obtain the target’s supported placement and operands.'),
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('link'),
+    // The operation runner requires identical intent and a recorded no-effect failure before opening a fresh attempt.
+    operationReentry: snapshot => snapshot.error?.errorCode === 'railway_options_unavailable' ? 'freshEquivalentInput' : 'replay',
     requesterAccountContentDemandForInput: (input: unknown) => {
       const link = readRecord(input);
       return !('contentArtifactId' in link) || link.role === 'runtime' && readRecord(link.source).kind === 'plugin';

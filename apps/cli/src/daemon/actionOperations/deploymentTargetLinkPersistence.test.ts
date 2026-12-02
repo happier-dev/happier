@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getActionSpec } from '@happier-dev/protocol/actions';
-import { readDeploymentActionOperationRequestIdV1, type DeploymentTargetLinkActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetLinkCreateIntentInputV1Schema, readDeploymentActionOperationRequestIdV1, type DeploymentTargetLinkActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { createActionOperationRunner } from './actionOperationRunner';
@@ -35,6 +35,35 @@ function runnerFor(store: ReturnType<typeof createActionOperationStore>) {
 }
 
 describe('deployment target link operation retention', () => {
+  it.each([false, true, undefined])('reopens the refused Railway read only with no provider effect (%s)', async effectAttempted => {
+    let operations = 0;
+    const runtime = createHostActionOperationRuntime({ machineId: scope.machineId, serverId: 'home',
+      resolveAccountId: async () => scope.accountId, generateOperationId: () => `link-attempt-${++operations}` });
+    const unavailable = { ok: false as const, errorCode: 'railway_options_unavailable', error: 'railway_options_unavailable',
+      ...(effectAttempted === undefined ? {} : { effectAttempted }) };
+    const result = { ok: true, environmentId: 'environment', revision: 2, targetLinkId: 'runtime', targetLinkRevision: 1 };
+    let reads = 0;
+    const { provisioned: _provisioned, provider, ...intent } = recovery;
+    const create = DeploymentTargetLinkCreateIntentInputV1Schema.parse({ ...intent, providerCreate: {
+      credentialRef: credential, credentialPrincipal: provider.credentialPrincipal,
+      providerAccountId: provider.providerIdentity.providerAccountId, providerEnvironment: provider.providerEnvironment,
+      resourceName: 'reviewed-name',
+    } });
+    const request = { actionId, input: create, context: {
+      actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: scope.accountId,
+    }, execute: async () => ++reads === 1 ? unavailable : { ok: true, result } } satisfies Parameters<typeof runtime.runActionOperation>[0];
+
+    expect(await runtime.runActionOperation(request)).toMatchObject(unavailable);
+    if (effectAttempted === false) {
+      expect(await runtime.runActionOperation(request)).toEqual({ ok: true, result });
+      expect(await runtime.runActionOperation(request)).toEqual({ ok: true, result });
+      expect(reads).toBe(2);
+    } else {
+      expect(await runtime.runActionOperation(request)).toMatchObject(unavailable);
+      expect(reads).toBe(1);
+    }
+  });
+
   it.each(['age', 'overflow'] as const)('retains native creation evidence past activity %s while association remains prunable', boundary => {
     let clock = 1_000;
     const store = createActionOperationStore({ now: () => clock });
