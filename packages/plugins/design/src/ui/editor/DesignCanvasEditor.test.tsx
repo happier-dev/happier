@@ -11,7 +11,7 @@ import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
-import { editDesignWorkLayers, type DesignLayerEditV1 } from '../../artifacts/designWorkV1.js';
+import { editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1 } from '../../artifacts/designWorkV1.js';
 import { parseDesignCssLines } from './designEditorParts.js';
 
 beforeAll(() => {
@@ -345,11 +345,10 @@ describe('DesignCanvasEditor', () => {
       await act(async () => codeTab.click());
       expect(codeTab.getAttribute('aria-selected')).toBe('true');
       expect(editor.container.querySelector('.dce-code')?.textContent).toBe('<frame id="pricing-page" />');
-      const picker = editor.container.querySelector<HTMLSelectElement>('select[aria-label="Export format"]')!;
-      await act(async () => {
-        picker.value = 'tokens-json';
-        picker.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
+      const formats = editor.container.querySelector('[role="menu"][aria-label="Export formats"]')!;
+      await act(async () => [...formats.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+        .find(option => option.textContent === 'tokens-json')!.click());
       expect(editor.container.querySelector('.dce-code')?.textContent).toBe('{"tokens":{}}');
     } finally {
       await editor.unmount();
@@ -368,8 +367,8 @@ describe('DesignCanvasEditor', () => {
       expect([...body().querySelectorAll<HTMLInputElement>('.dce-f input')].filter((input) => input.value === '')).toEqual([]);
       for (const unset of ['Gradient', 'Blend', 'Rotate', 'Filter', 'Backdrop', 'Stroke']) expect(field(unset)).toBeUndefined();
       // Sizing reads as a mode: the card grows along its row, and its height hugs its content.
-      expect(body().querySelector<HTMLSelectElement>('select[aria-label="Width sizing"]')!.value).toBe('fill');
-      expect(body().querySelector<HTMLSelectElement>('select[aria-label="Height sizing"]')!.value).toBe('hug');
+      expect(body().querySelector('button[aria-label="Width sizing"]')!.closest('.dce-size')!.classList.contains('fill')).toBe(true);
+      expect(body().querySelector('button[aria-label="Height sizing"]')!.closest('.dce-size')!.classList.contains('hug')).toBe(true);
       // A bound fill reads by its token name beside its swatch, and a typed token name writes the binding.
       const fill = body().querySelector<HTMLInputElement>('.dce-f input[aria-label="Background"]')!;
       expect(fill.value).toBe('--card');
@@ -382,11 +381,9 @@ describe('DesignCanvasEditor', () => {
       });
       expect(editor.onEdit).toHaveBeenLastCalledWith('pricing-page', [{ op: 'set_styles', nodeId: layerId, styles: { background: 'var(--sc-muted)' } }]);
       // Choosing Hug pins the width to its content and stops the row from growing it.
-      const width = body().querySelector<HTMLSelectElement>('select[aria-label="Width sizing"]')!;
-      await act(async () => {
-        width.value = 'hug';
-        width.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      await act(async () => body().querySelector<HTMLButtonElement>('button[aria-label="Width sizing"]')!.click());
+      await act(async () => [...body().querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Width sizing options"] [role="menuitemradio"]')]
+        .find(option => option.textContent === 'Hug')!.click());
       expect(editor.onEdit).toHaveBeenLastCalledWith('pricing-page', [{ op: 'set_styles', nodeId: layerId, styles: { width: 'fit-content', 'flex-grow': '0' } }]);
       // The section's + reveals every property it can still take, so the full Inspector stays one press away.
       await act(async () => editor.button('Add effects property')!.click());
@@ -895,4 +892,274 @@ it('reorders and reparents against the unfiltered tree and leaves cycle rejectio
     await act(async () => drag('Find container', 'Find child', 12));
     expect(() => editDesignWorkLayers(work, frameId, editor.onEdit.mock.calls.at(-1)?.[1] ?? [], 2)).toThrow('A layer cannot move inside itself.');
   } finally { await editor.unmount(); }
+});
+
+describe('Studio visible controls', () => {
+  const frameId = 'pricing-page';
+  const menu = (container: HTMLElement, label: string) => container.querySelector<HTMLElement>(`[role="menu"][aria-label="${label}"]`);
+  const item = (container: HTMLElement, label: string, name: string) => [...(menu(container, label)?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    .find(candidate => candidate.textContent?.includes(name));
+  const key = (target: Element, init: KeyboardEventInit) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, cancelable: true, ...init }));
+  });
+
+  /** A Studio whose edits land in its Work, as the mounted owner does once the Action acknowledges them. */
+  async function live(props: Partial<DesignCanvasEditorProps> = {}) {
+    const element = document.createElement('div');
+    document.body.append(element);
+    containers.push(element);
+    const root = createRoot(element);
+    let work = props.work ?? createPricingWork();
+    let version = 1;
+    const onEdit = vi.fn((id: string, operations: DesignLayerEditV1[]) => {
+      work = editDesignWorkLayers(work, id, operations, ++version).work;
+      render();
+    });
+    const render = () => root.render(<DesignCanvasEditor title="Studio" chrome="studio" canEdit readCode={async () => ''}
+      {...props} work={work} onEdit={onEdit} />);
+    await act(async () => render());
+    const inserted = () => {
+      const operations = onEdit.mock.calls.at(-1)?.[1] ?? [];
+      const insert = operations[0];
+      if (insert?.op !== 'insert_layers') throw new Error('Expected an insert');
+      const node = insert.layerTree.nodes[insert.layerTree.roots[0]!]!;
+      if (node.kind !== 'element') throw new Error('Expected an element');
+      return { insert, node };
+    };
+    return {
+      element, onEdit, inserted, work: () => work,
+      inspectorName: () => element.querySelector('.dce-ih b')?.textContent,
+      choose: async (name: string) => {
+        await act(async () => element.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+        await act(async () => item(element, 'Insert', name)!.click());
+      },
+      unmount: () => act(async () => root.unmount()),
+    };
+  }
+
+  it('Insert puts a Rectangle, Circle, Button and Vertical stack in the frame through insert_layers and selects each', async () => {
+    const studio = await live();
+    try {
+      const tools = [...studio.element.querySelectorAll('.dce-tools > button, .dce-tools > span > button')].map(button => button.getAttribute('aria-label'));
+      expect(tools.indexOf('Insert')).toBe(tools.indexOf('Text') + 1);
+      await studio.choose('Rectangle');
+      expect(studio.onEdit).toHaveBeenLastCalledWith(frameId, [expect.objectContaining({ op: 'insert_layers', parentId: null })]);
+      expect(studio.inserted().node).toMatchObject({ tag: 'div', styles: { width: '160px', height: '100px', 'border-radius': '12px' } });
+      expect(studio.inserted().node.styles.background).toBeTruthy();
+      expect(studio.inspectorName()).toBe('Rectangle');
+      await studio.choose('Circle');
+      expect(studio.inserted().node).toMatchObject({ tag: 'div', styles: { width: '96px', height: '96px', 'border-radius': '9999px' } });
+      expect(studio.inspectorName()).toBe('Ellipse');
+      await studio.choose('Button');
+      expect(studio.inserted().node).toMatchObject({ tag: 'button', styles: { display: 'inline-flex' } });
+      expect(studio.inspectorName()).toBe('Button');
+      // A selected container takes the next insert: the stack lands inside it, in its flow.
+      await studio.choose('Vertical stack');
+      const stack = studio.inserted();
+      expect(stack.node).toMatchObject({ tag: 'div', styles: { display: 'flex', 'flex-direction': 'column', gap: '12px', padding: '16px' } });
+      expect(studio.inspectorName()).toBe('Stack');
+      await studio.choose('Rectangle');
+      expect(studio.inserted().insert.parentId).toBe(stack.insert.layerTree.roots[0]);
+      expect(studio.inserted().node.styles.position).toBeUndefined();
+      // R and O insert from the keyboard, Escape first so the stack is no longer the parent.
+      const scope = studio.element.querySelector('.dce')!;
+      await key(scope, { key: 'Escape' });
+      await key(scope, { key: 'o' });
+      expect(studio.inserted().node.styles).toMatchObject({ 'border-radius': '9999px' });
+      expect(studio.inserted().insert.parentId).toBeNull();
+      await key(scope, { key: 'r' });
+      expect(studio.inserted().node.styles).toMatchObject({ width: '160px', height: '100px' });
+      expect(studio.onEdit).toHaveBeenCalledTimes(7);
+    } finally { await studio.unmount(); }
+  });
+
+  it('Image opens a hidden image chooser and inserts the chosen file through onInsertImage, from the menu and from I', async () => {
+    const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => undefined);
+    const studio = await live({ onInsertImage });
+    try {
+      const chooser = studio.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+      expect(chooser.hidden).toBe(true);
+      expect(chooser.accept).toBe('image/png,image/jpeg,image/webp,image/svg+xml');
+      const opened = vi.spyOn(chooser, 'click').mockImplementation(() => undefined);
+      await studio.choose('Image');
+      expect(opened).toHaveBeenCalledTimes(1);
+      await key(studio.element.querySelector('.dce')!, { key: 'i' });
+      expect(opened).toHaveBeenCalledTimes(2);
+      const file = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' });
+      Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+      await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onInsertImage).toHaveBeenCalledWith(file, { frameId, parentId: null });
+    } finally { await studio.unmount(); }
+  });
+
+  it('Insert on a blank page seeds its first frame with the shape, and an image waits for that frame', async () => {
+    const onCreateFrame = vi.fn(async (_pageId: string | null, _layerTree?: DesignLayerTreeV1) => 'seeded');
+    const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => undefined);
+    const studio = await live({ initialPageId: 'components', onCreateFrame, onInsertImage });
+    try {
+      await studio.choose('Rectangle');
+      expect(studio.onEdit).not.toHaveBeenCalled();
+      expect(onCreateFrame).toHaveBeenLastCalledWith('components', expect.objectContaining({ roots: [expect.any(String)] }));
+      const seeded = onCreateFrame.mock.calls.at(-1)![1]!;
+      expect(seeded.nodes[seeded.roots[0]!]).toMatchObject({ tag: 'div', styles: { width: '160px', height: '100px' } });
+      await studio.choose('Image');
+      const chooser = studio.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+      const file = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' });
+      Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+      await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onCreateFrame).toHaveBeenLastCalledWith('components');
+      expect(onInsertImage).toHaveBeenCalledWith(file, { frameId: 'seeded', parentId: null });
+    } finally { await studio.unmount(); }
+  });
+
+  it('the Fill token picker lists the mode’s colour tokens with swatches and binds the chosen one through set_styles', async () => {
+    const work = createPricingWork();
+    const layerId = layerIdByName(work, frameId, 'Team card');
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
+    try {
+      const trigger = editor.container.querySelector<HTMLButtonElement>('button[aria-label="Background token"]')!;
+      await act(async () => trigger.click());
+      const rows = [...menu(editor.container, 'Background tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      const names = rows.map(row => row.textContent);
+      expect(names).toEqual(expect.arrayContaining([expect.stringContaining('--primary'), expect.stringContaining('--card')]));
+      expect(names.some(name => name?.includes('--radius'))).toBe(false);
+      expect(rows.every(row => row.querySelector<HTMLElement>('.sw')?.style.background)).toBe(true);
+      expect(rows.find(row => row.textContent?.includes('--card'))?.getAttribute('aria-checked')).toBe('true');
+      await act(async () => rows.find(row => row.textContent?.includes('--primary'))!.click());
+      expect(editor.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { background: 'var(--sc-primary)' } }]);
+      expect(menu(editor.container, 'Background tokens')).toBeNull();
+    } finally { await editor.unmount(); }
+    const viewer = await mount({ work, chrome: 'studio', canEdit: false, initialSelection: { frameId, layerId } });
+    try {
+      expect(viewer.container.querySelector('button[aria-label="Background token"]')).toBeNull();
+    } finally { await viewer.unmount(); }
+  });
+
+  it('100% sits beside Fit, − and + in the zoom pill, and ⌘1 / Ctrl+1 sets it too', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialCamera: { x: 0, y: 0, zoom: 0.28 } });
+    try {
+      const zoom = editor.container.querySelector<HTMLElement>('.dce-tools .dce-zoomctl')!;
+      const readout = () => zoom.querySelector('.fit')?.textContent;
+      expect([...zoom.querySelectorAll('button')].map(button => button.getAttribute('aria-label')))
+        .toEqual(['Zoom out', 'Zoom to fit', 'Zoom in', 'Zoom to 100%']);
+      expect(readout()).toBe('28%');
+      await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom to 100%"]')!.click());
+      expect(readout()).toBe('100%');
+      await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')!.click());
+      expect(readout()).not.toBe('100%');
+      await key(editor.container.querySelector('.dce')!, { key: '1', metaKey: true });
+      expect(readout()).toBe('100%');
+      await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!.click());
+      await key(editor.container.querySelector('.dce')!, { key: '1', ctrlKey: true });
+      expect(readout()).toBe('100%');
+    } finally { await editor.unmount(); }
+  });
+
+  it('Undo and Redo sit in the Studio band, follow canUndo / canRedo and replay through onUndo / onRedo', async () => {
+    const onUndo = vi.fn();
+    const onRedo = vi.fn();
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: true, canUndo: true, canRedo: false, onUndo, onRedo });
+    try {
+      const undo = editor.container.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+      const redo = editor.container.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Redo"]')!;
+      expect(undo.title).toContain('⌘Z');
+      expect(redo.title).toContain('⇧⌘Z');
+      expect(undo.disabled).toBe(false);
+      expect(redo.disabled).toBe(true);
+      await act(async () => undo.click());
+      await act(async () => redo.click());
+      expect(onUndo).toHaveBeenCalledTimes(1);
+      expect(onRedo).not.toHaveBeenCalled();
+    } finally { await editor.unmount(); }
+    const viewer = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false, canUndo: true, onUndo });
+    try {
+      expect(viewer.container.querySelector('button[aria-label="Undo"]')).toBeNull();
+    } finally { await viewer.unmount(); }
+  });
+
+  it('a Layers row menu duplicates, moves up and down, and deletes its layer, selecting the row it acts on', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = { roots: ['a', 'b', 'c'], nodes: Object.fromEntries(['a', 'b', 'c'].map(id => [id, {
+      kind: 'element', namespace: 'html', tag: 'div', styles: {}, attributes: { 'data-name': `Layer ${id}` }, children: [],
+    }])) };
+    const studio = await live({ work });
+    const row = (name: string) => [...studio.element.querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(element => element.querySelector('.t')?.textContent === name)!;
+    const act_ = async (name: string, action: string) => {
+      await act(async () => row(name).querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${name}"]`)!.click());
+      expect(row(name).getAttribute('aria-selected')).toBe('true');
+      const choice = item(studio.element, `${name} actions`, action)!;
+      await act(async () => choice.click());
+      return choice;
+    };
+    const roots = () => studio.work().frames[frameId]!.layerTree.roots;
+    try {
+      await act(async () => row('Layer a').querySelector<HTMLButtonElement>('button[aria-label="Actions for Layer a"]')!.click());
+      expect(item(studio.element, 'Layer a actions', 'Move up')!.disabled).toBe(true);
+      await act(async () => row('Layer a').querySelector<HTMLButtonElement>('button[aria-label="Actions for Layer a"]')!.click());
+      await act_('Layer a', 'Move down');
+      expect(roots()).toEqual(['b', 'a', 'c']);
+      await act_('Layer c', 'Move up');
+      expect(roots()).toEqual(['b', 'c', 'a']);
+      await act_('Layer b', 'Duplicate');
+      expect(roots()).toHaveLength(4);
+      expect(roots()[0]).toBe('b');
+      await act_('Layer a', 'Delete');
+      expect(roots()).not.toContain('a');
+      expect(studio.onEdit).toHaveBeenCalledTimes(4);
+    } finally { await studio.unmount(); }
+  });
+
+  it('leaves no native select, dialog or visible file input anywhere in the editable Studio', async () => {
+    const work = createPricingWork();
+    const layerId = layerIdByName(work, frameId, 'Team card');
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId },
+      onInsertImage: async () => undefined, onImportFigma: () => undefined, readCode: async () => 'code' });
+    const natives = () => editor.container.querySelectorAll('select, dialog, input[type="file"]:not([hidden])');
+    try {
+      expect(natives()).toHaveLength(0);
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+      expect(natives()).toHaveLength(0);
+      const width = editor.container.querySelector<HTMLButtonElement>('button[aria-label="Width sizing"]')!;
+      await act(async () => width.click());
+      expect(menu(editor.container, 'Width sizing options')).not.toBeNull();
+      expect(natives()).toHaveLength(0);
+      const code = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-itabs [role="tab"]')].find(tab => tab.textContent === 'Code')!;
+      await act(async () => code.click());
+      expect(natives()).toHaveLength(0);
+    } finally { await editor.unmount(); }
+  });
+
+  it('paints snap guides as whole-pixel, 1px lines', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = { roots: ['moved', 'still'], nodes: Object.fromEntries(['moved', 'still'].map(id => [id, {
+      kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': id }, children: [],
+      styles: { position: 'absolute', left: '0px', top: '0px', width: '20px', height: '20px' },
+    }])) };
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialCamera: { x: 0.4, y: 0.3, zoom: 1 } });
+    try {
+      const host = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!;
+      const layer = (id: string) => host.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)!;
+      layer('moved').getBoundingClientRect = () => new DOMRect(25.2, 30.6, 20, 20);
+      layer('still').getBoundingClientRect = () => new DOMRect(60.7, 30.6, 20.3, 20);
+      const press = (target: Element, type: string, x: number, y: number) => target.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, composed: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y,
+      }));
+      await act(async () => {
+        press(layer('moved'), 'pointerdown', 30, 40);
+        press(host, 'pointermove', 43, 40);
+      });
+      const guides = [...editor.container.querySelectorAll<HTMLElement>('.dce-snap-guide')].filter(guide => guide.style.display === 'block');
+      expect(guides.length).toBeGreaterThan(0);
+      for (const guide of guides) {
+        for (const value of [guide.style.left, guide.style.top, guide.style.width, guide.style.height]) {
+          expect(Number.isInteger(parseFloat(value))).toBe(true);
+        }
+        expect([guide.style.width, guide.style.height]).toContain('1px');
+      }
+      await act(async () => press(host, 'pointerup', 43, 40));
+    } finally { await editor.unmount(); }
+  });
 });

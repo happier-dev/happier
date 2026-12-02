@@ -82,15 +82,12 @@ describe('hosted Design editor mounted observation', () => {
             editorOptions: { initialSelection: { frameId, layerId } }, onStatus: () => {}, readOnly,
         }); });
         await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')!.click());
-        const formats = host.querySelector<HTMLSelectElement>('select[aria-label="Export format"]');
-        expect(formats).not.toBeNull();
-        expect([...formats!.options]).toHaveLength(10);
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode,
             expect.objectContaining({ frameId, nodeId: layerId, viewportId: expect.any(String) }), expect.anything());
-        await act(async () => {
-            formats!.value = 'tokens-json';
-            formats!.dispatchEvent(new Event('change', { bubbles: true }));
-        });
+        await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
+        const formats = [...host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Export formats"] [role="menuitemradio"]')];
+        expect(formats).toHaveLength(10);
+        await act(async () => formats.find(option => option.textContent === 'tokens-json')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportTokens,
             { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json',
                 ...(readOnly ? { revision: { headerVersion: 1, bodyVersion: 1 } } : {}) }, expect.anything());
@@ -960,6 +957,46 @@ describe('Studio editing commands', () => {
         expect(f.clipboard('copy', new Map(), [], input)).toBe(false);
         expect(f.clipboard('paste', new Map([['text/plain', 'Native']]), [], input)).toBe(false);
         expect(f.writes()).toHaveLength(0);
+    });
+
+    it('drives Undo and Redo from the band buttons as acknowledged history allows', async () => {
+        const f = await studio();
+        const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
+        expect(band('Undo').disabled).toBe(true);
+        expect(band('Redo').disabled).toBe(true);
+        const original = Object.keys(f.nodes());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        const duplicated = Object.keys(f.nodes());
+        expect(band('Undo').disabled).toBe(false);
+        await act(async () => band('Undo').click());
+        expect(Object.keys(f.nodes())).toEqual(original);
+        expect(band('Undo').disabled).toBe(true);
+        expect(band('Redo').disabled).toBe(false);
+        await act(async () => band('Redo').click());
+        expect(Object.keys(f.nodes()).sort()).toEqual(duplicated.sort());
+        expect(f.writes()).toHaveLength(3);
+    });
+
+    it('inserts an Insert-menu shape and a chosen image through the layer edit Action', async () => {
+        const f = await studio();
+        const insert = async (name: string) => {
+            await act(async () => f.host.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+            await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Insert"] button')]
+                .find(button => button.textContent?.includes(name))!.click());
+        };
+        await act(async () => { f.key('Escape'); });
+        await insert('Rectangle');
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({
+            tag: 'div', attributes: { 'data-name': 'Rectangle' }, styles: expect.objectContaining({ width: '160px', height: '100px' }),
+        }));
+        const chooser = f.host.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+        const svg = '<svg viewBox="0 0 10 10"><rect width="4" height="4"/></svg>';
+        const file = new File([svg], 'shape.svg', { type: 'image/svg+xml' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+        Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'rect')).toBe(true);
+        expect(f.writes()).toHaveLength(2);
     });
 
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {

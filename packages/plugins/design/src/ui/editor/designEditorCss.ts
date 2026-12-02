@@ -187,7 +187,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 /* overlays: viewport pixels, painted from the store without React */
 .dce-ov{position:absolute;left:0;top:0;pointer-events:none;z-index:5}
 .dce-selbox{position:absolute;left:0;top:0;border:1.5px solid var(--dce-sel);border-radius:2px;pointer-events:none;display:none}
-.dce-snap-guide{display:none;position:absolute;pointer-events:none;background:var(--dce-sel)}
+.dce-snap-guide{display:none;position:absolute;pointer-events:none;background:var(--dce-sel);z-index:1}
 .dce-selbox.twin{border-style:dashed;border-color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
 .dce-selbox .h{position:absolute;width:7px;height:7px;background:var(--dce-handle);border:1.5px solid var(--dce-sel);border-radius:1px;pointer-events:auto}
 .dce-canvas[data-readonly] .dce-selbox .h{display:none}
@@ -284,9 +284,12 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-size em{flex:1;min-width:0;font-style:normal;color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dce-size.hug em:not(:empty)::before{content:'· '}
 .dce-size.fill em,.dce-size.fixed em{display:none}
-.dce-size select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}
-.dce-size select:disabled{cursor:default}
-.dce-size.fixed select{left:auto;width:28px}.dce-f.num{width:76px;flex:none}
+.dce-sizepick{display:grid;place-items:center;width:16px;height:var(--dce-field-h);color:var(--dce-text3);flex:none}
+.dce-sizepick:disabled{cursor:default}
+/* Fill and Hug have nothing to type: the whole field opens the sizing menu, as Fixed's chevron does. */
+.dce-size:not(.fixed) > .dce-crumbw{position:absolute;inset:0}
+.dce-size:not(.fixed) .dce-sizepick{width:100%;justify-items:end;padding-right:var(--dce-field-pr)}
+.dce-sizemenu{width:132px}.dce-f.num{width:76px;flex:none}
 .dce-f.num input{text-align:right}
 .dce-row2 .dce-f:not(.num){flex:1}
 .dce-tok{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--dce-border);color:var(--dce-text);white-space:nowrap;flex:1;min-width:0}
@@ -346,4 +349,31 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-sharemenu .dce-mi em{white-space:normal}
 .dce-zoomctl .dce-ib{width:24px;height:24px}
 .dce-zoomctl .dce-ib svg{width:14px;height:14px}
+/* Studio Insert, row actions, token and format pickers: one menu row (.dce-mi2) in every DesignMenu */
+.dce-tools .tb[aria-expanded=true]{background:var(--dce-row-sel)}
+.dce-insmenu{width:216px}
+.dce-lmenu .dce-hr{display:block;margin:4px 6px}
+.dce-mi2 .dce-kbd{margin-left:auto}
+.dce-mi2:disabled{opacity:var(--dce-btn-disabled);cursor:default;background:none}
+.dce-mi2.danger,.dce-mi2.danger svg{color:var(--happier-plugin-color-red,#FF3B30)}
+.dce-mi2 .sw{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent);flex:none}
+.dce-rowmenu{width:192px}
+.dce-tokmenu{width:240px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
+.dce-fmtmenu{max-height:360px;overflow-y:auto;scrollbar-width:thin}
+.dce-fpick{display:flex;align-items:center;gap:2px;min-width:0}
+.dce-fpick > .dce-f{flex:1}
+.dce-tokpick{width:24px;height:24px}
+.dce-crumbw:has(> .dce-fmtpick){flex:1;min-width:0}
+.dce-fmtpick{width:100%;cursor:pointer;text-align:left}
+.dce-fmtpick .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-lr .act{display:none;flex:none;margin-left:auto}
+.dce-lr:hover .act,.dce-lr.on .act,.dce-lr .act:focus-within,.dce-lr .act:has([aria-expanded=true]){display:inline-flex}
+.dce-lr .act + .eye{margin-left:0}
+.dce-lr .act .dce-ib{width:22px;height:22px;border-radius:6px}
+.dce-lr .act .dce-ib svg{width:14px;height:14px}
+.dce-hist{display:inline-flex;align-items:center;gap:2px;flex:none}
+.dce-ib:disabled{opacity:var(--dce-btn-disabled);cursor:default;background:none;color:var(--dce-text2)}
+.dce-zoomctl .one{height:24px;padding:0 6px;border-radius:8px;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dce-zoomctl .one:hover{background:var(--dce-row-sel);color:var(--dce-text)}
+.dce-tools .dce-zoomctl .one{height:30px;padding:0 8px;border-radius:15px}
 `;

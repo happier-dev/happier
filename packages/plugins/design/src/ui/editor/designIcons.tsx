@@ -99,6 +99,11 @@ const PATHS = {
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+  circle: '<circle cx="12" cy="12" r="7.5"/>',
+  button: '<rect x="3.5" y="7.5" width="17" height="9" rx="4.5"/><path d="M9 12h6"/>',
+  arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  trash: '<path d="M4.5 7h15M10 4h4M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12M10 11v6M14 11v6"/>',
   external: '<path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
   swatch: '<path d="M4 17.5V5a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 11 5v12.5a3.5 3.5 0 0 1-7 0Z"/><path d="m11 8.5 3.4-3.4a1.5 1.5 0 0 1 2.1 0l2.8 2.8a1.5 1.5 0 0 1 0 2.1L11.5 17.8"/><path d="M7.5 17.5h.01"/>',
 } as const;

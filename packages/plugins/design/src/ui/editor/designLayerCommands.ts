@@ -61,6 +61,58 @@ export function moveDesignLayer(tree: DesignLayerTreeV1, move: DesignLayerMove):
   return { op: 'move', nodeId, parentId: to.parentId, index };
 }
 
+/** The sibling a layer swaps places with when it moves one step up (-1) or down (1) its parent's list. */
+export function designLayerNeighbour(tree: DesignLayerTreeV1, nodeId: string, direction: -1 | 1): string | undefined {
+  const at = designLayerLocation(tree, nodeId);
+  if (!at) return;
+  const parent = at.parentId ? tree.nodes[at.parentId] : undefined;
+  const siblings = at.parentId ? (parent?.kind === 'element' ? parent.children : []) : tree.roots;
+  return siblings[at.index + direction];
+}
+
+export type DesignShapeKind = 'rectangle' | 'ellipse' | 'button' | 'stack';
+const SHAPES: Readonly<Record<DesignShapeKind, Readonly<{ name: string; tag: string; label?: string; styles: Readonly<Record<string, string>> }>>> = {
+  rectangle: { name: 'Rectangle', tag: 'div', styles: { width: '160px', height: '100px', 'border-radius': '12px', background: '#D9D9DE' } },
+  ellipse: { name: 'Ellipse', tag: 'div', styles: { width: '96px', height: '96px', 'border-radius': '9999px', background: '#D9D9DE' } },
+  button: {
+    name: 'Button', tag: 'button', label: 'Button',
+    styles: {
+      display: 'inline-flex', 'align-items': 'center', 'justify-content': 'center', gap: '8px', height: '40px', padding: '0 16px',
+      border: '0', 'border-radius': '10px', background: '#1C1C1E', color: '#FFFFFF', 'font-size': '15px', 'line-height': '20px',
+      'font-weight': '600', 'white-space': 'nowrap',
+    },
+  },
+  stack: {
+    name: 'Stack', tag: 'div',
+    styles: { display: 'flex', 'flex-direction': 'column', gap: '12px', padding: '16px', width: '240px', 'min-height': '96px',
+      'border-radius': '12px', background: 'rgba(120, 120, 128, 0.12)' },
+  },
+};
+
+/**
+ * A new shape layer from the Insert menu. `at` places it absolutely in its frame (a frame-root insert, beside Text);
+ * inside a container it stays in the container's flow.
+ */
+export function designShapeLayer(kind: DesignShapeKind, at?: Readonly<{ x: number; y: number }>): { layerId: string; layerTree: DesignLayerTreeV1 } {
+  const shape = SHAPES[kind];
+  const layerId = crypto.randomUUID();
+  const labelId = shape.label ? crypto.randomUUID() : undefined;
+  const position: Record<string, string> = at ? { position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px` } : {};
+  return {
+    layerId,
+    layerTree: {
+      roots: [layerId],
+      nodes: {
+        [layerId]: {
+          kind: 'element', namespace: 'html', tag: shape.tag, attributes: { 'data-name': shape.name },
+          styles: { ...position, ...shape.styles }, children: labelId ? [labelId] : [],
+        },
+        ...(labelId ? { [labelId]: { kind: 'text', text: shape.label! } } : {}),
+      },
+    },
+  };
+}
+
 export function designInsertionParent(tree: DesignLayerTreeV1, id?: string): string | null {
   const layer = id ? tree.nodes[id] : undefined;
   return id && layer?.kind === 'element' && layer.namespace === 'html'

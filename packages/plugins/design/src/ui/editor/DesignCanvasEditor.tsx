@@ -30,8 +30,9 @@ import type {
 } from '../../artifacts/designWorkV1.js';
 import { serializeDesignMarkup } from '../../artifacts/designCode.js';
 import {
-  DESIGN_LAYER_CLIPBOARD_TYPE, designInsertionParent, duplicateDesignLayers, isDesignEditableEvent,
-  moveDesignLayer, readDesignLayerClipboard, selectedDesignSubtrees, type DesignLayerInsertTarget, type DesignLayerMove,
+  DESIGN_LAYER_CLIPBOARD_TYPE, designInsertionParent, designLayerNeighbour, designShapeLayer, duplicateDesignLayers,
+  isDesignEditableEvent, moveDesignLayer, readDesignLayerClipboard, selectedDesignSubtrees, type DesignLayerInsertTarget,
+  type DesignLayerMove, type DesignShapeKind,
 } from './designLayerCommands.js';
 import {
   attachDesignCanvasGestures,
@@ -232,9 +233,29 @@ export type DesignShareChoice = Readonly<{
 type CanvasCommands = {
   zoomBy: (factor: number) => void;
   fit: () => void;
+  actualSize: () => void;
   editText: (frameId: string, layerId: string) => void;
 };
-const NO_COMMANDS: CanvasCommands = { zoomBy: () => undefined, fit: () => undefined, editText: () => undefined };
+const NO_COMMANDS: CanvasCommands = { zoomBy: () => undefined, fit: () => undefined, actualSize: () => undefined, editText: () => undefined };
+
+/** 100%: exactly one design pixel per screen pixel, about the canvas centre (a factor of the current zoom drifts). */
+function zoomToActualSize(store: DesignCanvasStore, box: Readonly<{ width: number; height: number }> | undefined) {
+  const { x, y, zoom } = store.camera();
+  const cx = (box?.width ?? 0) / 2;
+  const cy = (box?.height ?? 0) / 2;
+  store.setCamera({ x: Math.round(cx - (cx - x) / zoom), y: Math.round(cy - (cy - y) / zoom), zoom: 1 });
+}
+
+/** The Insert menu's rows: the shape each makes, its glyph and its key. */
+const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, string, string | null]> = [
+  ['rectangle', 'box', 'Rectangle', 'R'],
+  ['ellipse', 'circle', 'Circle', 'O'],
+  ['button', 'button', 'Button', null],
+  ['stack', 'autoV', 'Vertical stack', null],
+];
+const INSERT_IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/svg+xml';
+/** What the tool pill's Insert offers; absent when the viewer cannot edit. */
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void }>;
 /** A press on the canvas with a tool it does not own; `hit` is the frame under it, in that frame's design pixels. */
 type CanvasPress = Readonly<{
   tool: string;
@@ -431,6 +452,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
   const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
@@ -627,13 +649,57 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     deleteSelection: typeof onDeleteLayers;
     undo?: () => void | Promise<void>;
     redo?: () => void | Promise<void>;
+    insert?: CanvasInsert;
     copy(event: ClipboardEvent): void;
     paste(event: ClipboardEvent): void;
   }>(null);
+  // Frame and Text make what they name, select it, and hand the canvas back to Select.
+  const putToolDown = () => {
+    store.setTool('select');
+    setFrameMenu(false);
+  };
+  const framePage = work.nodes[pageId] ? pageId : null;
+  /** An empty page: its first frame arrives with the new layer already in it, then `then` runs on that frame. */
+  const seedFrame = (layerTree: DesignLayerTreeV1 | undefined, then: (frameId: string) => void) => {
+    if (!props.onCreateFrame) return;
+    void Promise.resolve(layerTree ? props.onCreateFrame(framePage, layerTree) : props.onCreateFrame(framePage)).then((frameId) => {
+      if (frameId) then(frameId);
+    });
+  };
+  const insertShape = (kind: DesignShapeKind) => {
+    putToolDown();
+    if (!editable) return;
+    const target = currentInsertionTarget();
+    // A frame-root shape lands where a Text press without a point would, so it is in view; a container keeps its flow.
+    const { layerId, layerTree } = designShapeLayer(kind, target?.parentId ? undefined : TEXT_INSET);
+    if (!target) {
+      seedFrame(layerTree, (frameId) => select(frameId, [layerId]));
+      return;
+    }
+    const viewport = viewportRef.current;
+    onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
+    select(target.frameId, [layerId], viewport?.frameId === target.frameId ? viewport.id : undefined);
+  };
+  const insertChosenImage = (file: File) => {
+    if (currentInsertionTarget()) void onInsertImage(file);
+    else seedFrame(undefined, (frameId) => void onInsertImage(file, { frameId, parentId: null }));
+  };
+  const canvasInsert: CanvasInsert | undefined = editable ? {
+    shape: insertShape,
+    ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
+  } : undefined;
+  const imageChooser = canvasInsert?.image ? (
+    <input ref={imageInput} type="file" aria-label="Insert image" hidden accept={INSERT_IMAGE_TYPES} onChange={(event) => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = '';
+      if (file) insertChosenImage(file);
+    }} />
+  ) : null;
   editorCommands.current = {
     duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers,
     undo: editable && props.canUndo ? props.onUndo : undefined,
     redo: editable && props.canRedo ? props.onRedo : undefined,
+    insert: canvasInsert,
     copy(event) {
       const frameId = activeFrameRef.current;
       const frame = frameId ? work.frames[frameId] : undefined;
@@ -673,12 +739,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     },
   };
 
-  // Frame and Text make what they name, select it, and hand the canvas back to Select.
-  const putToolDown = () => {
-    store.setTool('select');
-    setFrameMenu(false);
-  };
-  const framePage = work.nodes[pageId] ? pageId : null;
   createFrame.current = () => {
     putToolDown();
     if (!editable || !props.onCreateFrame) return;
@@ -700,11 +760,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       canvasCommands.current.editText(target.frameId, layerId);
       return;
     }
-    // An empty page: the first frame arrives with the text already in it.
-    if (!props.onCreateFrame) return;
     const { layerId, layerTree } = designTextLayer(TEXT_INSET);
-    void Promise.resolve(props.onCreateFrame(framePage, layerTree)).then((frameId) => {
-      if (!frameId) return;
+    seedFrame(layerTree, (frameId) => {
       select(frameId, [layerId]);
       canvasCommands.current.editText(frameId, layerId);
     });
@@ -734,6 +791,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           event.preventDefault();
           return;
         }
+        const insert = commands.insert;
+        if (insert && !command && !event.shiftKey && (key === 'r' || key === 'o' || (key === 'i' && insert.image))) {
+          event.preventDefault();
+          if (key === 'i') insert.image?.();
+          else insert.shape(key === 'r' ? 'rectangle' : 'ellipse');
+          return;
+        }
       }
       if (event.key === '.' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
@@ -749,6 +813,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         } else if (event.key === '0') {
           event.preventDefault();
           canvasCommands.current.fit();
+        } else if (event.key === '1') {
+          event.preventDefault();
+          canvasCommands.current.actualSize();
         }
         return;
       }
@@ -851,6 +918,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       store={store}
       agentLayerId={agent?.layerId ?? null}
       onMoveLayer={editable ? onMoveLayer : undefined}
+      layerActions={editable ? {
+        // The row's menu acts on the selection, so a row outside it becomes the selection first (as a press would).
+        open: (frameId, layerId, viewportId) => {
+          if (frameId !== activeFrameRef.current || !store.selection().includes(layerId)) select(frameId, [layerId], viewportId);
+        },
+        duplicate: onDuplicateLayers,
+        remove: onDeleteLayers,
+      } : undefined}
       onSelect={(frameId, id, viewportId, additive) => {
         select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
         if (chrome === 'touch') {
@@ -1027,6 +1102,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
         {figmaInput}
+        {imageChooser}
         <Canvas
           store={store}
           work={work}
@@ -1109,6 +1185,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
       {figmaInput}
+      {imageChooser}
       {studio && !focus ? (
         <header className="dce-band">
           <button
@@ -1121,6 +1198,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignIcon name="sidebar" />
           </button>
           <DesignWorkTitle title={props.title} {...(props.place ? { place: props.place } : {})} />
+          {editable && (props.onUndo || props.onRedo) ? (
+            <span className="dce-hist" role="group" aria-label="Undo and redo">
+              <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
+                disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
+                <DesignIcon name="undo" />
+              </button>
+              <button type="button" className="dce-ib" aria-label="Redo" title="Redo  ⇧⌘Z" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+                disabled={!props.canRedo || !props.onRedo} onClick={() => void props.onRedo?.()}>
+                <DesignIcon name="redo" />
+              </button>
+            </span>
+          ) : null}
           {linkedSession ? (
             <>
               <i className="dce-dv" />
@@ -1266,7 +1355,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
                   <DesignIcon name="plus" />Add frame
                 </button>
               ) : null}
-              <DesignZoomControl store={store} onFit={() => canvasCommands.current.fit()} />
+              <DesignZoomControl store={store} onFit={() => canvasCommands.current.fit()} onActualSize={() => canvasCommands.current.actualSize()} />
             </>
           }
         />
@@ -1331,6 +1420,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame ? { onNewFrame: newFrame } : {})}
           {...(addViewport ? { onAddViewport: addViewport } : {})}
+          {...(canvasInsert ? { insert: canvasInsert } : {})}
         >
           {markupLayer}
           {markupBar}
@@ -1577,7 +1667,7 @@ function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignSha
  * − Z% + (Studio pill and Details): the readout follows the camera outside React, so a pinch or wheel commits nothing;
  * pressing the readout fits the page to the view.
  */
-function DesignZoomControl({ store, onFit }: { store: DesignCanvasStore; onFit: () => void }) {
+function DesignZoomControl({ store, onFit, onActualSize }: { store: DesignCanvasStore; onFit: () => void; onActualSize: () => void }) {
   const label = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const paint = () => {
@@ -1596,7 +1686,37 @@ function DesignZoomControl({ store, onFit }: { store: DesignCanvasStore; onFit: 
       <button type="button" className="dce-ib" aria-label="Zoom out" onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
       <button ref={label} type="button" className="fit" aria-label="Zoom to fit" title="Zoom to fit  ⌘0" onClick={onFit} />
       <button type="button" className="dce-ib" aria-label="Zoom in" onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
+      <button type="button" className="one" aria-label="Zoom to 100%" title="Zoom to 100%  ⌘1" onClick={onActualSize}>100%</button>
     </div>
+  );
+}
+
+/** The pill's `+` Insert: shapes made through `insert_layers`, and Image through the hidden image chooser. */
+function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: () => void }) {
+  return (
+    <DesignMenu label="Insert" trigger={<DesignIcon name="plus" />} triggerClassName="tb" menuClassName="dce-insmenu" side="above" onOpen={onOpen}>
+      {(close) => (
+        <>
+          {INSERT_SHAPES.map(([kind, icon, label, key]) => (
+            <button key={kind} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.shape(kind); }}>
+              <DesignIcon name={icon} />
+              <span className="t">{label}</span>
+              {key ? <span className="dce-kbd">{key}</span> : null}
+            </button>
+          ))}
+          {insert.image ? (
+            <>
+              <i className="dce-hr" />
+              <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.image?.(); }}>
+                <DesignIcon name="image" />
+                <span className="t">Image…</span>
+                <span className="dce-kbd">I</span>
+              </button>
+            </>
+          ) : null}
+        </>
+      )}
+    </DesignMenu>
   );
 }
 
@@ -1679,6 +1799,8 @@ type CanvasProps = {
   selectionKey: string;
   onNewFrame?: () => void;
   onAddViewport?: (frameId: string) => void;
+  /** The pill's Insert (Studio, editable): shapes into the frame in view, or an image from the hidden chooser. */
+  insert?: CanvasInsert;
   children?: ReactNode;
 };
 
@@ -2014,10 +2136,11 @@ function Canvas(props: CanvasProps) {
           continue;
         }
         const vertical = guide.axis === 'x';
-        const length = (guide.to - guide.from) * zoom;
+        // Whole viewport pixels and a 1px stroke, so a guide stays one crisp line at any zoom or camera offset.
+        const length = Math.max(1, Math.round((guide.to - guide.from) * zoom));
         place(node, {
-          x: x + (vertical ? guide.at : guide.from) * zoom,
-          y: y + (vertical ? guide.from : guide.at) * zoom,
+          x: Math.round(x + (vertical ? guide.at : guide.from) * zoom),
+          y: Math.round(y + (vertical ? guide.from : guide.at) * zoom),
           width: vertical ? 1 : length, height: vertical ? length : 1,
         });
       }
@@ -2179,6 +2302,7 @@ function Canvas(props: CanvasProps) {
         store.zoomAt(box.width / 2, box.height / 2, factor);
       },
       fit: () => fitRef.current(),
+      actualSize: () => zoomToActualSize(store, viewportBox()),
       editText: (frameId, layerId) => {
         pendingEdit.current = { frameId, layerId };
         beginPendingEdit.current();
@@ -2317,7 +2441,7 @@ function Canvas(props: CanvasProps) {
   useLayoutEffect(() => paintRef.current(), [props.mixParts, props.comments, props.openThreadId]);
   const twins = placements.filter((placement) => placement.linked && !placement.primary);
   const slots = designAddViewportSlots(placements);
-  const { onAddViewport } = props;
+  const { onAddViewport, insert } = props;
   const nextViewport = designNextViewports(work).at(-1)!;
   // Add viewport links the frame in view (or the page's first frame) to one more width.
   const viewportTarget = placements.find((placement) => placement.frameId === props.activeFrameRef.current && !work.frames[placement.frameId]?.viewportId)
@@ -2428,7 +2552,7 @@ function Canvas(props: CanvasProps) {
         style={{ left: `calc(50% + ${(props.insets.left - props.insets.right) / 2}px)` }}
       >
         {TOOLS.filter(([id]) => (!props.compact || DETAILS_TOOLS.has(id)) && (!props.tools || props.tools.has(id))).map(
-          ([id, icon, label, key]) => (
+          ([id, icon, label, key]) => [
             <button
               key={id}
               type="button"
@@ -2444,13 +2568,14 @@ function Canvas(props: CanvasProps) {
               }}
             >
               <DesignIcon name={icon} />
-            </button>
-          ),
+            </button>,
+            id === 'text' && insert && !props.compact ? <DesignInsertMenu key="insert" insert={insert} onOpen={() => props.onFrameMenu(false)} /> : null,
+          ],
         )}
         {props.compact ? null : (
           <>
             <i className="dce-dv" />
-            <DesignZoomControl store={store} onFit={fit} />
+            <DesignZoomControl store={store} onFit={fit} onActualSize={() => zoomToActualSize(store, viewportRef.current?.getBoundingClientRect())} />
           </>
         )}
         {props.frameMenu && (props.onNewFrame || (onAddViewport && viewportTarget)) ? (
@@ -2523,6 +2648,12 @@ type LayersBodyProps = {
   agentLayerId: string | null;
   onSelect: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
   onMoveLayer?: (move: DesignLayerMove) => void;
+  /** The row menu's Duplicate and Delete (Move up / down go through `onMoveLayer`); absent when the viewer cannot edit. */
+  layerActions?: Readonly<{
+    open: (frameId: string, layerId: string, viewportId: string) => void;
+    duplicate: () => void;
+    remove: () => void;
+  }>;
   headerAction: ReactNode;
 };
 
@@ -2766,6 +2897,19 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
             }
             agent={row.id !== null && row.id === props.agentLayerId}
             onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
+            actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
+              const { layerActions, onMoveLayer } = props;
+              const layerId = row.id;
+              const tree = work.frames[row.frameId]?.layerTree;
+              const step = (direction: -1 | 1) => {
+                const targetId = tree ? designLayerNeighbour(tree, layerId, direction) : undefined;
+                return targetId ? () => onMoveLayer({ frameId: row.frameId, nodeId: layerId, targetId, placement: direction < 0 ? 'before' : 'after' }) : undefined;
+              };
+              return {
+                open: () => layerActions.open(row.frameId, layerId, row.viewportId),
+                duplicate: layerActions.duplicate, remove: layerActions.remove, up: step(-1), down: step(1),
+              };
+            })() : undefined}
             move={props.onMoveLayer && row.id ? {
               start: event => {
                 dragged.current = { frameId: row.frameId, nodeId: row.id! };
@@ -2817,6 +2961,13 @@ function LayerRow(props: {
   agent: boolean;
   onToggle: () => void;
   onSelect: (additive: boolean) => void;
+  actions?: {
+    open: () => void;
+    duplicate: () => void;
+    remove: () => void;
+    up?: () => void;
+    down?: () => void;
+  };
   move?: {
     start: React.DragEventHandler<HTMLDivElement>;
     end: React.DragEventHandler<HTMLDivElement>;
@@ -2878,8 +3029,35 @@ function LayerRow(props: {
           <i />
         </span>
       ) : null}
+      {props.actions ? <LayerRowActions name={row.name} actions={props.actions} /> : null}
       <span className="eye" aria-hidden="true"><DesignIcon name="eye" size={14} /></span>
     </div>
+  );
+}
+
+/** A row's quiet ⋯ (shown on hover and selection): Duplicate, Move up, Move down and Delete for that layer. */
+function LayerRowActions({ name, actions }: { name: string; actions: NonNullable<Parameters<typeof LayerRow>[0]['actions']> }) {
+  const choices: ReadonlyArray<readonly [string, DesignIconName, (() => void) | undefined, string | null]> = [
+    ['Duplicate', 'copy', actions.duplicate, '⌘D'],
+    ['Move up', 'arrowUp', actions.up, null],
+    ['Move down', 'arrowDown', actions.down, null],
+    ['Delete', 'trash', actions.remove, '⌫'],
+  ];
+  return (
+    // The row selects on a press; a press in its menu belongs to the menu.
+    <span className="act" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+      <DesignMenu label={`${name} actions`} triggerLabel={`Actions for ${name}`} trigger={<DesignIcon name="more" size={14} />}
+        triggerClassName="dce-ib" menuClassName="dce-rowmenu" align="end" onOpen={actions.open}>
+        {(close) => choices.map(([label, icon, run, key]) => (
+          <button key={label} type="button" role="menuitem" className={`dce-mi2${label === 'Delete' ? ' danger' : ''}`} disabled={!run}
+            onClick={() => { close(); run?.(); }}>
+            <DesignIcon name={icon} />
+            <span className="t">{label}</span>
+            {key ? <span className="c">{key}</span> : null}
+          </button>
+        ))}
+      </DesignMenu>
+    </span>
   );
 }
 
@@ -3067,6 +3245,7 @@ function colorLead(name: string, value: string | undefined, tokens: Readonly<Rec
 }
 
 type DesignSizing = 'fixed' | 'fill' | 'hug';
+const SIZINGS: ReadonlyArray<readonly [DesignSizing, string]> = [['fixed', 'Fixed'], ['fill', 'Fill'], ['hug', 'Hug']];
 const HUG_SIZES = new Set(['auto', 'fit-content', 'max-content', 'min-content']);
 const FILL_SIZES = new Set(['100%', 'stretch', '-webkit-fill-available']);
 
@@ -3130,12 +3309,13 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
         <span className="v">{shown === 'fill' ? 'Fill' : 'Hug'}</span>
       )}
       <em ref={resolved} data-dce-resolved={axis} aria-hidden="true" />
-      <select aria-label={`${name} sizing`} value={shown} disabled={!onPatch} onChange={(event) => choose(event.target.value as DesignSizing)}>
-        <option value="fixed">Fixed</option>
-        <option value="fill">Fill</option>
-        <option value="hug">Hug</option>
-      </select>
-      <DesignIcon name="chevD" size={12} />
+      <DesignMenu label={`${name} sizing options`} triggerLabel={`${name} sizing`} trigger={<DesignIcon name="chevD" size={12} />}
+        triggerClassName="dce-sizepick" menuClassName="dce-sizemenu" align="end" disabled={!onPatch}>
+        {(close) => SIZINGS.map(([value, label]) => (
+          <button key={value} type="button" role="menuitemradio" aria-checked={shown === value} className={`dce-mi2${shown === value ? ' on' : ''}`}
+            onClick={() => { close(); choose(value); }}>{label}</button>
+        ))}
+      </DesignMenu>
     </div>
   );
 }
@@ -3228,12 +3408,23 @@ function StyleSections({
     const shown = list.filter((row) => styles[row.property] !== undefined || open.has(section));
     return { shown, canAdd: list.some((row) => styles[row.property] === undefined) };
   };
-  const field = (property: string, lead: ReactNode, options: { normalize?: (value: string) => string; num?: boolean; label?: string } = {}): Row => ({
+  const colorTokens = Object.entries(tokens).filter(([, value]) => isColor(value));
+  const field = (property: string, lead: ReactNode, options: { normalize?: (value: string) => string; num?: boolean; label?: string; colorTokens?: boolean } = {}): Row => ({
     property,
-    node: (value) => (
-      <Field key={property} lead={lead} value={options.normalize === asPx ? px(value) : value} tokens={tokens} num={options.num}
-        {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
-    ),
+    node: (value) => {
+      const input = (
+        <Field key={property} lead={lead} value={options.normalize === asPx ? px(value) : value} tokens={tokens} num={options.num}
+          {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
+      );
+      // A colour field binds a token of the mode in view from its picker, through the same set_styles patch.
+      return options.colorTokens && patch && colorTokens.length ? (
+        <div key={property} className="dce-fpick">
+          {input}
+          <DesignTokenPicker name={options.label ?? property} value={value} tokens={colorTokens}
+            onPick={(token) => patch({ [property]: `var(${token})` })} />
+        </div>
+      ) : input;
+    },
   });
   const pairs = (nodes: readonly ReactNode[]) => nodes.length ? <div className="dce-grid2">{nodes}</div> : null;
   const render = (list: readonly Row[]) => list.map((row) => row.node(styles[row.property] ?? ''));
@@ -3247,9 +3438,9 @@ function StyleSections({
     field('justify-content', 'Justify'),
   ]);
   const fill = rows('fill', [
-    field('background', colorLead('Background', styles.background, tokens), { label: 'Background' }),
+    field('background', colorLead('Background', styles.background, tokens), { label: 'Background', colorTokens: true }),
     field('background-image', 'Gradient'),
-    field('background-color', colorLead('Color', styles['background-color'], tokens), { label: 'Color' }),
+    field('background-color', colorLead('Color', styles['background-color'], tokens), { label: 'Color', colorTokens: true }),
     field('opacity', 'Opacity', { num: true }),
     field('mix-blend-mode', 'Blend'),
   ]);
@@ -3359,6 +3550,29 @@ function StyleSections({
   );
 }
 
+/** A colour field's token picker: the mode's colour tokens with their swatches; the bound one is checked. */
+function DesignTokenPicker({ name, value, tokens, onPick }: {
+  name: string;
+  value: string;
+  tokens: ReadonlyArray<readonly [string, string]>;
+  onPick: (token: string) => void;
+}) {
+  const bound = tokenOf(value);
+  return (
+    <DesignMenu label={`${name} tokens`} triggerLabel={`${name} token`} trigger={<DesignIcon name="swatch" size={14} />}
+      triggerClassName="dce-ib dce-tokpick" menuClassName="dce-tokmenu" align="end">
+      {(close) => tokens.map(([token, paint]) => (
+        <button key={token} type="button" role="menuitemradio" aria-checked={bound === token} className={`dce-mi2${bound === token ? ' on' : ''}`}
+          onClick={() => { close(); onPick(token); }}>
+          <span className="sw" style={{ background: paint }} />
+          <span className="t">{designTokenLabel(token)}</span>
+          <span className="c">{designColorLabel(paint)}</span>
+        </button>
+      ))}
+    </DesignMenu>
+  );
+}
+
 /** Export the visible frame or the Work's tokens through the selected format's Action. */
 function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCode }: {
   frameId: string; modeId?: string; viewportId?: string; nodeId?: string; bodyVersion?: number; readCode: DesignCanvasEditorProps['readCode'];
@@ -3390,20 +3604,18 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCod
   return (
     <section className="dce-sec">
       <div className="dce-row2">
-        <select aria-label="Export format" value={format} onChange={event => {
-          const selected = editorExportFormats.find(value => value === event.target.value);
-          if (selected) {
-            setCopyFailed(false);
-            setFormat(selected);
-          }
-        }}>
-          <optgroup label="Frame">
-            {DESIGN_CODE_EXPORT_FORMATS.map(value => <option key={value} value={value}>{value}</option>)}
-          </optgroup>
-          <optgroup label="Tokens">
-            {DESIGN_TOKEN_EXPORT_FORMATS.map(value => <option key={value} value={value}>{value}</option>)}
-          </optgroup>
-        </select>
+        <DesignMenu label="Export formats" triggerLabel="Export format" triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
+          trigger={<><span className="v">{format}</span><DesignIcon name="chevD" size={12} /></>}>
+          {(close) => ([['Frame', DESIGN_CODE_EXPORT_FORMATS], ['Tokens', DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
+            <div key={group} role="group" aria-label={group}>
+              <div className="h" aria-hidden="true">{group}</div>
+              {formats.map((value) => (
+                <button key={value} type="button" role="menuitemradio" aria-checked={format === value} className={`dce-mi2${format === value ? ' on' : ''}`}
+                  onClick={() => { close(); setCopyFailed(false); setFormat(value); }}>{value}</button>
+              ))}
+            </div>
+          ))}
+        </DesignMenu>
         <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
       </div>
       {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}

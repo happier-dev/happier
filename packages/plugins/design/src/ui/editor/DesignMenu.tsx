@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 
 /**
  * A trigger button and the floating menu it opens: the Design chrome's one custom popover (no native `<select>`).
- * The menu is fixed to its trigger's edge, so a clipping toolbar (the Studio band) never cuts it. Escape, a press
- * outside and a scroll close it; focus returns to the trigger on Escape.
+ * The menu is fixed to its trigger's edge, so a clipping toolbar (the Studio band) never cuts it; `side: 'above'` opens it
+ * over its trigger inside the trigger's own box, for a transformed floating bar (the canvas tool pill) where a fixed
+ * menu would be placed against the bar instead of the window. Escape, a press outside and a scroll close it; focus
+ * returns to the trigger on Escape.
  */
 export function DesignMenu({
   label,
@@ -12,6 +14,7 @@ export function DesignMenu({
   triggerClassName,
   menuClassName = '',
   align = 'start',
+  side = 'below',
   role = 'menu',
   disabled,
   onOpen,
@@ -25,6 +28,8 @@ export function DesignMenu({
   menuClassName?: string;
   /** Which trigger edge the menu lines up with. */
   align?: 'start' | 'end';
+  /** Below the trigger (fixed to the window), or above it inside a floating bar. */
+  side?: 'below' | 'above';
   role?: 'menu' | 'dialog';
   disabled?: boolean;
   onOpen?(): void;
@@ -77,6 +82,11 @@ export function DesignMenu({
           const edge = button.current!.getBoundingClientRect();
           const width = button.current!.ownerDocument.documentElement.clientWidth;
           onOpen?.();
+          if (side === 'above') {
+            setOpen({ position: 'absolute', top: 'auto', bottom: 'calc(100% + 10px)',
+              ...(align === 'end' ? { left: 'auto', right: 0 } : { left: 0, right: 'auto' }) });
+            return;
+          }
           setOpen(align === 'end'
             ? { position: 'fixed', top: edge.bottom + 4, left: 'auto', right: Math.max(8, width - edge.right) }
             : { position: 'fixed', top: edge.bottom + 4, left: Math.max(8, edge.left), right: 'auto' });
