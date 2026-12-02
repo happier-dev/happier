@@ -49,48 +49,38 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-it('opens the Add a blocker picker on the first press after a fresh load, while the detail still gets ready', async () => {
-  const browser = await chromium.launch({
-    executablePath: resolveChromiumExecutable(),
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1440, height: 900 },
-  });
-  const errors: string[] = [];
-  page.on('pageerror', (error) =>
-    errors.push(`${error.name}: ${error.message}`),
-  );
-  try {
-    await page.goto(origin);
-    await page.addScriptTag({ url: `${origin}/bundle.js` });
-    await page.evaluate(() => {
-      const harness = Reflect.get(globalThis, 'relationListAddBrowser') as {
-        mount(): void;
-      };
-      harness.mount();
-    });
-    const add = page.getByTestId('rel.add');
-    await add.waitFor();
-    const readReads = () =>
-      page.evaluate(() =>
-        (
-          Reflect.get(globalThis, 'relationListAddBrowser') as {
-            readReads(): number;
-          }
-        ).readReads(),
-      );
-    expect(await readReads()).toBe(0);
-    // A person presses as soon as the row draws; Playwright would otherwise wait for the control to enable.
-    await add.click({ force: true });
-        // It opens at once, saying it is still getting ready, without listing anything it cannot offer yet…
-        await page.getByText('Loading…').waitFor({ timeout: 1_000 });
-        expect(await add.getAttribute('aria-expanded')).toBe('true');
-        // …and the options arrive in the same open picker once the detail is ready.
-        await page.getByText('Fix WebKit totals').waitFor({ timeout: 5_000 });
-        expect(await add.getAttribute('aria-expanded')).toBe('true');
-        expect(await readReads()).toBeGreaterThan(0);
-        expect(errors).toEqual([]);
-  } finally {
-    await browser.close();
-  }
-});
+// Delta check 35 (cut 75): pressed while the list window (the picker's candidates) was still reading, Add still opened
+// nothing; only presses after its rows arrived opened. A press opens the picker whatever is still arriving.
+it.each(['readiness', 'lateRows'] as const)(
+  'opens the Add a blocker picker on the first press after a fresh load (%s), then fills it in place',
+  async (mode) => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(`${error.name}: ${error.message}`));
+    try {
+      await page.goto(origin);
+      await page.addScriptTag({ url: `${origin}/bundle.js` });
+      await page.evaluate((chosen) => {
+        const harness = Reflect.get(globalThis, 'relationListAddBrowser') as { mount(mode: string): void };
+        harness.mount(chosen);
+      }, mode);
+      const add = page.getByTestId('rel.add');
+      await add.waitFor();
+      // A person presses as soon as the row draws; Playwright would otherwise wait for the control to enable.
+      await add.click({ force: true });
+      // It opens at once and says it is still getting ready…
+      await page.getByText('Loading…').waitFor({ timeout: 1_000 });
+      expect(await add.getAttribute('aria-expanded')).toBe('true');
+      // …and the options arrive in the same open picker.
+      await page.getByText('Fix WebKit totals').waitFor({ timeout: 5_000 });
+      expect(await add.getAttribute('aria-expanded')).toBe('true');
+      const reads = await page.evaluate(() =>
+        (Reflect.get(globalThis, 'relationListAddBrowser') as { readReads(): number }).readReads());
+      expect(reads).toBeGreaterThan(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  },
+);

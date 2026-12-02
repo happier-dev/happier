@@ -2703,6 +2703,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         refreshGeneration={detailRefreshGeneration}
         lanes={listWindow?.window.lanes ?? []}
         rows={windowRows}
+        // The rows are still being read: pickers drawn from them say so instead of offering nothing (delta check 35).
+        rowsLoading={window.snapshot.pending !== 'idle'}
         connectionLabel={selectedConnectionLabel}
         availabilityFailure={selectedSourceSummary?.availabilityFailure}
         // The ONE aggregate action target (`ui/state/actionTarget.ts`), resolved

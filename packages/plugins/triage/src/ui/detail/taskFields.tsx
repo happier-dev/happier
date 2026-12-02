@@ -854,6 +854,8 @@ export function TriageEditTaskScope(props: Readonly<{
   linkedSessionIds?: readonly string[];
   /** The rows the window already holds: what a parent or blocker can be chosen from, and how they are named. */
   relationRows?: readonly TriageListRowV1[];
+  /** `relationRows` is still being read: a relation picker opens and says so until its candidates arrive. */
+  relationRowsLoading?: boolean;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
@@ -1021,7 +1023,8 @@ export function TriageEditTaskScope(props: Readonly<{
         {...(placement === 'section' ? { emptyLabel: text('plugins.triage.tasks.relations.none', 'None yet') } : {})} disabled={disabled}
         testID={TRIAGE_TASK_BLOCKERS_TEST_ID_V1}
         {...(editable.includes('blockedBy') ? { add: { label: text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
-          choices: blockers.choices, ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />,
+          choices: blockers.choices, loading: props.relationRowsLoading === true,
+          ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />,
     },
     subTasks: subTasks === undefined || subTasks.total === 0 ? null : {
       ...(subTasks.completed === undefined ? {} : { summary: text('plugins.triage.tasks.relations.done', '{completed} of {total} done',

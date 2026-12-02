@@ -65,6 +65,11 @@ export type RelationListProps = Readonly<{
   add?: Readonly<{
     label: string;
     choices: PropertyChoiceList;
+    /**
+     * The choices are still arriving (the owner's candidate list is reading). The picker opens anyway, says so while it
+     * has nothing to offer, and fills in place as they arrive.
+     */
+    loading?: boolean;
   }> & (Readonly<{ action: PluginUiActionBinding<string>; onAdd?: never }>
     | Readonly<{ action?: never; onAdd(id: string): unknown }>);
   /** Holds the add and remove controls while a write is in flight. */
@@ -84,26 +89,30 @@ export function RelationList(props: RelationListProps): ReactElement {
   const [query, setQuery] = useState('');
   const add = props.add;
   const choices = add?.choices;
-  const choiceCount = choices === undefined ? 0 : 'read' in choices ? choices.count : choices.length;
   const addBinding = add?.action;
   const held = props.disabled === true;
+  const arriving = add?.loading === true;
   const loadingLabel = translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026');
   // The open picker's rows, kept while its options and binding are unchanged: a search keystroke re-renders the list
-  // without listing or re-describing its options (round-6 re-hunt P3 #4). While the list is held (its owner is still
-  // getting ready, or a write is in flight) the picker still opens on the press and says so; its options arrive in the
-  // same open picker when the hold ends (delta check 34: a held press opened nothing).
-  const addItems = useMemo((): readonly MenuItem[] => !adding || choices === undefined ? NO_ADD_ITEMS
-    : held ? [{ id: ADD_LOADING_ID, label: loadingLabel, disabled: true }]
-      : ('read' in choices ? choices.read() : choices)
-        .map(choice => ({ ...propertyChoiceMenuItem(choice), ...(addBinding ? { action: addBinding } : {}) })),
-  [adding, choices, addBinding, held, loadingLabel]);
+  // without listing or re-describing its options (round-6 re-hunt P3 #4). A press always opens the picker: while the
+  // list is held (its owner is still getting ready, or a write is in flight) or its choices are still arriving and none
+  // has come yet, it says so, and fills in place when they come (delta checks 34 and 35: such presses opened nothing).
+  const addItems = useMemo((): readonly MenuItem[] => {
+    if (!adding || choices === undefined) return NO_ADD_ITEMS;
+    const count = 'read' in choices ? choices.count : choices.length;
+    if (held || (arriving && count === 0)) return [{ id: ADD_STATUS_ID, label: loadingLabel, disabled: true }];
+    return ('read' in choices ? choices.read() : choices)
+      .map(choice => ({ ...propertyChoiceMenuItem(choice), ...(addBinding ? { action: addBinding } : {}) }));
+  }, [adding, choices, addBinding, held, arriving, loadingLabel]);
+  // Only a settled list with nothing left to add holds the control itself: nothing is arriving and nothing holds it.
+  const settledEmpty = !held && !arriving && (choices === undefined || ('read' in choices ? choices.count : choices.length) === 0);
   const action =
     add === undefined ? undefined : (
       <Menu
         open={adding}
         onOpenChange={(open) => { setQuery(''); setAdding(open); }}
-        // Only a settled list with nothing left to add holds the control itself.
-        disabled={!held && choiceCount === 0}
+        disabled={settledEmpty}
+
         trigger={add.label}
         triggerContent={props.title === undefined ? (
           <View style={RELATION_ROW_LINE_STYLE}>
@@ -125,7 +134,7 @@ export function RelationList(props: RelationListProps): ReactElement {
         // The same picker as the Parent and Blocked by values: find an entry by its title or designation.
         search={{ value: query, onValueChange: setQuery }}
         onSelect={(id) => {
-          if (id === ADD_LOADING_ID || held) return;
+          if (id === ADD_STATUS_ID || held) return;
           void add.onAdd?.(id);
         }}
         {...(props.testID === undefined
@@ -292,7 +301,7 @@ function RelationRow(props: Readonly<{
 }
 
 const NO_ADD_ITEMS: readonly MenuItem[] = [];
-const ADD_LOADING_ID = '\u0000loading';
+const ADD_STATUS_ID = '\u0000status';
 /** The list's own gutter: a row's fill sits there, its words on the content edge (fill 8, text 20). */
 const RELATION_ROW_BLEED_PX = HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 const RELATION_ROW_STYLE = Object.freeze({ position: 'relative' as const, flexDirection: 'row' as const, alignItems: 'center' as const,

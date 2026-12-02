@@ -187,6 +187,8 @@ export type TriageDetailRegionProps = Readonly<{
    * found, and the pull requests a reader can link (r0.42).
    */
   rows: readonly TriageListRowV1[];
+  /** The device projection is still reading `rows` (its first read or a refresh): more may arrive. */
+  rowsLoading?: boolean;
   /** The configured connection's display label, when the aggregate knows one. */
   connectionLabel: string | null;
   /**
@@ -1569,7 +1571,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       taskFields={props.exactRead?.taskFields}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
-      linkedSessionIds={linkedSessionIds} relationRows={props.rows}
+      linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       if (display === null || actionPresentation === null || selected === null) return renderDetail(null, task, detailBody);

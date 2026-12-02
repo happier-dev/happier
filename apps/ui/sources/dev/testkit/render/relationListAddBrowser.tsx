@@ -24,7 +24,7 @@ import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
  * on a fresh load.
  */
 let reads = 0;
-const READY_AFTER_MS = 3_000;
+const SETTLES_AFTER_MS = 3_000;
 const OPTIONS = [
   { id: 'b', label: 'Fix WebKit totals' },
   { id: 'c', label: 'Approval sheet keeps the old command after an edit' },
@@ -59,30 +59,39 @@ function browserHostApi(context: SurfaceContext): PluginUiHostApi {
 /** The chapter as a detail draws it: on the page's text edge, at a detail pane's width. */
 const CHAPTER_STYLE = Object.freeze({ margin: HAPPIER_PAGE_METRICS.pageTextInsetPx, width: 600 });
 
-function BlockedBy() {
+/**
+ * What delays a fresh detail's Add, as the live checks found it:
+ * - `readiness` (delta 34): the detail holds its writes until the Machine host answers readiness (the Triage edit
+ *   owner's `disabled`), a few seconds after the page draws.
+ * - `lateRows` (delta 35): the list window, the picker's candidates, is still reading; the owner says so and its rows
+ *   arrive a few seconds later.
+ */
+type BlockedByMode = 'readiness' | 'lateRows';
+
+function BlockedBy({ mode }: Readonly<{ mode: BlockedByMode }>) {
   const context = React.useMemo(() => createSurfaceContextFixture(), []);
   const hostApi = React.useMemo(() => browserHostApi(context), [context]);
   const host = React.useMemo(
     () => createPluginUiPrivatePresentationHost(undefined),
     [],
   );
-  const choices = React.useMemo(
-    () => ({
-      count: OPTIONS.length,
-      read: () => {
-        reads++;
-        return OPTIONS;
-      },
-    }),
-    [],
-  );
-  // A fresh load: the detail holds its writes until the Machine host answers readiness (the Triage edit owner's
-  // `disabled`), a few seconds after the page draws. Delta check 34 pressed Add inside that window.
-  const [ready, setReady] = React.useState(false);
+  // The test boundary's delay: whatever this mode waits for settles a few seconds after the page draws.
+  const [settled, setSettled] = React.useState(false);
   React.useEffect(() => {
-    const timer = setTimeout(() => setReady(true), READY_AFTER_MS);
+    const timer = setTimeout(() => setSettled(true), SETTLES_AFTER_MS);
     return () => clearTimeout(timer);
   }, []);
+  const rowsKnown = mode !== 'lateRows' || settled;
+  const choices = React.useMemo(
+    () => ({
+      count: rowsKnown ? OPTIONS.length : 0,
+      read: () => {
+        reads++;
+        return rowsKnown ? OPTIONS : [];
+      },
+    }),
+    [rowsKnown],
+  );
   return (
     <PluginUiProvider hostApi={hostApi} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
@@ -91,8 +100,8 @@ function BlockedBy() {
             testID="rel"
             accessibilityLabel="Blocked by"
             entries={[]}
-            disabled={!ready}
-            add={{ label: 'Add a blocker', choices, onAdd: () => undefined }}
+            disabled={mode === 'readiness' && !settled}
+            add={{ label: 'Add a blocker', choices, loading: !rowsKnown, onAdd: () => undefined }}
           />
         </View>
       </PluginUiPresentationHostProviderInternal>
@@ -103,7 +112,7 @@ function BlockedBy() {
 Object.assign(globalThis, {
   relationListAddBrowser: {
     readReads: () => reads,
-    mount() {
+    mount(mode: BlockedByMode = 'readiness') {
       createRoot(document.getElementById('root')!).render(
         <WorkspaceBrowserPresentation>
           <SafeAreaProvider
@@ -113,7 +122,7 @@ Object.assign(globalThis, {
             }}
           >
             <ModalProvider>
-              <BlockedBy />
+              <BlockedBy mode={mode} />
             </ModalProvider>
           </SafeAreaProvider>
         </WorkspaceBrowserPresentation>,
