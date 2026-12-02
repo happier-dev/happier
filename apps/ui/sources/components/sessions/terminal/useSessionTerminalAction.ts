@@ -3,11 +3,16 @@ import * as React from 'react';
 import { usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell/panes/PaneActionRailContext';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { toggleEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { useSessionTerminalAvailability } from './useSessionTerminalAvailability';
 import { setSessionTerminalMode } from './sessionTerminalMode';
 import { readSessionTerminalWorkspace } from './sessionTerminalWorkspace';
+
+function selectTerminalPaneState(scope: PaneScopeState | null) {
+    return scope ? { right: scope.right, bottom: scope.bottom } : null;
+}
 
 /** Shared workspace-shell action using the session's server-qualified terminal owners. */
 export function useSessionTerminalAction(params: Readonly<{
@@ -15,7 +20,7 @@ export function useSessionTerminalAction(params: Readonly<{
     scopeId: string;
     serverId?: string | null;
 }>): Readonly<{ available: boolean; active: boolean; onPress: () => void }> {
-    const pane = useAppPaneScope(params.scopeId);
+    const pane = useAppPaneScope(params.scopeId, selectTerminalPaneState);
     const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
     const serverId = parseSessionPaneScopeId(params.scopeId)?.address?.serverId ?? params.serverId ?? null;
     const { dockLocation, terminalEnabled } = useSessionTerminalAvailability(serverId);

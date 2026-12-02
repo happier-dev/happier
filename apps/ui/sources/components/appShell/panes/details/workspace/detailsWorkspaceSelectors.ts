@@ -30,6 +30,27 @@ function getFocusedGroupId(details: PaneDetailsState): string | null {
     return groupIds[0] ?? null;
 }
 
+function readGroupActiveTabKey(details: PaneDetailsState, group: PaneDetailsState['groupsById'][string]): string | null {
+    let fallback: string | null = null;
+    for (const key of group.tabKeys) {
+        const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, key);
+        if (!tab || tab.presentation) continue;
+        if (tab.key === group.activeTabKey) return tab.key;
+        fallback = tab.key;
+    }
+    return fallback;
+}
+
+/** Navigation chrome needs the focused tab identity, without building every group's view or reading drafts. */
+export function readDetailsWorkspaceActiveTabKey(details: PaneDetailsState): string | null {
+    const focusedGroupId = getFocusedGroupId(details);
+    const groupIds = listDetailsWorkspaceGroupIds(details.root);
+    const groupId = groupIds.find(id => id === focusedGroupId && getOwnDetailsWorkspaceRecordEntry(details.groupsById, id))
+        ?? groupIds.find(id => getOwnDetailsWorkspaceRecordEntry(details.groupsById, id));
+    const group = groupId ? getOwnDetailsWorkspaceRecordEntry(details.groupsById, groupId) : undefined;
+    return group ? readGroupActiveTabKey(details, group) : null;
+}
+
 function buildGroupView(
     details: PaneDetailsState,
     groupId: string,
@@ -40,9 +61,7 @@ function buildGroupView(
     const tabs = group.tabKeys
         .map((tabKey) => getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, tabKey) ?? null)
         .filter((tab): tab is NonNullable<typeof tab> => tab != null && !tab.presentation);
-    const activeTabKey = group.activeTabKey && tabs.some((tab) => tab.key === group.activeTabKey)
-        ? group.activeTabKey
-        : tabs.at(-1)?.key ?? null;
+    const activeTabKey = readGroupActiveTabKey(details, group);
     return {
         id: group.id,
         tabKeys: tabs.map((tab) => tab.key),

@@ -4,7 +4,7 @@ import { appPaneReduce, createAppPaneState, type AppPaneAction } from '@/compone
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } from './details/sessionDetailsTabBuilders';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
-import { toggleSessionReview } from './sessionPaneActions';
+import { isSessionReviewActive, toggleSessionReview } from './sessionPaneActions';
 import { toggleRightSidebarTab } from '@/components/appShell/rightSidebar/rightSidebarActions';
 
 function selectSessionRightTab(pane: ReturnType<typeof paneHarness>, tabId: string) {
@@ -53,16 +53,16 @@ describe('session pane rail actions', () => {
         const originalRight = pane.scopeState?.right;
         pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md'), { intent: 'pinned' });
         pane.closeDetails();
-        toggleSessionReview(pane);
+        toggleSessionReview(pane, isSessionReviewActive(pane.scopeState?.details));
         expect(pane.scopeState?.right).toEqual(originalRight);
         expect(pane.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: SESSION_DETAILS_SCM_REVIEW_TAB_KEY });
         expect(pane.scopeState?.details.tabs.at(-1)).toMatchObject({ isPinned: true, isPreview: false });
-        toggleSessionReview(pane);
+        toggleSessionReview(pane, isSessionReviewActive(pane.scopeState?.details));
         expect(pane.scopeState?.details.isOpen).toBe(false);
         expect(pane.scopeState?.details.tabs).toHaveLength(2);
         expect(pane.scopeState?.right).toEqual(originalRight);
         pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md'), { intent: 'pinned' });
-        toggleSessionReview(pane);
+        toggleSessionReview(pane, isSessionReviewActive(pane.scopeState?.details));
         expect(pane.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: SESSION_DETAILS_SCM_REVIEW_TAB_KEY });
         expect(pane.scopeState?.details.tabs).toHaveLength(2);
     });

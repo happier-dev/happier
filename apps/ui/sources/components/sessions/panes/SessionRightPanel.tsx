@@ -26,6 +26,8 @@ import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugi
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { readDetailsWorkspaceActiveTabKey } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import { useReportRightPanePlacement, type RightPaneSurface } from '@/components/appShell/panes/rightPanePlacement';
@@ -37,8 +39,7 @@ import { openRightSidebarBuiltinTab, usePublishRightSidebarActions } from '@/com
 import { getRightSidebarTabLabel } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { useSessionTerminalAction } from '@/components/sessions/terminal/useSessionTerminalAction';
 import { openEmbeddedToolInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
-import { toggleSessionReview } from './sessionPaneActions';
-import { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } from './details/sessionDetailsTabBuilders';
+import { isSessionReviewActive, toggleSessionReview } from './sessionPaneActions';
 import { RightSidebarIconTabBar } from '@/components/appShell/rightSidebar/RightSidebarIconTabBar';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
 import { usePaneCompanionActions } from '@/components/sessions/companion/glances/usePaneCompanionActions';
@@ -255,9 +256,17 @@ function useRetainedShallow<T extends object>(value: T): T {
     return retained;
 }
 
+function selectRightSidebarPaneState(scope: PaneScopeState | null) {
+    return scope ? {
+        right: scope.right,
+        mainTabId: scope.mainTabId,
+        reviewActive: isSessionReviewActive({ isOpen: scope.details.isOpen, activeTabKey: readDetailsWorkspaceActiveTabKey(scope.details) }),
+    } : null;
+}
+
 function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRightSidebarRuntimeProps) {
     const deviceType = useDeviceType();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectRightSidebarPaneState);
     const layout = useOptionalAppPaneScopeLayout();
     const mainColumn = usePaneMainColumn();
     const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
@@ -414,7 +423,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             }
             return;
         }
-        if (tab.id === 'review') { toggleSessionReview(pane); return; }
+        if (tab.id === 'review') { toggleSessionReview(pane, pane.scopeState?.reviewActive === true); return; }
         if (tab.id === 'terminal') { terminal.onPress(); return; }
         if (tab.id === 'browser') { openEmbeddedToolInDockLocation({ pane, tool: 'browser' }); return; }
         if (tab.id === 'computer') { computer?.open(); return; }
@@ -1097,7 +1106,7 @@ export const SessionActionRail = React.memo(() => {
             icon: tab.icon,
             // Plugin tabs sit after the built-in groups, behind their own hairline.
             group: tab.owner === 'builtin' ? tab.railGroup : 'plugins',
-            active: tab.id === 'review' ? Boolean(model.scopeState?.details.isOpen && model.scopeState.details.activeTabKey === SESSION_DETAILS_SCM_REVIEW_TAB_KEY)
+            active: tab.id === 'review' ? model.scopeState?.reviewActive === true
                 : tab.id === 'terminal' ? terminal.active : active,
             disabled: Boolean(tab.disabledReason),
             disabledReason: tab.disabledReason,

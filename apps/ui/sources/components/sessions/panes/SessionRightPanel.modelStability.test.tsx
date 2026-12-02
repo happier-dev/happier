@@ -3,6 +3,7 @@ import * as React from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderScreen as renderPanelScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
+import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 
 installSessionDetailsPanelCommonModuleMocks({
     reactNative: async () => {
@@ -40,6 +41,16 @@ describe('Session right sidebar model', () => {
         await screen.update(tree());
         await screen.update(tree());
         expect(consumerRenders).toBe(settled);
+        await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('draft.txt'), { intent: 'pinned' }));
+        const beforeDraftEdits = consumerRenders;
+        for (const draft of ['a', 'ab', 'abc']) {
+            await act(async () => runtime.pane.setDetailsTabState('file:draft.txt', { draft }));
+        }
+        expect(runtime.pane.scopeState?.details.tabState['file:draft.txt']).toEqual({ draft: 'abc' });
+        expect(consumerRenders - beforeDraftEdits).toBe(0);
+        await act(async () => runtime.pane.closeRight());
+        expect(runtime.pane.scopeState?.right.isOpen).toBe(false);
+        expect(consumerRenders).toBeGreaterThan(beforeDraftEdits);
         await screen.unmount();
     });
 });

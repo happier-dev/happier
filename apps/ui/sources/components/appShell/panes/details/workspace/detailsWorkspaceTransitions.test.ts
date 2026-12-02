@@ -15,7 +15,7 @@ import {
 } from './detailsWorkspaceReducer';
 import { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } from './migrateLegacyDetailsWorkspaceState';
 import { applyDetailsTabPresentation } from './detailsWorkspaceReducer';
-import { buildDetailsWorkspaceStateView, resolveDetailsPresentationTabKey } from './detailsWorkspaceSelectors';
+import { buildDetailsWorkspaceStateView, readDetailsWorkspaceActiveTabKey, resolveDetailsPresentationTabKey } from './detailsWorkspaceSelectors';
 import { mergePaneScopePresentationState } from '../../model/paneScopePersistence';
 import { createAppPaneState, appPaneReduce } from '../../model/appPaneReducer';
 import { selectedPaneDestinationTabKey } from '../../model/selectedPaneDestination';
@@ -46,6 +46,7 @@ describe('Details tab group transitions', () => {
         const reopened = openFile(placed, 'a');
         expect(reopened.tabsByKey['file:a'].presentation).toEqual({ windowId: 'window-a' });
         expect(buildDetailsWorkspaceStateView(reopened).tabs).toEqual([]);
+        expect(readDetailsWorkspaceActiveTabKey(reopened)).toBeNull();
     });
     it('keeps a placed preview while a source sibling opens another preview', () => {
         const original = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: { key: 'file:a', kind: 'file', title: 'a', resource: {} }, openAs: 'preview' });
@@ -87,12 +88,14 @@ describe('Details tab group transitions', () => {
         expect(moved.tabState).toBe(state.tabState);
         expect(buildDetailsWorkspaceStateView(moved).tabs.map(tab => tab.key)).toEqual(['file:a']);
         expect(buildDetailsWorkspaceStateView(moved).activeTabKey).toBe('file:a');
+        expect(readDetailsWorkspaceActiveTabKey(moved)).toBe('file:a');
         const restored = migrateLegacyDetailsWorkspaceState(serializeDetailsWorkspaceState(moved));
         expect(restored.tabsByKey['file:b'].presentation).toEqual({ windowId: 'window-a' });
         expect(restored.tabState['file:b']).toEqual(state.tabState['file:b']);
         expect(applyDetailsTabPresentation(moved, 'file:b', { windowId: 'window-a' })).toBe(moved);
         const returned = applyDetailsTabPresentation(restored, 'file:b', null);
         expect(buildDetailsWorkspaceStateView(returned).tabs.map(tab => tab.key)).toEqual(['file:a', 'file:b']);
+        expect(readDetailsWorkspaceActiveTabKey(returned)).toBe('file:b');
         expect(returned.groupsById['group:1'].tabKeys).toEqual(state.groupsById['group:1'].tabKeys);
     });
     it('publishes a real preview pin once and leaves an already-pinned tab unchanged', () => {
