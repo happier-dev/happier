@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
@@ -10,6 +11,7 @@ import { selectToolApprovalRequestsForMessages, useToolApprovalRequestsIndex } f
 import type { ChatListInternalProps, ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import { ChatListMessageRow, TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
 import { runRowTrailingGapStyle } from './transcriptRowRhythm';
+import { resolveNewerNeighborRenderedIndex, resolveTranscriptListPresentation } from '@/components/sessions/transcript/listOrientation';
 import {
     ChatListFooterWithKeyboardInset,
     ListHeader,
@@ -112,6 +114,24 @@ export type TranscriptItemRendererDeps = Readonly<{
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
 }>;
 
+type SelectionLeads = Readonly<{ byRowId: ReadonlyMap<string, string>; messageIds: ReadonlySet<string> }>;
+const NO_SELECTION_LEADS: SelectionLeads = { byRowId: new Map(), messageIds: new Set() };
+
+/**
+ * Each row whose newer neighbour (the row drawn below it) is a message: that row draws the top of the message's
+ * selection tint (`MessageSelectionTintLead`), since the list's cells clip what a row paints above itself.
+ */
+function buildSelectionLeads(items: readonly ChatTranscriptListItem[]): SelectionLeads {
+    const orientation = resolveTranscriptListPresentation({ platformIsWeb: Platform.OS === 'web' }).orientation;
+    const leads = new Map<string, string>();
+    items.forEach((item, index) => {
+        const nextIndex = resolveNewerNeighborRenderedIndex(index, items.length, orientation);
+        const next = nextIndex == null ? undefined : items[nextIndex];
+        if (next?.kind === 'message') leads.set(item.id, next.messageId);
+    });
+    return { byRowId: leads, messageIds: new Set(leads.values()) };
+}
+
 const NO_PLAN_STEP_DISCLOSURE = (): void => {};
 const NO_FOLD_BODY = (): boolean => false;
 
@@ -135,6 +155,11 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
     } = deps;
+    const selectionEnabled = deps.props.messageDisplayCommon?.transcriptMessageSelectionEnabled === true;
+    const selectionLeads = React.useMemo(
+        () => selectionEnabled ? buildSelectionLeads(listData) : NO_SELECTION_LEADS,
+        [listData, selectionEnabled],
+    );
     // ChatList re-renders pass a fresh props object literal with stable fields. Keep row
     // renderer identity derived only from the fields it consumes so unchanged rows retain
     // their mounted render path.
@@ -395,6 +420,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 itemId={item.id}
                 contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
                 foldBody={resolveRowInFoldBody(item.id)}
+                selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
+                selectionLeadAbove={item.kind === 'message' && selectionLeads.messageIds.has(item.messageId)}
                 onRowLayoutMutation={handleRowLayoutMutation}
                 onRowMeasured={handleRowShellMeasured}
                 signature={signature}
@@ -402,7 +429,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 {node}
             </TranscriptRowShell>
         );
-    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx]);
+    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads]);
 
     const renderItemContent = React.useCallback(({ item, index }: { item: ChatTranscriptListItem; index: number }) => {
         if (item.kind === 'transcript-window-gap') {
@@ -438,6 +465,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     buildRowShellSignature={buildRowShellSignature}
                     contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
                     foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -590,6 +618,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             return <TranscriptLiveMessagesRowShell item={item} messageRefs={messageRefs}
                 initialMessages={messageIds.flatMap((id) => { const message = getMessageById(id); return message ? [message] : []; })}
                 buildRowShellSignature={buildRowShellSignature} measurementReconciler={measurementReconciler}
+                selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                 onRowLayoutMutation={handleRowLayoutMutation} onRowMeasured={handleRowShellMeasured}>
                 {(messages) => {
                     const liveMessagesById = new Map(messages.map((message) => [message.id, message]));
@@ -659,6 +688,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     buildRowShellSignature={buildRowShellSignature}
                     contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
                     foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -724,6 +754,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     buildRowShellSignature={buildRowShellSignature}
                     contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
                     foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -841,6 +872,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         toolChromeCommon,
         resolveRunRowTrailingGapPx,
         resolveRowInFoldBody,
+        selectionLeads,
         resolveThinkingExpanded,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,

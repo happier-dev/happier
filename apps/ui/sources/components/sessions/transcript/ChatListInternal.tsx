@@ -119,6 +119,7 @@ import type {
 import {
     useOptionalTranscriptSelectionState,
 } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { MessageSelectionMarkPlacementHost } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 import {
     isWebTranscriptScrollable,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
@@ -2234,6 +2235,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onClearanceChange={handleFindClearanceChange}
                     olderLoadFailed={olderPagination.loadFailed} onRetryOlderLoad={olderPagination.retryLoad}>
                 <TranscriptScreenContentDemand>
+                <MessageSelectionMarkPlacementHost listWidthPx={listLayoutWidthPx}>
                 <TranscriptListShell<ChatTranscriptListItem>
                     ref={commitListRef}
                     onRevealNativeItem={handleRevealNativeItem}
@@ -2273,6 +2275,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     catchUpOverlay={transcriptItemsEdgeSlots.catchUpOverlay}
                     jumpToBottom={jumpToBottomAffordanceSlot}
                 />
+                </MessageSelectionMarkPlacementHost>
                 <TranscriptNavigationRail
                     entries={props.transcriptNavigationEntries}
                     onHistoryDemandChange={props.onRailHistoryDemandChange}

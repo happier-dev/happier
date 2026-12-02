@@ -1309,6 +1309,7 @@ function UserTextBlock(props: {
             previewText={selectableMessage.text}
             testID={`transcript-message-select-checkbox:${props.message.id}`}
             edge="inset"
+            inBubble={returnedAnswer == null}
           />
         ) : null}
         <View

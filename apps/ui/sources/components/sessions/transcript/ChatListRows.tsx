@@ -39,6 +39,7 @@ import {
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { TranscriptEventEmphasisByMessageId } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
+import { MessageSelectionLeadAboveProvider, MessageSelectionTintLead } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 
 export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: {
     sessionId: string;
@@ -150,6 +151,10 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     contentStyle?: StyleProp<ViewStyle>;
     /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
     foldBody?: boolean;
+    /** The message in the row below this one: when it is selected, this row draws the top of its tint (`MessageSelectionTintLead`). */
+    selectionLeadMessageId?: string;
+    /** The row above draws the top of this row's message selection tint (it has `selectionLeadMessageId` for it). */
+    selectionLeadAbove?: boolean;
 }>) {
     const signatureKey = React.useMemo(
         () => buildTranscriptItemHeightSignatureKey(props.signature),
@@ -290,6 +295,10 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
                 style={shellStyle}
                 onLayout={handleLayout}
             >
+                {props.selectionLeadMessageId === undefined ? null : (
+                    <MessageSelectionTintLead messageId={props.selectionLeadMessageId} testID={`transcript-message-select-lead:${props.selectionLeadMessageId}`} />
+                )}
+                <MessageSelectionLeadAboveProvider value={props.selectionLeadAbove === true}>
                 {props.foldBody === true ? (
                     <TranscriptFoldBody>
                         <View testID={`transcript-row-content-${props.itemId}`} style={props.contentStyle} onLayout={handleContentLayout}>
@@ -301,6 +310,7 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
                         {props.children}
                     </View>
                 )}
+                </MessageSelectionLeadAboveProvider>
             </View>
         </TranscriptRowLayoutMutationProvider>
     );
