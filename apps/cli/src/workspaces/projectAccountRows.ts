@@ -204,6 +204,17 @@ function canPublish(input: ReadInput): boolean {
   return !input.authorization && !input.sessionCustody
     && (input.publication === 'installed' || active?.scopeKey === scopeKey(input));
 }
+/** Installed consumers may borrow the projection owned by the Machine Account feed. */
+export async function readInstalledProjectAccountRowsSnapshot(input: ReadInput): Promise<ActiveProjectAccountRowsSnapshot | null> {
+  const snapshot = active;
+  const serverId = configuration.activeServerId;
+  if (!snapshot || input.authorization || input.sessionCustody || !input.credentials
+    || snapshot.scopeKey !== scopeKey({ ...input, serverId })) return null;
+  if (input.serverId && input.serverId !== serverId && !await isServerProfileHomeIdentity(serverId, input.serverId)) return null;
+  await assertRequesterCurrent(input);
+  return active?.scopeKey === snapshot.scopeKey ? active : null;
+}
+
 async function withSnapshotReadFailurePolicy<T>(input: ReadInput, read: () => Promise<T>): Promise<T> {
   try { return await read(); }
   catch (error) {
@@ -731,6 +742,8 @@ export async function mutateProjectSessionDefaults(input: ReadInput & Readonly<{
 export async function mutateProjectAccountOrganization(input: ReadInput & Readonly<{
   serverId: string;
   projectKey: string;
+  /** The installed projection admitted for this invocation can settle a pure no-op. */
+  installedSnapshot?: ActiveProjectAccountRowsSnapshot;
 }> & Readonly<{
   /** Pure edits may inspect a held row; an async content producer needs an explicit CAS basis. */
   expectedRevision?: number | 'absent';
@@ -742,14 +755,14 @@ export async function mutateProjectAccountOrganization(input: ReadInput & Readon
   return await runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const key = { kind: 'project-organization' as const, serverId: input.serverId, projectKey: input.projectKey };
     const heldSlot = input.expectedRevision === undefined ? heldSessionReadSlot(input, input.serverId, { key }) : null;
-    const heldSnapshot = heldSlot?.read();
-    if (heldSnapshot) {
-      // A held organization row this mutation would not change publishes nothing.
+    const observedSnapshot = input.expectedRevision === undefined ? input.installedSnapshot ?? heldSlot?.read() : null;
+    if (observedSnapshot) {
+      // An admitted row this mutation would leave intact needs no fresh read or write.
       const heldIdentity = buildProjectAccountRowPhysicalKeyV1(key);
-      const heldRow = heldSnapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === heldIdentity);
-      if (heldRow && isDeepStrictEqual(await input.mutate(heldRow.value, heldSnapshot.accountMode), heldRow.value)) {
+      const observedRow = observedSnapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === heldIdentity);
+      if (observedRow && isDeepStrictEqual(await input.mutate(observedRow.value, observedSnapshot.accountMode), observedRow.value)) {
         await assertRequesterCurrent(input);
-        return { status: 'updated', key, revision: heldRow.revision, value: heldRow.value };
+        return { status: 'updated', key, revision: observedRow.revision, value: observedRow.value };
       }
     }
     const { mode, snapshot } = await withSnapshotReadFailurePolicy(input, async () => {

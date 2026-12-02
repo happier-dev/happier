@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema,
     StoredProjectAccountRowPayloadV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { holdSessionProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { holdSessionProjectAccountRows, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createNativeUsageProjectResolver, type NativeUsageProjectWitness } from './nativeUsageProjectResolver';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol';
@@ -126,6 +128,54 @@ describe('native accounting Account Project resolution', () => {
             expect(after.result).toEqual(first.result);
         } finally {
             hold.release();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('reuses the daemon Account feed projection across native publications and sees the next checkout change', async () => {
+        const serverId = configuration.activeServerId;
+        const serverHttpBaseUrl = 'https://home.test';
+        const credentials: StoredCredentials = { token, encryption: null };
+        const rows: ProjectAccountRowV1[] = [];
+        const transport = accountBoundary(rows);
+        const requests = () => ({ get: vi.mocked(axios.get).mock.calls.length, post: transport.mock.calls.length });
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-installed-'));
+        const install = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            readProjectAccountRows({ credentials, serverId, publication: 'installed' }));
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const begin = createNativeUsageProjectResolver({ authority: { ...authority, serverId }, storage,
+                serverHttpBaseUrl, readCredentials: async () => credentials });
+            const publish = () => begin(new AbortController().signal)({ rootPath: '/work/native', label: 'Native repository' });
+            const initial = await publish();
+            await install();
+            const settled = requests();
+            expect(await publish()).toEqual(initial);
+            expect(await publish()).toEqual(initial);
+            expect(requests()).toEqual(settled);
+
+            const key = { kind: 'workspace-ref' as const, serverId, id: 'new-checkout' };
+            rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: {
+                id: key.id, serverId, machineId: authority.machineId, rootPath: '/work/native',
+                createdAtMs: 1, projectKey: 'accepted-project',
+            } } } });
+            await install();
+            const afterWake = requests();
+            expect(await publish()).toEqual({ projectKey: 'accepted-project', workspaceId: key.id });
+            expect(requests()).toEqual(afterWake);
+
+            // The same root under another Account cannot borrow the installed checkout.
+            const otherAccount = 'other-account';
+            const otherCredentials: StoredCredentials = {
+                token: `header.${Buffer.from(JSON.stringify({ sub: otherAccount })).toString('base64url')}.signature`,
+                encryption: null,
+            };
+            accountBoundary([]);
+            const other = createNativeUsageProjectResolver({ authority: { ...authority, serverId, accountId: otherAccount },
+                storage, serverHttpBaseUrl, readCredentials: async () => otherCredentials });
+            const otherProject = await other(new AbortController().signal)({ rootPath: '/work/native' });
+            expect(otherProject.projectKey).not.toBe('accepted-project');
+            expect(otherProject.workspaceId).toBeUndefined();
+        } finally {
             await rm(directory, { recursive: true, force: true });
         }
     });

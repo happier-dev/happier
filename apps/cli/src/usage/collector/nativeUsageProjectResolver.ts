@@ -5,7 +5,7 @@ import { isCanonicalAbsoluteObservationFilePath } from '@happier-dev/protocol/se
 import { normalizeWorkspaceRootPathV1, resolveWorkspacePathBasenameV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { mutateProjectAccountOrganization, readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { mutateProjectAccountOrganization, readInstalledProjectAccountRowsSnapshot, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import type { ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 
 export type NativeUsageProjectWitness = Readonly<{ rootPath: string; label?: string }>;
@@ -30,9 +30,10 @@ export function createNativeUsageProjectResolver(input: NativeUsageProjectResolv
             }
             const rowInput = { credentials, serverId: input.authority.serverId, signal,
                 ...(input.sessionCustody ? { sessionCustody: input.sessionCustody } : {}) };
-            const snapshot = await readProjectAccountRows({ ...rowInput,
+            const installedSnapshot = await readInstalledProjectAccountRowsSnapshot(rowInput);
+            const snapshot = installedSnapshot ?? await readProjectAccountRows({ ...rowInput,
                 selection: { kinds: ['workspace-ref'], serverId: input.authority.serverId } });
-            return { rowInput, snapshot };
+            return { rowInput, snapshot, installedSnapshot };
         }
         // All witnesses admitted by one publication use the same workspace census.
         let workspaceRefs: ReturnType<typeof readWorkspaceRefs> | undefined;
@@ -40,7 +41,7 @@ export function createNativeUsageProjectResolver(input: NativeUsageProjectResolv
             signal.throwIfAborted();
             if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
             return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
-                const { rowInput, snapshot } = await (workspaceRefs ??= readWorkspaceRefs());
+                const { rowInput, snapshot, installedSnapshot } = await (workspaceRefs ??= readWorkspaceRefs());
                 signal.throwIfAborted();
                 const workspace = resolveWorkspaceRefV1(snapshot.workspaceRefs, {
                     serverId: input.authority.serverId, machineId: input.authority.machineId, rootPath: project.rootPath,
@@ -54,6 +55,7 @@ export function createNativeUsageProjectResolver(input: NativeUsageProjectResolv
                         input.authority.machineId, normalizeWorkspaceRootPathV1(project.rootPath)]) });
                 const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
                 const accepted = await mutateProjectAccountOrganization({ ...rowInput, projectKey,
+                    ...(installedSnapshot ? { installedSnapshot } : {}),
                     mutate: (value, mode) => ({ ...value,
                         ...(value.label === undefined && label !== undefined && { label }),
                         ...(mode === 'e2ee' && value.nativeUsageRootPath === undefined && { nativeUsageRootPath: project.rootPath }),
