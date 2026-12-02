@@ -176,9 +176,10 @@ describe('DetectedLocalServicesPane', () => {
                 renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
                 // The external picker is hosted beside the Services pane and delivers its selected reference.
                 renderSavedSecretChoiceList: input => <Text testID="add-saved-key" onPress={() => {
-                    if (!input.onConnect) throw new Error('Missing Saved Secret hand-back');
+                    if (!input.onSelect) throw new Error('Missing Saved Secret hand-back');
+                    const select = input.onSelect;
                     setChoice(input.selectedRef);
-                    setPicker({ deliver: input.onConnect });
+                    setPicker({ deliver: ref => select({ ref, resourceRevision: 1 }) });
                 }}>{input.selectedRef ?? 'Add a key'}</Text>,
             };
             const footer = <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(transport.context.surface)}
