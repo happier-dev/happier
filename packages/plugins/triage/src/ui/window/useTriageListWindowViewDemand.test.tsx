@@ -457,4 +457,147 @@ describe('the mounted Triage list view-demand producer', () => {
     expect(demand).toHaveBeenCalledTimes(2);
     expect(demand).toHaveBeenLastCalledWith('manual');
   });
+
+  it('refreshes only stale/failed lanes without rescanning healthy lanes or re-enumerating scope on BFCache/reconnect (Cut 76b 7a -> 9a)', async () => {
+    const scope = createTriageEphemeralSharedScopeFixture();
+    const readiness = Object.freeze({ pending: false, ready: true, revision: 0 });
+    const HEALTHY_ID = '11111111-1111-4111-8111-111111111111';
+    const FAILED_ID = '22222222-2222-4222-8222-222222222222';
+    const HEALTHY_SOURCE = { pluginId: 'happier.scm.forge.github', localId: 'github-forge' };
+    const FAILED_SOURCE = { pluginId: 'happier.example.broken', localId: 'broken-source' };
+    const seenInputs: Array<{ limit: number; sourcesKind: string; selectedIds?: string[] }> = [];
+    let failedSourceRecovers = false;
+
+    const host: TriageListWindowHostV1 = {
+      async executeAction(_action, rawInput) {
+        const input = rawInput as {
+          limit: number;
+          sources: { kind: 'allConfigured' } | { kind: 'selected'; sourceInstances: Array<{ sourceInstanceId: string }> };
+        };
+        const selectedIds = input.sources.kind === 'selected'
+          ? input.sources.sourceInstances.map(s => s.sourceInstanceId)
+          : undefined;
+        seenInputs.push({ limit: input.limit, sourcesKind: input.sources.kind, ...(selectedIds ? { selectedIds } : {}) });
+
+        const configuredSources = [
+          { sourceInstanceId: HEALTHY_ID, configurationRowId: 'row-healthy', source: HEALTHY_SOURCE, available: true },
+          { sourceInstanceId: FAILED_ID, configurationRowId: 'row-failed', source: FAILED_SOURCE, available: true },
+        ];
+        if (input.limit === 0) {
+          return {
+            v: 1,
+            configuredSources,
+            configuredSourcesStatus: 'complete',
+            window: { v: 1, rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+          } satisfies TriageListEntriesResultV1;
+        }
+        const idsToScan = selectedIds ?? [HEALTHY_ID, FAILED_ID];
+        const lanes: TriageListEntriesResultV1['window']['lanes'] = idsToScan.map(id => (
+          id === HEALTHY_ID
+            ? { sourceInstanceId: HEALTHY_ID, source: HEALTHY_SOURCE, health: { kind: 'walkFinished' }, exhausted: true }
+            : failedSourceRecovers
+              ? { sourceInstanceId: FAILED_ID, source: FAILED_SOURCE, health: { kind: 'walkFinished' }, exhausted: true }
+              : {
+                  sourceInstanceId: FAILED_ID,
+                  source: FAILED_SOURCE,
+                  health: { kind: 'failed', failure: { class: 'auth', code: 'auth_required', detail: 'Token expired' } },
+                  exhausted: false,
+                }
+        ));
+        return {
+          v: 1,
+          configuredSources,
+          configuredSourcesStatus: 'complete',
+          window: {
+            v: 1,
+            rows: [],
+            lanes,
+            coverage: failedSourceRecovers || !idsToScan.includes(FAILED_ID) ? 'complete' : 'partial',
+            assembledAtMs: 1,
+          },
+        } satisfies TriageListEntriesResultV1;
+      },
+    };
+
+    const lease = acquireTriageListWindow(host, scope, readiness);
+    const owner = readTriageListWindowReadOwner(host, scope)!;
+    let lastRefresh = Promise.resolve();
+    const demand = vi.fn((trigger: TriageRefreshTriggerV1) => {
+      lastRefresh = refreshTriageListWindow(trigger, host, scope);
+      return lastRefresh;
+    });
+    try {
+      const harness = render({ active: true, demand, readiness, readOwner: owner });
+      await lastRefresh;
+      await vi.waitFor(() => expect(owner.getSnapshot().pending).toBe('idle'));
+      expect(demand).toHaveBeenCalledTimes(1);
+      expect(owner.getSnapshot().freshness).toBe('stale');
+      expect(owner.getSnapshot().sourcePasses?.[HEALTHY_ID]).toBe(1);
+      seenInputs.length = 0;
+
+      // BFCache hide -> restore (7a-warm-back-to-list) while FAILED_ID is still failing:
+      // must NOT trigger a full refresh (no allConfigured roster re-enumeration / listScopeUnits,
+      // and no rescan of HEALTHY_ID), and must ONLY refresh FAILED_ID.
+      failedSourceRecovers = true;
+      await harness.update({
+        active: false,
+        demand,
+        readiness: { pending: false, ready: false, revision: 0 },
+        readOwner: owner,
+      });
+      await harness.update({
+        active: true,
+        demand,
+        readiness: { pending: false, ready: true, revision: 1 },
+        readOwner: owner,
+      });
+      await vi.waitFor(() => expect(owner.getSnapshot().freshness).toBe('fresh'));
+
+      // Full demand callback was NOT called a second time.
+      expect(demand).toHaveBeenCalledTimes(1);
+      // Zero allConfigured roster re-enumerations (limit: 0) and zero HEALTHY_ID scans.
+      expect(seenInputs.some(input => input.sourcesKind === 'allConfigured')).toBe(false);
+      expect(seenInputs).toEqual([
+        { limit: expect.any(Number), sourcesKind: 'selected', selectedIds: [FAILED_ID] },
+      ]);
+      // HEALTHY_ID's pass number did NOT advance, so downstream session-links stay warm on 9a.
+      expect(owner.getSnapshot().sourcePasses?.[HEALTHY_ID]).toBe(1);
+    } finally {
+      lease.release();
+    }
+  });
+
+  it('does not trigger a full rescan on BFCache reconnect when warm fresh window has sourceAdmissionPending (deferred recovery belongs to store)', async () => {
+    const owner = {
+      getSnapshot: () => ({
+        pending: 'idle',
+        freshness: 'fresh',
+        sourceAdmissionPending: true as const,
+        passes: 1,
+        window: { rows: [], lanes: [], coverage: 'partial', assembledAtMs: 1 },
+      }),
+    };
+    const demand = vi.fn(async () => {});
+    const harness = render({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 0 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    await harness.update({
+      active: false,
+      demand,
+      readiness: { pending: false, ready: false, revision: 0 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 1 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+  });
 });

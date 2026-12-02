@@ -58,8 +58,18 @@ export function useTriageListWindowViewDemand(
     // Hand the declared read's readiness edge to the same window/coalescing owner.
     if (!active || !isReadyNow || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
 
-    const ownerSnapshot = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string; freshness?: string; window?: unknown; sourceAdmissionPending?: true }> }> | null)
-      ?.getSnapshot?.();
+    const owner = readOwner as Readonly<{
+      getSnapshot?: () => Readonly<{
+        pending?: string;
+        freshness?: string;
+        window?: Readonly<{ lanes?: readonly Readonly<{ sourceInstanceId: string; health: Readonly<{ kind: string }> }>[] }>;
+        configuredSources?: readonly Readonly<{ sourceInstanceId: string; available: boolean }>[];
+        sourceCompletedAtMs?: Readonly<Partial<Record<string, number>>>;
+        unreadableSources?: readonly Readonly<{ sourceInstanceId: string }>[];
+      }>;
+      refreshSources?: (sourceInstanceIds: readonly string[]) => Promise<void>;
+    }> | null;
+    const ownerSnapshot = owner?.getSnapshot?.();
     // Confirming ready: true after an initial pass already ran under unspecified readiness
     // (undefined -> true, never pending or ready: false) is not an outage recovery.
     const confirmedFromUnspecified = sameOwner
@@ -70,14 +80,12 @@ export function useTriageListWindowViewDemand(
       return;
     }
     const warmFreshWindow = ownerSnapshot?.window !== undefined
-      && ownerSnapshot.freshness === 'fresh'
-      && ownerSnapshot.sourceAdmissionPending !== true;
+      && ownerSnapshot.freshness === 'fresh';
     // Returning to a warm, already-populated fresh shared window — whether on mount,
     // initial readiness settlement, transient reconnect bounce (e.g. Chrome BFCache
     // pageshow where Socket.IO briefly drops ready: false -> true), or host activity
-    // regain — does not require an immediate duplicate provider rescan.
-    // Genuine outage recovery happens when the window is empty (`window === undefined`)
-    // or a read failed (`freshness === 'stale'`), where `warmFreshWindow` is `false`.
+    // regain — does not require an immediate duplicate provider rescan. Any deferred
+    // machine-bound sources are already owned by `listWindowStore.setSourceMachineReadiness`.
     if (warmFreshWindow) {
       return;
     }
@@ -85,6 +93,42 @@ export function useTriageListWindowViewDemand(
     // Any readiness edge while a pass is already in flight joins that pass (`view`)
     // instead of queueing a duplicate `manual` rescan.
     const ownerInFlight = ownerSnapshot?.pending !== undefined && ownerSnapshot.pending !== 'idle';
+
+    // When a warm window is only partially stale (e.g. one secondary source failed
+    // while healthy sources like GitHub already completed cleanly), retry ONLY the
+    // stale/failed lanes through the store's canonical `refreshSources` owner. This
+    // reuses the roster (no duplicate `listScopeUnits`), leaves healthy lanes and
+    // their `sourcePasses` untouched (no downstream `readSessionLinks` burst on SPA
+    // return), and still recovers any failed source automatically.
+    if (
+      !ownerInFlight
+      && ownerSnapshot?.window !== undefined
+      && ownerSnapshot.freshness === 'stale'
+      && typeof owner?.refreshSources === 'function'
+    ) {
+      const availableSources = ownerSnapshot.configuredSources?.filter(source => source.available) ?? [];
+      if (availableSources.length > 0) {
+        const lanesBySource = new Map(
+          (ownerSnapshot.window.lanes ?? []).map(lane => [lane.sourceInstanceId, lane] as const),
+        );
+        const unreadableIds = new Set(
+          (ownerSnapshot.unreadableSources ?? []).map(source => source.sourceInstanceId),
+        );
+        const staleSourceIds = availableSources
+          .filter(source => {
+            const id = source.sourceInstanceId;
+            if (ownerSnapshot.sourceCompletedAtMs?.[id] === undefined || unreadableIds.has(id)) return true;
+            const lane = lanesBySource.get(id);
+            return lane === undefined || lane.health.kind === 'failed' || lane.health.kind === 'unavailable';
+          })
+          .map(source => source.sourceInstanceId);
+        if (staleSourceIds.length > 0 && staleSourceIds.length < availableSources.length) {
+          void owner.refreshSources(staleSourceIds);
+          return;
+        }
+      }
+    }
+
     const trigger: TriageRefreshTriggerV1 = reacquire && !ownerInFlight
       ? 'manual'
       : 'view';
