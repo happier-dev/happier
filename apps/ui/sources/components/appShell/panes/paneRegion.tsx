@@ -2,13 +2,18 @@ import * as React from 'react';
 
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
-import { listWebFocusableElements } from '@/keyboard/webFocusableElements';
+import { findFirstWebFocusableElement } from '@/keyboard/webFocusableElements';
 import { paneRegionFocus, type PaneKeyboardRegion } from './paneRegionFocus';
 export { focusPaneRegion } from './paneRegionFocus';
 
 export { PaneRegionProvider, usePaneRegion, type PaneRegion } from './paneRegionContext';
 
 let lastFocusedRegion: PaneKeyboardRegion | null = null;
+
+function findFirstPaneControl(root: unknown) {
+    return typeof HTMLElement !== 'undefined' && root instanceof HTMLElement
+        ? findFirstWebFocusableElement(root) : null;
+}
 
 /** Attach to the existing labelled region View; no wrapper or additional focus listener is needed. */
 export function usePaneRegionFocusBoundary(
@@ -51,10 +56,8 @@ export function usePaneRegionFocusBoundary(
                         // Keyboard cycling enters a semantic zone through its root. A return to
                         // the first control skips previously focused rows and uses the same zone.
                         const first = requestedEntry === 'first';
-                        const entryTarget = entry === 'region' && !first ? root : [root, additionalRoot].flatMap(candidate => (
-                            typeof HTMLElement !== 'undefined' && candidate instanceof HTMLElement
-                                ? listWebFocusableElements(candidate) : []
-                        ))[0] ?? root;
+                        const entryTarget = entry === 'region' && !first ? root
+                            : findFirstPaneControl(root) ?? findFirstPaneControl(additionalRoot) ?? root;
                         const restored = restoreFocusToBestTarget(first ? null : lastTarget, { current: entryTarget });
                         if (restored) lastFocusedRegion = region;
                         return restored;

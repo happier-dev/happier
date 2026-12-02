@@ -38,3 +38,42 @@ it('focuses the current reachable control, restores the last control and recover
         vi.unstubAllGlobals();
     }
 });
+
+it('reads styles only through the first eligible Sessions control across the pane roots', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Sessions() {
+        const additionalRoot = React.useRef<HTMLDivElement>(null);
+        const boundary = usePaneRegionFocusBoundary('sessionList', true, additionalRoot, 'region');
+        return <>
+            <div ref={boundary.ref} tabIndex={-1} onFocusCapture={boundary.onFocusCapture}>
+                <button style={{ display: 'none' }}>Hidden</button>
+                <button>First Session</button>
+                {Array.from({ length: 40 }, (_, index) => <button key={index}>Session {index + 2}</button>)}
+            </div>
+            <div ref={additionalRoot}><button>Additional control</button></div>
+        </>;
+    }
+    const computedStyle = vi.spyOn(window, 'getComputedStyle');
+    try {
+        await act(async () => root.render(<Sessions />));
+        const buttons = host.querySelectorAll('button');
+        buttons[2]!.focus();
+        computedStyle.mockClear();
+
+        expect(focusNamedPaneRegion('sessionList', 'first')).toBe(true);
+        expect(document.activeElement).toBe(buttons[1]);
+        const buttonStyleReads = computedStyle.mock.calls.filter(([target]) => (
+            target instanceof HTMLButtonElement && host.contains(target)
+        ));
+        expect(buttonStyleReads).toHaveLength(2);
+        expect(buttonStyleReads.map(([target]) => target)).toEqual([buttons[0], buttons[1]]);
+    } finally {
+        computedStyle.mockRestore();
+        await act(async () => root.unmount());
+        host.remove();
+        vi.unstubAllGlobals();
+    }
+});

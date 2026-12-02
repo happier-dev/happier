@@ -1,2 +1,2 @@
-export { isEligibleFocusTarget, listWebFocusableElements } from '@happier-dev/plugin-ui/presentation';
+export { findFirstWebFocusableElement, isEligibleFocusTarget, listWebFocusableElements } from '@happier-dev/plugin-ui/presentation';
 

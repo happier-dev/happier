@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isEligibleFocusTarget, listWebFocusableElements } from './webFocusableElements';
+import { findFirstWebFocusableElement, isEligibleFocusTarget, listWebFocusableElements } from './webFocusableElements';
 
 import {
     readDocumentFocusReturnTarget,
@@ -219,7 +219,7 @@ export function focusFirstEntryWithin(container: HTMLElement): boolean {
 }
 
 function focusFirstElement(container: HTMLElement): boolean {
-    const firstFocusableElement = listWebFocusableElements(container)[0] ?? null;
+    const firstFocusableElement = findFirstWebFocusableElement(container);
     return firstFocusableElement ? focusElement(firstFocusableElement) : false;
 }
 

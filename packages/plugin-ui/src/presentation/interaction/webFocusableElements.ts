@@ -15,12 +15,16 @@ export function listWebFocusableElements(container: HTMLElement): WebFocusableEl
   return Array.from(container.querySelectorAll<WebFocusableElement>(WEB_FOCUSABLE_SELECTOR)).filter(isEligibleFocusTarget);
 }
 
+export function findFirstWebFocusableElement(container: HTMLElement): WebFocusableElement | null {
+  for (const target of container.querySelectorAll<WebFocusableElement>(WEB_FOCUSABLE_SELECTOR)) {
+    if (isEligibleFocusTarget(target)) return target;
+  }
+  return null;
+}
+
 /** Panels only need the first reachable target to establish their Tab stop. */
 export function hasWebFocusableElement(container: HTMLElement): boolean {
-  for (const target of container.querySelectorAll<WebFocusableElement>(WEB_FOCUSABLE_SELECTOR)) {
-    if (isEligibleFocusTarget(target)) return true;
-  }
-  return false;
+  return findFirstWebFocusableElement(container) !== null;
 }
 
 export function isEligibleFocusTarget(target: unknown): target is WebFocusableElement {

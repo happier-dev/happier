@@ -6,6 +6,8 @@ export { HappierThemeSurfaceScope, useHappierThemeSurfaceOverridesEnabled, useTh
 export { resolveHappierThemeSurfaceStyle } from './themeSurface.js';
 // Host-only active semantic inspection; no portable registry or plugin ABI changes.
 export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from './themeSurfaceInspection.js';
+// Host-only: panes and overlays can enter the first control without collecting every eligible target.
+export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
 export * from './index.public.js';
 // Host-only: the composer strip keeps a dismissible status item's floor when it sets the item's shrink priority.
 export { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from './status/ComposerStatusBadge.js';

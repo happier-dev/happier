@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { AccessibilityInfo, findNodeHandle, Platform } from 'react-native';
-import { listWebFocusableElements } from './webFocusableElements';
+import { findFirstWebFocusableElement } from './webFocusableElements';
 import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
 
 type FocusableFocusReturnTarget = Readonly<{
@@ -115,7 +115,7 @@ function focusTarget(target: FocusReturnTarget): boolean {
     if (activeElement === target || target.contains(activeElement)) return true;
     // Menu geometry belongs to a non-focusable wrapper around its surviving
     // trigger. Return to that control using the same eligibility owner as overlays.
-    const control = listWebFocusableElements(target)[0];
+    const control = findFirstWebFocusableElement(target);
     return control ? focusTarget(control) : false;
 }
 
@@ -178,7 +178,7 @@ export function usePrimaryFocusReturn(selection: string | number | null, enabled
         if (!enabled || !modalEligible) return;
         const target = targetRef.current;
         const primary = Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && target instanceof HTMLElement
-            ? listWebFocusableElements(target)[0] : null;
+            ? findFirstWebFocusableElement(target) : null;
         restoreFocusToBestTarget({ current: primary }, { current: target });
     }, [enabled, modalEligible]);
     React.useEffect(focus, [focus, selection]);
