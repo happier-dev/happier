@@ -2391,3 +2391,9 @@
   .ed--desktop .dk-ns__row--wide .aui-row__meta { margin-left: 0; }
   .ed--desktop .dk-ns__row--wide .aui-row__chev { margin-left: auto; }
 }
+
+/* R19 · #themes on phones: pick a theme and its glass, and the window changes with it. The three detail rows under the
+   window return on wider screens; the note under the window still names the theme and glass in use. */
+@media (max-width: 720px) {
+  .ed--desktop .dk-th__facts { display: none; }
+}

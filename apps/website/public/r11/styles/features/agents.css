@@ -503,3 +503,43 @@
 @media (max-width: 720px) and (prefers-reduced-motion: reduce) {
   .ed--agents .sx[data-step] .sx__scene--sub .sx__side { animation: none; }
 }
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full composition stays on wider screens.
+   #switch-agent: switch the agent mid-session and the session carries over. The thread is shorter (its empty top band goes)
+   and three carry-over rows stay; the model/account and switch-back rows return on wider screens.
+   #terminal-mirror: a session started in the terminal shows live on your phone. The terminal keeps its last lines, the wire
+   is short and the phone is a little narrower.
+   #where-sessions-run: choose where the agent runs. The provider wall returns on wider screens; the picker lists machines.
+   #subagents-vs-sessions: the fact pills restate the tab and the caption under the stage, so they return on wider screens.
+   #attention-routing: the side note under the outcome returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--agents .sw__feed { height: 300px; }
+  .ed--agents .sw__keeps li:nth-child(n+4) { display: none; }
+  .ed--agents .tm__body { height: 156px; }
+  .ed--agents .tm__link { padding: 8px 0; }
+  .ed--agents .tm__wire { height: 32px; }
+  .ed--agents .tm__phone { width: min(236px, 66vw); }
+  .ed--agents #where-sessions-run .mp-hx > .mp-orbit { display: none; }
+  .ed--agents .sx__facts { display: none; }
+  .ed--agents .ar__note { display: none; }
+  /* #rotation: the session moves to the account with quota left before the limit. The pool's explanatory footnote
+     returns on wider screens; the three accounts and their gauges stay. */
+  .ed--agents #rotation .ed-bars__foot { display: none; }
+  /* #subagents-vs-sessions, Multi-stage workflow: the thread drafts one workflow, then each step runs on its own engine.
+     Like the subagents mode, Build and Review (steps 2 and 3) push the run's Steps view over the thread at one fixed
+     height; each step keeps its title, engine and state, and the prompts, view tabs and Open links return on wider screens. */
+  .ed--agents .sx__scene--wf .sx__app { position: relative; }
+  .ed--agents .sx__scene--wf .aui__main { height: 400px; }
+  .ed--agents .sx__scene--wf .aui__main > .aui-comp { display: none; }
+  .ed--agents .sx__scene--wf .sx__side { position: absolute; inset: 0; z-index: 2; display: none; border-top: 0; background: linear-gradient(var(--aui-bg), var(--aui-bg)), var(--bg); }
+  .ed--agents .sx[data-step="2"] .sx__scene--wf .sx__side, .ed--agents .sx[data-step="3"] .sx__scene--wf .sx__side { display: flex; animation: sx-in .36s var(--ease-out) both; }
+  .ed--agents .sx__scene--wf .sx__rtabs, .ed--agents .sx__scene--wf .aui-step__open, .ed--agents .sx__scene--wf .aui-step__card > p { display: none; }
+  /* Separate Session: the lead starts a session of its own, which messages it back. Both windows stay, without their
+     composers, at a shorter transcript (about 1.04 screens: two whole windows and the wire between them are the idea). */
+  .ed--agents .sx__scene--ses .aui-comp { display: none; }
+  .ed--agents .sx__scene--ses .aui { height: 206px; }
+  .ed--agents .sx__scene--ses .sx__link, .ed--agents .sx__scene--ses .sx__wire { height: 40px; }
+}
+@media (max-width: 720px) and (prefers-reduced-motion: reduce) {
+  .ed--agents .sx[data-step] .sx__scene--wf .sx__side { animation: none; }
+}

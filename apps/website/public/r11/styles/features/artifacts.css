@@ -1371,3 +1371,12 @@ html.light .ed--artifacts {
      Refunds bullets return on wider screens. */
   .bdd-lead, [data-bdd-refunds] > ul { display: none; }
 }
+
+/* R19 · #library on phones: search and filter what you and your agents saved. The window's subtitle and the
+   Grid/List/Folders switch return on wider screens; search, the source chips and the kind chips stay.
+   #living-doc: a comment thread and an agent's suggested edit on one shared document. The facts line, the thread's reply
+   field and the Refunds section (which the history restores) return on wider screens; Accept and Decline stay. */
+@media (max-width: 720px) {
+  .ed--artifacts .bab-head small, .ed--artifacts .bab-view { display: none; }
+  .ed--artifacts .bdd-facts, .ed--artifacts [data-bdd-refunds], .ed--artifacts .bdd-reply { display: none; }
+}

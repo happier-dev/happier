@@ -2581,3 +2581,21 @@ html.light .ed--boards {
      change map (too wide to read at this size) returns on wider screens. */
   .bxv__p--map .bxv__map, .bxv__bar .bx-toggle, .bx-ftable thead { display: none; }
 }
+
+/* R19 · #board-studio on phones: one live board sorted by what needs you. The note under the board repeats the section's
+   lede, so it returns on wider screens.
+   #agent-app: the agent answers with a review you tick through. The four stat tiles and the view tabs return on wider
+   screens; the file list, its tick count and Approve stay. */
+@media (max-width: 720px) {
+  .ed--boards #bx-p-work > .bx-note { display: none; }
+  .ed--boards #agent-app .bxv__stats, .ed--boards #agent-app .bxv__tabs { display: none; }
+  /* The session bar keeps its mark, title and Replay on one row; the repo and machine line and the widget's pin return
+     on wider screens. Other board columns drop each card's kind line; "Needs you" keeps it. */
+  .ed--boards #agent-app .bx-win--session .bx-win__bar { flex-wrap: nowrap; }
+  .ed--boards #agent-app .bx-win--session .bx-win__title { flex: 1 1 0; }
+  .ed--boards #agent-app .bx-win--session .bx-win__meta, .ed--boards #agent-app .bxv__pin { display: none; }
+  .ed--boards #board-studio .bx-col:not(.bx-col--attn) .bx-card__f { display: none; }
+  /* #widgets: pick a widget, see it live with your own data, add it to Home. The hint above Add returns on wider
+     screens; the preview's own line says what it shows. */
+  .ed--boards .bwg-hint { display: none; }
+}

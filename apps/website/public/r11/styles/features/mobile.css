@@ -579,3 +579,16 @@
   .ed--mobile .mb-stage { padding: 16px 14px; }
   .ed--mobile .mb-lockdev { width: min(100%, 320px); }
 }
+
+/* R19 · #mobile-live on phones: answer an agent from the lock screen, iPad or a paired phone, without opening the app.
+   The lock-screen phone is a little narrower (its empty wallpaper shrinks), the long press explanation under the panel's
+   title and the platforms line return on wider screens; the note under the stage carries the answer flow. */
+@media (max-width: 720px) {
+  .ed--mobile .mb-lockdev { width: min(100%, 232px); }
+  .ed--mobile .mb-aside > p, .ed--mobile .mb-meta__plat { display: none; }
+  /* #mobile-everywhere: each tab is one phone screen; the phone is narrower so the screen reads in one view. */
+  .ed--mobile #mobile-everywhere .ed-tabs__pic { width: min(100%, 226px); margin-inline: auto; }
+  /* #mobile-quiet: in quiet hours alerts wait in the Inbox while live surfaces keep updating. The Sounds settings return
+     on wider screens; the quiet-hours windows and the outcome rail stay. */
+  .ed--mobile .qh__set .aui-group + .aui-group { display: none; }
+}

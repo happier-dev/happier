@@ -421,3 +421,31 @@
   .ed--bots .bid__name b { font-size: 17px; }
   .ed--bots .bid__bodies { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full composition stays on wider screens.
+   #wake-sim: a bot wakes on a trigger and you see the run go through. The trigger hub is a little shorter, the card's
+   trigger line repeats the run's first row and returns on wider screens, and each run row drops its stage label
+   (Trigger, Admission, Work, Result); the toggles that stop the run stay.
+   #memory-receipts: an answer you give becomes memory the bot keeps. The thread's composer and tool calls (the reply
+   names both smoke tests), the memory count and the Notes group return on wider screens; Decisions shows what the bot
+   remembers and who approved it. */
+@media (max-width: 720px) {
+  .ed--bots .bwk__hub { height: 330px; }
+  /* #identity: a Bot gets a name and a face, and the face shows at the top of My work. The motion setting and the
+     seeding note return on wider screens; the My work crop ends after the first three Bots (the rest return there). */
+  .ed--bots .bid__motion, .ed--bots .bid__note { display: none; }
+  .ed--bots .bid__roster .bt-crop { aspect-ratio: 520 / 650 !important; } /* the inline crop's height, cut after Dependency gardener */
+  .ed--bots .bwk__trig { display: none; }
+  .ed--bots .bwk__card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .ed--bots .bwk__sws { padding-top: 0; border-top: 0; }
+  .ed--bots .bwk__row > span > small { display: none; }
+  .ed--bots .bmr__main > .aui-comp { display: none; }
+  /* #chat-control: the bot answers and asks for approval in the chat thread, controlled by its slash commands. The
+     thread loses its empty top band; the capabilities list stays. */
+  .ed--bots .bcc__feed { height: 260px; }
+  .ed--bots .bmr__rows ~ .bmr__group, .ed--bots .bmr__rows ~ .bmr__rows, .ed--bots .bmr__sideh small, .ed--bots .bmr__feed .aui-tools, .ed--bots .bmr__arch { display: none; }
+  /* Remembering the answer replaces a decision; the list keeps the height of its longer state (measured 360-430) so the
+     window does not move while the walkthrough plays. The archive line returns on wider screens. */
+  .ed--bots .bmr__side > .bmr__rows { min-height: 153px; }
+}
