@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildHomeGovernanceChangeHintV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 
 import { createDbMocks, createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from "../../testkit/dbMocks";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
@@ -208,6 +209,33 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                     { kind: "machine", count: 1, hintKeys: [], otherHintKeys: true },
                 ],
             },
+            "Served /v2/changes",
+        );
+    });
+
+    it("logs only the protocol-owned governance facet for an Account change", async () => {
+        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
+        const entityId = HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1;
+        accountChangeFindMany.mockResolvedValue([
+            { cursor: 11, kind: "account", entityId, changedAt: new Date(1), hint: buildHomeGovernanceChangeHintV1("profile") },
+            { cursor: 12, kind: "account", entityId, changedAt: new Date(2), hint: buildHomeGovernanceChangeHintV1("policy") },
+            { cursor: 13, kind: "account", entityId, changedAt: new Date(3), hint: { homeGovernance: { v: 1, facet: "private-value" } } },
+        ]);
+
+        const route = createRouteTestBuilder({
+            method: "GET",
+            path: "/v2/changes",
+            defaultRequest: { userId: "u1", authAuthority: "present_user", query: { after: 10, limit: 10 } },
+            registerRoutes(app) { changesRoutes(app as any); },
+        });
+        await route.invoke();
+
+        expect(debugSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ rows: [
+                { kind: "account", accountProjection: entityId, homeGovernanceFacet: "profile", count: 1, hintKeys: [], otherHintKeys: false },
+                { kind: "account", accountProjection: entityId, homeGovernanceFacet: "policy", count: 1, hintKeys: [], otherHintKeys: false },
+                { kind: "account", accountProjection: entityId, count: 1, hintKeys: [], otherHintKeys: true },
+            ] }),
             "Served /v2/changes",
         );
     });
