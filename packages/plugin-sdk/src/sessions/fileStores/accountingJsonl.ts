@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, type Stats } from 'node:fs';
 import { lstat, opendir, realpath, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from './paths.js';
 
 import type {
   AgentExternalSessionAccountingObservation,
@@ -161,29 +162,46 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   try {
     type File = { path: string; key: string; info?: Stats };
     let files: File[] | undefined;
-    let discovered: ReadonlySet<string> | undefined;
     if (previous && params.invocation.changedFiles?.length) {
       const hints = [...new Set(params.invocation.changedFiles)].sort().map(path => ({ path, key: hash(path) }));
-      if (hints.every(({ key }) => Object.hasOwn(previous.files, key))) {
-        const observed = await Promise.all(hints.map(async entry => {
-          const info = await lstat(entry.path).catch((error: unknown) => {
-            if (record(error) && error.code === 'ENOENT') return null;
-            throw error;
-          });
-          return info?.isFile() ? { ...entry, info } : null;
-        }));
-        // Files removed or replaced by a directory need a fresh census to
-        // project missing history the same way as a coarse reconciliation.
-        if (observed.every(entry => entry !== null)) files = observed;
-      }
+      const realpathIfPresent = (path: string) => realpath(path).catch((error: unknown) => {
+        if (record(error) && error.code === 'ENOENT') return null;
+        throw error;
+      });
+      const resolveRoots = () => Promise.all(params.roots.map(async root => ({ root, physical: await realpathIfPresent(root) })));
+      let roots: ReturnType<typeof resolveRoots> | undefined;
+      const observed = await Promise.all(hints.map(async entry => {
+        if (!entry.path.endsWith('.jsonl')) return null;
+        const newName = !Object.hasOwn(previous.files, entry.key);
+        if (newName && !params.roots.some(root => isCanonicalAbsolutePathInsideRoot(root, entry.path))) return null;
+        const info = await lstat(entry.path).catch((error: unknown) => {
+          if (record(error) && error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!info?.isFile()) return null;
+        if (newName) {
+          // A new name must be discoverable by the same census, which walks
+          // admitted roots and does not descend into symlinked directories.
+          const canonical = await realpathIfPresent(entry.path);
+          if (!canonical || !(await (roots ??= resolveRoots())).some(({ root, physical }) =>
+            physical !== null && isCanonicalAbsolutePathInsideRoot(root, entry.path)
+              && canonicalAbsolutePathsEqual(join(physical, relative(root, entry.path)), canonical))) return null;
+        }
+        return { ...entry, info };
+      }));
+      // Removal, directory changes and unrecognized paths need a census.
+      if (observed.every(entry => entry !== null)) files = observed;
     }
+    const needsCensus = files === undefined;
     if (!files) {
       const inventory = await discoverAgentAccountingJsonlSource(params.roots, params.invocation.signal);
       if (!inventory.available) return ok({ outcome: 'source_unavailable' });
       files = inventory.files.map(path => ({ path, key: hash(path) }));
-      discovered = new Set(files.map(({ key }) => key));
+    }
+    const admittedFileKeys = new Set(files.map(({ key }) => key));
+    if (needsCensus) {
       for (const key of Object.keys(cursor.files)) {
-        if (discovered.has(key)) continue;
+        if (admittedFileKeys.has(key)) continue;
         // Cleanup of one native file does not invalidate witnessed append offsets
         // and lineage in the other files. Missing history remains explicit.
         delete cursor.files[key];
@@ -198,7 +216,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       const canonical = await realpath(path).catch(() => null);
       if (!canonical || readingStates.has(canonical)) return null;
       const key = hash(canonical);
-      if (!(discovered ? discovered.has(key) : Object.hasOwn(cursor.files, key))) return null;
+      if (!admittedFileKeys.has(key) && !Object.hasOwn(cursor.files, key)) return null;
       const retained = cursor.files[key];
       const info = await stat(canonical);
       if (retained && retained.identity === identity(info) && retained.size === info.size && retained.mtime === info.mtimeMs && retained.offset === info.size) {

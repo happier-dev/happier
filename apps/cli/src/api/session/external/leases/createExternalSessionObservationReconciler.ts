@@ -358,9 +358,9 @@ export function createExternalSessionObservationReconciler(
                 let parent = dirname(input.changedFile);
                 while (!roots.includes(parent) && dirname(parent) !== parent) parent = dirname(parent);
                 if (!roots.includes(parent)) continue;
-                change = { reason: 'topology_changed' };
+                change = { ...input, reason: 'topology_changed' };
             }
-            if (change.reason !== 'file_changed' || !change.changedFile) record.unreadChanges = null;
+            if (!change.changedFile) record.unreadChanges = null;
             else record.unreadChanges?.add(change.changedFile);
             try {
                 record.demand.onChange(change);
@@ -713,7 +713,7 @@ export function createExternalSessionObservationReconciler(
                         ) {
                             return;
                         }
-                        notifyAccounting(resource, { reason: 'topology_changed' });
+                        notifyAccounting(resource, { reason: 'topology_changed', ...(changedPath ? { changedFile: changedPath } : {}) });
                         requestTopologyResourceRedescription(resource);
                     },
                 })),

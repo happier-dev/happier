@@ -84,23 +84,28 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             return boundary ? { agents, agentId, boundary, registryGeneration } : null;
         } finally { await lease.release(); }
     };
+    type SubscribedSource = Pick<NonNullable<Awaited<ReturnType<typeof acquireBoundary>>>, 'boundary' | 'registryGeneration'>
+        & Readonly<{ source: AgentExternalSessionSource }>;
     const readAccounting = async (
         source: NativeUsageCaptureSource,
         signal: AbortSignal,
         changedNativeSessionIds?: readonly string[],
         changedFiles?: readonly string[],
-        subscribed?: NonNullable<Awaited<ReturnType<typeof acquireBoundary>>>,
+        subscribed?: SubscribedSource,
     ): ReturnType<NativeUsageCollectorDependencies['readAccounting']> => {
         if (signal.aborted || lifetime.signal.aborted) return { ok: false, code: 'unavailable' };
+        const request = { cursor: source.cursor, signal: AbortSignal.any([signal, lifetime.signal]),
+            ...(changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds }),
+            ...(changedFiles === undefined ? {} : { changedFiles }) };
         const current = subscribed && pluginReloadController.getState();
-        const acquired = subscribed && current?.activeRegistry && current.generation === subscribed.registryGeneration
-            && subscribed.boundary.isCurrent() && !subscribed.boundary.retirementSignal.aborted
-            ? subscribed : await acquireBoundary(source.agent);
+        if (subscribed && current?.activeRegistry && current.generation === subscribed.registryGeneration
+            && subscribed.boundary.isCurrent() && !subscribed.boundary.retirementSignal.aborted) {
+            return await subscribed.boundary.externalSessions.readAccounting({ ...request, source: subscribed.source });
+        }
+        const acquired = await acquireBoundary(source.agent);
         if (!acquired) return { ok: false, code: 'unavailable' };
-        return await readNativeUsageAccountingAtAdmission({ ...acquired, source: source.source, cursor: source.cursor,
-            changedNativeSessionIds, changedFiles,
-            admittedSourceKey: source.sourceKey, activeServerDir: input.activeServerDir,
-            signal: AbortSignal.any([signal, lifetime.signal]) });
+        return await readNativeUsageAccountingAtAdmission({ ...acquired, ...request, source: source.source,
+            admittedSourceKey: source.sourceKey, activeServerDir: input.activeServerDir });
     };
     const metadata = async (source: NativeUsageCaptureSource, signal: AbortSignal, admittedSourceKey?: string) => {
         if (signal.aborted || lifetime.signal.aborted) return null;
@@ -171,7 +176,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         readAccounting,
         subscribeSource: async (source, onChange, signal) => {
             let demand: Awaited<ReturnType<NativeUsageDaemonRuntimeInput['observation']['registerAccountingSource']>> | null = null;
-            let subscribed: NonNullable<Awaited<ReturnType<typeof acquireBoundary>>> | undefined;
+            let subscribed: SubscribedSource | undefined;
             let disposed = false;
             let refreshDemand: Promise<void> | null = null;
             let refreshRequested = false;
@@ -197,8 +202,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 if (disposed || signal.aborted || lifetime.signal.aborted) { await next.dispose(); return; }
                 const previous = demand;
                 demand = next;
-                const { agents, agentId, boundary, registryGeneration } = resolved;
-                subscribed = { agents, agentId, boundary, registryGeneration };
+                const { boundary, registryGeneration } = resolved;
+                subscribed = { boundary, registryGeneration, source: resolved.descriptor.source };
                 await previous?.dispose();
                 return resolved.boundary.retirementSignal;
             };

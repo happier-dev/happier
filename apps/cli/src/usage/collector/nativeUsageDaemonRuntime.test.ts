@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,12 @@ import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/cont
 import { publishPluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+
+vi.mock('node:fs', async importOriginal => {
+    const filesystem = await importOriginal<typeof import('node:fs')>();
+    const realpathSync = Object.assign(vi.fn(filesystem.realpathSync), { native: filesystem.realpathSync.native });
+    return { ...filesystem, realpathSync };
+});
 
 describe('native usage daemon lifetime', () => {
     it('discovers a fresh OpenCode source from the Account plugin settings record for this Home', async () => {
@@ -432,6 +439,10 @@ describe('native usage daemon lifetime', () => {
             await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
                 expect.objectContaining({ consent: 'enabled', pendingCount: 1, asOfMs: 1767225601000 }),
             ]));
+            await runtime.flushPending();
+            const sessionsRoot = join(agentDir, 'sessions');
+            const canonicalSessionsRoot = realpathSync(sessionsRoot);
+            vi.mocked(realpathSync).mockClear();
             await appendInference('after-reload', 1767225602000);
             const leasesBeforeFileChange = acquireRegistry.mock.calls.length;
             watches[1].onChange(sessionFile);
@@ -440,6 +451,10 @@ describe('native usage daemon lifetime', () => {
             ]));
             await runtime.flushPending();
             expect(acquireRegistry.mock.calls.length - leasesBeforeFileChange).toBe(0);
+            // The Pi read canonicalizes its session root once. A second lookup would
+            // mean the daemon also asked Pi to resolve the already-admitted source.
+            expect(vi.mocked(realpathSync).mock.calls.filter(([path]) =>
+                path === canonicalSessionsRoot || path === sessionsRoot)).toHaveLength(1);
             ingestAvailable = true;
             readCredentials.mockClear();
             const wakesBefore = settledWakes;

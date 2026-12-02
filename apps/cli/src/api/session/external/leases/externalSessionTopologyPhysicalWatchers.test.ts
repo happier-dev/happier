@@ -288,7 +288,7 @@ describe('External Sessions topology physical watcher pooling', () => {
                 : [home.sessions, join(home.sessions, '2026'), join(home.sessions, '2026', '10'), day, home.archivedSessions, sibling]).sort()));
             const root = registrations.find(row => row.path === home.sessions && row.options.recursive !== undefined)!;
             root.listener('rename', join('2026', '10', '19', 'new.jsonl'));
-            await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ reason: 'topology_changed' }));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ reason: 'topology_changed', changedFile: join(day, 'new.jsonl') }));
             await ancestor.dispose();
             // Removing the covering demand must restore the still-demanded
             // nested watch, including its own deletion/recreation sentinel.

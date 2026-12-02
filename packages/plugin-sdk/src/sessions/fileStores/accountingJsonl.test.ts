@@ -1,4 +1,4 @@
-import { appendFile, lstat, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,7 +7,7 @@ import { readAgentAccountingJsonlSource } from './accountingJsonl.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...filesystem, lstat: vi.fn(filesystem.lstat), stat: vi.fn(filesystem.stat) };
+  return { ...filesystem, lstat: vi.fn(filesystem.lstat), realpath: vi.fn(filesystem.realpath), stat: vi.fn(filesystem.stat) };
 });
 
 const roots: string[] = [];
@@ -98,24 +98,46 @@ it('conserves ordinary append and a completed partial tail without replaying ret
   if (!appended.ok || appended.value.outcome !== 'advanced') return;
   expect(await read(appended.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
 });
-it('stats only the witnessed JSONL append after an initial inventory census', async () => {
-  const { root, file, read } = await setup();
-  for (let index = 0; index < 12; index++) await writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10));
+it('does not open a new hinted JSONL file outside the admitted inventory', async () => {
+  const { root, read } = await setup();
+  const sibling = root + '-sibling';
+  await mkdir(sibling); roots.push(sibling);
+  const outside = join(sibling, 'outside.jsonl');
+  await writeFile(outside, line('outside', 20));
+  const link = join(root, 'linked');
+  await symlink(sibling, link, 'junction');
+  const nonJsonl = join(root, 'unrelated.txt');
+  await writeFile(nonJsonl, line('unrelated', 30));
   const initial = await read();
   if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
-  await appendFile(file, line('live', 20));
+  for (const hint of [outside, nonJsonl, join(link, 'outside.jsonl')]) {
+    expect(await read(initial.value.nextCursor, [hint])).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  }
+});
+it.each(['append', 'create'] as const)('stats only the witnessed JSONL %s after an initial inventory census', async kind => {
+  const { root, file, read } = await setup();
+  await Promise.all(Array.from({ length: 499 }, (_, index) =>
+    writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10))));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const changedFile = kind === 'create' ? join(root, 'session.jsonl') : file;
+  await appendFile(changedFile, line('live', 20));
   vi.mocked(stat).mockClear();
   vi.mocked(lstat).mockClear();
-  const actual = await read(initial.value.nextCursor, [file]);
+  vi.mocked(realpath).mockClear();
+  const actual = await read(initial.value.nextCursor, [changedFile]);
   const hintedStats = vi.mocked(stat).mock.calls.length + vi.mocked(lstat).mock.calls.length;
+  const canonicalizationReads = vi.mocked(realpath).mock.calls.length;
   const full = await read(initial.value.nextCursor);
   expect(actual).toEqual(full);
   expect(actual).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'live' }] } });
   expect(hintedStats).toBe(2);
+  expect(canonicalizationReads).toBe(kind === 'create' ? 2 : 0);
 
-  await rm(file);
-  const removed = await read(initial.value.nextCursor, [file]);
-  expect(removed).toEqual(await read(initial.value.nextCursor));
+  if (!actual.ok || actual.value.outcome !== 'advanced') throw new Error('Named change was not captured');
+  await rm(changedFile);
+  const removed = await read(actual.value.nextCursor, [changedFile]);
+  expect(removed).toEqual(await read(actual.value.nextCursor));
   expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: {
     complete: false, reason: 'native_source_history_unavailable',
   } } });
