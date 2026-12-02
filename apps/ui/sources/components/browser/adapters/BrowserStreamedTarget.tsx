@@ -245,7 +245,7 @@ function BrowserStreamInput(props: Readonly<{
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
     controls: RemoteViewerStageControls;
-    keyboard: RemoteViewerKeyboard;
+    keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
@@ -420,9 +420,9 @@ export function BrowserStreamedTarget(props: Readonly<{
         sendText: text => viewerActions.current?.sendText(text),
         sendKey: key => viewerActions.current?.sendKey(key),
     });
-    const keyboardActions = React.useMemo(() => ({available: keyboard.available, focused: keyboard.focused,
-        showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}),
-        [keyboard.available, keyboard.focused, keyboard.showKeyboard, keyboard.hideKeyboard]);
+    const keyboardActions = React.useMemo(() => phone ? ({available: keyboard.available, focused: keyboard.focused,
+        showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}) : undefined,
+        [phone, keyboard.available, keyboard.focused, keyboard.showKeyboard, keyboard.hideKeyboard]);
     // On a phone a viewer who only watches sees the page fill the pane (the stage owns that view); the remote
     // page keeps the size its controller gave it.
     const fillsPane = useRemoteViewerFillsPane(!controlling);

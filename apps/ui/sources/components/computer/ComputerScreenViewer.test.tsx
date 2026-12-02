@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { PixelRatio, StyleSheet } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
@@ -108,6 +110,27 @@ describe('ComputerScreenViewer', () => {
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
     expect(onChooseWindow).not.toHaveBeenCalled();
     expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+    pointer.coarse = true;
+    const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
+      <ComputerScreenViewer {...props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+        stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+          playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+            lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } })} />
+    </SurfaceStateSizeProvider>);
+    await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    try {
+      const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
+      if (size === 'phone') {
+        expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
+        expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
+      } else {
+        expect(keyboard).toBeUndefined();
+        expect(screen.findByTestId('v-input-controls-keyboard')).toBeNull();
+      }
+    } finally { await screen.unmount(); }
   });
 
   it('retains the native background refusal through the input failure bus while control stays unconfirmed', async () => {
@@ -237,7 +260,7 @@ describe('ComputerScreenViewer', () => {
       stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
         playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
           lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
-    const screen = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    const screen = await renderScreen(<SurfaceStateSizeProvider size="phone"><ComputerScreenViewer {...viewerProps} /></SurfaceStateSizeProvider>);
     const stage = pictureStage(screen);
     await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 320, height: 380 } } }));
     await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
@@ -253,7 +276,7 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
 
     // The floating/Session host owns its own footer, so the embedded body must not add another.
-    await screen.update(<ComputerScreenViewer {...viewerProps} chrome="none" />);
+    await screen.update(<SurfaceStateSizeProvider size="phone"><ComputerScreenViewer {...viewerProps} chrome="none" /></SurfaceStateSizeProvider>);
     expect(screen.findByTestId('v-presence-frame')).toBeNull();
     await screen.unmount();
   });
@@ -332,7 +355,7 @@ describe('ComputerScreenViewer', () => {
     await screen.pressByTestIdAsync('v-input-controls-paste');
     await screen.pressByTestIdAsync('v-input-controls-copy');
     expect(clipboardShortcut.mock.calls.map(call => call[0])).toEqual(['paste', 'copy']);
-    expect(screen.findByTestId('v-input-controls-keyboard')).not.toBeNull();
+    expect(screen.findByTestId('v-input-controls-keyboard')).toBeNull();
     await screen.update(<ComputerScreenViewer {...viewerProps} presence={{ kind: 'agent', activity: null, target: null, controlEpoch: 2 }} />);
     // Once the agent has the screen again, the person watches: the bar leaves with their control.
     expect(screen.findHostByTestId('v-input-controls')).toBeFalsy();

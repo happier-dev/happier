@@ -19,6 +19,7 @@ import { BrowserFrameStatusCapsule } from '@/components/browser/frame/BrowserFra
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
 import { useRemoteViewerActions } from '@happier-dev/plugin-ui/presentation';
 import { RemoteViewerControlBar, RemoteViewerHandBackScope } from '@/components/stream/RemoteViewerControlBar';
+import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer } from '@/components/stream/LiveStreamPlayer';
@@ -256,10 +257,11 @@ function ViewerStreamInput(props: Readonly<{
     const sequence = React.useRef(0);
     const sendAction = React.useCallback((action: LiveStreamInputGesture) => sendGesture({eventId: `viewer:${Date.now()}:${++sequence.current}`, action}), [sendGesture]);
     const actions = useRemoteViewerActions({enabled: props.controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut});
-    const keyboard = useBrowserSoftKeyboard({enabled: props.controlling, target: null, manual: true, sendText: actions.sendText, sendKey: actions.sendKey});
-    const keyboardActions = React.useMemo(() => ({available: keyboard.available, focused: keyboard.focused,
-        showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}),
-        [keyboard.available, keyboard.focused, keyboard.showKeyboard, keyboard.hideKeyboard]);
+    const phone = useSurfaceStateSize() === 'phone';
+    const keyboard = useBrowserSoftKeyboard({enabled: phone && props.controlling, target: null, manual: true, sendText: actions.sendText, sendKey: actions.sendKey});
+    const keyboardActions = React.useMemo(() => phone ? ({available: keyboard.available, focused: keyboard.focused,
+        showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}) : undefined,
+        [phone, keyboard.available, keyboard.focused, keyboard.showKeyboard, keyboard.hideKeyboard]);
     const onGesture = React.useCallback((gesture: Readonly<{eventId: string; action: LiveStreamInputGesture}>) => {
         const action = props.controlling ? actions.prepareGesture(gesture.action) : gesture.action;
         if (action) sendGesture({...gesture, action});

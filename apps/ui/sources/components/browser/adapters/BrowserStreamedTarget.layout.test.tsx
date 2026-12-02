@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 
 // Frame measurement is an OS image boundary absent from the host renderer.
 vi.mock('react-native', async () => {
@@ -52,6 +54,28 @@ function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor
 }
 
 describe('BrowserStreamedTarget page placement', () => {
+  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+    pointer.coarse = true;
+    const runtime = watchedRuntime();
+    const controlled: BrowserStreamedSurfaceRuntime = { ...runtime, input: { ...runtime.input!,
+      viewerInput: { controlling: true, controlEpoch: 1 } as NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['viewerInput']>,
+      editableTarget: { editable: true, inputMode: 'text', secret: false, multiline: false }, sendInput: vi.fn() } };
+    const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
+      <BrowserStreamedTarget runtime={controlled} agentName="Agent" testID="stream" />
+    </SurfaceStateSizeProvider>);
+    await act(async () => screen.findHostByTestId('stream-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    try {
+      const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
+      if (size === 'phone') {
+        expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
+        expect(screen.findByTestId('stream-input-controls-keyboard')?.props.disabled).toBe(false);
+      } else {
+        expect(keyboard).toBeUndefined();
+        expect(screen.findByTestId('stream-input-controls-keyboard')).toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('draws a watched page across the pane width from the top, not centred between grey bars', async () => {
     const rects: (BrowserStreamedPageRect | null)[] = [];
     const onPageRectChange = vi.fn((rect: BrowserStreamedPageRect | null) => {
