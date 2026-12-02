@@ -6,10 +6,7 @@ import { parse } from 'yaml';
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
 const ci = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 
-// Like the existing workflow contracts, evaluate only the expressions these jobs use.
-function evaluate(expression, inputs, needs) {
-  return Function('inputs', 'needs', 'always', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(inputs, needs, () => true);
-}
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: {} }]));
