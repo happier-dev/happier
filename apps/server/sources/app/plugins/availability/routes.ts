@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
+import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
@@ -306,6 +307,9 @@ export function registerPluginAvailabilityRoutes(
             const json = reply.serialize(body);
             record('serialize', performance.now() - serializeStarted);
             record('total', reply.elapsedTime);
+            // Join this response's inventory timing to the existing driver and application spans.
+            const requestId = readWebLatencyRequestId();
+            if (requestId !== undefined) reply.header('x-request-id', requestId);
             return reply.header('Server-Timing', timings.join(', '))
                 .type('application/json; charset=utf-8').send(json);
         } catch (error) {

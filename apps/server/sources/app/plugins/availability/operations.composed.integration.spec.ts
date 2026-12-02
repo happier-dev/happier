@@ -51,6 +51,8 @@ import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
 import {
     retirePluginCollectionCandidatePreparation,
     pagePluginCollectionCandidatePreparationSource,
@@ -842,6 +844,24 @@ describe("plugin Availability operations", () => {
             snapshotParser.mockRestore();
             rowParser.mockRestore();
         }
+    });
+
+    it('correlates a cold materialization census with its server inventory trace', async () => {
+        await seedAccountAndMachine();
+        let inventoryRequestId: string | undefined;
+        await withAuthenticatedTestApp(app => {
+            enableMonitoring(app);
+            app.addHook('preHandler', async () => { inventoryRequestId = readWebLatencyRequestId(); });
+            registerPluginAvailabilityRoutes(app);
+        }, async app => {
+            const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+            const response = await app.inject({ method: 'POST', url: `${path}?includeIntentCensus=1`, payload: {},
+                headers: { 'x-test-user-id': ACCOUNT_ID } });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['server-timing']).toMatch(/\binventory;dur=\d+\.\d+/u);
+            expect(inventoryRequestId).toMatch(/^req-[0-9a-z]+$/u);
+            expect(response.headers['x-request-id']).toBe(inventoryRequestId);
+        });
     });
 
     it('serves the canonical first intent page with the opted-in materialization census', async () => {
