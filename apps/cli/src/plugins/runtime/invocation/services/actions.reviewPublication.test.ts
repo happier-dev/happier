@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema, ReviewCommentActionInputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -84,7 +85,9 @@ describe('plugin Review publication claim approval', () => {
             const materialization = createPluginActionCallerMaterializationFixture('acme.forge');
             const service = createPluginInvocationActionsService({
                 seed: { plugin: { id: 'acme.forge', version: '1.0.0' }, occurrenceId: 'review-publisher', surface: 'plugin',
-                    contribution: { id: 'publish-review' },
+                    contribution: { id: 'publish-review', qualifiedId: formatQualifiedPluginActionId({
+                        pluginId: 'acme.forge', localId: 'publish-review',
+                    }) },
                     sourceCustody: createManagedPluginSourceCustody('review-publisher-generation'),
                     signal: controller.signal, isOccurrenceCurrent: () => true,
                     resolveCurrentPluginMaterializationRef: materialization.resolveCurrentPluginMaterializationRef,

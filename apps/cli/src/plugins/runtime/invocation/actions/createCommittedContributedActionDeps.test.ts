@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -35,8 +35,12 @@ it.each([false, true])('keeps input-sensitive plugin effects discoverable and se
   vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const common = { title: 'Catalog effect fixture', dangerLevel: 'safe', scopes: ['global'],
     surfaces: ['cli'], inputSchema: { type: 'object', properties: { mode: { type: 'string' } },
-      additionalProperties: false }, run: (input: Readonly<{ mode?: string }>) =>
-        input.mode === undefined ? {} : { mode: input.mode } } as const;
+      additionalProperties: false }, run: (input: JsonValue): JsonValue => {
+        if (input && typeof input === 'object' && 'mode' in input && typeof input.mode === 'string') {
+          return { mode: input.mode };
+        }
+        return {};
+      } } as const;
   const authored = definePlugin({ id: 'example.committed-effect-catalog', version: '1.0.0',
     entrypoints: { daemon: './daemon.mjs' }, actions: {
       conditional: { ...common, readOnly: { op: 'eq', path: 'mode', value: 'preview' } },
