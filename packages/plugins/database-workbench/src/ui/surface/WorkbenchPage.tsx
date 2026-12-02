@@ -203,7 +203,9 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   // A link straight to a place goes to the root first and opens the place from there once the page has reached it,
   // exactly as picking it on the rail does, so a phone's Back returns to the rail (lab tablesp). Only the address
   // the page opened at decides this; a page whose navigation already goes back has its way back and writes nothing.
-  const hasWayBack = useHappierPageChrome()?.renderBack != null;
+  // A phone's stack header draws its own Back (`showsBack`); other chrome hands the page a Back control instead.
+  const chrome = useHappierPageChrome();
+  const hasWayBack = chrome?.showsBack === true || chrome?.renderBack != null;
   const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
   const leftForRoot = React.useRef<typeof instance>(null);
   // Keep the requested detail active while the host establishes its Back entry. Subsequent host navigation is authoritative.

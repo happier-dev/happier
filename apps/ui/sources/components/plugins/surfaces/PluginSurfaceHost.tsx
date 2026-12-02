@@ -1268,6 +1268,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const navigationBackSpendsStep = navigationShowsBack && pageBackStepArmed;
     const hostPageChrome = React.useMemo(() => ({
         showsTitle: chromeShowsTitle,
+        showsBack: navigationShowsBack,
         ...(publishPageTitle === undefined ? {} : { publishPageTitle }),
         renderBack: BackControl ? (style: StyleProp<ViewStyle>) => <BackControl style={style} /> : null,
         columnMaxWidthPx,
@@ -1277,7 +1278,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         ...(setChromeTitle === undefined ? {} : { publishTitle: setChromeTitle }),
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, publishChromeBack, publishPageTitle, setChromeTitle]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishChromeBack, publishPageTitle, setChromeTitle]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

@@ -17,6 +17,11 @@ import type { HappierPageHeaderBackRender } from './PageHeader.js';
  */
 export type HappierPageChrome = Readonly<{
   showsTitle: boolean;
+  /**
+   * Whether the navigation chrome itself shows a Back that leaves this page (a phone's stack header over a pushed
+   * screen). It draws that Back, so `renderBack` stays empty; the page still has its way back.
+   */
+  showsBack?: boolean;
   renderBack?: HappierPageHeaderBackRender | null;
   columnMaxWidthPx?: number;
 }>;

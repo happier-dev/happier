@@ -2143,6 +2143,26 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('stays on the place a phone stack pushed, whose header draws the way back', async () => {
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
+    // A phone's native stack header draws Back itself, so the host hands the page no in-band Back control.
+    const phoneStackChrome = { showsTitle: true, showsBack: true };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-pushed-place', mountNonce: 'phone-pushed-place' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <HappierPageChromeProvider chrome={phoneStackChrome}>{renderPage(context)}</HappierPageChromeProvider>,
+      subPath: `${savedDatabasePath}/data/public/invoices`,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation },
+    });
+    try {
+      await settle(20);
+      expect(replacePageLocation).not.toHaveBeenCalled();
+      expect(await fixture.findByRole('button', { name: '48212' })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens a table picked at the root, and writes nothing but that place', async () => {
     const written: string[] = [];
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
