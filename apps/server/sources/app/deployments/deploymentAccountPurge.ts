@@ -123,10 +123,12 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         if (!parsed.success) return refused('graph_dependencies', scope);
         const owner = sourceOwner(parsed.data);
         if (owner.kind === 'account' && owner.accountId === accountId && createdByEraser) continue;
-        if (owner.kind === 'team' && source.deletedAt !== null
+        if (owner.kind === 'team'
             && (createdByEraser || authoredSourceIds.has(source.id))
             && source.deploymentEnvironments.every(environment => environment.deletedAt !== null)) {
-            retiredTeamSources.push({ source: parsed.data, teamId: owner.teamId, scope, createdByEraser });
+            retiredTeamSources.push({
+                source: parsed.data, teamId: owner.teamId, scope, createdByEraser, sourceDeleted: source.deletedAt !== null,
+            });
             continue;
         }
         return refused('source_sharing', scope);
@@ -143,7 +145,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     for (const [index, entry] of retiredTeamSources.entries()) {
         if (audiences[index].some(id => id !== accountId)) return refused('source_sharing', entry.scope);
         if (archivedTeamIds.has(entry.teamId)) retiredSharedGraphIds.add(entry.source.id);
-        else if (!entry.createdByEraser) return refused('source_sharing', entry.scope);
+        else if (!entry.sourceDeleted || !entry.createdByEraser) return refused('source_sharing', entry.scope);
     }
 
     // Physical cleanup can include other authors' retired rows. The erasing

@@ -94,6 +94,9 @@ export function deploymentAccountPurgeCases() {
     it.each(['live Source', 'live Environment', 'active direct reader', 'active Team'] as const)('preserves a Team graph with a %s', async blocker => {
         const { owner, admin, team } = await sharedTeamFixture();
         if (blocker === 'live Source') {
+            await db.team.update({ where: { id: team.id }, data: { archivedAt: null } });
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: owner.account.id }, data: { role: 'member' } });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: admin.account.id } });
             await db.projectSource.update({ where: { id: owner.source.id }, data: { deletedAt: null } });
         } else if (blocker === 'live Environment') {
             await db.deploymentEnvironment.update({ where: { id: admin.environment.id }, data: { deletedAt: null } });
@@ -108,13 +111,60 @@ export function deploymentAccountPurgeCases() {
             await db.team.update({ where: { id: team.id }, data: { archivedAt: null } });
         }
 
-        const eraser = blocker === 'live Environment' ? owner : admin;
+        const eraser = blocker === 'live Environment' || blocker === 'live Source' ? owner : admin;
         expect(await deleteAccountForErasure({ accountId: eraser.account.id })).toEqual({
             status: 'failed', code: 'account_erasure_deployment_cleanup_required',
             blocker: { reason: 'source_sharing', ...(eraser === owner ? { projectSourceId: owner.source.id } : {}) },
         });
         expect(await db.account.findUnique({ where: { id: eraser.account.id }, select: { status: true } })).toEqual({ status: 'active' });
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: owner.source.id } })).toBe(2);
+    });
+
+    it('erases an Account whose archived Team ProjectSource was never soft-deleted once all Environments are deleted', async () => {
+        const f = await fixture(true);
+        const team = await db.team.create({ data: {
+            name: 'Archived Team With Undeleted Source',
+            archivedAt: new Date(),
+            memberships: { create: [{ accountId: f.account.id, role: 'owner' }] },
+        } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: {
+            owner: { kind: 'team', teamId: team.id },
+            deletedAt: null,
+        } });
+
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
+        expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
+        expect(await db.projectDeploymentDefaults.count({ where: { projectSourceId: f.source.id } })).toBe(0);
+        expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
+        expect(await db.team.findUnique({ where: { id: team.id } })).toEqual(team);
+    });
+
+    it.each([
+        { archived: false, environmentDeleted: true, label: 'active Team with undeleted Source' },
+        { archived: true, environmentDeleted: false, label: 'archived Team with live Environment' },
+    ] as const)('still refuses erasure for an $label', async ({ archived, environmentDeleted }) => {
+        const f = await fixture(true);
+        const team = await db.team.create({ data: {
+            name: archived ? 'Archived Team Live Env' : 'Active Team Undeleted Source',
+            archivedAt: archived ? new Date() : null,
+            memberships: { create: [{ accountId: f.account.id, role: archived ? 'owner' : 'member' }] },
+        } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: {
+            owner: { kind: 'team', teamId: team.id },
+            deletedAt: null,
+        } });
+        if (!environmentDeleted) {
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { deletedAt: null } });
+        }
+
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({
+            status: 'failed',
+            code: 'account_erasure_deployment_cleanup_required',
+            blocker: { reason: 'source_sharing', projectSourceId: f.source.id },
+        });
+        expect(await db.account.findUnique({ where: { id: f.account.id }, select: { status: true } })).toEqual({ status: 'active' });
+        expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).not.toBeNull();
     });
 
     it('preserves a live foreign-authored Environment on an Account Source', async () => {
