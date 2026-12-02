@@ -143,9 +143,23 @@ export const registerCallableModule = () => {};
 
 class AnimatedValue {
     // Minimal stub for tests. Consumers generally call `interpolate` and pass the object through.
+    private listeners = new Map<string, (state: { value: number }) => void>();
+    private nextListenerId = 0;
     constructor(public _value: number) { }
     setValue(value: number) {
         this._value = value;
+        for (const listener of this.listeners.values()) listener({ value });
+    }
+    addListener(listener: (state: { value: number }) => void) {
+        const id = String(this.nextListenerId++);
+        this.listeners.set(id, listener);
+        return id;
+    }
+    removeListener(id: string) {
+        this.listeners.delete(id);
+    }
+    removeAllListeners() {
+        this.listeners.clear();
     }
     stopAnimation(callback?: (value: number) => void) {
         // Stub animations complete synchronously; RN reports their current value on stop.
