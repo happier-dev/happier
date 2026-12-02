@@ -107,17 +107,8 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
   }
 });
 
-function callerAdmission(file, seen = new Set()) {
-  if (seen.has(file)) return false;
-  const workflow = workflows[file];
-  if (!workflow || Object.keys(workflow.on).some(event => event !== 'workflow_call')) return false;
-  const callers = parents(file);
-  return callers.length > 0 && callers.every(({ caller, id }) => admitted(caller, id)
-    || callerAdmission(caller, new Set([...seen, file])));
-}
-test('GitHub release publisher consumes admission from every publisher ancestry', () => {
-  assert.equal(workflows['publish-github-release.yml'].jobs.release_actor_guard, undefined);
-  assert.equal(callerAdmission('publish-github-release.yml'), true);
+test('GitHub release publisher retains direct actor admission', () => {
+  assert.equal(admitted('publish-github-release.yml', 'publish', new Set(), false), true);
 });
 
 if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and removing direct entry admission fails closed', () => {
