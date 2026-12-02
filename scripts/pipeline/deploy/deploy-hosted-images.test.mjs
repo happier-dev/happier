@@ -30,7 +30,8 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
         if (deployed.has(id)) observations++;
-        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: image, Healthcheck: { Interval: 1000000 } } }, Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+        const deployedImage = deployed.has(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
+        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Healthcheck: { Interval: 1000000 } } }, Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
       }
     } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
       const id = url.searchParams.get('appName');
@@ -164,7 +165,7 @@ test('production without hosted applications still fails instead of silently ski
 });
 
 
-test('server rollout waits for convergence and observes every replica health and exact image', async (t) => {
+test('server rollout waits for the old image to change and observes every replica health and exact image', async (t) => {
   const result = await scenario(t, { rollout: { pending: true } });
   assert.equal(result.code, 0, result.output);
   assert.ok(result.calls.filter(call => call.route.endsWith('docker.getConfig')).length > 8);
