@@ -335,21 +335,33 @@ export async function listGithubTimeline(
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
-  const admitted = await admitGithubDetailInvocation({
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
     admissibleKinds: ['pull-request', 'issue'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
+  const expectedRepositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
+  if (expectedRepositoryId === null) return unavailable(INVALID_INPUT_FAILURE);
 
-  const page = await readGithubTimelinePage({
-    route: admitted.route,
-    repositoryId: admitted.repository.repositoryId,
-    entryNumber: admitted.entryNumber,
-    perPage: request.limit,
-    page: position.page,
-  }, { client: admitted.client, now: Date.now });
+  // Overlap repository-identity verification with the timeline page read.
+  // Any repository failure or repositoryId mismatch discards the page before returning.
+  const dependencies = { client: admitted.client, now: Date.now };
+  const [repoRead, page] = await Promise.all([
+    createGithubRepositoryReader(dependencies).read(admitted.route),
+    readGithubTimelinePage({
+      route: admitted.route,
+      repositoryId: expectedRepositoryId,
+      entryNumber: admitted.entryNumber,
+      perPage: request.limit,
+      page: position.page,
+    }, dependencies),
+  ]);
+  if (repoRead.kind !== 'readable') return unavailable(toTriageFailure(repoRead.failure));
+  if (buildGithubCollisionScope(repoRead.repositoryId) !== admitted.localRef.collisionScope) {
+    return unavailable(GITHUB_ROUTE_BODY_MISMATCH_FAILURE);
+  }
   if (!page.ok) return unavailable(toTriageFailure(page.failure));
 
   return Object.freeze({

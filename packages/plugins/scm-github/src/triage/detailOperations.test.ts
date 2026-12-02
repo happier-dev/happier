@@ -793,7 +793,11 @@ describe('GitHub timeline plane', () => {
         if (pathname === '/repos/octo-org/example-app') {
           return jsonResponse({ id: 8815, full_name: 'octo-org/example-app' });
         }
-        if (pathname.endsWith('/issues/1284/timeline')) return jsonResponse([]);
+        if (pathname.endsWith('/issues/1284/timeline')) {
+          return jsonResponse([
+            githubTimelineEvent({ id: 99, event: 'labeled', createdAt: '2026-08-01T00:00:00Z', label: 'wrong-repo' }),
+          ]);
+        }
         return undefined;
       },
     });
@@ -803,8 +807,101 @@ describe('GitHub timeline plane', () => {
       kind: 'unavailable',
       failure: { class: 'unknown', code: 'route-body-mismatch' },
     });
-    expect(stub.requests.some((request) => request.url.includes('/issues/1284/timeline')))
-      .toBe(false);
+  });
+
+  it('overlaps repository verification with the timeline page read and fails closed on repository failure or id mismatch', async () => {
+    let repoResolved = false;
+    let timelineResolved = false;
+    let timelineStartedBeforeRepoResolved = false;
+    let repoStartedBeforeTimelineResolved = false;
+    let resolveRepo!: (response: StubHttpResponse) => void;
+    let resolveTimeline!: (response: StubHttpResponse) => void;
+
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${REPOSITORY_KEY}`) {
+          repoStartedBeforeTimelineResolved = !timelineResolved;
+          return new Promise<StubHttpResponse>((resolve) => {
+            resolveRepo = (response) => {
+              repoResolved = true;
+              resolve(response);
+            };
+          });
+        }
+        if (pathname.endsWith('/issues/1284/timeline')) {
+          timelineStartedBeforeRepoResolved = !repoResolved;
+          return new Promise<StubHttpResponse>((resolve) => {
+            resolveTimeline = (response) => {
+              timelineResolved = true;
+              resolve(response);
+            };
+          });
+        }
+        return undefined;
+      },
+    });
+
+    const pending = listGithubTimeline(planeInput(), stub.context);
+    // Allow microtasks to dispatch both requests concurrently.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(timelineStartedBeforeRepoResolved).toBe(true);
+    expect(repoStartedBeforeTimelineResolved).toBe(true);
+
+    resolveRepo(jsonResponse(GITHUB_REPOSITORY_RESPONSE));
+    resolveTimeline(jsonResponse([
+      githubTimelineEvent({ id: 7, event: 'labeled', createdAt: '2026-08-01T00:00:00Z', label: 'perf' }),
+    ]));
+
+    const result = GithubTimelineResultV1Schema.parse(await pending);
+    expect(result).toMatchObject({
+      kind: 'timeline',
+      rows: [{ id: 'github-timeline-event:7' }],
+    });
+
+    // Repository verification failure discards the timeline page and returns the repository failure.
+    const repoFailureStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${REPOSITORY_KEY}`) {
+          return {
+            status: 403,
+            headers: { 'x-accepted-github-permissions': 'metadata=read' },
+            body: { message: 'Resource not accessible' },
+          };
+        }
+        if (pathname.endsWith('/issues/1284/timeline')) {
+          return jsonResponse([
+            githubTimelineEvent({ id: 8, event: 'closed', createdAt: '2026-08-02T00:00:00Z' }),
+          ]);
+        }
+        return undefined;
+      },
+    });
+    expect(await listGithubTimeline(planeInput(), repoFailureStub.context)).toEqual({
+      kind: 'unavailable',
+      failure: { class: 'permission', code: 'insufficient_scope', detail: 'metadata=read', requiredPermissions: 'metadata=read' },
+    });
+
+    // Repository id mismatch discards the timeline page and returns route-body-mismatch.
+    const mismatchStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${REPOSITORY_KEY}`) {
+          return jsonResponse({ ...GITHUB_REPOSITORY_RESPONSE, id: 999_999 });
+        }
+        if (pathname.endsWith('/issues/1284/timeline')) {
+          return jsonResponse([
+            githubTimelineEvent({ id: 9, event: 'closed', createdAt: '2026-08-02T00:00:00Z' }),
+          ]);
+        }
+        return undefined;
+      },
+    });
+    expect(await listGithubTimeline(planeInput(), mismatchStub.context)).toEqual({
+      kind: 'unavailable',
+      failure: { class: 'unknown', code: 'route-body-mismatch' },
+    });
   });
 });
 
