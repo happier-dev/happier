@@ -2549,6 +2549,11 @@ owner reads the admitted requester catalog rather than the custodian's private
 catalog. Same-Account workers and Team worker-compatibility reads retain their
 existing paths. This is a 0.3 development contract, not a claim of loaded
 cross-Account picker verification.
+Session launch on a shared Machine uses the already admitted requester's Account
+context for current-only reads of personal Provider models on that Machine.
+The Account model projection owner supplies the source observation, and launch
+uses the local Agent adapter and requester consent to authorize the binding.
+Source reads targeting a different Machine use the exact-Machine transport.
 For a personal gateway placed on a hub, the admitted requester read scope follows
 the existing source-read transport. The hub supplies source membership and
 currentness without requiring the worker's Agent to be installed there. The

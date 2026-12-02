@@ -8,14 +8,19 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
-import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
+import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
+import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { createAccountScopedProviderModelProjectionReader } from './remoteProjection';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineSharedProviderGatewayResolver } from '@/daemon/machine/bootstrapMachineSyncRuntime';
@@ -34,7 +39,7 @@ import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/c
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); });
 
-it('explicit requester Refresh reads A external credential and refreshes a fresh observation again', async () => {
+it('uses the requester’s external catalog for launch after Refresh on a shared Machine', async () => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, requiredCapabilities: {} });
   try {
@@ -58,7 +63,7 @@ it('explicit requester Refresh reads A external credential and refreshes a fresh
     const accountSettings = (value: string) => AccountSettingsSchema.parse({ secrets: [{ id: 'probe-key', name: 'Probe key', kind: 'apiKey',
       encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(value, key, length => new Uint8Array(length).fill(3)) },
       createdAt: 1, updatedAt: 1 }] });
-    const snapshot = { ...fixture.snapshot, settings: accountSettings('a-private-probe'), settingsSecretsReadKeys: [key],
+    let snapshot = { ...fixture.snapshot, settings: accountSettings('a-private-probe'), settingsSecretsReadKeys: [key],
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
     const ambient = { ...snapshot, settings: accountSettings('b-private-probe'), scopeKey: resolveAccountSettingsScopeKeyForToken('worker-b') };
     setActiveAccountSettingsSnapshot(ambient);
@@ -92,6 +97,74 @@ it('explicit requester Refresh reads A external credential and refreshes a fresh
       expect(refreshed, JSON.stringify(refreshed)).toMatchObject({ status: 'success', groups: [{ rows:
         expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: `refreshed-${version}` }) })]) }] });
     }
+    const rpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(input =>
+      services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(input.request), input.signal, {
+        signal: input.signal,
+        machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', machineId: fixture.machineId,
+          installationId: 'worker-installation', role: 'use', encryptionMode: 'plain' },
+      }));
+    const requesterReadScope = {
+      serverUrl: 'https://requester-projection.invalid',
+      readCredentials: async () => ({ token: 'run-account', encryption: null }),
+      readAccountSettingsSnapshot: async () => snapshot,
+      isCurrent: () => true,
+    };
+    const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
+      providerConnectionId: request.sourceConnectionId, modelId: 'refreshed-2' } };
+    const readLaunchObservation = (readModelProjection: ReturnType<typeof createAccountScopedProviderModelProjectionReader>) =>
+      resolveProviderRuntimeCatalogSelectionObservation({
+        selection,
+        machineId: fixture.machineId, accountSettings: snapshot.settings, providerSettings: settings, registry,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot),
+        dnsEvidenceByEndpointUrl: new Map([[endpointUrl, ['1.1.1.1']]]), signal: context.signal, readModelProjection,
+      });
+    // The bare Machine RPC still cannot use the custodian's private catalog.
+    await expect(readLaunchObservation(createAccountScopedProviderModelProjectionReader(requesterReadScope)))
+      .rejects.toMatchObject({ code: 'provider_authorization_changed' });
+    rpc.mockClear();
+    const admittedRequesterRead = { ...requesterReadScope,
+      localAdmittedProjection: { machineId: fixture.machineId, read: (projection: Parameters<typeof services.projectModelsForAccount>[0], signal: AbortSignal) =>
+        services.projectModelsForAccount(projection, { ...context, signal }) },
+    };
+    const readModelProjection = createAccountScopedProviderModelProjectionReader(admittedRequesterRead);
+    const observation = await readLaunchObservation(readModelProjection).catch((error: unknown) => {
+      throw new Error(`Requester launch catalog failed: ${JSON.stringify(error)}`, { cause: error });
+    });
+    expect(observation).toMatchObject({ model: { id: 'refreshed-2' } });
+    const adapter = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId: fixture.agentId });
+    if (!observation?.model || !adapter) throw new Error('Expected requester catalog and worker adapter');
+    const compatibility = resolveProviderModelCompatibility({
+      record: resolved.record, providerSettings: settings, agentTargetKey: fixture.agentTargetKey,
+      model: observation.model, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
+    });
+    if (compatibility.result.status === 'experimental') {
+      snapshot = { ...snapshot, providerConnectionsCatalog: { ...snapshot.providerConnectionsCatalog,
+        catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, experimentalBindingConfirmations: [{
+          v: 1, connectionId: request.sourceConnectionId, agentTargetKey: fixture.agentTargetKey,
+          modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : selection.ref.modelId,
+          compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1,
+        }] })).catalog } };
+    }
+    const launch = await createRuntimeProviderSpawnAuthorizationAttempt({
+      selection, machineId: fixture.machineId, agentId: fixture.agentId, agentTargetKey: fixture.agentTargetKey,
+      lease: fixture.lease, getAccountSettingsSnapshot: context.getAccountSettingsSnapshot,
+      readModelProjection, resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: fixture.happyHomeDir,
+    });
+    expect(launch).toMatchObject({ ok: true });
+    if (!launch.ok || !('materializeAfterHooks' in launch.attempt)) throw new Error('Expected external launch binding');
+    try {
+      const materialized = await launch.attempt.materializeAfterHooks();
+      expect(materialized, JSON.stringify(materialized.ok ? null : materialized.error)).toMatchObject({
+        ok: true, sessionBindingMetadata: { connectionId: request.sourceConnectionId, model: { id: 'refreshed-2' } },
+      });
+      if (!materialized.ok) throw new Error('Expected requester binding metadata');
+      const bindingStatus = await services.resolveBindingStatusForAccount(DaemonProviderBindingStatusRequestV1Schema.parse({
+        machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, selection, launchBinding: materialized.sessionBindingMetadata,
+      }), { ...context, accountReadScope: requesterReadScope });
+      expect(bindingStatus, JSON.stringify(bindingStatus)).toMatchObject({ status: 'current' });
+    } finally { launch.attempt.cleanupOnFailure(); }
+    expect(rpc).not.toHaveBeenCalled();
+    expect(catalogReads).toBe(2);
     expect(ambientReads).toBe(0);
     expect(ambientCredentials).not.toHaveBeenCalled();
   } finally { await fixture.cleanup(); }

@@ -157,6 +157,7 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     lease: PluginRuntimeRegistryLease;
     signal?: AbortSignal;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
+    readModelProjection?: import('../spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
     input: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0];
   }>,
 ): Promise<SessionModelTransitionProviderTargetAuthorization> {
@@ -179,7 +180,7 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
       subscribeActiveAccountSettingsKeys(keys, () => listener())),
     ...(requester ? { savedSecretOperationContext: requester } : {}),
     runtimeStateStore,
-    readModelProjection: createAccountScopedProviderModelProjectionReader({
+    readModelProjection: params.readModelProjection ?? createAccountScopedProviderModelProjectionReader({
       serverUrl: requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       readCredentials: requester ? async () => requester.credentials : readStoredCredentials,
       readAccountSettingsSnapshot: async () => readSnapshot(),

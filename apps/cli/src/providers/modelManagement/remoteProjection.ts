@@ -103,8 +103,11 @@ function createAccountScopedProviderReader<TRequest extends Readonly<{ machineId
   };
 }
 
-export function createAccountScopedProviderModelProjectionReader(input: AccountScopedProviderReadInput): ProviderRuntimeModelProjectionReader {
-  return createAccountScopedProviderReader<DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1>(input, {
+export function createAccountScopedProviderModelProjectionReader(input: AccountScopedProviderReadInput & Readonly<{
+  /** Host-private projector bound to the Account already admitted on this Machine. */
+  localAdmittedProjection?: Readonly<{ machineId: string; read: ProviderRuntimeModelProjectionReader }>;
+}>): ProviderRuntimeModelProjectionReader {
+  const remote = createAccountScopedProviderReader<DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1>(input, {
     method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
     context: request => ({ machineId: request.machineId,
       ...(request.providerConnection ? { connectionId: request.providerConnection.connectionId } : {}),
@@ -115,6 +118,17 @@ export function createAccountScopedProviderModelProjectionReader(input: AccountS
         ? parsed.data : null;
     },
   });
+  const local = input.localAdmittedProjection;
+  if (!local) return remote;
+  return (request, signal) => {
+    if (request.machineId !== local.machineId || !request.sourceCatalog || !request.providerConnection) {
+      return remote(request, signal);
+    }
+    // The local worker has the Agent adapter and can project custom connections.
+    // Keep the exact connection selector and its security fingerprint.
+    const { sourceCatalog: _sourceCatalog, ...selection } = request;
+    return local.read(selection, signal);
+  };
 }
 
 /** Explicit catalog reads use the same exact-Home/Account transport as Session

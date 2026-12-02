@@ -210,6 +210,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     checkRegistryUpdates?: () => Promise<void>;
     options: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
+    readRequesterModelProjection?: import('@/providers/spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
     retainedTerminalRecovery?: 'adopt';
     persistedTakeoverAdmissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'getRegistration'>;
     credentials: SpawnCredentials;
@@ -770,7 +771,7 @@ export async function executeSpawnSessionRequest(
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
-                readModelProjection: createAccountScopedProviderModelProjectionReader({
+                readModelProjection: params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
                     serverUrl: requesterRuntime?.bootstrap.savedSecretOperationContext.serverHttpBaseUrl
                         ?? resolveServerHttpBaseUrl(),
                     readCredentials: async () => params.credentials,

@@ -1791,7 +1791,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 dnsEvidenceByEndpointUrl,
                 runtimeStateStore: sharedRuntime.runtimeStore,
                 ...(accountContext?.accountReadScope
-                  ? { readModelProjection: createAccountScopedProviderModelProjectionReader(accountContext.accountReadScope) }
+                  ? { readModelProjection: createAccountScopedProviderModelProjectionReader({
+                      ...accountContext.accountReadScope,
+                      localAdmittedProjection: { machineId: input.machineId, read: (projection, signal) =>
+                        projectModelsForAccount(projection, { ...accountContext, signal }) },
+                    }) }
                   : !accountContext && input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
                 signal,
                 ...(resolveBindingIntent

@@ -1664,6 +1664,34 @@ export async function startDaemonSessionControlRuntime(
     ? params.managedProviderOperationAuthority
       ? context.createManagedProviderAccountAuthority(params.managedProviderOperationAuthority) : null
     : params.managedProviderAccountAuthority;
+  const createRequesterLaunchModelProjectionReader = (
+    requester: RequesterSessionRuntimeContext,
+    isCurrent: (signal?: AbortSignal) => Promise<boolean> = signal => requester.isCurrent(signal),
+  ) => {
+    const { credentials, serverHttpBaseUrl, savedSecretOperationContext, attribution } = requester.bootstrap;
+    const accountReadScope = {
+      serverUrl: serverHttpBaseUrl,
+      readCredentials: async () => credentials,
+      readAccountSettingsSnapshot: async () => savedSecretOperationContext.readSnapshot(),
+      isCurrent,
+    };
+    return createAccountScopedProviderModelProjectionReader({
+      ...accountReadScope,
+      localAdmittedProjection: { machineId: attribution.machineId, read: async (request, signal) => {
+        const { resolveManagedPurposeBindingIntent } = requester;
+        if (!params.projectProviderModelsForAccount || !resolveManagedPurposeBindingIntent) {
+          return { status: 'error', error: createForegroundProviderError('provider_catalog_unavailable', { machineId: request.machineId }) };
+        }
+        return params.projectProviderModelsForAccount(request, {
+          getAccountSettingsSnapshot: savedSecretOperationContext.readSnapshot,
+          resolveManagedPurposeBindingIntent,
+          savedSecretOperationContext,
+          signal,
+          isCurrent: () => isCurrent(signal),
+        });
+      } },
+    });
+  };
   const requesterRuntimeAccess = params.resolveRequesterSessionRuntimeContext
     ? { resolve: params.resolveRequesterSessionRuntimeContext, release: params.releaseRequesterSessionRuntimeContext }
     : null;
@@ -1816,9 +1844,10 @@ export async function startDaemonSessionControlRuntime(
         resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
           api: context?.api ?? params.api, env: params.processEnv,
         }),
-        readModelProjection: createAccountScopedProviderModelProjectionReader({
-          serverUrl: context?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
-          readCredentials: async () => context?.bootstrap.credentials ?? params.credentials,
+        readModelProjection: context ? createRequesterLaunchModelProjectionReader(context,
+          async () => { await assertCurrent(); return true; }) : createAccountScopedProviderModelProjectionReader({
+          serverUrl: params.serverBaseUrl,
+          readCredentials: async () => params.credentials,
           readAccountSettingsSnapshot: async () => readSnapshot(),
           isCurrent: async () => { await assertCurrent(); return true; },
         }),
@@ -4581,7 +4610,8 @@ export async function startDaemonSessionControlRuntime(
                 checkRegistryUpdates: params.checkRegistryUpdates,
                 options,
                 ...(requesterRuntime
-                  ? { requesterSessionRuntimeContext: requesterRuntime }
+                  ? { requesterSessionRuntimeContext: requesterRuntime,
+                      readRequesterModelProjection: createRequesterLaunchModelProjectionReader(requesterRuntime) }
                   : {}),
                 retainedTerminalRecovery,
                 credentials: spawnParams.credentials,
@@ -6997,13 +7027,13 @@ export async function startDaemonSessionControlRuntime(
               observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
               resolveManagedPurposeBindingIntentSelection: requester
                 ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
-              readModelProjection: createAccountScopedProviderModelProjectionReader({
-                serverUrl: requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
-                readCredentials: async () => requester?.bootstrap.credentials ?? params.credentials,
-                readAccountSettingsSnapshot: async () => requester
-                  ? requester.readAccountSettingsSnapshot() : getActiveAccountSettingsSnapshot(),
-                isCurrent: isForegroundAccountCurrent,
-              }),
+              readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, () => isForegroundAccountCurrent())
+                : createAccountScopedProviderModelProjectionReader({
+                    serverUrl: params.serverBaseUrl,
+                    readCredentials: async () => params.credentials,
+                    readAccountSettingsSnapshot: async () => getActiveAccountSettingsSnapshot(),
+                    isCurrent: isForegroundAccountCurrent,
+                  }),
               ...(requester
                 ? {
                     requesterSessionBootstrap: requester.bootstrap,
@@ -13834,6 +13864,7 @@ export async function startDaemonSessionControlRuntime(
                             signal: context.signal,
                             lease,
                             savedSecretOperationContext: requester?.bootstrap.savedSecretOperationContext,
+                            ...(requester ? { readModelProjection: createRequesterLaunchModelProjectionReader(requester) } : {}),
                             input: authority.input,
                           }), undefined, context.signal),
                     }),
