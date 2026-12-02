@@ -49,6 +49,10 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      trust_roots_result:
+        required: false
+        default: ""
+        type: string
       source_contracts_result:
         required: false
         default: ""
@@ -98,6 +102,7 @@ concurrency:
 
 env:
   HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
+  HAPPIER_RELEASE_TRUST_ROOTS_RESULT: ${{ inputs.trust_roots_result }}
 
 jobs:
   trusted_ref_guard:

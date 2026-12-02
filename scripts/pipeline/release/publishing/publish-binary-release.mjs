@@ -213,7 +213,8 @@ export async function publishBinaryReleaseMain(options = {}) {
 
   const opts = { dryRun: values['dry-run'] === true };
   const runContracts = resolveAutoBool(values['run-contracts'], '--run-contracts', false);
-  const checkInstallers = parseBool(values['check-installers'], '--check-installers');
+  const checkInstallers = parseBool(values['check-installers'], '--check-installers')
+    && process.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT !== 'success';
   const releaseMessage = String(values['release-message'] ?? '').trim();
   const explicitVersion = String(values.version ?? '').trim();
   const phase = String(values.phase ?? 'publish').trim();
