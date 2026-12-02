@@ -81,16 +81,14 @@ export async function discoverNativeUsageSourceMetadata(input: Readonly<{
     includeAccountingSource?: boolean;
 }>): Promise<readonly NativeUsageSourceDescriptor[]> {
     const candidates = materializeConfiguredExternalSessionSourceCandidates(input);
-    const sources: NativeUsageSourceDescriptor[] = [];
-    for (const candidate of candidates) {
-        if (input.signal.aborted) break;
-        if (candidate.refusal) continue;
+    const candidatesSettled = await Promise.allSettled(candidates.map(async (candidate): Promise<NativeUsageSourceDescriptor | undefined> => {
+        if (input.signal.aborted || candidate.refusal) return undefined;
         let boundary: NativeUsageSourceBoundary | null;
         try { boundary = await input.resolveBoundary(candidate.agentId); }
         catch { boundary = null; }
         const admitted = await resolveConfiguredExternalSessionSourceAtAdmission({ ...input, agentId: candidate.agentId,
             source: candidate.source, catalogEntry: boundary?.catalogEntry ?? null });
-        if (!admitted.ok) continue;
+        if (!admitted.ok) return undefined;
         const hasConnectedProfile = admitted.declaration.instances?.some(instance => instance.kind === 'connectedServiceProfiles'
             && Object.entries(instance.constants).every(([field, value]) => admitted.source[field] === value));
         const configured = admitted.declaration.instances?.some(instance => (instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride')
@@ -103,14 +101,17 @@ export async function discoverNativeUsageSourceMetadata(input: Readonly<{
             ? await resolveNativeUsageSourceMetadata({ ...input, agentId: candidate.agentId, source: admitted.source, boundary }, admitted)
             : null;
         if (!resolved) {
-            if (input.signal.aborted || boundary?.retirementSignal.aborted) continue;
+            if (input.signal.aborted || boundary?.retirementSignal.aborted) return undefined;
             const agent = input.agents.find(agent => agent.id === candidate.agentId)?.identity;
-            if (agent) sources.push({ agent, source: admitted.source, sourceKey: admitted.sourceKey, root: null,
+            return agent ? { agent, source: admitted.source, sourceKey: admitted.sourceKey, root: null,
                 rootKind, configuredSourceKey: admitted.sourceKey, supported: false,
-                ...(unsupported ? {} : { error: boundary ? 'source_unavailable' : 'agent_unavailable' }) });
-            continue;
+                ...(unsupported ? {} : { error: boundary ? 'source_unavailable' : 'agent_unavailable' }) } : undefined;
         }
-        sources.push({ ...resolved.descriptor, rootKind, configuredSourceKey: admitted.sourceKey });
-    }
-    return sources;
+        return { ...resolved.descriptor, rootKind, configuredSourceKey: admitted.sourceKey };
+    }));
+    return candidatesSettled.flatMap(result => {
+        // The caller holds a registry lease until all started candidates settle.
+        if (result.status === 'rejected') throw result.reason;
+        return result.value ? [result.value] : [];
+    });
 }

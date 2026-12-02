@@ -26,6 +26,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { UsageSourcesListV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { createDeferred } from '@/testkit/async/deferred';
 
 const nativeFileBoundary = vi.hoisted(() => ({ opendir: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -37,6 +38,34 @@ vi.mock('node:fs/promises', async importOriginal => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('native source metadata discovery', () => {
+    it('starts independent Agent metadata discovery while the first Agent is still resolving', async () => {
+        const agents = [PLUGIN_MANIFEST, MUSE_MANIFEST].flatMap(raw => {
+            const ingestion = ingestPluginManifestV2(raw);
+            if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+            const { manifest } = ingestion;
+            return manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+                definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+            }));
+        });
+        const release = createDeferred();
+        const entered = new Set<string>();
+        const pending = discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
+            activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
+            async resolveBoundary(agentId) {
+                entered.add(agentId);
+                if (agentId === 'claude') await release.promise;
+                return null;
+            },
+        });
+        try {
+            await vi.waitFor(() => expect([...entered].sort()).toEqual(['claude', 'muse']));
+        } finally {
+            release.resolve();
+            await pending;
+        }
+        expect((await pending).map(source => source.agent.localId)).toEqual(['claude', 'muse']);
+    });
+
     it('reports transcript-only Agents as unsupported without starting their reader', async () => {
         const ingestion = ingestPluginManifestV2(MUSE_MANIFEST);
         if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
