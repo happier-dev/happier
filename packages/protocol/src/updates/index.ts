@@ -517,6 +517,8 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
     /** Captured request source; a wake hint, never permission to read that connection. */
     providerConnectionId: z.optional(z.string().check(z.minLength(1))),
     machineId: z.optional(z.string().check(z.minLength(1))),
+    /** The same transaction published a durable wake for the accounting reader. */
+    accountingChangeRecorded: z.optional(z.literal(true)),
     /** Advisory accounting read scope; null/absent remains Account-wide, never read authority. */
     accountingChange: z.optional(z.strictObject({
       sessionId: z.nullable(z.string().check(z.minLength(1))),

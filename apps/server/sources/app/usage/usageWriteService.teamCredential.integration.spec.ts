@@ -1,5 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import type { UsageEventIngestRequest } from "@happier-dev/protocol";
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { UsageEventIngestRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -610,7 +611,7 @@ describe("usageWriteService Team credential attribution", () => {
         const transaction = db.$transaction;
         // Both the Fastify parser and a direct safeParse run the same schema.
         const parse = vi.spyOn(UsageEventIngestRequestSchema._zod, "run");
-        const counts: Record<string, { total: number; admissionReads: number; usageEventWrites: number; teamScans: number; parses: number }> = {};
+        const counts: Record<string, { total: number; admissionReads: number; usageEventWrites: number; teamScans: number; parses: number; accountingPublications: number }> = {};
         try {
             // Trace SQL at the storage boundary while exercising the real request handler.
             db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
@@ -639,6 +640,8 @@ describe("usageWriteService Team credential attribution", () => {
                             && params.includes("team_credential_admission")).length,
                         usageEventWrites: sql.filter(({ query }) => /^\s*UPDATE (?:main\.)?UsageEvent\b/i.test(query)).length,
                         teamScans: sql.filter(({ query }) => /GROUP BY .*teamCredentialResourceId/i.test(query)).length,
+                        accountingPublications: sql.filter(({ query, params }) => /INSERT INTO (?:main\.)?AccountChange\b/i.test(query)
+                            && params.includes(USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1)).length,
                     };
                 }
             });
@@ -679,9 +682,9 @@ describe("usageWriteService Team credential attribution", () => {
         })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
         console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
         expect(counts, JSON.stringify(counts)).toEqual({
-            "multi-observation": { total: 18, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
-            "personal-observation": { total: 12, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
-            "personal-session-observation": { total: 8, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
+            "multi-observation": { total: 20, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "personal-observation": { total: 14, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "personal-session-observation": { total: 10, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
         });
     });
 

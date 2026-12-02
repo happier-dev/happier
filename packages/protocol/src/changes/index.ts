@@ -292,6 +292,9 @@ export function readConnectedServicesAccountChangeV1(
     ? { scope: 'service', ref: parsed.data.hint.connectedServiceRef, ...sourceFact } : { scope: 'all', ...sourceFact };
 }
 
+/** A content-free wake shared by committed Account Usage writes and Changes consumers. */
+export const USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'usage-accounting';
+
 export { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from './providerAccountUsage.js';
 /** Advisory refresh routing on the existing Account feed; never credential authority. */
 const PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX = 'provider-account-usage-refresh:';

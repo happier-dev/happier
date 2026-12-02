@@ -665,6 +665,7 @@ export function buildUsageEphemeral(
     cost: Record<string, number>,
     providerSource?: Readonly<{ providerConnectionId: string; machineId?: string }>,
     accountingChange?: Extract<EphemeralEvent, { type: 'usage' }>['accountingChange'],
+    accountingChangeRecorded?: true,
 ): Extract<EphemeralEvent, { type: 'usage' }> {
     return {
         type: 'usage',
@@ -675,6 +676,7 @@ export function buildUsageEphemeral(
         ...(providerSource ? { providerConnectionId: providerSource.providerConnectionId,
             ...(providerSource.machineId ? { machineId: providerSource.machineId } : {}) } : {}),
         ...(accountingChange ? { accountingChange } : {}),
+        ...(accountingChangeRecorded ? { accountingChangeRecorded } : {}),
         timestamp: Date.now()
     };
 }

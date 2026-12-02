@@ -31,9 +31,10 @@ import { createDeferred } from './testkit/hooks/createDeferred';
 vi.mock('react-native', async () => (await import('./testkit/mocks/reactNative')).createReactNativeWebMock());
 
 it.each([
-    { title: 'preserves accounted model groups and Other across a real Home reconnection without acquiring accounting again', duringGap: false },
-    { title: 'includes an accounting write committed before the initial cursor and socket in the first retained read', duringGap: true },
-])('$title', async ({ duringGap }) => {
+    { title: 'preserves accounted model groups and Other across a real Home reconnection without acquiring accounting again', duringGap: false, duringReconnect: false },
+    { title: 'includes an accounting write committed before the initial cursor and socket in the first retained read', duringGap: true, duringReconnect: false },
+    { title: 'refreshes mounted accounting after ingestion while the Home socket is offline', duringGap: false, duringReconnect: true },
+])('$title', async ({ duringGap, duringReconnect }) => {
     const webStorage = installLocalStorageMock();
     onTestFinished(webStorage.restore);
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-rig-reconnect-', initAuth: true, initEncrypt: true,
@@ -68,6 +69,15 @@ it.each([
                 void socketAdmission.promise.then(() => next());
             });
             onTestFinished(() => socketAdmission.resolve());
+        }
+        const recoverSocket = createDeferred<void>();
+        let holdReconnect = false;
+        if (duringReconnect) {
+            (app.machineDaemonPresence as SocketIoServer).engine.use((_request, _response, next) => {
+                if (holdReconnect) void recoverSocket.promise.then(() => next());
+                else next();
+            });
+            onTestFinished(() => recoverSocket.resolve());
         }
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         const allowSocket = allowRealServerSocketBoundary(origin);
@@ -136,13 +146,13 @@ it.each([
                     expect(accountingRequests).toHaveLength(beforeCold);
                     expect(entry.getSnapshot().value).toBeUndefined();
                     const { apiSocket } = await import('../sync/api/session/apiSocket');
+                    const settledTokens = () => {
+                        const snapshot = entry.getSnapshot();
+                        return snapshot.pending === 'idle' && snapshot.value
+                            ? decodeUsageQueryResource(snapshot.value).results.find(row => row.accounting?.modelTimeline?.length)?.accounting?.totals.tokens.total
+                            : undefined;
+                    };
                     if (duringGap) {
-                        const settledTokens = () => {
-                            const snapshot = entry.getSnapshot();
-                            return snapshot.pending === 'idle' && snapshot.value
-                                ? decodeUsageQueryResource(snapshot.value).results.find(row => row.accounting?.modelTimeline?.length)?.accounting?.totals.tokens.total
-                                : undefined;
-                        };
                         await expect.poll(() => heldSocket, { timeout: 20_000 }).toBe(true);
                         expect(apiSocket.getSocketId()).toBeFalsy();
                         const abandoned = new AbortController();
@@ -208,10 +218,33 @@ it.each([
                     }, { serverIds: [serverId], reconnect: 'refresh' });
                     const beforeReconnect = accountingRequests.length;
                     try {
+                        holdReconnect = duringReconnect;
                         for (const socket of transports) socket.destroy();
+                        if (duringReconnect) {
+                            await expect.poll(() => apiSocket.getSocketId()).toBeFalsy();
+                            const observedAt = now - USAGE_RIG_DAY + 1_000;
+                            const ingest = await fetch(new URL('/v2/usage-events', origin), {
+                                method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                                body: JSON.stringify(UsageEventIngestRequestSchema.parse({
+                                    sessionId: session.id, observedAt, agentId: 'codex', source: 'codex-native',
+                                    scope: 'turn_delta', isCumulative: false, externalKey: 'usage-rig-offline-write',
+                                    tokens: { input: 7, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 },
+                                    cost: { reportedUsd: 0.01, estimatedUsd: null, invoiceUsd: null, currency: 'USD' },
+                                })),
+                            });
+                            expect(ingest.status).toBe(200);
+                            expect(await ingest.json()).toMatchObject({ success: true });
+                            expect(settledTokens()).toBe(210);
+                            recoverSocket.resolve();
+                        }
                         await expect.poll(() => reconnectObserved, { timeout: 20_000 }).toBe(true);
                         expect(apiSocket.getSocketId()).toBeTruthy();
                         expect(apiSocket.getSocketId()).not.toBe(initialSocketId);
+                        if (duringReconnect) {
+                            await expect.poll(settledTokens, { timeout: 20_000 }).toBe(217);
+                            expect(accountingRequests.length - beforeReconnect).toBe(1);
+                            return;
+                        }
                         await nextTask();
                         expect(entry.getSnapshot().pending).toBe('idle');
                         expect(entry.getSnapshot().value).toBe(retained);

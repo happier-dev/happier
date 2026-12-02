@@ -22,6 +22,7 @@ import {
     SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
     TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1,
     readConnectedServicesAccountChangeV1,
     isProviderAccountUsageRefreshChangeEntityIdV1,
     readSessionUpdatedMessageChangeHintV1,
@@ -628,7 +629,8 @@ export function planSyncActionsFromChanges(
             invalidatePublicProfile = true;
             continue;
         }
-        if (kind === 'account' && (isProfileCatalogAccountChangeEntityIdV1(change.entityId)
+        if (kind === 'account' && (change.entityId === USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1
+            || isProfileCatalogAccountChangeEntityIdV1(change.entityId)
             || change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
             || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1)) continue;
         // Deployment observers consume these exact keys. They change neither

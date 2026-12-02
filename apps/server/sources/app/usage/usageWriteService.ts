@@ -1,3 +1,5 @@
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { createHash, randomUUID } from "node:crypto";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
@@ -548,7 +550,7 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
             } },
         });
         if (changed.count === 0) throw new TransactionReplayRequiredError('usage-runtime-order-changed');
-        emitUsageEventAfterTransaction(tx, existing.accountId, request, overlap);
+        await publishUsageEventChange(tx, existing.accountId, request, overlap);
         return true;
     }
     const previous = previousAccounting?.path === 'runtime' ? previousAccounting.runtimeEventOrder : undefined;
@@ -575,7 +577,7 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
     // ReadCommitted writers can race on the same duplicate. Reuse the owning
     // transaction's replay policy rather than replace a newer minimum order.
     if (changed.count === 0) throw new TransactionReplayRequiredError('usage-runtime-order-changed');
-    emitUsageEventAfterTransaction(tx, existing.accountId, request, overlap);
+    await publishUsageEventChange(tx, existing.accountId, request, overlap);
     return true;
 }
 
@@ -650,9 +652,10 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             sessionIds: matched.flatMap(row => row.sessionId ? [row.sessionId] : []),
             changedObservedAts: matched.map(row => row.observedAt),
         });
+        await recordUsageAccountingChange(tx, accountId);
         afterTx(tx, () => eventRouter.emitEphemeral({
             userId: accountId,
-            payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }),
+            payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }, true),
             recipientFilter: { type: 'user-scoped-only' },
         }));
         return { ok: true, deletedEventCount: matched.length };
@@ -737,6 +740,18 @@ function toLegacyUsageEphemeralCost(cost: UsageObservationCost): Record<string, 
         estimatedUsd: cost.estimatedUsd, invoiceUsd: cost.invoiceUsd });
 }
 
+function recordUsageAccountingChange(tx: Tx, accountId: string) {
+    return markAccountChanged(tx, { accountId, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+async function publishUsageEventChange(
+    tx: Tx, accountId: string, request: UsageEventIngestRequest, overlap?: NormalizedUsageOverlap,
+): Promise<void> {
+    await recordUsageAccountingChange(tx, accountId);
+    emitUsageEventAfterTransaction(tx, accountId, request, overlap);
+}
+
+// Keep the numeric event and provider wake for clients that consume them.
 function emitUsageEventAfterTransaction(
     tx: Tx,
     accountId: string,
@@ -760,6 +775,7 @@ function emitUsageEventAfterTransaction(
                 request.sessionId && !overlap && !request.subject && request.metadata?.accountingSubject === undefined
                     ? { sessionId: request.sessionId, observedFromMs: request.observedAt }
                     : { sessionId: null },
+                true,
             ),
             recipientFilter: { type: 'user-scoped-only' },
         });
@@ -822,6 +838,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         }
 
         let acknowledgedCount = 0;
+        let accountingChangeRecorded = false;
         for (const { event, key } of keyed) {
             if (isReaderClosed()) break;
             const batch: NativeUsageBatchRow = { authority, idempotencyKey: key, existing: existing.get(key) ?? null };
@@ -838,7 +855,13 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             }
             if (!result.ok) return { acknowledgedCount, refusal: result.error };
             if (batch.settled) existing.set(key, batch.settled);
-            batch.wake?.(tx);
+            if (batch.wake) {
+                if (!accountingChangeRecorded) {
+                    await recordUsageAccountingChange(tx, accountId);
+                    accountingChangeRecorded = true;
+                }
+                batch.wake(tx);
+            }
             acknowledgedCount++;
         }
         return { acknowledgedCount };
@@ -927,9 +950,9 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         await refreshTeamCredentialUsageCountersInTx(tx, affected);
     };
     const overlap = normalizeUsageOverlap(accountId, request, subject);
-    const emitAfterSettlement = () => {
+    const publishAfterSettlement = async () => {
         if (batch) batch.wake = outerTx => emitUsageEventAfterTransaction(outerTx, accountId, request, overlap);
-        else emitUsageEventAfterTransaction(tx, accountId, request, overlap);
+        else await publishUsageEventChange(tx, accountId, request, overlap);
     };
     if (request.externalKey) {
         const machineId = subject?.machineId ?? request.machineId;
@@ -990,7 +1013,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                     });
                     if (batch) batch.settled = updated;
                     await refreshCounters(existing);
-                    emitAfterSettlement();
+                    await publishAfterSettlement();
                 }
             } else if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,
                 replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
@@ -1032,7 +1055,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
             admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
         });
-        emitAfterSettlement();
+        await publishAfterSettlement();
         await refreshCounters();
         await publishAttributedUsageChangedInTx(tx, attribution);
         return { ok: true, event: { id: created.id, createdAt: created.createdAt } };
@@ -1048,7 +1071,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
     if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
         admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
     });
-    emitUsageEventAfterTransaction(tx, accountId, request, overlap);
+    await publishUsageEventChange(tx, accountId, request, overlap);
     await refreshCounters();
     await publishAttributedUsageChangedInTx(tx, attribution);
 
@@ -1160,7 +1183,6 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
     if (groupIds.length > 0) {
         await tx.usageEventTeamCredentialGroupAttribution.createMany({
             data: groupIds.map((teamGroupId) => ({ usageEventId: event.id, teamGroupId })),
-            skipDuplicates: true,
         });
     }
     if (params.authority.externalApiKeyId !== null) {
@@ -1530,7 +1552,7 @@ export async function recordLegacyUsageReport(
             usageEventId = created.id;
         }
 
-
+        await recordUsageAccountingChange(tx, accountId);
         if (sessionId) {
             await refreshTeamCredentialUsageCountersInTx(tx, { sessionIds: [sessionId], changedObservedAts: [] });
             afterTx(tx, () => {
@@ -1542,6 +1564,7 @@ export async function recordLegacyUsageReport(
                     undefined,
                     // Bridging a retained legacy report can also add its older baseline.
                     { sessionId },
+                    true,
                 );
                 eventRouter.emitEphemeral({
                     userId: accountId,

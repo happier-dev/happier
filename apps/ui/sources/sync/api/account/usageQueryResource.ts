@@ -1,4 +1,5 @@
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -3806,7 +3807,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     || homeChange.usageAccountingAffects !== false && !isUsageQuotaHomeAccountChange(homeChange))) {
                 const change = readUsageAccountingChangeScope(homeChange);
                 if (!change) {
-                    if (homeChange.feedPageConsumed === true || homeChange.usageAccountingChange) replaceAccounting();
+                    if (homeChange.feedPageConsumed === true || homeChange.usageAccountingChange
+                        || homeChange.entityIds?.includes(USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1)) replaceAccounting();
                     else replaceAccountInputs();
                 } else {
                     // Relevance belongs to the Account admission, including

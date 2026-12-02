@@ -313,6 +313,17 @@ These development contracts do not establish released availability.
 
 ## Session changes (0.3 development source)
 
+A committed Account Usage accounting write advances the existing Account
+Changes cursor with the content-free `account` entity `usage-accounting`.
+A native ingest batch publishes once for its committed changes. Mounted Usage
+reads consume this publication and recover missed writes through Changes
+catch-up without reacquiring accounting on an empty reconnect. The legacy
+numeric usage socket event retains its scope and gains optional
+`accountingChangeRecorded: true` when this durable publication exists. Updated
+clients use Changes for accounting when that field is present and retain
+legacy socket invalidation for older Homes. Provider-connection invalidations
+still use their existing socket path.
+
 Current development servers advertise `capabilities.changes.cursorHeaderVersion: 1`.
 When that exact transport version is known for the requested Home, clients may send
 `GET /v2/changes?limit=...&sessionId=...` with

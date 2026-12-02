@@ -17,6 +17,7 @@ export function applyUsageSocketUpdate(
         invalidateProviderConnectionUsage({ ...scope, connectionId: update.providerConnectionId,
             ...(update.machineId ? { machineId: update.machineId } : {}) });
     }
+    if (update.type === 'usage' && update.accountingChangeRecorded) return;
     // Usage changes Account accounting, not configuration or Session membership.
     // Actual allowance writes retain their own durable Account-change key;
     // the ephemeral payload is never admitted as a second accounting projection.
