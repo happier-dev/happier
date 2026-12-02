@@ -73,7 +73,7 @@ export function createSessionClientUsageObservationPublisher(
                 try {
                     const resolveProject = await readProjectResolver(projectContext, accountId);
                     const root = resolveSessionWorkspaceRootForMachine({ metadata, machineId: projectContext.machineId, candidatePath: rootPath });
-                    const project = await resolveProject({ rootPath: root.machinePath }, projectContext.signal);
+                    const project = await resolveProject(projectContext.signal)({ rootPath: root.machinePath });
                     projectKey = project.projectKey;
                     workspaceId = project.workspaceId ?? null;
                 } catch {
