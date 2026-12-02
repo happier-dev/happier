@@ -883,6 +883,10 @@ records `provider_request_failed` and preserves the typed Railway cause in
 the receipt. An ambiguous response still records `outcome_unknown`. The
 transport excludes provider error text from the receipt.
 
+A positive Railway Cancel acknowledgement for the retained deployment ID
+settles its receipt as `cancelled` even if Railway no longer lists the attempt.
+[Railway deployment API](https://docs.railway.com/integrations/api/manage-deployments#cancel-a-deployment)
+
 In 0.3 development, public terminal deployment settlements and failed, cancelled
 or unknown receipt-list rows use the shared failure-recovery projector. List
 recovery names the unavailable deployment result and a state-specific remedy

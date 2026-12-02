@@ -248,12 +248,16 @@ async function deploy(input: DeploymentTargetDeployInputV1, context: PluginAccou
   }
 }
 
-async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccountActionContext) {
+async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccountActionContext): Promise<DeploymentTargetRoleResultV1> {
   const id = deploymentId(input);
   const scope = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
   try {
-    await graphql(cancelDeployment, { id });
+    const acknowledgement = await graphql(cancelDeployment, { id });
+    if (acknowledgement.deploymentCancel === true) {
+      // The write acknowledges cancellation even when the exact deployment is no longer readable.
+      return { v: 1, state: 'cancelled', providerDeploymentId: id, observedAtMs: Date.now() };
+    }
     const { deployment } = await graphql(readDeployment, { id });
     return projectDeployment(exactDeployment(deployment, scope, id), id, { cancelling: true });
   } catch (error) {

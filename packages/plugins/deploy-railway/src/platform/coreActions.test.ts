@@ -109,14 +109,23 @@ it.each([true, false])('projects the service address only while this deployment 
   expect(requests).toHaveLength(1);
 }));
 
-it('cancels the retained deployment once and observes the acknowledgement', () =>
-  withVendor(request => ({ data: request.query.includes('deploymentCancel') ? { deploymentCancel: true }
-    : { deployment: { ...providerObservation, status: 'REMOVED' } } }), async (kit, requests) => {
+it('settles an acknowledged cancellation of a queued deployment without waiting for its record', () =>
+  withVendor(request => request.query.includes('deploymentCancel') ? { data: { deploymentCancel: true } }
+    : { data: null, errors: [{ message: 'Deployment not found' }] },
+    async (kit, requests) => {
+      await expect(kit.invokeAction('cancel', { ...lifecycle, providerDeploymentId: nativeDeploymentId }))
+        .resolves.toMatchObject({ state: 'cancelled', providerDeploymentId: nativeDeploymentId });
+      expect(requests.map(request => request.variables)).toEqual([{ id: nativeDeploymentId }]);
+    }));
+
+it('reads the exact retained deployment when cancellation was declined', () =>
+  withVendor(request => ({ data: request.query.includes('deploymentCancel') ? { deploymentCancel: false }
+    : { deployment: providerObservation } }), async (kit, requests) => {
     await expect(kit.invokeAction('cancel', { ...lifecycle, providerDeploymentId: nativeDeploymentId }))
-      .resolves.toMatchObject({ state: 'cancelled', providerDeploymentId: nativeDeploymentId });
+      .resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: nativeDeploymentId });
     expect(requests).toHaveLength(2);
     expect(requests[0]?.query).toContain('deploymentCancel');
-    expect(requests[0]?.variables).toEqual({ id: nativeDeploymentId });
+    expect(requests.map(request => request.variables)).toEqual([{ id: nativeDeploymentId }, { id: nativeDeploymentId }]);
   }));
 
 it('settles an acknowledged environment-scoped deletion without another read', () => withVendor(() => ({
