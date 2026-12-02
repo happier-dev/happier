@@ -148,7 +148,7 @@ function DatabasePicker(
   );
 }
 function RailTab(
-  props: Readonly<{ context: RenderContext; launch: WorkbenchLaunchInput }>,
+  props: Readonly<{ context: RenderContext; launch: WorkbenchLaunchInput; chooseTable?: boolean }>,
 ) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -264,7 +264,12 @@ function RailTab(
       key={current.targetKey}
       targetKey={current.targetKey}
       // Forgetting a database lives on its Overview, never at rest beside the picker (DBW ORCH 11-28).
-      header={pickerHeader}
+      header={props.chooseTable ? (
+        <Stack gap="small">
+          {pickerHeader}
+          <Text tone="secondary" variant="meta" value={translate('plugins.database.rail.chooseTable', 'Choose a table')} />
+        </Stack>
+      ) : pickerHeader}
       selected={selected}
       onOpen={open}
       showOverview={false}
@@ -287,21 +292,22 @@ function DatabaseRailSurface(context: RenderContext) {
   const inDetails =
     context.surface.mount.kind === 'destination' &&
     context.surface.mount.container === 'detailsTab';
+  const insightsDetails = inDetails && railTabOf(context) === 'insights';
   const descriptor = inDetails ? launch?.descriptor : undefined;
+  const chooseTable = inDetails && !insightsDetails && !descriptor;
   const targetKey = descriptor ? databaseTargetKey(descriptor) : '';
   const place = launch?.place;
   const location = React.useMemo<WorkbenchLocation | null>(() => {
     if (!launch) return null;
-    if (!inDetails) return emptyLocation('');
+    if (!inDetails || chooseTable) return emptyLocation('');
     return descriptor
       ? {
           ...emptyLocation(targetKey),
           ...decodeWorkbenchSubPath(place).place,
         }
       : null;
-  }, [launch === null, inDetails, targetKey, place]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [launch === null, inDetails, chooseTable, targetKey, place]); // eslint-disable-line react-hooks/exhaustive-deps
   const instance = useWorkbenchMount(context, launch, location, LOCAL_ONLY);
-  const insightsDetails = inDetails && railTabOf(context) === 'insights';
   useMountedWorkbenchAddress(context, instance, inDetails && !insightsDetails ? targetKey : null);
   if (!instance || !launch) {
     return (
@@ -319,10 +325,10 @@ function DatabaseRailSurface(context: RenderContext) {
     <WorkbenchProvider instance={instance}>
       {insightsDetails ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
-      ) : inDetails ? (
+      ) : inDetails && !chooseTable ? (
         <DetailsTab targetKey={targetKey} scope={launch.scope} />
       ) : (
-        <RailTab context={context} launch={launch} />
+        <RailTab context={context} launch={launch} chooseTable={chooseTable} />
       )}
     </WorkbenchProvider>
   );

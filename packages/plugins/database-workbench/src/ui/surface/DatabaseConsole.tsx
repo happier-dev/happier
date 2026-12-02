@@ -359,7 +359,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           {...run}
           title={translate('plugins.database.console.run', 'Run')}
           variant={writeSetup != null ? 'secondary' : 'primary'}
-          disabled={sql.running}
+          disabled={sql.running || (sql.mode === 'write' && !access.canWrite)}
         />
         {sql.running ? (
           <Button

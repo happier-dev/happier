@@ -809,7 +809,7 @@ export function RelationData(
               inlineHeader={detailContext.headerHosted ? null : { onClose: closeRow }}
               editable={page.capabilities.edit}
               editCell={editCell}
-              reason={databaseWriteAccessReason(translate, page.accessReason, true) ?? page.capabilities.reason}
+              reason={databaseWriteAccessReason(translate, page.accessReason, page.environmentAccess) ?? page.capabilities.reason}
             />
           </WorkbenchProvider>
         ) : null

@@ -19,6 +19,8 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { databaseActionSettlement } from '../../actionSettlement.js';
+import { useDatabaseAccess } from '../../hooks.js';
+import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement, type DatabaseDraftPlacement } from '../../../insights/migration.js';
 import type { WorkbenchLaunchInput } from '../mount.js';
@@ -215,21 +217,32 @@ function CopySetting({ setting }: Readonly<{ setting: string }>) {
     onPress={() => { void feedback.copy(() => hostApi.writeClipboard(setting)); }} />;
 }
 
-/** One diagnosed setup state for the page and rail (D24 C). */
-export function InsightsSetup(
-  props: Readonly<{
+type InsightsSetupProps = Readonly<{
     observation: Unavailable;
     size?: 'pane' | 'details' | 'page' | 'phone';
     descriptor?: DatabaseDescriptorV1;
     onRetry?: () => void;
-  }>,
-) {
+}>;
+
+/** One diagnosed setup state for the page and rail (D24 C). */
+export function InsightsSetup(props: InsightsSetupProps) {
+  return props.descriptor
+    ? <TargetInsightsSetup {...props} descriptor={props.descriptor} />
+    : <InsightsSetupContent {...props} canWrite={false} />;
+}
+
+function TargetInsightsSetup(props: InsightsSetupProps & { descriptor: DatabaseDescriptorV1 }) {
+  const { canWrite } = useDatabaseAccess(workbenchTargetKey(props.descriptor.target), false);
+  return <InsightsSetupContent {...props} canWrite={canWrite} />;
+}
+
+function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean }) {
   const translate = usePluginTranslation();
   const setup = isStatsSetupReason(props.observation.reason);
   const descriptor = props.descriptor;
   const ownServer = descriptor?.target.kind === 'deployment_service';
   const canUseOwnLogin = (descriptor?.target.kind === 'managed_deployment' || descriptor?.target.kind === 'manual')
-    && descriptor.access?.canWrite === true;
+    && props.canWrite;
   const canEnable = (ownServer || canUseOwnLogin) && props.observation.reason === 'extension_missing'
     && descriptor.capabilities.some(capability => capability.operation === 'stats.enable' && capability.available);
   const target = descriptor?.target;

@@ -446,6 +446,7 @@ export function StagedReview(
         <Action.Control
           {...apply}
           reviewedInput={reviewedInput}
+          disabled={!access.canWrite}
           variant={refusalStands ? 'secondary' : production ? 'destructive' : 'primary'}
           title={
             production

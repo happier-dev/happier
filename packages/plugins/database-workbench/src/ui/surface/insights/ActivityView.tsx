@@ -22,7 +22,7 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { type useDatabaseActivity, useWorkbenchInstance } from '../../hooks.js';
+import { useDatabaseAccess, type useDatabaseActivity, useWorkbenchInstance } from '../../hooks.js';
 import { databaseActionSettlement } from '../../actionSettlement.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
 import { formatElapsed } from './format.js';
@@ -288,7 +288,7 @@ export function ActivityView(props: Readonly<{
 }>) {
   const translate = usePluginTranslation();
   const descriptor = useWorkbenchInstance().target(props.targetKey);
-  const canCancel = descriptor.access?.canWrite === true
+  const canCancel = useDatabaseAccess(props.targetKey, false).canWrite
     && descriptor.capabilities.some(capability => capability.operation === 'activity.cancel' && capability.available);
   const rowActions = React.useCallback(({ session }: SessionView): CollectionRowActions => {
     if (session.state !== 'active' || !session.queryStartedAt) return {};

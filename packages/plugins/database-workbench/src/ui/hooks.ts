@@ -139,16 +139,17 @@ export function useRelationPage(location: WorkbenchLocation) {
     const resource = instance.page(location);
     const snapshot = useResource(resource);
     const access = useDatabaseAccess(location.targetKey, false);
-    const denied = access.environmentTarget !== null && !access.canWrite;
+    const denied = !access.canWrite;
     const accessReason = denied ? access.summary?.reason : undefined;
     return useMemo(() => ({ ...snapshot.data, columns: snapshot.data?.columns ?? emptyColumns, rows: snapshot.data?.rows ?? emptyRows,
         page: snapshot.data?.page ?? { offset: location.page.offset, limit: location.page.rows, approxTotal: null, hasNext: false },
         sort: location.sort, conditions: location.conditions,
         capabilities: denied || !snapshot.data ? { edit: false, insert: false, delete: false } : snapshot.data.capabilities,
         accessReason,
+        environmentAccess: access.environmentTarget !== null,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.rows.length === 0), error: snapshot.error,
         cellValue: snapshot.data?.cellValue, inspectJson: snapshot.data?.inspectJson, foreignKey: snapshot.data?.foreignKey,
-        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason]);
+        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason, access.environmentTarget]);
 }
 export function useStructure(relation: DatabaseRelationV1) {
     const instance = useWorkbenchInstance();
@@ -203,9 +204,10 @@ export function useDatabaseAccess(targetKey: string, demand = true) {
     }, [resource]);
     return useMemo(() => {
         const status = projectWorkbenchStatus(snapshot);
-        const summary = environmentTarget && viewerAccessHook ? viewerAccess : snapshot.data?.access ?? descriptor.access;
-        const canWrite = status !== 'stale' && status !== 'unavailable' && summary?.canWrite === true;
-        return { value: snapshot.data, summary, environmentTarget, canWrite, status, error: snapshot.error,
+        const liveViewerAccess = environmentTarget !== null && viewerAccessHook !== undefined;
+        const summary = liveViewerAccess ? viewerAccess : snapshot.data?.access ?? descriptor.access;
+        const canWrite = (liveViewerAccess || (status !== 'stale' && status !== 'unavailable')) && summary?.canWrite === true;
+        return { value: snapshot.data, summary, environmentTarget, liveViewerAccess, canWrite, status, error: snapshot.error,
             refresh };
     }, [descriptor, environmentTarget, refresh, snapshot, viewerAccess, viewerAccessHook]);
 }

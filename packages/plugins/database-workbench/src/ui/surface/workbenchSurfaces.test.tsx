@@ -408,6 +408,30 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
+  it.each([false, true])('uses target write access for editable relations (canWrite: %s)', async canWrite => {
+    const target = canWrite ? descriptor.target
+      : { ...scope, source: { kind: 'sqlite_file' as const, path: 'data/preview.sqlite', readOnly: true as const } };
+    const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: canWrite ? descriptor.engine : 'sqlite',
+      access: { canRead: true, canWrite } };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `row-access-${canWrite}`, mountNonce: `row-access-${canWrite}` },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
+      handlers: { ...connectionResourceHandlers(selected), executeAction: daemonAnswers([selected], true) },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      expect(Boolean(await fixture.queryByRole('button', { name: 'New row' }))).toBe(canWrite);
+      await fixture.press(await fixture.findByRole('button', { name: '48212' }));
+      await settle(20);
+      expect(Boolean(await fixture.queryByRole('button', { name: 'Delete row' }))).toBe(canWrite);
+      expect(Boolean(await fixture.queryByRole('textbox', { name: 'number' }))).toBe(canWrite);
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens the referenced relation in Data without subscribing Structure to paging', async () => {
     const targetKey = databaseTargetKey(descriptor);
     const mountId = 'structure-reference';
@@ -2118,7 +2142,7 @@ describe('Database workbench surfaces', () => {
         input: expect.objectContaining({ target: descriptor.target, relation: invoices }),
       }));
       await act(async () => { await fixture.press(row); });
-      await fixture.press(await fixture.findByRole('button', { name: 'Open in customers' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Open INV-2026-04812 in customers' }));
       // On a phone the rail is the root (lab tablesp): the host's Back returns to it from any place it opens.
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({
         subPath: `${savedDatabasePath}/data/public/customers`, backLocation: savedDatabasePath,
@@ -2443,6 +2467,7 @@ describe('Database workbench surfaces', () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const reason = 'Database editing is off for this Environment.';
     let canEdit = false;
+    let viewerCanWrite = true;
     const policyListeners = new Set<() => void>();
     const subscribe = (listener: () => void) => {
       policyListeners.add(listener);
@@ -2459,13 +2484,20 @@ describe('Database workbench surfaces', () => {
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => request.action !== readAccess ? daemon(request)
       : projectNativeJsonValueForTransport({ setBy: 'environment', serverId: 'home', environmentId: 'env', expectedRevision: 2,
         access: { canRead: true, canWrite: false, reason: code } }));
-    const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => canEdit
-      ? { ok: true as const, result: { ok: true, operation: 'edits.apply', status: 'committed', inserted: '1', updated: '0', deleted: '0' } }
-      : { ok: false as const, errorCode: code, error: code });
+    const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => {
+      if (canEdit) return { ok: true as const, result: { ok: true, operation: 'edits.apply', status: 'committed', inserted: '1', updated: '0', deleted: '0' } };
+      viewerCanWrite = false;
+      for (const listener of policyListeners) listener();
+      return { ok: false as const, errorCode: code, error: code };
+    });
     const control = createPluginUiActionControlTestHost(write);
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      useEnvironmentViewerAccess() {
+        const canWrite = useSyncExternalStore(subscribe, () => viewerCanWrite);
+        return { canRead: true, canWrite, ...(canWrite ? {} : { reason: code }) };
+      },
       renderEnvironmentAccessSettings: ({ onEditingAllowed }: { target: unknown; onEditingAllowed?: () => void }) => (
         <EnvironmentAccess onEditingAllowed={onEditingAllowed} />
       ),
@@ -2503,11 +2535,13 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'Open Environment settings' })).toBeTruthy();
       expect(await fixture.getByText(reason)).toBeTruthy();
       expect(control.presentation('Apply 1 change')?.variant).toBe('secondary');
+      expect(control.presentation('Apply 1 change')?.disabled).toBe(true);
       const accessReads = () => executeAction.mock.calls.filter(([request]) => request.action === readAccess).length;
       const readsBeforeSave = accessReads();
       // Settings publishes the saved capability to the same Review while the earlier Action result stays held.
       await act(async () => {
         canEdit = true;
+        viewerCanWrite = true;
         for (const listener of policyListeners) listener();
       });
       expect(await fixture.queryByText(reason)).toBeUndefined();
@@ -2548,13 +2582,14 @@ describe('Database workbench surfaces', () => {
   });
 
   it('names a staged row by its key in review, digits ungrouped as the table shows them', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'review-key', mountNonce: 'review-key' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
-      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor], true) },
+      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true) },
     });
     try {
       await settle(20);
@@ -2572,14 +2607,15 @@ describe('Database workbench surfaces', () => {
   });
 
   it('keeps reference navigation beside an editable text foreign-key cell', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'text-reference', mountNonce: 'text-reference' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
-      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor], true), replacePageLocation },
+      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true), replacePageLocation },
     });
     try {
       await settle(20);
@@ -3664,6 +3700,50 @@ describe('Database workbench surfaces', () => {
     } finally {
       await fixture.dispose();
     }
+  });
+
+  it.each([390, 1920])('recovers Session Database Details without a launch at %s px', async width => {
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'remounted-details', mountNonce: 'remounted-details' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' }, container: 'detailsTab' },
+        accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+        target: { kind: 'session', sessionId: 'session-1', installationId: scope.installationId,
+          project: { kind: 'project', projectKey: scope.projectKey, checkout: {
+            id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: scope.workspace.machineId,
+            rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null,
+          } } },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), openSurface },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('Choose a table')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'invoices' }));
+      expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+        view: expect.objectContaining({ localId: 'database-session-details' }),
+        input: expect.objectContaining({ place: 'data/public/invoices', descriptor: expect.objectContaining({ label: 'billing_dev' }) }),
+      }));
+    } finally { measured.mockRestore(); await fixture.dispose(); }
+  });
+
+  it('asks for a checkout when Session Database Details has no launch or checkout', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'details-without-checkout', mountNonce: 'details-without-checkout' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' }, container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    });
+    try {
+      expect(await fixture.getByText('Open a project checkout to see its databases.')).toBeTruthy();
+    } finally { await fixture.dispose(); }
   });
 
   it('renders the details tab the rail opened, at its table', async () => {

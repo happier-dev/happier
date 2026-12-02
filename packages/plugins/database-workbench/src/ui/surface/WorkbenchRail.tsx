@@ -50,7 +50,7 @@ export type RailIntent = Readonly<
 
 /** The access word, once, at the database identity (decision E); the Popover says what it means. */
 export function AccessWord(
-  props: Readonly<{ descriptor: DatabaseDescriptorV1 }>,
+  props: Readonly<{ descriptor: DatabaseDescriptorV1; asText?: boolean }>,
 ) {
   const translate = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
@@ -63,13 +63,14 @@ export function AccessWord(
   if (!access) return null;
   const unavailable = selected.status === 'unavailable' || selected.status === 'stale';
   const failure = isPluginError(selected.error) ? selected.error : undefined;
-  const liveViewerAccess = !!host?.useEnvironmentViewerAccess;
-  const showLiveViewerAccess = !open && liveViewerAccess && environmentTarget !== null;
+  const { liveViewerAccess } = selected;
+  const showLiveViewerAccess = !open && liveViewerAccess;
   const word = unavailable && !showLiveViewerAccess
     ? translate('plugins.database.access.unavailable', 'Access unavailable')
-    : (showLiveViewerAccess ? access.canWrite : selected.canWrite)
+    : selected.canWrite
     ? translate('plugins.database.access.canEdit', 'Can edit')
     : translate('plugins.database.access.readOnly', 'Read only');
+  if (props.asText) return <Text variant="meta" tone="secondary" value={word} />;
   return <>
     {environmentTarget && (open || !liveViewerAccess) ? host?.renderEnvironmentAccessObserver?.({
       target: environmentTarget, environment: origin.environment,
@@ -189,26 +190,10 @@ export function DatabaseIdentity(
     nameInChrome?: boolean;
   }>,
 ) {
-  const translate = usePluginTranslation();
-  const access = props.descriptor.access;
   return (
     <DatabaseIdentityLines name={props.descriptor.label} facts={databaseFacts(props.descriptor)}
       nameInChrome={props.nameInChrome}
-      access={props.accessAsText ? (
-        access ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={
-              access.canWrite
-                ? translate('plugins.database.access.canEdit', 'Can edit')
-                : translate('plugins.database.access.readOnly', 'Read only')
-            }
-          />
-        ) : null
-      ) : (
-        <AccessWord descriptor={props.descriptor} />
-      )} />
+      access={<AccessWord descriptor={props.descriptor} asText={props.accessAsText} />} />
   );
 }
 
