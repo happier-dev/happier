@@ -24,5 +24,5 @@ export const designPlacements = [
             artifactId: { type: 'string', minLength: 1 }, panelRunId: { type: 'string', minLength: 1 },
         } }, sessionInputPath: 'session' },
     { id: DESIGN_HOME_ID, title: 'Design', icon: 'edit',
-        container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER },
+        container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER, placement: { kind: 'rail' } },
 ] satisfies PluginUiViewV2Input[];

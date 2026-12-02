@@ -44,7 +44,7 @@ const {
   resolveBundledPluginUiArtifactsRetainedRoots,
 } = await import('./generateBundledPluginUiArtifacts.mjs');
 
-test('Cold Home discovers Design in More without loading its Actions or guest JavaScript', async t => {
+test('Cold Home packages the Design rail descriptor separately from its Actions and guest JavaScript', async t => {
   const { designPlacements } = await import('../../../packages/plugins/design/src/ui/designPage.ts');
   const fixture = await createFixture();
   t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
@@ -87,8 +87,7 @@ test('Cold Home discovers Design in More without loading its Actions or guest Ja
   const views = Object.values(discovery.entriesById).filter(entry => entry.contributionKind === 'surfacePlacement');
   const app = views.find(view => view.container === 'appPage' && view.target.kind === 'app');
   assert.equal(app?.display.title, 'Design');
-  // An app page without a rail/column override is a contextual destination in the shell's More menu.
-  assert.equal(app.display.placement, undefined);
+  assert.equal(app.display.placement?.kind, 'rail');
   for (const id of ['project-design', 'session-design', 'panel-card']) assert.ok(views.some(view => view.descriptorId === id), id);
   assert.equal(discovery.presentationManifest.contributes.actions.length, 0);
   assert.equal(discovery.actionPresentations, undefined);

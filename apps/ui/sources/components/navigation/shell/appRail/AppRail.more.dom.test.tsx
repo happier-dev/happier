@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 // styling, routing and the web/native package adapters are platform boundaries.
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/' }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
 vi.mock('@/utils/web/reactDomCjs', async () => {
@@ -18,14 +18,91 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 });
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
-import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { resolveCompactAppDestinations, useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { getStorage } from '@/sync/domains/state/storage';
 import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
+import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { AppRail, AppRailSurface } from './AppRail';
 import { buildAppRailEntries } from './appRailModel';
 
 describe('AppRail More activation through DropdownMenu', () => {
+    it('opens Design Home from More on a fresh Account without loading Design on Home', async () => {
+        const { manifest } = await import('@happier-dev/plugins-design/manifest');
+        const entry = 'hosted-web/design-page/index.html';
+        const bytes = new TextEncoder().encode('<script src="./app.js"></script>');
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'design-page', tier: 'hostedWeb', entry,
+            digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+            files: [{ relativePath: entry, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
+            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+        });
+        const declaration = await projectBundledPluginUiDeclaration({
+            manifest, packageName: '@happier-dev/plugins-design', packageVersion: manifest.version, artifactGraphs: [artifactGraph],
+        });
+        const loadDeclaration = vi.fn(async () => declaration);
+        const restoreDeclarations = installBundledPluginUiDeclarationsForTests([{
+            ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration,
+        }]);
+        const account = createProviderSettingsAccountHarness();
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1280);
+        const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(577);
+        window.dispatchEvent(new Event('resize'));
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 100, 36, 36));
+        const router = useRouter();
+        vi.mocked(router.navigate).mockClear();
+        const designHref = '/plugins/happier.design/design-home';
+        function DesignRouteProbe() {
+            const destination = useCompactAppDestinations().find(row => row.routePath === designHref);
+            return <span data-testid="design-route" data-availability={destination?.availability} />;
+        }
+        try {
+            await account.restore({ accountId: 'fresh-design-account', machines: [], features: createRootLayoutFeaturesResponse({
+                features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
+            }) });
+            const credentials = await TokenStorage.getCredentials();
+            expect(credentials).not.toBeNull();
+            replacePluginAccountAvailabilityProjection({ scope: getStorage().getState().profileScope!, snapshot: {
+                availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+            } });
+            await act(async () => root.render(<InjectedAuthProvider credentials={credentials}><InboxSummaryProvider>
+                <AppShellPluginUiProjectionProvider><AppRail /><DesignRouteProbe /></AppShellPluginUiProjectionProvider>
+            </InboxSummaryProvider></InjectedAuthProvider>));
+            await vi.waitFor(() => expect(container.querySelector('[data-testid="design-route"]')?.getAttribute('data-availability')).toBe('available'));
+            const trigger = container.querySelector<HTMLElement>('[data-testid="app-rail-more.trigger"]')!;
+            await act(async () => { trigger.click(); });
+            await vi.waitFor(() => {
+                expect(trigger.getAttribute('aria-expanded')).toBe('true');
+                expect(document.querySelector('[data-testid="app-rail-more:plugins"]')).not.toBeNull();
+            });
+            expect(loadDeclaration).not.toHaveBeenCalled();
+            expect(container.querySelector('iframe')).toBeNull();
+            const row = document.querySelector<HTMLElement>('[data-testid="app-rail-more:plugin:happier.design:design-home"]');
+            expect(row?.getAttribute('aria-label')).toBe('Design');
+            await act(async () => { row!.click(); });
+            await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledExactlyOnceWith(designHref));
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            clearPluginAccountAvailabilityProjection();
+            await account.reset();
+            restoreDeclarations();
+            bounds.mockRestore();
+            width.mockRestore();
+            height.mockRestore();
+        }
+    });
+
     it('activates the Inbox link with Space exactly once', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);
