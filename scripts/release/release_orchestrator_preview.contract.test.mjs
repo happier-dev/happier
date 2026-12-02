@@ -44,10 +44,10 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     environment: 'preview',
     dryRun: false,
   };
-  assert.throws(() => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }), /no longer receives updates/u);
+  assert.equal(validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }).mode, 'preview_release');
   assert.throws(
     () => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to main' }),
-    /no longer receives updates/u,
+    /Confirmation mismatch/u,
   );
 
   assert.match(raw, /source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);

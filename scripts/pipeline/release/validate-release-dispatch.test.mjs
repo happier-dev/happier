@@ -10,11 +10,11 @@ const base = {
   attemptId: 'attempt_1',
   releaseNotesId: '2026.08.11-preview',
   bump: 'none',
-  confirm: 'release dev to main',
+  confirm: 'release dev to preview',
   deployTargets: 'ui,server',
   uiExpoAction: 'full',
   desktopMode: 'build_and_publish',
-  environment: 'production',
+  environment: 'preview',
   dryRun: false,
   eventName: 'workflow_dispatch',
   refName: 'dev',
@@ -25,12 +25,12 @@ const base = {
   overrideReason: '',
 };
 
-test('resolves stable source and comparison refs', () => {
+test('resolves preview source and comparison refs', () => {
   assert.deepEqual(validateReleaseDispatch(base), {
-    mode: 'promote_main_from_dev_fast_forward',
+    mode: 'preview_release',
     sourceRef: 'dev',
-    baseRef: 'main',
-    compareLabel: 'main..dev',
+    baseRef: 'preview',
+    compareLabel: 'preview..dev',
     deployTargets: ['ui', 'server'],
     uiExpoAction: 'full',
     desktopMode: 'build_and_publish',
@@ -82,14 +82,14 @@ test('accepts explicit reasoned waivers and rejects unknown or identity-critical
 
 
 test('hotfix dispatch consumes the stable analysis base through the canonical release workflow', () => {
-  const result = validateReleaseDispatch({ ...base, validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.27' });
+  const result = validateReleaseDispatch({ ...base, environment: 'production', confirm: 'release dev to main', validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.27' });
   assert.equal(result.baseRef, 'server-v0.2.27');
-  assert.throws(() => validateReleaseDispatch({ ...base, validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.27-preview.1' }), /immutable stable/);
+  assert.throws(() => validateReleaseDispatch({ ...base, environment: 'production', confirm: 'release dev to main', validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.27-preview.1' }), /immutable stable/);
 });
 
 
 test('hotfix pins its prepared candidate independently of the unreleased development branch', () => {
-  const input = ({ ...base, validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.0' });
+  const input = ({ ...base, environment: 'production', confirm: 'release dev to main', validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.0' });
   const result = validateReleaseDispatch(input);
   assert.equal(result.sourceRef, 'a'.repeat(40));
   assert.equal(result.sourceBranch, 'dev');

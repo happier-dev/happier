@@ -1,4 +1,4 @@
-name: RELEASE — Publish (stable)
+name: RELEASE — Publish (preview + production)
 run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || 'RELEASE — Publish (manual)' }}
 
 on:
@@ -32,9 +32,11 @@ on:
         description: "Deploy — Target environment (deploy/<env>/*)"
         required: true
         type: choice
-        default: production
+        default: preview
         options:
+          - preview
           - production
+          - preview-and-production
       deploy_targets:
         description: "Deploy — Comma-separated targets: ui,server,website,docs,cli,stack,server_runner"
         required: true
@@ -124,10 +126,12 @@ on:
         required: true
         type: choice
         options:
+          - release dev to preview
           - release preview to main
           - reset main from preview
           - release dev to main
           - reset main from dev
+          - release dev to preview and main
 permissions:
   actions: read
   contents: write

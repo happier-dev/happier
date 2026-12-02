@@ -1,7 +1,5 @@
 // @ts-check
 
-import { listRetiredReleaseChannelAliases } from '../release/lib/public-release-rings.mjs';
-
 import { execFileSync, spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -566,7 +564,7 @@ async function main() {
    * @returns {string[]}
    */
   const buildTagsForBase = (base) => {
-    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`, ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`)];
+    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`];
     if (pushLatest) tags.push(`${base}:${floatTag}`);
     return uniq(tags);
   };
@@ -719,8 +717,8 @@ async function main() {
     if (hosted.service === 'relay-server') continue;
     const base = `${ghcrNamespace}/${hosted.service}`;
     const tags = uniq([
-      hosted.image, `${base}:${channelTag}`, ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`), ...(pushLatest ? [`${base}:${floatTag}`] : []),
-      ...(registries.has('dockerhub') ? [`happierdev/${hosted.service}:${hosted.image.split(':').at(-1)}`, `happierdev/${hosted.service}:${channelTag}`, ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `happierdev/${hosted.service}:${alias}`), ...(pushLatest ? [`happierdev/${hosted.service}:${floatTag}`] : [])] : []),
+      hosted.image, `${base}:${channelTag}`, ...(pushLatest ? [`${base}:${floatTag}`] : []),
+      ...(registries.has('dockerhub') ? [`happierdev/${hosted.service}:${hosted.image.split(':').at(-1)}`, `happierdev/${hosted.service}:${channelTag}`, ...(pushLatest ? [`happierdev/${hosted.service}:${floatTag}`] : [])] : []),
     ]);
     const digest = await runBuildxForTags(tags, {
       target: hosted.target,
