@@ -947,6 +947,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     loadPolicy?: PluginReactNativeLoaderPolicyInput;
     cacheKey?: string;
     load?: (signal: AbortSignal) => Promise<PluginReactNativeSurfaceModule>;
+    loaderPending: boolean;
     unavailableAction?: SurfaceStateAction;
     hostApi: PluginSurfaceHostApiV1;
     runPress?: (event: unknown, invoke: () => unknown) => unknown;
@@ -1490,6 +1491,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             {...(props.loadPolicy ? { loadPolicy: props.loadPolicy } : {})}
             {...(props.cacheKey ? { cacheKey: props.cacheKey } : {})}
             load={props.load}
+            loaderPending={props.loaderPending}
             recoveryAction={props.unavailableAction}
             subjectName={props.framedByOwner ? undefined : canonicalIdentity.brand?.displayName}
             renderContext={canonicalRenderContext}
@@ -4233,14 +4235,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         // on web, iOS, and Android. Tests may inject the same backend contract.
         const effectiveReactNativeLoaderBackend =
             props.reactNativeLoaderBackend ?? resolveDefaultReactNativeLoaderBackend();
-        // A daemon-projected artifact cannot resolve a selection until its live
-        // daemon occurrence finishes establishing; withholding the loader while
-        // connecting lets PluginReactNativeSurface hold its loading placeholder
-        // instead of failing immediately with artifact_not_current.
+        // A daemon-projected artifact must wait for its occurrence selection.
+        // A usable Machine can precede publication of that renderer selection.
         const daemonProjectionPending = contribution?.artifactSelectionOwner === 'daemonProjection'
             && !daemonProjectionSelection
-            && (machineConnectionPending || pluginExecution.loading);
-        const installedArtifactLoad = !daemonProjectionPending
+            && (machinePrerequisitesPending || pluginExecution.loading);
+        const load = !daemonProjectionPending
             && runtime?.decision.state === 'load'
             && runtime.loadPolicy?.source === 'installedArtifact'
             && cacheIdentity
@@ -4275,7 +4275,6 @@ function PluginSurfaceHostMount(props: Readonly<(
                 isCurrent: controller.isCurrent,
             })
             : undefined;
-        const load = installedArtifactLoad;
         // §3.1: the RN transport's surface context is the CONTROLLER's — the same
         // one the API answering its requests was built from. The mount previously
         // stamped the renderer's bundle contribution here while the host API
@@ -4368,6 +4367,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 {...(runtime?.loadPolicy ? { loadPolicy: runtime.loadPolicy } : {})}
                 {...(runtime?.cacheKey ? { cacheKey: runtime.cacheKey } : {})}
                 load={load}
+                loaderPending={!load && (daemonProjectionPending || machinePrerequisitesPending)}
                 unavailableAction={props.unavailableAction}
                 hostApi={resolvedHostApi}
                 runPress={runPress}

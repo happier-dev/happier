@@ -119,6 +119,8 @@ type PluginReactNativeSurfaceProps = Readonly<{
     decision: PluginReactNativeCompatibilityDecision;
     module?: PluginReactNativeSurfaceModule | null;
     load?: (signal: AbortSignal) => PluginReactNativeSurfaceModule | Promise<PluginReactNativeSurfaceModule>;
+    /** The host is still resolving the source of this renderer's loader. */
+    loaderPending?: boolean;
     loadPolicy?: PluginReactNativeLoaderPolicyInput;
     cacheKey?: string;
     renderContext: RenderContext;
@@ -785,10 +787,10 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         // The first load (or a candidate still proving itself) is not a failure:
         // show the destination-shaped placeholder, not an "unavailable" card. A
         // user-pressed retry keeps its acknowledgement on the card it came from.
-        // The host can still be establishing the source before it can supply a loader.
+        // The host owns loader readiness. Machine readiness describes a different phase.
         const initialLoadInFlight = !retrying && (
-            props.renderContext.surface.machineConnectionPending === true
-            || Boolean(props.load)
+            props.loaderPending === true
+            || hasLoader
             || pendingModule !== null
         );
         return (

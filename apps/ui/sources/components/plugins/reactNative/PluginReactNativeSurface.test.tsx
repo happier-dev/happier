@@ -291,30 +291,34 @@ describe('PluginReactNativeSurface', () => {
         expect(text).not.toContain('pluginRuntime.unavailableGeneric');
     });
 
-    it.each([true, false])('keeps a starting source on loading rows until readiness settles (interaction %s)', async (interactionEnabled) => {
+    it('keeps loading after Machine connection settles and mounts when the renderer arrives', async () => {
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
-        const element = (machineConnectionPending: boolean, module?: PluginReactNativeSurfaceModule) => <PluginReactNativeSurface
-            surfaceId="surface_1"
+        const load = async () => ({
+            renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-started' }),
+        });
+        const element = (machineConnectionPending: boolean, loaderPending: boolean, loader?: typeof load) => <PluginReactNativeSurface
+            surfaceId="pending-native-renderer"
+            cacheKey="pending-native-renderer"
             renderContext={{ ...defaultRenderContext, surface: createPluginSurfaceContextFixture({ machineConnectionPending }) }}
             decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
-            interactionEnabled={interactionEnabled}
-            module={module}
+            interactionEnabled={false}
+            loaderPending={loaderPending}
+            load={loader}
+            loadPolicy={{ source: 'installedArtifact' }}
         />;
 
-        const screen = await renderScreen(element(true));
+        const screen = await renderScreen(element(true, true));
         expect(screen.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
         expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
-        expect(screen.getTextContent()).not.toContain('pluginRuntime.unavailableGeneric');
 
-        await screen.update(element(false));
-        expect(screen.findByTestId('plugin-rn-ui-loading')).toBeNull();
-        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
+        await screen.update(element(false, true));
+        expect(screen.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
 
-        await screen.update(element(true, {
-            renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-started' }),
-        }));
-        expect(screen.findByTestId('plugin-native-started')).toBeTruthy();
+        await screen.update(element(false, false, load));
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-native-started')).toBeTruthy());
         expect(screen.findByTestId('plugin-rn-ui-loading')).toBeNull();
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
     });
 
     it('renders a compatible loaded module through the boundary', async () => {
