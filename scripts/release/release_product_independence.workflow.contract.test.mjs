@@ -28,6 +28,7 @@ test('one shared verification preserves each product promotion despite sibling f
     needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-preview.4' } };
     assert.equal(evaluate(verifier.if, needs), true, `${product} verifies despite sibling failure`);
     needs[`publish_${publisher}`].result = 'failure';
+    assert.equal(evaluate(verifier.if, needs), false, 'no successful candidate starts no suite union');
     assert.equal(evaluate(promotion.if, needs), false, `${product} requires its own complete publication`);
     needs[`publish_${publisher}`].result = 'success';
     assert.equal(evaluate(promotion.if, needs), true, `${product} survives sibling failure`);
