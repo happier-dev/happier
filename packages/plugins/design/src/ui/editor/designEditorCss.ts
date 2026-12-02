@@ -88,10 +88,24 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-hr{height:1px;background:var(--dce-divider);margin:8px 4px}
 
 /* header band (Studio): title, linked Session, presence, Share, Export / Code */
-.dce-band{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 10px;border-bottom:1px solid var(--dce-divider)}
+.dce-studio{container-type:inline-size}
+.dce-band{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 10px;border-bottom:1px solid var(--dce-divider);min-width:0;overflow:hidden}
 .dce-band .sp{flex:1}
-.dce-title{display:inline-flex;align-items:center;gap:4px;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}
-.dce-title svg{width:12px;height:12px;color:var(--dce-text3)}
+.dce-band .dce-btn{flex:none}
+.dce-band .dce-band-more{display:none}
+.dce-title{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}
+.dce-title > span,.dce-sess b,.dce-propchip{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-title svg{width:12px;height:12px;color:var(--dce-text3);flex:none}
+.dce-studio-more{inset:52px 12px auto auto;margin:0;padding:4px;border:0;border-radius:12px;color:var(--dce-text)}
+.dce-studio-more .dce-btn{display:flex;width:100%}
+@container (width < 1100px){
+  .dce-band .dce-band-secondary{display:none}
+  .dce-band .dce-band-more{display:inline-grid}
+}
+@container (width >= 1100px){
+  .dce-studio-more{display:none}
+}
+.dce input[type=file][hidden],.dce .dce-tools[hidden]{display:none}
 .dce-sess{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 6px 0 8px;border-radius:17px;background:var(--dce-field);white-space:nowrap}
 .dce-sess .t{display:flex;flex-direction:column;min-width:0}
 .dce-sess b{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-semi)}

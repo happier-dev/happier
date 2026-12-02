@@ -14,6 +14,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -330,8 +331,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     [props.preferences],
   );
   const [leftTab, setLeftTab] = useState<'layers' | 'comments'>('layers');
-  const [inspectorTab, setInspectorTab] = useState<'tokens' | 'style' | 'code'>(
-    'style',
+  const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
+    props.initialSheet === 'tokens' ? 'tokens' : props.initialSheet === 'style' ? 'style' : 'auto',
   );
   const [drawer, setDrawer] = useState<{ layers: boolean; inspector: boolean }>(
     { layers: false, inspector: Boolean(props.initialSelection) },
@@ -353,6 +354,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
   const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const studioMenu = useRef<HTMLDivElement>(null);
+  const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
   const [selectedToken, setSelectedToken] = useState<string | null>(props.initialToken ?? null);
   const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
@@ -392,6 +396,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     };
   }, [work]);
   const selectedId = selection[0] ?? null;
+  const activeInspectorTab = inspectorTab === 'auto' ? (selectedId ? 'style' : 'tokens') : inspectorTab;
   // The result's level bar reads the frame in view; "All" shows every variant of the screen.
   const navFrameId = activeFrameId ?? placements[0]?.frameId ?? null;
   const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
@@ -510,7 +515,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const focus = studio && prefs.focus;
   // A proposal review takes the whole page (before, after and the change list), like a focused view.
   const showLeftRail = studio ? !focus && !reviewing && prefs.leftPinned : false;
-  const showRightRail = studio && !reviewing && (inspectorTab === 'code' || (!focus && prefs.rightPinned));
+  const showRightRail = studio && !reviewing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
   const exportPlacement = placements.find(placement => placement.frameId === activeFrameId
       && placement.frameId === selectedViewport?.frameId && placement.viewport.id === selectedViewport.id)
     ?? placements.find(placement => placement.frameId === activeFrameId)
@@ -556,7 +561,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       stylesOf={stylesOf}
       store={store}
       agentLayerId={agent?.layerId ?? null}
-      onSelect={(frameId, id) => select(frameId, [id])}
+      onSelect={(frameId, id, viewportId) => {
+        select(frameId, [id], viewportId);
+        if (chrome === 'touch') {
+          setInspectorTab('style');
+          setSheet('inspector');
+        }
+      }}
       headerAction={
         studio ? (
           <button
@@ -588,15 +599,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onMakeToken={modeId === null || !live ? null : makeToken}
       onSetTokens={live && props.onSetTokens && modeId !== null ? (tokens) => props.onSetTokens?.(modeId, tokens) : undefined}
       work={work}
-      frameId={inspectorTab === 'code' ? exportPlacement?.frameId ?? null : activeFrameId}
+      frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
       layerId={selectedId}
-      tab={
-        selectedId
-          ? inspectorTab
-          : inspectorTab === 'style'
-            ? 'tokens'
-            : inspectorTab
-      }
+      tab={activeInspectorTab === 'export' ? 'code' : activeInspectorTab}
+      exportFrame={inspectorTab === 'export'}
       onTab={setInspectorTab}
       modeId={modeId}
       onMode={setModeId}
@@ -708,13 +714,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     top: 0,
     bottom: 0,
   };
+  const figmaInput = props.onImportFigma ? <input ref={importInput} type="file" aria-label="Import Figma" hidden accept=".fig,.json" onChange={event => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (file) props.onImportFigma?.(file);
+  }} /> : null;
 
   if (chrome === 'touch') {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(thread) && !sheet;
     const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
-    const openMore = canExport || props.history || props.onShare || props.onRegenerate ? () => setSheet('more') : undefined;
+    const openMore = canExport || props.history || props.onShare || props.onRegenerate || figmaInput ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
       openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
@@ -722,6 +733,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return (
       <div className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
+        {figmaInput}
         <Canvas
           store={store}
           work={work}
@@ -778,8 +790,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           />
         )}
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
-          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('code'); setSheet('inspector'); }}>Export / Code</button> : null}
+          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('export'); setSheet('inspector'); }}>Export / Code</button> : null}
           {props.onShare ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onShare?.(); }}>Share</button> : null}
+          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
           {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
         </DesignSheet> : null}
@@ -796,6 +809,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   return (
     <div className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
+      {figmaInput}
       {studio && !focus ? (
         <header className="dce-band">
           <button
@@ -808,7 +822,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignIcon name="sidebar" />
           </button>
           <span className="dce-title">
-            {props.title}
+            <span>{props.title}</span>
             <DesignIcon name="chevD" />
           </span>
           {linkedSession ? (
@@ -843,31 +857,39 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : (
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           )}
-          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
           {props.onShare ? (
             <button type="button" className="dce-btn ghost" onClick={props.onShare}>
               <DesignIcon name="share" />
               Share
             </button>
           ) : null}
-          {props.onImportFigma ? <label className="dce-btn secondary">
-            Import Figma
-            <input type="file" aria-label="Import Figma" accept=".fig,.json" onChange={event => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = '';
-              if (file) props.onImportFigma?.(file);
-            }} />
-          </label> : null}
+          {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
+            onClick={() => importInput.current?.click()}>Import Figma</button> : null}
+          {figmaInput || props.history ? <button type="button" className="dce-ib dce-band-more"
+            aria-label="More" popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
           {live ? <button
             type="button"
             className="dce-btn primary"
             disabled={!exportPlacement}
-            onClick={() => setInspectorTab('code')}
+            onClick={() => setInspectorTab('export')}
           >
             <DesignIcon name="code" />
             Export / Code
           </button> : null}
         </header>
+      ) : null}
+      {studio && !focus && (figmaInput || props.history) ? (
+        <div ref={studioMenu} id={studioMenuId} popover="auto" className="dce-flt dce-studio-more">
+          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => {
+            studioMenu.current?.hidePopover();
+            importInput.current?.click();
+          }}>Import Figma</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => {
+            studioMenu.current?.hidePopover();
+            setHistoryOpen(true);
+          }}>History</button> : null}
+        </div>
       ) : null}
       {chrome === 'details' ? (
         <header className="dce-dhead">
@@ -1812,11 +1834,11 @@ function Canvas(props: CanvasProps) {
    * person's, except that while it is still the camera a fit placed, a change to the visible area (a panel unpinned or
    * pinned, ⌘. focus, the window resized) fits again. One pan or zoom ends that.
    */
-  const fitted = useRef<string | null>(null);
-  const fittedCamera = useRef<Readonly<{ x: number; y: number; zoom: number }> | null>(null);
+  const pageKey = placements.map((placement) => placement.key).join('|');
+  const fitted = useRef<Readonly<{ pageKey: string; width: number; height: number; camera: ReturnType<typeof store.camera> }> | null>(null);
   const fit = () => {
     const box = viewportRef.current?.getBoundingClientRect();
-    if (!box || box.width === 0 || placements.length === 0) return;
+    if (!box || box.width === 0 || box.height === 0 || placements.length === 0) return;
     const phoneFrame = props.fit === 'phone' ? placements.find((placement) => placement.viewport.width <= 480) : undefined;
     if (phoneFrame) {
       // The phone shows one phone-width frame, its neighbours peeking at the edges.
@@ -1826,19 +1848,16 @@ function Canvas(props: CanvasProps) {
       store.setCamera(designFitCamera({ box, insets: props.insets, frames: placements }));
     }
     revealSelection();
-    fittedCamera.current = store.camera();
+    fitted.current = { pageKey, width: box.width, height: box.height, camera: store.camera() };
   };
   const untouched = () => {
     const camera = store.camera();
-    const last = fittedCamera.current;
-    return last !== null && last.x === camera.x && last.y === camera.y && last.zoom === camera.zoom;
+    const last = fitted.current?.camera;
+    return last !== undefined && last.x === camera.x && last.y === camera.y && last.zoom === camera.zoom;
   };
   useLayoutEffect(() => {
-    const pageKey = placements.map((placement) => placement.key).join('|');
-    if (!viewportRef.current || fitted.current === pageKey || placements.length === 0) return;
-    fitted.current = pageKey;
-    fit();
-  }, [placements, store, props.fit]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (fitted.current?.pageKey !== pageKey) fit();
+  }, [pageKey, store, props.fit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chrome opening over the canvas (a drawer, a panel, a phone sheet) or a new selection under it: fit again while the
   // camera is untouched, otherwise bring the selection clear.
@@ -1852,15 +1871,17 @@ function Canvas(props: CanvasProps) {
     if (insetsChanged && props.fit === 'page' && untouched()) fit();
     else if (covered) revealSelection();
   }, [insetsKey, props.sheetCover, props.selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const fitRef = useRef(fit);
-  fitRef.current = () => { if (props.fit === 'page' && untouched()) fit(); };
+  const resizeFit = useRef<(box: DOMRectReadOnly) => void>(() => undefined);
+  resizeFit.current = ({ width, height }) => {
+    const last = fitted.current;
+    if (last?.pageKey !== pageKey
+        || (props.fit === 'page' && (width !== last.width || height !== last.height) && untouched())) fit();
+  };
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport || typeof ResizeObserver !== 'function') return;
-    let first = true;
-    const observer = new ResizeObserver(() => {
-      if (first) { first = false; return; }
-      fitRef.current();
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) resizeFit.current(entry.contentRect);
     });
     observer.observe(viewport);
     return () => observer.disconnect();
@@ -2073,7 +2094,7 @@ type LayersBodyProps = {
   stylesOf: (frameId: string) => DesignStylesOf;
   store: DesignCanvasStore;
   agentLayerId: string | null;
-  onSelect: (frameId: string, layerId: string) => void;
+  onSelect: (frameId: string, layerId: string, viewportId: string) => void;
   headerAction: ReactNode;
 };
 
@@ -2181,6 +2202,7 @@ function LayerRows(props: LayersBodyProps) {
     const out: Array<{
       key: string;
       frameId: string;
+      viewportId: string;
       id: string | null;
       depth: number;
       name: string;
@@ -2200,6 +2222,7 @@ function LayerRows(props: LayersBodyProps) {
       out.push({
         key: rowKey,
         frameId,
+        viewportId: placement.viewport.id,
         id: null,
         depth: 0,
         name: `${placement.title} · ${placement.viewport.name}`,
@@ -2212,6 +2235,7 @@ function LayerRows(props: LayersBodyProps) {
         out.push({
           key: `${placement.key}:${row.id}`,
           frameId,
+          viewportId: placement.viewport.id,
           id: row.id,
           depth: row.depth + 1,
           name: row.name,
@@ -2262,11 +2286,11 @@ function LayerRows(props: LayersBodyProps) {
             }
             agent={row.id !== null && row.id === props.agentLayerId}
             onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
-            onSelect={() =>
-              row.id
-                ? props.onSelect(row.frameId, row.id)
-                : props.onToggle(row.key, row.expanded)
-            }
+            onSelect={() => {
+              const layerId = row.id ?? work.frames[row.frameId]?.layerTree.roots[0];
+              if (!row.id && !row.expanded) props.onToggle(row.key, false);
+              if (layerId) props.onSelect(row.frameId, layerId, row.viewportId);
+            }}
           />
         ))}
       </div>
@@ -2324,6 +2348,7 @@ function LayerRow(props: {
         onClick={(event) => {
           event.stopPropagation();
           if (row.expandable) props.onToggle();
+          else props.onSelect();
         }}
       >
         {row.expandable ? <DesignIcon name="chevR" /> : null}
@@ -2343,6 +2368,7 @@ function LayerRow(props: {
 }
 
 type InspectorProps = {
+  exportFrame: boolean;
   work: DesignWorkV1;
   frameId: string | null;
   layerId: string | null;
@@ -2370,7 +2396,7 @@ type InspectorProps = {
   requestPaint: () => void;
 };
 
-/** The contextual Inspector: the Work's Tokens with nothing selected; Style and Code for a selection. */
+/** The contextual Inspector keeps the Work's Tokens and the selected layer's Style and Code available. */
 function InspectorBody(props: InspectorProps) {
   const { work, frameId, layerId } = props;
   const frame = frameId ? (work.frames[frameId] ?? null) : null;
@@ -2413,7 +2439,6 @@ function InspectorBody(props: InspectorProps) {
             role="tab"
             aria-selected={props.tab === tab}
             className={props.tab === tab ? 'on' : ''}
-            disabled={tab === 'style' ? !element : tab === 'code' && !frame}
             onClick={() => props.onTab(tab)}
           >
             {tab === 'tokens' ? 'Tokens' : tab === 'style' ? 'Style' : 'Code'}
@@ -2421,11 +2446,11 @@ function InspectorBody(props: InspectorProps) {
         ))}
       </div>
       <div className="dce-ibody">
-        {props.tab === 'code' && props.readCode && frameId && frame ? (
+        {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
           <CodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
             modeId={props.modeId ?? undefined} viewportId={props.viewportId}
             bodyVersion={props.exportRevision} readCode={props.readCode} />
-        ) : props.tab === 'tokens' || !element || !frame || !frameId || !layerId ? (
+        ) : props.tab === 'tokens' ? (
           <DesignTokensBody
             work={work}
             modeId={props.modeId}
@@ -2437,6 +2462,10 @@ function InspectorBody(props: InspectorProps) {
             phone={props.phone}
             {...(props.onSetTokens ? { onSetTokens: props.onSetTokens } : {})}
           />
+        ) : !frameId || !layerId || !layer ? (
+          <p className="dce-empty">Select a layer</p>
+        ) : !element ? (
+          <p className="dce-empty">This layer has no styles.</p>
         ) : (
           <StyleSections
             key={`${frameId}:${layerId}`}

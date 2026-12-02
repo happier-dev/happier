@@ -1,9 +1,9 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { presentActionFailure, readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { decodeDesignWorkContent } from '../actions/designActions.js';
-import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
@@ -14,11 +14,52 @@ import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
+import { designStylesheetDataUri } from './DesignStylesheet.js';
 import { DESIGN_DETAILS_ID } from './designPage.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { mountDesignHome } from './systems/mountDesignHome.js';
 import { mountProjectDesignPage } from './systems/mountProjectDesignPage.js';
+
+const workPageCss = `
+    #work[data-design-open] { overflow: hidden; }
+    main:has(#work[data-design-open]) > #status:not(:empty),
+    main:has(#work[data-design-open]) > #retry:not([hidden]),
+    .design-import-diagnostics { position: fixed; z-index: 31; }
+    main:has(#work[data-design-open]) > #status:not(:empty) {
+        inset: auto 12px 88px;
+        margin: 0;
+        padding: 8px 84px 8px 12px;
+        border-radius: 8px;
+        color: var(--happier-plugin-color-text, #1c1c1e);
+        background: var(--happier-plugin-color-elevated-surface, white);
+    }
+    main:has(#work[data-design-open]) > #retry:not([hidden]) { right: 24px; bottom: 92px; }
+    .design-import-diagnostics {
+        inset: auto 12px 88px;
+        max-height: 40%;
+        overflow: auto;
+        padding: 0 12px;
+        border-radius: 8px;
+        background: var(--happier-plugin-color-elevated-surface, white);
+    }
+`;
+
+/** A mount may retire while an issued host read still has no receipt. */
+async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
+    let retire!: () => void;
+    const retired = new Promise<never>((_, reject) => {
+        retire = () => reject(signal.reason);
+        if (signal.aborted) retire();
+        else signal.addEventListener('abort', retire, { once: true });
+    });
+    try { return await Promise.race([read, retired]); }
+    finally { signal.removeEventListener('abort', retire); }
+}
+
+function readableMessage(message: string | undefined) {
+    return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
+}
 
 export async function mountDesignPage(context: RenderContext) {
     const status = document.querySelector<HTMLElement>('#status')!;
@@ -36,19 +77,52 @@ export async function mountDesignPage(context: RenderContext) {
     const source = project?.source;
     const projectSource: Record<string, string> = source?.serverId === serverId ? { projectSourceId: source.source.id } : {};
 
-    function unavailable(error: unknown) {
+    let retryAction: (() => void) | undefined;
+    let retryOpen: (() => void) | undefined;
+    let presentation: AbortController | undefined;
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', () => retryAction?.());
+
+    function showStatus(message: string, recovery?: () => void) {
+        presentation?.abort();
+        presentation = undefined;
+        status.setAttribute('role', recovery ? 'alert' : 'status');
+        status.textContent = message;
+        retryAction = recovery;
+        retry.hidden = !recovery;
+    }
+
+    function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
         if (signal.aborted) return;
-        status.textContent = error instanceof Error ? error.message : 'Design work could not be opened.';
+        const cause = isPluginError(error) ? error : undefined;
+        const message = readableMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
+        showStatus(message ?? fallback, recovery);
+        if (!cause || typeof hostApi.presentActionFailure !== 'function') return;
+        const current = new AbortController();
+        presentation = current;
+        const requestId = readPluginErrorRequestIdV1(cause);
+        void presentActionFailure(hostApi, {
+            ok: false, errorCode: cause.code,
+            ...(message === undefined ? {} : { message }),
+            ...(requestId === undefined ? {} : { requestId }),
+            ...(cause.details === undefined ? {} : { details: cause.details }),
+            ...(cause.data.remediation === undefined ? {} : { remediation: cause.data.remediation }),
+            ...(cause.data.failureCause === undefined ? {} : { failureCause: cause.data.failureCause }),
+        }, { signal: AbortSignal.any([signal, current.signal]) }).then(result => {
+            if (!signal.aborted && !current.signal.aborted) status.textContent = readableMessage(result.reason) ?? message ?? fallback;
+        }, () => {});
     }
 
     let pending = false;
     let detachEditor: (() => void) | null = null;
     let detachHome: (() => void) | undefined;
     let importDiagnostics: HTMLElement | undefined;
+    let workStylesheet: HTMLLinkElement | undefined;
     signal.addEventListener('abort', () => {
         detachEditor?.();
         detachHome?.();
         importDiagnostics?.remove();
+        workStylesheet?.remove();
     }, { once: true });
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
         hostApi.executeAction(actionId, input, actionOptions);
@@ -60,7 +134,14 @@ export async function mountDesignPage(context: RenderContext) {
         }, watchOptions);
     const baseEditor = {
         executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId,
-        selfAccountId: accountId, onStatus: (message: string) => { status.textContent = message; },
+        selfAccountId: accountId, onStatus: (message: string) => {
+            if (signal.aborted) return;
+            if (message && !readableMessage(message)) {
+                unavailable(new PluginError({ code: message }), retryOpen, 'Could not load a Design feature.');
+            } else {
+                showStatus(message);
+            }
+        },
     };
     function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
         const mountedRender = connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal });
@@ -76,10 +157,20 @@ export async function mountDesignPage(context: RenderContext) {
         }
     }
     let openRequest: AbortController | undefined;
-    function breakpointReads(readOptions: typeof options) {
+    function breakpointReads(readOptions: typeof options, onFailure?: (error: unknown) => void) {
+        function useFallback<T>(error: unknown, fallback: T): T {
+            readOptions.signal.throwIfAborted();
+            if (!onFailure) throw error;
+            onFailure(error);
+            return fallback;
+        }
         async function preferences() {
-            const response = await executeAction(DESIGN_ACTION_IDS.settings, {}, readOptions);
-            return DesignPreferencesSchema.parse(isRecord(response) ? response.preferences : undefined);
+            try {
+                const response = await executeAction(DESIGN_ACTION_IDS.settings, {}, readOptions);
+                return DesignPreferencesSchema.parse(isRecord(response) ? response.preferences : undefined);
+            } catch (error) {
+                return useFallback(error, {});
+            }
         }
         async function projectBreakpoints(sourceId: string) {
             const response = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, readOptions);
@@ -96,7 +187,7 @@ export async function mountDesignPage(context: RenderContext) {
             readProjectBreakpoints(sourceId: string) {
                 let read = projects.get(sourceId);
                 if (!read) {
-                    read = projectBreakpoints(sourceId);
+                    read = projectBreakpoints(sourceId).catch(error => useFallback(error, undefined));
                     projects.set(sourceId, read);
                 }
                 return read;
@@ -104,11 +195,17 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    async function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
+    function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
         breakpoints = breakpointReads(readOptions)) {
+        return untilReadRetires(readWorkContent(artifactId, requested, readOptions, breakpoints), readOptions.signal);
+    }
+
+    async function readWorkContent(artifactId: string, requested: ArtifactRevisionV1 | undefined, readOptions: typeof options,
+        breakpoints: ReturnType<typeof breakpointReads>) {
         const result = await executeAction('artifact.get', {
             artifactId, ...projectSource, ...(requested ? { revision: requested } : {}),
         }, readOptions);
+        readOptions.signal.throwIfAborted();
         const artifact = ArtifactDocumentV1Schema.parse(isRecord(result) ? result.artifact : undefined);
         if (artifact.artifactId !== artifactId) throw new Error('This Design work could not be opened.');
         if (isRecord(artifact.body) && artifact.body.mime !== DESIGN_PACKAGE_MIME_V1) {
@@ -116,8 +213,10 @@ export async function mountDesignPage(context: RenderContext) {
         }
         const bytes = isRecord(artifact.body) && artifact.body.mime === DESIGN_PACKAGE_MIME_V1
             ? await binary?.read({ artifactId, revision: artifact.revision }, readOptions) : undefined;
+        readOptions.signal.throwIfAborted();
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
         const decoded = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
+        if (artifact.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) return { ...decoded, breakpointProjection: undefined };
         const breakpointProjection = await readOpenedDesignBreakpoints(decoded, breakpoints);
         return { ...decoded, breakpointProjection };
     }
@@ -168,40 +267,57 @@ export async function mountDesignPage(context: RenderContext) {
             replaceLocation: replaceHomeLocation,
         });
         detachHome = () => { unmount(); page.remove(); detachHome = undefined; };
-        status.textContent = '';
+        showStatus('');
     }
 
     async function backToHome() {
         if (!await replaceHomeLocation('')) return;
         detachEditor?.();
         detachEditor = null;
+        selected.removeAttribute('data-design-open');
+        selected.removeAttribute('style');
         selected.replaceChildren();
         showHome();
     }
 
-    async function open(artifactId: string, { followLocation = false, revision, frameId, panelRunId, diagnostics = [] }: Readonly<{
+    async function open(artifactId: string, input: Readonly<{
         followLocation?: boolean;
         revision?: ArtifactRevisionV1;
         frameId?: string;
         panelRunId?: string;
         diagnostics?: readonly unknown[];
     }> = {}) {
+        const { followLocation = false, revision, frameId, panelRunId, diagnostics = [] } = input;
         openRequest?.abort();
         const request = new AbortController();
         openRequest = request;
         const readSignal = AbortSignal.any([signal, request.signal]);
+        const readOptions = { signal: readSignal };
+        const recover = () => { void open(artifactId, input); };
+        showStatus('Loading design work…');
+        let preferenceFailure: { error: unknown } | undefined;
+        const breakpointReadsForOpen = breakpointReads(readOptions, error => { preferenceFailure ??= { error }; });
         let basis: Awaited<ReturnType<typeof readWork>>;
         try {
-            basis = await readWork(artifactId, revision, { signal: readSignal });
+            basis = await readWork(artifactId, revision, readOptions, breakpointReadsForOpen);
             if (readSignal.aborted) return;
             if (followLocation && (target.kind === 'project' || target.kind === 'app')) {
                 const path = `work/${encodeURIComponent(artifactId)}`;
                 const location = await hostApi.replacePageLocation(path, { signal: readSignal, backLocation: '' });
-                if (readSignal.aborted || (target.kind === 'app' && location.subPath !== path)) return;
+                if (readSignal.aborted) return;
+                if (target.kind === 'app' && location.subPath !== path) {
+                    showStatus('');
+                    return;
+                }
             }
         } catch (error) {
+            if (!request.signal.aborted && signal.aborted && typeof signal.reason === 'string') {
+                showStatus('The connection to Design closed.', () => window.location.reload());
+                return;
+            }
             if (readSignal.aborted) return;
-            throw error;
+            unavailable(error, recover);
+            return;
         } finally {
             if (openRequest === request) openRequest = undefined;
         }
@@ -237,37 +353,53 @@ export async function mountDesignPage(context: RenderContext) {
         // The canvas editor owns the opened Work from here: Studio on a Project page, Details in a Session, touch on a phone.
         detachHome?.();
         detachEditor?.();
+        detachEditor = null;
         importDiagnostics?.remove();
         importDiagnostics = undefined;
         selected.replaceChildren();
-        detachEditor = mountWorkEditor({
-            element: selected,
-            opened: opened(),
-            ...(target.kind === 'project' && !revision && !frozen ? { figmaImport: {
-                projectKey: target.projectKey, ...projectSource,
-                onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
-            } } : {}),
-            ...(frozen ? { readOnly: true, frozenPreview: true } : revision ? { readOnly: true } : {
-                reopen,
-                ...(basis.artifact.access === 'owner' ? {
-                    openShare: (id: string) => hostApi.openResource({ kind: 'artifact', artifactId: id, presentation: 'share' }, options),
+        retryOpen = recover;
+        try {
+            detachEditor = mountWorkEditor({
+                element: selected,
+                opened: opened(),
+                ...(target.kind === 'project' && !revision && !frozen ? { figmaImport: {
+                    projectKey: target.projectKey, ...projectSource,
+                    onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
+                } } : {}),
+                ...(frozen ? { readOnly: true, frozenPreview: true } : revision ? { readOnly: true } : {
+                    reopen,
+                    ...(basis.artifact.access === 'owner' ? {
+                        openShare: (id: string) => hostApi.openResource({ kind: 'artifact', artifactId: id, presentation: 'share' }, options),
+                    } : {}),
+                    ...(['owner', 'admin'].includes(basis.artifact.access) ? {
+                        openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
+                    } : {}),
+                }),
+                editorOptions: {
+                    ...(frameId ? focusFrame(opened(), frameId) : {}),
+                    ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
+                    ...(target.kind === 'app' ? { onBack: () => { void backToHome().catch(unavailable); } } : {}),
+                },
+                // The pushed room for this work; a host without presence simply shows nobody.
+                ...(!frozen && hostApi.version?.().methods.includes('watchPresence') && typeof hostApi.watchPresence === 'function' ? {
+                    watchPresence: (location: { kind: 'artifact'; artifactId: string }, listener: Parameters<typeof hostApi.watchPresence>[1], watchOptions: { signal: AbortSignal }) =>
+                        hostApi.watchPresence(location, listener, watchOptions),
                 } : {}),
-                ...(['owner', 'admin'].includes(basis.artifact.access) ? {
-                    openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
-                } : {}),
-            }),
-            editorOptions: {
-                ...(frameId ? focusFrame(opened(), frameId) : {}),
-                ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
-                ...(target.kind === 'app' ? { onBack: () => { void backToHome().catch(unavailable); } } : {}),
-            },
-            // The pushed room for this work; a host without presence simply shows nobody.
-            ...(typeof hostApi.watchPresence === 'function' && !frozen ? {
-                watchPresence: (location: { kind: 'artifact'; artifactId: string }, listener: Parameters<typeof hostApi.watchPresence>[1], watchOptions: { signal: AbortSignal }) =>
-                    hostApi.watchPresence(location, listener, watchOptions),
-            } : {}),
-        });
-        status.textContent = '';
+            });
+        } catch (error) {
+            unavailable(error, recover);
+            return;
+        }
+        if (!workStylesheet) {
+            workStylesheet = document.createElement('link');
+            workStylesheet.rel = 'stylesheet';
+            workStylesheet.href = designStylesheetDataUri(workPageCss);
+            selected.before(workStylesheet);
+        }
+        selected.setAttribute('data-design-open', '');
+        selected.style.cssText = 'position:fixed;inset:0;height:100%';
+        showStatus('');
+        if (preferenceFailure) unavailable(preferenceFailure.error, recover, 'Could not load Design breakpoint preferences.');
         if (diagnostics.length > 0) {
             const heading = document.createElement('p');
             heading.textContent = 'Imported with fidelity differences';
@@ -280,6 +412,7 @@ export async function mountDesignPage(context: RenderContext) {
                 list.append(row);
             }
             importDiagnostics = document.createElement('div');
+            importDiagnostics.className = 'design-import-diagnostics';
             importDiagnostics.append(heading, list);
             status.after(importDiagnostics);
         }
@@ -409,8 +542,7 @@ export async function mountDesignPage(context: RenderContext) {
             more.hidden = cursor === undefined;
             status.textContent = list.childElementCount ? '' : cursor ? 'More work is available.' : 'No design work yet.';
         } catch (error) {
-            unavailable(error);
-            retry.hidden = false;
+            unavailable(error, () => { void load(); }, 'Design work could not be listed.');
         } finally {
             pending = false;
             more.disabled = false;
@@ -418,7 +550,6 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     more.addEventListener('click', () => { void load(true); }, options);
-    retry.addEventListener('click', () => { void load(); }, options);
     const routedWork = /^work\/([^/]+)$/u.exec(subPath ?? '')?.[1];
     const widget = surfaceMount.kind === 'embedded' && surfaceMount.role === 'widget';
     const launch = isRecord(launchInput) ? launchInput : undefined;

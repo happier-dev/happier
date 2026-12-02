@@ -90,6 +90,74 @@ function pressLayer(container: HTMLElement, layerId: string) {
 }
 
 describe('DesignCanvasEditor', () => {
+  it('fits on the first measurable viewport notification and preserves a manual zoom', async () => {
+    let resize: ResizeObserverCallback | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'studio' });
+    try {
+      const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
+      const world = editor.container.querySelector<HTMLElement>('.dce-world')!;
+      const initial = world.style.transform;
+      vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1100, 840));
+      const reportSize = () => resize?.([{ contentRect: canvas.getBoundingClientRect() } as ResizeObserverEntry], {} as ResizeObserver);
+      await act(async () => reportSize());
+      expect(world.style.transform).not.toBe(initial);
+      await act(async () => canvas.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -120, cancelable: true })));
+      const zoomed = world.style.transform;
+      expect(zoomed).not.toBe(initial);
+      vi.mocked(canvas.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 950, 700));
+      await act(async () => reportSize());
+      expect(world.style.transform).toBe(zoomed);
+    } finally {
+      await editor.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens the hidden Figma picker from the toolbar without replacing Export / Code', async () => {
+    const onImportFigma = vi.fn();
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', onImportFigma });
+    try {
+      const input = editor.container.querySelector<HTMLInputElement>('input[type=file]')!;
+      expect(input.hidden).toBe(true);
+      const open = vi.spyOn(input, 'click');
+      await act(async () => editor.button('Import Figma')!.click());
+      expect(open).toHaveBeenCalledOnce();
+      expect(editor.button('Export / Code')?.disabled).toBe(false);
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('opens Style and Code before selection and inspects the layer selected by a Layers row', async () => {
+    const work = createPricingWork();
+    const readCode = vi.fn<NonNullable<DesignCanvasEditorProps['readCode']>>(async (_frameId, _format, _modeId, _viewportId, layerId) => `Code for ${layerId}`);
+    const editor = await mount({ work, chrome: 'studio', readCode });
+    const tab = (name: string) => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-itabs [role=tab]')]
+      .find(button => button.textContent === name)!;
+    try {
+      expect(tab('Style').disabled).toBe(false);
+      expect(tab('Code').disabled).toBe(false);
+      await act(async () => tab('Code').click());
+      expect(editor.container.querySelector('.dce-ibody')?.textContent).toContain('Select a layer');
+      const row = [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')][1]!;
+      const name = row.querySelector('.t')?.textContent;
+      await act(async () => row.click());
+      expect(row.getAttribute('aria-selected')).toBe('true');
+      expect(editor.container.querySelector('.dce-ih b')?.textContent).toBe(name);
+      expect(editor.container.querySelector('.dce-code')?.textContent).toContain('Code for');
+      await act(async () => tab('Style').click());
+      expect(editor.container.querySelector('[aria-label="Width sizing"]')).toBeTruthy();
+    } finally {
+      await editor.unmount();
+    }
+  });
+
   it('keeps canvas markup when the mounted editor has no authorized send destination', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
     try {

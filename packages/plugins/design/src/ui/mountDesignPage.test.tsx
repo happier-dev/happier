@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -15,6 +16,143 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+
+function studioFixture(width: number) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('innerWidth', width);
+    const root = document.createElement('main');
+    root.innerHTML = '<p id="status" role="status">Loading design work…</p><button id="retry" hidden>Retry</button><button id="more" hidden></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(root);
+    const lifetime = new AbortController();
+    onTestFinished(async () => {
+        await act(async () => lifetime.abort());
+        root.remove();
+        vi.unstubAllGlobals();
+    });
+    const work = createPricingWork();
+    const artifact = { artifactId: 'work', header: { kind: work.kind, title: 'Work' },
+        ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work),
+        revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
+    const context = {
+        surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' },
+            accountScope: { serverId: 'home', accountId: 'owner' } },
+        subPath: 'work/work', signal: lifetime.signal,
+    };
+    const discussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+    return { root, lifetime, work, artifact, context, discussions,
+        retry: root.querySelector<HTMLButtonElement>('#retry')! };
+}
+
+it.each([false, true])('mounts a full-height phone canvas at 390px (frozen: %s)', async frozen => {
+    const { root, artifact, context, discussions } = studioFixture(390);
+    const executeAction = vi.fn(async (id: string, _input: unknown, _options: unknown) => {
+        if (id === 'artifact.get') return { artifact: frozen
+            ? { ...artifact, access: 'view', header: { ...artifact.header, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 } }
+            : artifact };
+        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        throw new PluginError({ code: 'internal_error' });
+    });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    const work = root.querySelector<HTMLElement>('#work')!;
+    expect(work.querySelector('.dce-touch [aria-label="Design canvas"]')?.hasAttribute('data-readonly')).toBe(frozen);
+    expect(work.style.position).toBe('fixed');
+    expect(work.style.inset).toBe('0');
+    expect(work.style.height).toBe('100%');
+    expect(root.textContent).not.toContain('internal_error');
+    if (frozen) {
+        expect(executeAction.mock.calls).toEqual([['artifact.get', expect.anything(), expect.anything()]]);
+        expect(root.querySelector('[role=alert]')).toBeNull();
+    }
+});
+
+it('keeps the mounted canvas usable when background comments fail, and clears the alert after Retry', async () => {
+    const { root, artifact, context, discussions, retry } = studioFixture(1440);
+    let fail = true;
+    const presentActionFailure = vi.fn(async (_failure: unknown) => ({
+        reason: 'Design comments could not be loaded.', nextStep: null, technicalDetails: [],
+    }));
+    await act(() => mountDesignPageFixture({ ...context, hostApi: {
+        version: () => ({ methods: ['presentActionFailure'] }),
+        presentActionFailure,
+        async executeAction(id: string) {
+            if (id === 'artifact.get') return { artifact };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.commentsList && !fail) return discussions;
+            throw new PluginError({ code: 'internal_error' });
+        },
+    } }));
+    expect(root.querySelector('.dce-studio [aria-label="Design canvas"]')).toBeTruthy();
+    expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'internal_error' }, expect.anything());
+    expect(root.querySelector('[role=alert]')?.textContent).toBe('Design comments could not be loaded.');
+    expect(root.textContent).not.toContain('internal_error');
+    expect(retry.hidden).toBe(false);
+    fail = false;
+    await act(async () => retry.click());
+    expect(root.querySelector('[role=alert]')).toBeNull();
+    expect(retry.hidden).toBe(true);
+});
+
+it('retries the same revision after a typed package transfer failure', async () => {
+    const { root, context, work, artifact, discussions, retry } = studioFixture(1440);
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
+    const packed = { ...artifact, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+        sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
+    let fail = true;
+    const request = vi.fn(async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+        if (operation.operation !== 'artifact.blob.read') return { kind: 'data', value: 'work' };
+        return fail
+            ? { kind: 'error', error: { code: 'content_unavailable', message: 'The Design package is unavailable.' } }
+            : { kind: 'data', value: encodeBase64(bytes) };
+    });
+    await act(() => mountDesignPageFixture({
+        ...context, subPath: undefined, launchInput: { artifactId: 'work', revision: packed.revision },
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request }),
+        },
+        hostApi: { replacePageLocation: async (subPath: string) => ({ subPath }),
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact: packed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                throw new Error(id);
+            },
+        },
+    }));
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('The Design package is unavailable.');
+    expect(retry.hidden).toBe(false);
+    fail = false;
+    await act(async () => retry.click());
+    expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
+    expect(root.querySelector('[role=alert]')).toBeNull();
+    expect(request.mock.calls.filter(([operation]) => operation.operation === 'artifact.blob.read').map(([op]) => op.arguments)).toEqual([
+        [{ artifactId: 'work', revision: packed.revision }], [{ artifactId: 'work', revision: packed.revision }],
+    ]);
+});
+
+it('settles an unanswered package read when its hosted bridge disconnects', async () => {
+    const { root, context, artifact, lifetime, retry } = studioFixture(390);
+    const packed = { ...artifact, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+        sizeBytes: 1, sha256: computeSha256HexDigest(Uint8Array.of(0)) } };
+    let startRead!: () => void;
+    const readStarted = new Promise<void>(resolve => { startRead = resolve; });
+    let settled = false;
+    const mounted = mountDesignPageFixture({
+        ...context,
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request: () => {
+                startRead();
+                return new Promise(() => {});
+            } }),
+        },
+        hostApi: { executeAction: async () => ({ artifact: packed }) },
+    }).then(() => { settled = true; });
+    await readStarted;
+    await act(async () => lifetime.abort('ui_host_bridge_disconnected'));
+    expect(settled).toBe(true);
+    await mounted;
+    expect(root.querySelector('[role=alert]')?.textContent).toMatch(/connection/i);
+    expect(retry.hidden).toBe(false);
+});
 
 it('does not subscribe to the mounted renderer in Session Details before Work opens', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
