@@ -43,6 +43,7 @@ import {
     readDeploymentReceiptInTx,
 } from './deploymentReadService';
 import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
+import { loadDeploymentEnvironmentForReadInTx } from './deploymentEnvironmentService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import * as artifactAccessService from '@/app/artifacts/artifactAccessService';
 
@@ -1268,6 +1269,54 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 authentication: qualifiedAuth,
             }));
             expect(qualifiedGuestCarrier).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, machineId: machine.id });
+            expect((await app.inject({
+                method: 'GET',
+                url: `/v1/artifacts/${receiptContent.id}`,
+                headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+            })).statusCode).toBe(200);
+
+            // (c) Restricted Team authenticationPolicy on guestTeam: account_automation, present_user without
+            //     matching evidence, AND direct artifact read (withArtifactSourceReadersInTx) are ALL refused,
+            //     while present_user WITH matching evidence is admitted!
+            await db.team.update({
+                where: { id: guestTeam.id },
+                data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } },
+            });
+            const automationAuth = { authenticationAuthority: 'account_automation' as const };
+            for (const refusedAuth of [automationAuth, qualifiedAuth]) {
+                expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }, refusedAuth))).ok).toBe(false);
+                expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.id, deploymentId: receipt.id }, refusedAuth))).ok).toBe(false);
+                const refusedCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                    actorAccountId: guest.id,
+                    machineId: machine.id,
+                    actionId: 'action.invoke',
+                    envelope: { v: 1, requestId: crypto.randomUUID(), target, input: dbReadInput },
+                    authentication: refusedAuth,
+                }));
+                expect(refusedCarrier).toEqual({ kind: 'denied', code: 'access_denied' });
+            }
+            // M-1: direct artifact read path (withArtifactSourceReadersInTx) refuses Guest under restricted Team policy.
+            expect((await app.inject({
+                method: 'GET',
+                url: `/v1/artifacts/${receiptContent.id}`,
+                headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+            })).statusCode).toBe(404);
+
+            // Matching sign-in evidence satisfies the restricted Team policy on Link-grant and carrier admission!
+            const matchingEvidenceAuth = {
+                authenticationAuthority: 'present_user' as const,
+                authenticationEvidence: [{ kind: 'home_method' as const, methodId: 'key_challenge' as const, verifiedAtMs: Date.now() }],
+            };
+            expect((await inTx(tx => loadDeploymentEnvironmentForReadInTx(tx, guest.id, serverId, environment.id, matchingEvidenceAuth, {
+                linkGrant: { kind: 'link', targetLinkId: link.id },
+            }))).ok).toBe(true);
+            expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: guest.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target, input: dbReadInput },
+                authentication: matchingEvidenceAuth,
+            }))).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, machineId: machine.id });
         });
     });
 });

@@ -449,11 +449,15 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Admit headers in batches through the Artifact owner (including Source
     // custody and recipient envelopes), then fill the existing page window.
     const selectedRepository = input.previewRepository ? normalizeScmHostingRepositoryIdentity(input.previewRepository) : null;
+    const hasPreviewFilter = input.previewTemplateEnvironmentId !== undefined
+        || input.previewRepositoryId !== undefined
+        || input.previewPullRequestIds !== undefined
+        || input.previewCompanionOfEnvironmentId !== undefined;
     const linkGrantAdmissions = new Map<string, DeploymentSourceAdmission>();
     const grantedLinkIdsByEnvironment = new Map<string, ReadonlySet<string>>();
     const admissionForRow = (row: Readonly<{ id: string; projectSourceId: string }>) =>
         sources.get(row.projectSourceId) ?? linkGrantAdmissions.get(row.id) ?? null;
-    const admitRows = async <T extends Readonly<{ id: string; projectSourceId: string; contentArtifactId: string }>>(candidates: readonly T[], admittedArtifactIds?: ReadonlySet<string>) => {
+    const admitRows = async <T extends Readonly<{ id: string; projectSourceId: string; contentArtifactId: string; previewTargetLinkId?: string | null }>>(candidates: readonly T[], admittedArtifactIds?: ReadonlySet<string>) => {
         const sourceIds = [...new Set(candidates.map(row => row.projectSourceId))].filter(id => !sources.has(id));
         if (sourceIds.length) {
             for (const [id, source] of await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true })) {
@@ -478,7 +482,15 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 }
             }
         }
-        const admitted = candidates.filter(row => admissionForRow(row) !== null);
+        const admitted = candidates.filter(row => {
+            if (admissionForRow(row) === null) return false;
+            // A Link-only Guest whose previewTargetLinkId is redacted cannot probe preview membership via filters.
+            const grantedLinkIds = grantedLinkIdsByEnvironment.get(row.id);
+            if (hasPreviewFilter && grantedLinkIds && (!row.previewTargetLinkId || !grantedLinkIds.has(row.previewTargetLinkId))) {
+                return false;
+            }
+            return true;
+        });
         const headers = new Map((await readArtifactHeadersForCallerInTx(tx, {
             actorAccountId, artifactIds: [...new Set(admitted.map(row => row.contentArtifactId))].filter(id => !admittedArtifactIds?.has(id)),
         })).map(item => [item.artifactId, item.read.ok]));

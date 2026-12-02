@@ -362,14 +362,15 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             }
             return [];
         });
+        const linkAuthentication = actorAccountId === undefined ? undefined : {};
         const linkGrantees = linkIds.length
-            ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId)
+            ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId, linkAuthentication)
             : new Map<string, ReadonlySet<string>>();
         const environmentIds = [...new Set(references.flatMap(reference =>
             reference.expectedStoredKind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && reference.environmentId
                 ? [reference.environmentId] : []))];
         const envLinkGrantees = environmentIds.length
-            ? await readEnvironmentReceiptLinkGranteesInTx(tx, environmentIds, actorAccountId)
+            ? await readEnvironmentReceiptLinkGranteesInTx(tx, environmentIds, actorAccountId, linkAuthentication)
             : new Map<string, Map<string, ReadonlySet<string>>>();
         const accountControlled = new Map<string, Set<string>>();
         const controlledIds = [...new Set(references.filter(reference => {
