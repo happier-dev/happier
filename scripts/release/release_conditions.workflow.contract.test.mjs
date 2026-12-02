@@ -21,6 +21,7 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
     publish_plugin_sdk: 'false', publish_sdk: 'false', publish_plugins: '[]',
     npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
   });
+  needs.deploy_plan.outputs.deploy_ui_expo_action = 'native_submit';
   needs.publish_cli_binaries.outputs.version = '0.3.0-alpha.1';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
     shared_ci_result: waive_ci ? 'skipped' : 'success', environment: 'production' } };
