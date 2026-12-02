@@ -9,6 +9,7 @@ import { decodeBase64 } from '../crypto/base64.js';
 import type { UsageWorkEvidence } from '../usage/usageOutcomeAllocation.js';
 import { resolveInputOptions } from '../inputs/inputOptions.js';
 import { bundledUsageModelPriceCatalog } from '../usage/usageModelPriceCatalog.js';
+import { usageScopeFilterDimensions, usageUnnamedProjectTitle } from '../usage/usageFilterOptions.js';
 import { UsageModelPriceCatalogSchema } from '../usage/usageModelPriceSchemas.js';
 import * as usageDelivery from '../usage/projectUsageQueryDelivery.js';
 import * as strictJson from '../plugins/contributions/strictJsonValue.js';
@@ -506,19 +507,20 @@ describe('personal usage Action execution', () => {
   });
 
   it('resolves Usage filter choices from admitted accounting instead of execution target identities', async () => {
-    const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, breakdowns: {
-      agent: [{ key: 'claude', label: 'Claude', ...accounting.totals }],
-      machine: [{ key: 'machine-1', label: 'Laptop', ...accounting.totals }],
-      project: [{ key: 'project-1', label: 'App', ...accounting.totals }],
-      source: [{ key: 'native', label: 'Native', ...accounting.totals }],
-    } });
+    const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, scopeKeys: [
+      { dimension: 'agent', keys: ['claude'] },
+      { dimension: 'machine', keys: ['machine-1'] },
+      { dimension: 'project', keys: ['project-1'] },
+      { dimension: 'source', keys: ['native'] },
+    ] });
     // The authenticated accounting transport is the boundary; option/key/admission logic is real.
     const requested: ReturnType<typeof normalizeUsageQuery>[] = [];
     const deps: Partial<ActionExecutorDeps> = { machinesList: async () => ({ items: [{ id: 'machine-1', label: 'Laptop' }, { id: 'unaccounted', label: 'Another machine' }] }),
       usageActions: { query: async request => {
         requested.push(...request.queries);
         return resolveUsagePageAggregation({ queries: request.queries,
-          accounting: request.queries.map(query => ({ query, value, status: 'available' as const })) }, bundledUsageModelPriceCatalog);
+          accounting: request.queries.map(query => ({ query, status: 'available' as const,
+            value: { ...value, scopeKeys: value.scopeKeys?.filter(row => query.scopeKeyDimensions?.includes(row.dimension)) } })) }, bundledUsageModelPriceCatalog);
       } } };
     // Call-through instrumentation only: production parsing and envelope logic remain real.
     const delivery = vi.spyOn(usageDelivery, 'projectUsageQueryDelivery');
@@ -526,9 +528,9 @@ describe('personal usage Action execution', () => {
     const parse = vi.spyOn(UsageQueryBatchResultSchema, 'parse');
     const safeParse = vi.spyOn(UsageQueryBatchResultSchema, 'safeParse');
     try {
-      for (const [field, expected] of [['agents', { value: 'claude', label: 'Claude' }],
-        ['machines', { value: 'machine-1', label: 'Laptop' }], ['projects', { value: 'project-1', label: 'App' }],
-        ['sources', { value: 'native', label: 'Native' }]] as const) {
+      for (const [field, expected] of [['agents', { value: 'claude', label: 'claude' }],
+        ['machines', { value: 'machine-1', label: 'Laptop' }], ['projects', { value: 'project-1', label: usageUnnamedProjectTitle.label }],
+        ['sources', { value: 'native', label: 'native' }]] as const) {
         expect(await resolveInputOptions({ deps: deps as ActionExecutorDeps, ctx: { surface: 'ui', serverId: 'home-1' }, actionId: null,
           optionsSourceId: `usage.filters.${field}`, input: {}, readFailure: () => null,
           resolveSessionId: () => null, reviewScope: () => undefined })).toEqual({ ok: true, result: [expected] });
@@ -540,7 +542,7 @@ describe('personal usage Action execution', () => {
         includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
         includeSeries: false, includeInsights: false, includeActivity: false, includeLeaders: false,
         includeModelTimeline: false, includeMessageStats: false,
-        breakdown: ['agent', 'machine', 'project', 'source'], topLimit: 20 });
+        breakdown: [], scopeKeyDimensions: Object.values(usageScopeFilterDimensions).sort(), topLimit: 20 });
       expect(delivery).not.toHaveBeenCalled();
       expect(measurement).not.toHaveBeenCalled();
       expect(parse).not.toHaveBeenCalled();
