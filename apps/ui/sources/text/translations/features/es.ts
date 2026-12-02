@@ -1065,8 +1065,6 @@ const deploymentPlatformLinkTranslations = {
     providerProject: "Proyecto del proveedor",
     providerScope: "Entorno del proveedor",
     sourceManifest: "Manifiesto de origen",
-    providerBuild: "Compilación en la plataforma",
-    controllerBuild: "Compilación en el controlador",
     buildImage: "Contenedor de compilación",
     buildToolchain: "Herramientas de compilación",
     buildOutputManifest: "Manifiesto del resultado",

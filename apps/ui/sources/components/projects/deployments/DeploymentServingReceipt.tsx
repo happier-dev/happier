@@ -18,6 +18,7 @@ import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
+import { useDeploymentReceiptBuiltOn } from './DeploymentUploadProvenance';
 import {
   deploymentDurationMs,
   deploymentReceiptAtMs,
@@ -80,6 +81,8 @@ export const DeploymentServingReceipt = React.memo(
       run?: DeploymentCardRun | null;
       /** The deploy target's name when a platform built it ("Railway"), for the receipt line. */
       platformTitle?: string | null;
+      /** The Home the receipt is on, to name the Machine an upload was built on. */
+      serverId: string;
     }>,
   ) {
     const { receipt } = props;
@@ -95,7 +98,9 @@ export const DeploymentServingReceipt = React.memo(
     const exiting = moved.current ? FadeOut.duration(timing.coveredFadeMs) : undefined;
     const settledAt = receipt ? deploymentReceiptAtMs(receipt.deployment) : null;
     const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAt) : pendingServingCells();
-    const built = !run && !props.still && receipt ? receiptLine(receipt, props.platformTitle ?? null) : null;
+    // What built it is the receipt's own record, said as the receipt page says it (R9 D1).
+    const builtOn = useDeploymentReceiptBuiltOn(receipt, props.serverId, props.platformTitle ?? null);
+    const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !props.address;
     return (
@@ -153,6 +158,13 @@ export const DeploymentServingReceipt = React.memo(
               <View style={styles.tracks}>
                 <DeploymentStepStrip variant="full" narrow={props.phone} steps={run.steps}
                   testID="project-deployments.environment.run.steps" />
+              </View>
+            ) : runQueued(run) ? (
+              // Queued, its steps are not recorded yet: their place is held so the card does not grow when they are (R9 D4).
+              <View style={[styles.tracks, styles.reserved]} aria-hidden importantForAccessibility="no-hide-descendants"
+                pointerEvents="none">
+                <DeploymentStepStrip variant="full" narrow={props.phone} steps={RESERVED_STEPS}
+                  testID="project-deployments.environment.run.steps.reserved" />
               </View>
             ) : null}
             {run.band(styles.band)}
@@ -219,30 +231,37 @@ function RunTitle(props: Readonly<{ run: DeploymentCardRun; variant: 'heading' |
   );
 }
 
-/** The time the running deploy has taken, in tabular figures so it never shifts as it counts. */
-function RunElapsed(props: Readonly<{ startedAtMs: number }>) {
+/**
+ * The time the running deploy has taken, in tabular figures so it never shifts as it counts. Before it starts, its place
+ * is held, so the card does not grow when the count begins (R9 D4).
+ */
+function RunElapsed(props: Readonly<{ startedAtMs: number | null }>) {
   const seconds = useElapsedTime(props.startedAtMs);
   return (
-    <Text variant="meta" style={styles.elapsed} testID="project-deployments.environment.run.elapsed">
-      {formatElapsedDuration(seconds * 1000)}
+    <Text variant="meta" style={[styles.elapsed, props.startedAtMs === null ? styles.reserved : null]}
+      aria-hidden={props.startedAtMs === null} testID="project-deployments.environment.run.elapsed">
+      {formatElapsedDuration(props.startedAtMs === null ? 0 : seconds * 1000)}
     </Text>
   );
 }
 
-const runElapsedFrom = (run: DeploymentCardRun) => run.kind === 'running' ? run.startedAtMs : null;
+/** A running deploy not started yet: its steps and elapsed time are still to be recorded. */
+const runQueued = (run: DeploymentCardRun) => run.kind === 'running' && run.startedAtMs === null;
+/** A placeholder step that only measures the tracks' height while they are held; it is never shown. */
+const RESERVED_STEPS: readonly DeploymentStepV1[] = [{ id: 'reserved', label: ' ', state: 'pending' }];
 
 function hasRunActions(run: DeploymentCardRun) {
-  return run.action !== null || Boolean(run.secondaryAction) || runElapsedFrom(run) !== null;
+  return run.action !== null || Boolean(run.secondaryAction) || run.kind === 'running';
 }
 
 /** Elapsed time leads the deploy's actions while it runs (lab siaR3 Q8, dt10: "0:41  Cancel"), then its ways forward. */
 function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
   const { action, secondaryAction } = props.run;
-  const startedAtMs = runElapsedFrom(props.run);
-  if (!action && !secondaryAction && startedAtMs === null) return null;
+  const running = props.run.kind === 'running';
+  if (!action && !secondaryAction && !running) return null;
   return (
     <View style={styles.runActions}>
-      {startedAtMs !== null ? <RunElapsed startedAtMs={startedAtMs} /> : null}
+      {running ? <RunElapsed startedAtMs={props.run.startedAtMs} /> : null}
       {secondaryAction ? (
         <RoundButton testID={secondaryAction.testID} size="small" display="secondary"
           title={secondaryAction.label} onPress={secondaryAction.onPress} />
@@ -257,10 +276,10 @@ function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
 
 /**
  * The receipt line under the serving cells: whether every step passed, then what the target built (the services a
- * machine built images for, or the platform that built it) and the images it pulled. A receipt that recorded none of
- * these still ends in its log, so a settled card always says where its deploy is told (DR4 D5).
+ * machine built images for, or where a platform release was built) and the images it pulled. A receipt that recorded
+ * none of these still ends in its log, so a settled card always says where its deploy is told (DR4 D5).
  */
-function receiptLine(receipt: DeploymentServingReceiptValue, platformTitle: string | null) {
+function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | null) {
   const steps = receipt.content.steps;
   const caption = deploymentStepCaption(steps);
   const railpack = receipt.content.ownServer?.railpackBuilds?.[0];
@@ -272,9 +291,7 @@ function receiptLine(receipt: DeploymentServingReceiptValue, platformTitle: stri
     `Railpack ${railpack.railpackVersion}`, railpack.framework, railpack.manifestDigest.replace(/^sha256:/u, '').slice(0, 12),
   ].filter(Boolean) : [
     caption,
-    builtServices
-      ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices })
-      : platformTitle ? t('projects.deployments.overviewStatus.builtOn', { platform: platformTitle }) : null,
+    builtServices ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices }) : builtOn,
     pulledServices ? t('projects.deployments.overviewStatus.pulledServices', { services: pulledServices }) : null,
   ].filter((part): part is string => part !== null);
   const passed = steps.length > 0 && steps.every((step) => step.state === 'succeeded');
@@ -398,4 +415,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle,
   },
   receiptText: { color: theme.colors.text.secondary, flexShrink: 1 },
+  // Held places of what a queued deploy has not recorded yet: measured, never seen.
+  reserved: { opacity: 0 },
 }));

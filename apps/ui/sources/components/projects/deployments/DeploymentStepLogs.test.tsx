@@ -263,6 +263,43 @@ it('keeps a running band at work while its log cannot be read yet, and says the 
   }
 });
 
+it('says one working line in a running band until its step writes, never an empty-log message (R9 D4)', async () => {
+  const { DeploymentLogBand } = await import('./DeploymentStepLogs');
+  const serverId = await homes.addHome({ name: 'Band blank', serverUrl: 'https://deploy-band-blank.test',
+    accountId: 'alice', serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const machine = createMachineFixture({ id: 'band-machine', installationId: 'band-installation',
+    active: true, activeAt: Date.now(), storageMode: 'plain' });
+  const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+  receipt.content.machines = [machine.id];
+  receipt.content.steps = [];
+  const reference = { kind: 'build' as const, ref: 'build', environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
+  const facts = projectDeploymentReceiptFactsV1(receipt);
+  let logText = '';
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: `page-${logText.length}`, text: logText, truncated: false, nextCursor: null,
+    } } }));
+  const renderBand = () => <DeploymentLogBand testID="band" serverId={serverId} running
+    facts={{ ...facts, placement: 'platform', steps: [{ id: 'build', label: 'Build', state: 'running',
+      logs: [], stageLogs: [{ ref: 'build', range: { start: 0, end: null }, reference }] }] }}
+    readLogs={readLogs} lines={6} active />;
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+    screen = await renderScreen(renderBand());
+    await vi.waitFor(() => expect(readLogs).toHaveBeenCalled());
+    await vi.waitFor(() => expect(screen!.findByTestId('band.log.working')).not.toBeNull());
+    expect(screen.findByTestId('band.log.empty')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('projects.deployments.stepLogEmpty');
+  } finally {
+    await screen?.unmount();
+    account.dispose();
+    await homes.reset();
+  }
+});
+
 it.each(['already settled', 'following'] as const)('leads a failed Build band with the error that stopped it (%s)', async initial => {
   const { DeploymentLogBand } = await import('./DeploymentStepLogs');
   const serverId = await homes.addHome({ name: 'Band failure', serverUrl: 'https://deploy-band-failure.test',
@@ -410,6 +447,44 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     await screen.update(renderLogs(noLogFacts));
     if (!single) expect(screen.getTextContent()).toContain('Build');
     expect(screen.findByTestId('logs.toolbar')).toBeNull();
+  });
+
+  it('offers the whole platform deploy log as a link under the steps, never as an unfinished step (R9 D6)', async () => {
+    const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+    receipt.content.ownServer = undefined;
+    receipt.content.platform = { targetLinkRevision: 1,
+      credentialPrincipal: { kind: 'account', accountId: 'actor',
+        purpose: { consumer: { pluginId: 'acme.alpha', localId: 'inspect' }, purpose: 'deploy' },
+        target: { kind: 'account', account: { service: { pluginId: 'acme.alpha', localId: 'account' }, accountId: 'provider' } } },
+      providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+      observation: { v: 1, state: 'succeeded', observedAtMs: 1, providerDeploymentId: 'dpl_exact' } };
+    receipt.deployment.acceptedExecution = undefined;
+    receipt.content.steps = [{ id: 'clone', label: 'Clone', state: 'succeeded' },
+      { id: 'build', label: 'Build', state: 'succeeded' }] as typeof receipt.content.steps;
+    const facts = projectDeploymentReceiptFactsV1(receipt);
+    const readLogs: NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']> = async input => ({
+      ok: true, kind: 'build', environmentId: input.environmentId, deploymentId: input.deploymentId,
+      targetLinkId: input.targetLinkId, machineId: input.machineId, installationId: input.installationId,
+      logs: { kind: 'page', page: { sourceRevision: 'source-a', text: 'provider build output', truncated: false, nextCursor: null } },
+    });
+    const screen = await renderScreen(<DeploymentStepLogs testID="logs" title="Steps" machineName="—" machineNames={{}}
+      machineId={undefined} steps={receipt.content.steps} facts={facts} running={false} followLog={false}
+      serverId="home-a" readLogs={readLogs} fileStem="deploy" />);
+    try {
+      const rowIds = screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('project-deployments.receipt.step-row-')).map(node => node.props.testID as string);
+      expect(rowIds.some(id => id.includes('build-log'))).toBe(false);
+      expect(rowIds.some(id => id.endsWith('-row-build'))).toBe(true);
+      const links = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('logs.link.')
+        && typeof node.props.onPress === 'function');
+      expect(links.length).toBeGreaterThan(0);
+      // The link opens that log under it, in the same log body a step opens.
+      const body = () => screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('logs.log.'));
+      expect(body()).toEqual([]);
+      await screen.pressByTestIdAsync(links[0]!.props.testID as string);
+      await vi.waitFor(() => expect(body().length).toBeGreaterThan(0));
+    } finally { await screen.unmount(); }
   });
 
   it('does not re-index step logs on receipt ticks when the log reference values and bytes are unchanged', async () => {

@@ -1047,8 +1047,6 @@ const deploymentPlatformLinkTranslations = {
     providerProject: "供應商專案",
     providerScope: "供應商環境",
     sourceManifest: "原始碼清單",
-    providerBuild: "在平台建置",
-    controllerBuild: "在控制器建置",
     buildImage: "建置容器",
     buildToolchain: "建置工具鏈",
     buildOutputManifest: "建置輸出清單",

@@ -1060,8 +1060,6 @@ const deploymentPlatformLinkTranslations = {
     providerProject: "Проект провайдера",
     providerScope: "Окружение провайдера",
     sourceManifest: "Манифест исходников",
-    providerBuild: "Сборка на платформе",
-    controllerBuild: "Сборка на контроллере",
     buildImage: "Контейнер сборки",
     buildToolchain: "Инструменты сборки",
     buildOutputManifest: "Манифест результата сборки",

@@ -1500,6 +1500,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       phone={props.phone}
                       run={cardRun}
                       platformTitle={platformRef ? platform?.title ?? null : null}
+                      serverId={props.serverId}
                       onOpenReceipt={openServingReceipt} />
                   </ItemGroup>
                   {/* The headline facts stay plain cells on the page under the card (dEnvOv KEEP item 3), not a second card.
@@ -1897,6 +1898,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               readLogs={props.readLogs ?? null}
               platformRuntime={platformRuntime}
               platformLogFollow={platform?.logFollow}
+              platformTitle={platform?.title ?? null}
             />
           </React.Suspense>
         ) : null}

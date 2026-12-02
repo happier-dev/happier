@@ -4259,6 +4259,45 @@ describe('Deployment receipt step logs', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it('names the Machine a platform upload was built on in the settled card, as its receipt does (R9 D1)', async () => {
+    const { t } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
+    const native = createDeploymentReceiptDetailV1();
+    const sourceIntent = native.content.sourceIntent;
+    if (sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'succeeded', settledAtMs: 2_000, acceptedExecution: { v: 1,
+        controller: { machineId: 'build-box', installationId: 'build-box-install' } } }),
+      content: { machines: [], images: [], machineResults: [], sourceMethod: 'upload', sourceIntent,
+        steps: [{ id: 'build', label: 'Build', state: 'succeeded' }],
+        platform: { targetLinkRevision: 1, credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+          purpose: { consumer: { pluginId: 'acme.platform', localId: 'inspect' }, purpose: 'deploy' },
+          target: { kind: 'account', account: { service: { pluginId: 'acme.platform', localId: 'account' }, accountId: 'profile' } } },
+          providerIdentity: { providerAccountId: 'account', providerResourceId: 'project', providerEnvironment: 'production' },
+          providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+          observation: { v: 1, state: 'succeeded', observedAtMs: 1, providerDeploymentId: 'provider-1',
+            uploadProvenance: { sourceManifestFingerprint: 'manifest', build: { location: 'controller', image: 'node@sha256:pin',
+              toolchain: { name: 'wrangler', version: '4' }, outputManifestFingerprint: 'output' } } } } },
+    });
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+      targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
+    storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
+    storage.getState().applyMachines([createMachineFixture({ id: 'build-box', installationId: 'build-box-install',
+      metadata: createMachineMetadataFixture({ host: 'NLDW6-3-11-20' }) })], true,
+    { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    const { controller } = controllerFor({ detail, receipt, history: [receipt] });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
+      await waitForContent(screen, 'project-deployments.environment.serving.built');
+      const line = screen.getTextContent();
+      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6-3-11-20' }));
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('keeps a running deploy that records no steps visibly at work, naming its revision once (DR4 D3, D4)', async () => {
     const { deploymentRevisionLabelV1 } = await import('@happier-dev/deployments');
     const { t } = await import('@/text');

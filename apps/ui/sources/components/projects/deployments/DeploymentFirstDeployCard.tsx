@@ -253,6 +253,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       phone={props.phone}
       run={run}
       platformTitle={props.platformTitle}
+      serverId={props.serverId}
       onOpenReceipt={props.onOpenEnvironment}
     />
   );

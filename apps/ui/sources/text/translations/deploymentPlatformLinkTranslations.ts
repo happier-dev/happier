@@ -69,8 +69,6 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   gitIntegrationBody: string;
   uploadBody: string;
   sourceManifest: string;
-  providerBuild: string;
-  controllerBuild: string;
   buildImage: string;
   buildToolchain: string;
   buildOutputManifest: string;
@@ -172,8 +170,6 @@ export const deploymentPlatformLinkTranslations = {
     providerProject: "Provider project",
     providerScope: "Provider environment",
     sourceManifest: "Source manifest",
-    providerBuild: "Build at the platform",
-    controllerBuild: "Build on the controller",
     buildImage: "Build container",
     buildToolchain: "Build toolchain",
     buildOutputManifest: "Build output manifest",

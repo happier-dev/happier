@@ -7,7 +7,7 @@ import type {
   DeploymentReadDemandV1,
   DeploymentReceiptFactsV1,
 } from '@happier-dev/deployments';
-import { isDeploymentRollbackSourceEligibleV1, type DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
+import { isDeploymentRollbackSourceEligibleV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -99,7 +99,7 @@ import { deploymentAddressExpected, deploymentLiveAddressDemand, formatDeploymen
 import { DomainStateLine } from './DeploymentDomainRow';
 import { DeploymentUploadProvenance } from './DeploymentUploadProvenance';
 import { showDeploymentPromotionSheet, type DeploymentPromotionDestination } from './DeploymentPromotionSheet';
-import { useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
+import { useDeploymentPlatformTargets, useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { useDeploymentNoticeHeaders } from '@/hooks/inbox/useDeploymentNoticeHeaders';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 
@@ -173,6 +173,10 @@ export const DeploymentReceiptDetail = React.memo(
     const running = value?.deployment.state === 'running' || value?.deployment.state === 'queued';
     const platforms = useDeploymentPlatformTargets(platformRef && (running || props.promote || props.rollback)
       && props.demand.mounted && props.demand.visible ? props.lifetime ?? null : null);
+    // The platform's own name, for what the receipt says built it and what a failure left on it (R9 D1, D2).
+    const platformTitleOf = useDeploymentPlatformTargetTitles(props.lifetime ?? null,
+      platformRef !== null && props.demand.mounted && props.demand.visible);
+    const platformTitle = platformRef ? platformTitleOf({ contribution: platformRef }) : null;
     const platformTarget = platforms.state.status === 'ready' && platformRef
       ? platforms.state.targets.find(target => target.pluginId === platformRef.pluginId
         && target.targetId === platformRef.localId && target.targetKind === runtime?.targetKind)
@@ -690,7 +694,7 @@ export const DeploymentReceiptDetail = React.memo(
                 // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
                 description={[recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
-                  failureConsequence(facts, firstMachine), recovery?.remedy, rollbackUnavailable]
+                  failureConsequence(facts, deployment, platform ? platformTitle : firstMachine), recovery?.remedy, rollbackUnavailable]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
                 actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
@@ -833,7 +837,7 @@ export const DeploymentReceiptDetail = React.memo(
               />
             )}
             <DeploymentUploadProvenance testID="project-deployments.receipt.upload"
-              provenance={content.platform?.observation.uploadProvenance} />
+              receipt={opened} serverId={props.serverId} platformTitle={platformTitle} />
             {content.ownServer?.railpackBuilds?.length ? <ItemGroup testID="project-deployments.receipt.railpack"
               title={t('projects.deployments.preparation.railpack.buildPlan')}>
               {content.ownServer.railpackBuilds.map(build => <React.Fragment key={`${build.service}:${build.platform}`}>
@@ -1046,12 +1050,14 @@ const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
 
 /**
  * What the failure left, in one sentence: whether the incumbent is back (named by its own identity; there is no
- * ordinal), that nothing changed when it failed before the roll-out, or that nothing served before. Silent when
- * the receipt recorded none of it.
+ * ordinal), that nothing served before (the receipt admitted no incumbent), or that nothing changed where it runs when
+ * it failed before the roll-out. Silent when the receipt recorded none of it.
  */
 function failureConsequence(
   facts: DeploymentReceiptFactsV1,
-  machine: string,
+  deployment: Pick<DeploymentReceiptHeaderV1, 'predecessorDeploymentId'>,
+  /** Where it runs: the Machine's name, or the platform's; null when that name is not known. */
+  place: string | null,
 ): string | null {
   const sha = facts.rollbackTarget ? deploymentRevisionLabel(facts.rollbackTarget.revision) : null;
   if (facts.restoration.kind === 'failed') {
@@ -1062,11 +1068,12 @@ function failureConsequence(
     // What serves now is the Environment's Health to say; the card says only which version came back.
     return sha ? t('projects.deployments.failureRestored', { sha }) : t('projects.deployments.restoredPrevious');
   }
+  // The Home admitted it with nothing serving: whichever phase it failed in, there was nothing to keep (R9 D2).
+  if (!deployment.predecessorDeploymentId) return t('projects.deployments.failureFirstDeploy');
   const phase = facts.failure?.phase;
   if (phase === 'source' || phase === 'build' || phase === 'admission') {
-    return t('projects.deployments.failureNothingChanged', { machine });
+    return place ? t('projects.deployments.failureNothingChanged', { machine: place }) : null;
   }
-  if (facts.rollbackTarget === null) return t('projects.deployments.failureFirstDeploy');
   // It failed after the roll-out and nothing restored the incumbent: say so, so the way back reads as needed.
   if (sha && (phase === 'activate' || phase === 'observe')) return t('projects.deployments.failureNotRestored', { sha });
   return null;

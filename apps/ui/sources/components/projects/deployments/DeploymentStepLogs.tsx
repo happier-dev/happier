@@ -9,6 +9,7 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import {
   createNativeLogView,
   NativeLogLines,
+  NativeLogTailSpacer,
   isNativeLogBlank,
 } from '@/components/machines/services/MachineServiceLogs';
 import { NativeLogToolbar } from '@/components/machines/services/NativeLogToolbar';
@@ -26,6 +27,7 @@ import {
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
@@ -135,7 +137,7 @@ export function DeploymentLogBand(
   if (!props.readLogs) return null;
   // A running deploy keeps its band even before it has written a log of its own: the card says it is at work
   // instead of standing still (DR4 D3: an image-only Compose deploy records no steps and few lines).
-  if (!open) return props.running ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
+  if (!open) return props.running ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} lines={props.lines} /> : null;
   return (
     <View testID={props.testID} style={[styles.band, props.style]}>
       {/* With steps, the running step's track says it is at work; a deploy that records none says it on its log. */}
@@ -146,12 +148,20 @@ export function DeploymentLogBand(
 }
 
 /** The band of a running deploy whose log is not readable yet: the same place, one quiet working line. */
-function DeploymentLogBandWaiting(props: Readonly<{ testID: string; style?: StyleProp<ViewStyle> }>) {
+function DeploymentLogBandWaiting(props: Readonly<{ testID: string; style?: StyleProp<ViewStyle>; lines: number }>) {
   return (
     <View testID={props.testID} style={[styles.band, props.style]}>
-      <View style={styles.bandBody}><BandWorkingLine testID={`${props.testID}.log`} /></View>
+      <View style={styles.bandBody}><BandWaiting testID={`${props.testID}.log`} lines={props.lines} /></View>
     </View>
   );
+}
+
+/**
+ * A running band with no lines to show yet (its log unread, unreadable for now, or empty): the place of the lines to
+ * come, then the one working line, so the card neither grows as they arrive nor changes its words before they do (R9 D4).
+ */
+function BandWaiting(props: Readonly<{ testID: string; lines: number }>) {
+  return <><NativeLogTailSpacer count={props.lines - 1} /><BandWorkingLine testID={props.testID} /></>;
 }
 
 /**
@@ -193,7 +203,8 @@ export function DeploymentReceiptLogBand(
 ) {
   const value = useReceiptRead(props.facts ? null : props.controller, props.environmentId, props.deploymentId, props.demand).snapshot.value;
   const facts = props.facts ?? (value?.content ? value.facts : null);
-  if (!facts) return props.running && props.readLogs ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
+  if (!facts) return props.running && props.readLogs
+    ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} lines={props.lines} /> : null;
   return (
     <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={facts}
       running={props.running} readLogs={props.readLogs} lines={props.lines}
@@ -327,15 +338,17 @@ export function DeploymentStepLogs(
     () => <StepLogBody testID={props.testID} logs={logs} machineName={machineName} offlineLogMachine={offlineLogMachine} />,
     [logs, machineName, props.testID, offlineLogMachine],
   );
+  // Beside the steps, the whole deploy log is a link under them, never a step of its own with an unfinished glyph (R9 D6).
   const checklist = React.useMemo(() => ({
-    items: visible.map((row): PlanChecklistItem => ({
+    items: visible.filter((row) => stepless || row.step !== null).map((row): PlanChecklistItem => ({
       ...(row.step ? stepChecklistItem(row.step) : { id: row.id, satisfied: false, disabled: true }),
       id: row.id,
       title: row.label,
       ...(row.log ? { renderDetails: renderLog } : {}),
     })),
     execution: Object.fromEntries(visible.flatMap((row) => row.step ? [[row.id, stepExecution(row.step, props.running)]] : [])),
-  }), [visible, renderLog, props.running]);
+  }), [visible, renderLog, props.running, stepless]);
+  const logLinks = stepless ? NO_ROWS : rows.filter((row) => row.step === null && row.log !== null);
   if (!props.readLogs || !rows.some((row) => row.log)) {
     // A receipt that recorded no steps and no log has nothing here: the block is left out (lab d3).
     if (steps.length === 0) return null;
@@ -412,6 +425,19 @@ export function DeploymentStepLogs(
             onToggleExpanded={(id) => {
               if (rows.some((row) => row.id === id && row.log)) setChosen(open?.id === id ? null : id);
             }}
+            footer={logLinks.length > 0 ? (
+              <View style={styles.links}>
+                {logLinks.map((row) => (
+                  <React.Fragment key={row.id}>
+                    <View style={styles.link}>
+                      <TextLinkButton testID={`${props.testID}.link.${row.id}`} label={row.label} tone="strong"
+                        expanded={open?.id === row.id} onPress={() => setChosen(open?.id === row.id ? null : row.id)} />
+                    </View>
+                    {open?.id === row.id ? renderLog() : null}
+                  </React.Fragment>
+                ))}
+              </View>
+            ) : undefined}
           />
         </ItemGroup>
       )}
@@ -420,6 +446,7 @@ export function DeploymentStepLogs(
 }
 
 const NO_IDS: readonly string[] = [];
+const NO_ROWS: readonly Row[] = [];
 const NO_LOG_ENTRIES: readonly PlanChecklistLogEntry[] = [];
 
 /** A deploy step's state in the checklist's own vocabulary. */
@@ -523,8 +550,9 @@ function StepLogBody(
     if (props.offlineLogMachine !== null) {
       state = <SurfaceStateCard testID={`${id}.offline`} kind="unavailable" size="line"
         title={t('machineServices.logs.needMachineOnline', { machine: props.offlineLogMachine })} />;
-    } else if (first.kind === 'failed' && bandRunning) {
-      state = <BandWorkingLine testID={id} />;
+    } else if (bandRunning && first.kind !== 'approval' && projection?.kind !== 'sourceChanged') {
+      // Unread, or not readable yet, while it runs: one working line in the band's reserved place.
+      state = <BandWaiting testID={id} lines={props.tail!} />;
     } else if (first.kind === 'failed') {
       state = ADMISSION_CODES.has(first.error.code) ? (
         <SurfaceStateCard
@@ -570,8 +598,10 @@ function StepLogBody(
     }
     return <View style={props.tail !== undefined ? styles.bandBody : styles.body}>{state}</View>;
   }
-  // A lagging follow under a running deploy takes the band's working row, as a deploy that records no steps does.
-  const working = props.working === true || bandRunning && logs.stale;
+  // A lagging follow, or a log with nothing in it yet, under a running deploy takes the band's working row, as a deploy
+  // that records no steps does: one message until lines arrive (R9 D4).
+  const blank = isNativeLogBlank(viewer.lines);
+  const working = props.working === true || bandRunning && (logs.stale || blank);
   // The card's band only ever holds the newest lines: saying earlier ones are missing would be noise there.
   const truncated = props.tail === undefined && projection?.kind === 'index' && projection.truncated;
   return (
@@ -601,7 +631,7 @@ function StepLogBody(
           {t('machineServices.logs.truncated')}
         </Text>
       ) : null}
-      {isNativeLogBlank(viewer.lines) ? (working ? null : (
+      {blank && bandRunning ? <NativeLogTailSpacer count={props.tail! - 1} /> : blank ? (working ? null : (
         <SurfaceStateCard
           testID={`${id}.empty`}
           kind="empty"
@@ -615,7 +645,8 @@ function StepLogBody(
           getLineRanges={viewer.getLineRanges}
           revealedLine={viewer.viewState?.revealedLine ?? null}
           navigation={logs.navigation}
-          {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working } : {})}
+          {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working,
+            tailReserved: bandRunning } : {})}
         />
       )}
       {working ? <BandWorkingLine testID={id} /> : null}
@@ -667,6 +698,8 @@ const styles = StyleSheet.create((theme) => ({
   note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   // Without a disclosure row above it, the log keeps the same inset on every edge.
   lone: { paddingTop: theme.space.s12 },
+  links: { gap: theme.space.s12 },
+  link: { alignSelf: 'flex-start' },
   // The card's floor (lab siaR3 `r3-log`): the inset surface edge to edge under the strip.
   band: { backgroundColor: theme.colors.surface.inset },
   bandBody: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx, paddingVertical: theme.space.s12 },

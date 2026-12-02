@@ -1056,8 +1056,6 @@ const deploymentPlatformLinkTranslations = {
     providerProject: "プロバイダーのプロジェクト",
     providerScope: "プロバイダーの環境",
     sourceManifest: "ソースマニフェスト",
-    providerBuild: "プラットフォームでビルド",
-    controllerBuild: "コントローラーでビルド",
     buildImage: "ビルドコンテナー",
     buildToolchain: "ビルドツールチェーン",
     buildOutputManifest: "ビルド出力マニフェスト",

@@ -41,6 +41,8 @@ export function EnvironmentLogsCompanion(
     demand: DeploymentReadDemandV1;
     readLogs: DeploymentReadLogs | null;
     platformLogFollow?: false;
+    /** The platform's own name, for what the receipt says built a platform release. */
+    platformTitle?: string | null;
     platformRuntime?: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }>;
   }>,
 ) {
@@ -110,7 +112,7 @@ export function EnvironmentLogsCompanion(
       ) : value?.content ? (
         <ItemList testID="environment-logs.build">
           <DeploymentUploadProvenance testID="environment-logs.build.upload"
-            provenance={value.content.platform?.observation.uploadProvenance} />
+            receipt={{ deployment: value.deployment, content: value.content }} serverId={props.serverId} platformTitle={props.platformTitle ?? null} />
           <DeploymentStepLogs
             testID="environment-logs.build.steps"
             title={t('projects.deployments.steps')}

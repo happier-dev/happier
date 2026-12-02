@@ -350,10 +350,13 @@ export function NativeLogLines(
     tail?: number;
     /** The band's run has ended (it failed): the lines that say what stopped it lead (R7 #7). */
     tailSettled?: boolean;
+    /** The band keeps the height of `tail` lines while fewer have arrived, so its card never grows as they come (R9 D4). */
+    tailReserved?: boolean;
   }>,
 ) {
   if (props.tail !== undefined) {
-    return <NativeLogTail testID={props.testID} lines={props.lines} count={props.tail} settled={props.tailSettled === true} />;
+    return <NativeLogTail testID={props.testID} lines={props.lines} count={props.tail} settled={props.tailSettled === true}
+      reserved={props.tailReserved === true} />;
   }
   return <NativeLogScroller {...props} />;
 }
@@ -426,7 +429,8 @@ const logLineKey = (line: ForgeCiLogLineV1) => line.id;
 const NO_RANGES: readonly FindTextRange[] = [];
 
 /** The newest `count` lines, drawn as the scroller draws them; a line that arrives after the first paint rises 4 px. */
-function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number; settled: boolean }>) {
+function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number; settled: boolean;
+  reserved: boolean }>) {
   const reducedMotion = useReducedMotionPreference();
   const shown = React.useMemo(() => newestWrittenLines(props.lines, props.count, props.settled),
     [props.lines, props.count, props.settled]);
@@ -437,6 +441,7 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
   return (
     <CorePluginUiPresentationScope>
     <View testID={props.testID} style={styles.tail}>
+      {props.reserved ? <NativeLogTailSpacer count={props.count - shown.length} /> : null}
       {shown.map((line, index) => (
         <Reanimated.View key={line.id} style={index === 0 && shown.length === props.count ? styles.tailOldest : null}
           entering={firstIds.current!.has(line.id) ? undefined : reducedMotion
@@ -449,6 +454,26 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
     </CorePluginUiPresentationScope>
   );
 }
+
+/**
+ * The height of `count` band lines with nothing drawn in them: a live band holds the place of the lines still to come,
+ * measured by the line itself rather than a number, so it neither grows as they arrive nor shifts when they do.
+ */
+export function NativeLogTailSpacer(props: Readonly<{ count: number }>) {
+  if (props.count <= 0) return null;
+  return (
+    <CorePluginUiPresentationScope>
+      <View aria-hidden importantForAccessibility="no-hide-descendants" pointerEvents="none" style={styles.tailSpacer}>
+        {Array.from({ length: props.count }, (_, index) => (
+          <LogLine key={index} style={styles.tailLine} gutter={{ value: ' ', minChars: 1 }}
+            message={{ tokens: NO_TOKENS, plainText: ' ', ranges: NO_RANGES }} />
+        ))}
+      </View>
+    </CorePluginUiPresentationScope>
+  );
+}
+
+const NO_TOKENS: ForgeCiLogLineV1['tokens'] = [];
 
 /**
  * The band's newest `count` lines that carry text: a blank line spends a numbered row on nothing in a six-line
@@ -616,6 +641,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   tailLine: {
     paddingHorizontal: 0,
+  },
+  tailSpacer: {
+    opacity: 0,
   },
   // The band's top fades into the card: the oldest line it holds is quieter than the rest.
   tailOldest: {

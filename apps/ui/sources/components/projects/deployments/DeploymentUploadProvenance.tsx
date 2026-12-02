@@ -2,18 +2,54 @@ import * as React from 'react';
 import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-type UploadProvenance = NonNullable<DeploymentReceiptDetailV1['content']['platform']>['observation']['uploadProvenance'];
+type BuiltReceipt = Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>;
+
+/**
+ * Where a platform release was built, from the receipt's own record (R9 D1): an upload built on a Machine names the
+ * Machine Happier admitted to build it (the accepted builder, else the controller that ran it); anything else the
+ * platform built. Null for a Machine target, whose images say what it built.
+ */
+export function deploymentReceiptBuilder(receipt: BuiltReceipt):
+  Readonly<{ kind: 'machine'; machineId: string | null }> | Readonly<{ kind: 'platform' }> | null {
+  const platform = receipt.content.platform;
+  if (!platform) return null;
+  if (platform.observation.uploadProvenance?.build.location !== 'controller') return { kind: 'platform' };
+  const execution = receipt.deployment.acceptedExecution;
+  return { kind: 'machine', machineId: execution ? (execution.builder ?? execution.controller).machineId : null };
+}
+
+/**
+ * The one "Built on …" line every surface says for a platform release (the deploy card's receipt line, the receipt's
+ * Upload section): the build Machine's name, or the platform's. Null when that name is not known.
+ */
+export function useDeploymentReceiptBuiltOn(receipt: BuiltReceipt | null, serverId: string, platformTitle: string | null):
+  string | null {
+  const builder = receipt ? deploymentReceiptBuilder(receipt) : null;
+  const machineId = builder?.kind === 'machine' ? builder.machineId : null;
+  const machineIds = React.useMemo(() => (machineId ? [machineId] : NO_IDS), [machineId]);
+  const names = useMachineDisplayNamesById(machineIds, { serverId });
+  const name = !builder ? null : builder.kind === 'platform' ? platformTitle : machineId ? names[machineId] ?? null : null;
+  return name ? t('projects.deployments.overviewStatus.builtOn', { platform: name }) : null;
+}
+
+const NO_IDS: readonly string[] = [];
 
 /** The receipt and its build logs show the same captured upload evidence, without another read. */
-export function DeploymentUploadProvenance(props: Readonly<{ provenance: UploadProvenance; testID: string }>) {
-  const evidence = props.provenance;
+export function DeploymentUploadProvenance(props: Readonly<{
+  receipt: BuiltReceipt;
+  serverId: string;
+  platformTitle: string | null;
+  testID: string;
+}>) {
+  const evidence = props.receipt.content.platform?.observation.uploadProvenance;
+  const builtOn = useDeploymentReceiptBuiltOn(props.receipt, props.serverId, props.platformTitle);
   if (!evidence) return null;
   const build = evidence.build;
   return <ItemGroup testID={props.testID} title={t('projects.deployments.platformLink.upload')}
-    description={t(build.location === 'controller'
-      ? 'projects.deployments.platformLink.controllerBuild' : 'projects.deployments.platformLink.providerBuild')}>
+    description={builtOn ?? undefined}>
     <Item testID={`${props.testID}.source`} title={t('projects.deployments.platformLink.sourceManifest')}
       subtitle={evidence.sourceManifestFingerprint} showChevron={false} />
     {build.location === 'controller' ? <>
