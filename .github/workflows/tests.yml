@@ -206,6 +206,9 @@ on:
         required: false
         default: '{"repeat":"5","seed":""}'
         type: string
+    outputs:
+      suite_results:
+        value: ${{ jobs.ci_summary.outputs.suite_results }}
 
 permissions:
   contents: read
@@ -3226,8 +3229,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      suite_results: ${{ steps.summary.outputs.suite_results }}
     steps:
       - name: Collect every lane conclusion
+        id: summary
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           SELECT_JOBS_EXPLICITLY: ${{ inputs.select_jobs_explicitly }}
@@ -3265,7 +3271,7 @@ jobs:
           CI_WORKFLOW: ${{ github.workflow }}
         run: |
           node --input-type=module <<'NODE'
-          import { writeFileSync } from 'node:fs';
+          import { appendFileSync, writeFileSync } from 'node:fs';
 
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const lanes = Object.entries(needs).map(([id, value]) => ({
@@ -3325,6 +3331,11 @@ jobs:
             run_typecheck: ['typecheck'],
           };
           const explicitSelection = process.env.SELECT_JOBS_EXPLICITLY === 'true';
+          const suiteResults = Object.fromEntries(Object.entries(requestedLaneGroups).map(([input, ids]) => [
+            input.replace('REQUEST_', '').toLowerCase(), ids.every(id => needs[id]?.result === 'success'),
+          ]));
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `suite_results=${JSON.stringify(suiteResults)}\n`);
+
           const selectedLaneIds = explicitSelection
             ? Object.entries(requestedLaneGroups)
               .filter(([input]) => process.env[input] === 'true')
