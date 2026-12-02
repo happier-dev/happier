@@ -1649,4 +1649,162 @@ describe('the aggregate list continuation set', () => {
         expect(sortedDespiteFalse.configuredSources[0]?.sortFields).toEqual(['created']);
         store.dispose();
     });
+
+    it('skips listScopeUnits on deferred machine recovery when no new source becomes available, and populates scope when a deferred source becomes available', async () => {
+        const SECOND_SOURCE = Object.freeze({ pluginId: 'happier.test.machine-source', localId: 'machine-issues' });
+        const SECOND_INSTANCE_ID = '22222222-2222-4222-8222-222222222222';
+        const githubAdmitted: TriageAdmittedSourceV1 = {
+            ...ADMITTED_SOURCE,
+            descriptor: {
+                ...ADMITTED_SOURCE.descriptor,
+                sortFields: ['updated'],
+                scopeUnit: { singularLabel: 'Repository', pluralLabel: 'Repositories' },
+            },
+            operations: {
+                ...ADMITTED_SOURCE.operations,
+                listScopeUnits: { pluginId: ADMITTED_SOURCE.contributor.pluginId, localId: 'list-github-scope-units' } as unknown as NonNullable<TriageAdmittedSourceV1['operations']['listScopeUnits']>,
+            },
+        };
+        const machineAdmitted: TriageAdmittedSourceV1 = {
+            ...ADMITTED_SOURCE,
+            contributor: {
+                ...ADMITTED_SOURCE.contributor,
+                pluginId: SECOND_SOURCE.pluginId,
+                contributionId: SECOND_SOURCE.localId,
+            },
+            descriptor: {
+                ...ADMITTED_SOURCE.descriptor,
+                sortFields: ['updated'],
+                scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
+            },
+            operations: {
+                ...ADMITTED_SOURCE.operations,
+                listScopeUnits: { pluginId: SECOND_SOURCE.pluginId, localId: 'list-machine-scope-units' } as unknown as NonNullable<TriageAdmittedSourceV1['operations']['listScopeUnits']>,
+            },
+        };
+        const githubScopeProjection: TriageListScopeUnitsResultV1 = {
+            kind: 'page',
+            status: 'complete',
+            selection: { kind: 'all' },
+            units: [{ id: 'org/repo', label: 'org/repo' }],
+            sortFields: ['created'],
+        };
+        const machineScopeProjection: TriageListScopeUnitsResultV1 = {
+            kind: 'page',
+            status: 'complete',
+            selection: { kind: 'all' },
+            units: [{ id: 'proj-2', label: 'Project Two' }],
+            sortFields: ['updated'],
+        };
+
+        const createDeferredFixture = () => {
+            const { collections, control } = createTestkitCorpusCollections();
+            control.sourceInstances.seed(toCorpusStoredValue(configuredRow({
+                instanceTag: paddedInstanceTag('a'), sourceInstanceId: INSTANCE_ID, configuredAtMs: 1,
+            })));
+            control.sourceInstances.seed(toCorpusStoredValue({
+                ...configuredRow({
+                    instanceTag: paddedInstanceTag('b'), sourceInstanceId: SECOND_INSTANCE_ID, configuredAtMs: 2,
+                }),
+                sourceQualifiedId: `${SECOND_SOURCE.pluginId}/${SECOND_SOURCE.localId}`,
+                configured: {
+                    ...configuredRow({
+                        instanceTag: paddedInstanceTag('b'), sourceInstanceId: SECOND_INSTANCE_ID, configuredAtMs: 2,
+                    }).configured,
+                    instance: { source: SECOND_SOURCE, sourceInstanceId: SECOND_INSTANCE_ID },
+                },
+            }));
+            let machineAvailable = false;
+            const scopeCalls: string[] = [];
+            const scanCalls: string[] = [];
+            const store = createTriageListWindowStore({
+                readEntries: async (input) => TriageListEntriesResultV1Schema.parse(await listTriageEntries(input, {
+                    sourceInstances: collections.sourceInstances,
+                    readSourceSnapshot: async () => ({
+                        contributions: machineAvailable ? [githubAdmitted, machineAdmitted] : [githubAdmitted],
+                    }),
+                    executeScopeUnits: async (operation) => {
+                        const opId = (operation as unknown as { localId: string }).localId;
+                        scopeCalls.push(opId);
+                        return opId === 'list-github-scope-units' ? githubScopeProjection : machineScopeProjection;
+                    },
+                    executeScan: async (_operation, scanInput) => {
+                        scanCalls.push(scanInput.instance.instance.sourceInstanceId);
+                        return {
+                            kind: 'complete',
+                            evidence: { kind: 'walkFinished' },
+                            observations: [{
+                                kind: 'present',
+                                localRef: {
+                                    kindId: 'pull-request',
+                                    collisionScope: 'repo',
+                                    entryId: scanInput.instance.instance.sourceInstanceId === INSTANCE_ID ? 'pr-1' : 'pr-2',
+                                },
+                                snapshot: testkitSnapshot({ createdAtMs: 10 }),
+                                sourceUpdatedAtMs: 20,
+                                locator: testkitLocator(),
+                                viewer: testkitViewer(),
+                            }],
+                        };
+                    },
+                    nowMs: () => 1000,
+                })),
+                nowMs: () => 1000,
+            });
+            return {
+                store,
+                scopeCalls,
+                scanCalls,
+                setMachineAvailable(next: boolean) { machineAvailable = next; },
+            };
+        };
+
+        // Case 1: sourceMachineReadiness settles WITHOUT machineSource becoming available.
+        // listScopeUnits must be called 1x total (NOT 2x), scan 1x total, and github's scope + sortFields preserved.
+        const case1 = createDeferredFixture();
+        try {
+            case1.store.setSourceMachineReadiness({ pending: true, ready: false });
+            await case1.store.refresh('view');
+            expect(case1.scopeCalls).toEqual(['list-github-scope-units']);
+            expect(case1.scanCalls).toEqual([INSTANCE_ID]);
+
+            case1.store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(case1.store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(case1.scopeCalls).toEqual(['list-github-scope-units']);
+            expect(case1.scanCalls).toEqual([INSTANCE_ID]);
+            expect(case1.store.getSnapshot().configuredSources.find(s => s.sourceInstanceId === INSTANCE_ID)).toMatchObject({
+                scope: { projection: githubScopeProjection },
+                sortFields: ['created'],
+            });
+        } finally {
+            case1.store.dispose();
+        }
+
+        // Case 2: sourceMachineReadiness settles WITH machineSource becoming available.
+        // machineSource is scanned AND gets its scope + sortFields populated; github is NOT re-asked for scope or scan.
+        const case2 = createDeferredFixture();
+        try {
+            case2.store.setSourceMachineReadiness({ pending: true, ready: false });
+            await case2.store.refresh('view');
+            expect(case2.scopeCalls).toEqual(['list-github-scope-units']);
+            expect(case2.scanCalls).toEqual([INSTANCE_ID]);
+
+            case2.setMachineAvailable(true);
+            case2.store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(case2.store.getSnapshot().pending).toBe('idle'));
+            await vi.waitFor(() => expect(case2.scanCalls).toEqual([INSTANCE_ID, SECOND_INSTANCE_ID]));
+            expect(case2.scopeCalls).toEqual(['list-github-scope-units', 'list-machine-scope-units']);
+            expect(case2.store.getSnapshot().configuredSources.find(s => s.sourceInstanceId === INSTANCE_ID)).toMatchObject({
+                scope: { projection: githubScopeProjection },
+                sortFields: ['created'],
+            });
+            expect(case2.store.getSnapshot().configuredSources.find(s => s.sourceInstanceId === SECOND_INSTANCE_ID)).toMatchObject({
+                scope: { projection: machineScopeProjection },
+                sortFields: ['updated'],
+            });
+        } finally {
+            case2.store.dispose();
+        }
+    });
 });

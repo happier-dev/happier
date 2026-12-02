@@ -28,7 +28,6 @@ export function useTriageListWindowViewDemand(
     active: boolean;
     readOwner: object | null;
     readiness: PluginUiHostReadiness;
-    observedReady: boolean;
   }> | null>(null);
 
   useEffect(() => {
@@ -38,23 +37,16 @@ export function useTriageListWindowViewDemand(
     const preceding = previous.current;
     const sameOwner = preceding !== null && preceding.readOwner === readOwner;
     const isReadyNow = !readiness.pending && readiness.ready !== false;
-    const hadObservedReady = sameOwner && preceding.observedReady;
     previous.current = Object.freeze({
       active,
       readOwner,
       readiness,
-      observedReady: hadObservedReady || isReadyNow,
     });
 
     // Host facades/callbacks may change without replacing the shared window.
     // Only its actual owner, activity, or admission facts produce new demand.
     const mountOrScopeChanged = !sameOwner;
     const regainedActivity = sameOwner && !preceding.active && active;
-    const recoveredFromSettledOutage = sameOwner
-      && hadObservedReady
-      && preceding.active
-      && !preceding.readiness.pending
-      && preceding.readiness.ready === false;
     const recoveredFromPending = sameOwner && preceding.readiness.pending;
     const recoveredFromUnready = (sameOwner && !preceding.readiness.pending && preceding.readiness.ready === false)
       || recoveredFromPending;
@@ -81,12 +73,12 @@ export function useTriageListWindowViewDemand(
       && ownerSnapshot.freshness === 'fresh'
       && ownerSnapshot.sourceAdmissionPending !== true;
     // Returning to a warm, already-populated fresh shared window — whether on mount,
-    // initial readiness settlement (including account-requester readiness where pending is false),
-    // transient pending reconnect, or host activity regain (e.g. BFCache / route return) —
-    // does not require an immediate duplicate provider rescan.
-    // Genuine active settled outage recovery (`active: true, ready: false -> true`) and
-    // explicit Refresh still refresh normally.
-    if (warmFreshWindow && !recoveredFromSettledOutage) {
+    // initial readiness settlement, transient reconnect bounce (e.g. Chrome BFCache
+    // pageshow where Socket.IO briefly drops ready: false -> true), or host activity
+    // regain — does not require an immediate duplicate provider rescan.
+    // Genuine outage recovery happens when the window is empty (`window === undefined`)
+    // or a read failed (`freshness === 'stale'`), where `warmFreshWindow` is `false`.
+    if (warmFreshWindow) {
       return;
     }
 

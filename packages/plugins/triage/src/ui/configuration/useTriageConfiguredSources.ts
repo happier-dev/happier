@@ -14,6 +14,7 @@ import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 export type TriageMountedConfiguredSourceV1 = Readonly<{
   sourceInstanceId: string;
   configurationRowId: string;
+  configurationRevision?: number;
   /** Exact durable source fact used by source-owned targeted operations. */
   configured: TriageConfiguredSourceInstanceV1;
   displayLabel: string;
@@ -106,15 +107,16 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
         { signal, accountDataSources },
       );
       if (signal.aborted || generation.current !== current) return false;
-      const sources = Object.freeze(result.rows.map((row) => Object.freeze({
-        sourceInstanceId: row.configured.instance.sourceInstanceId,
-        configurationRowId: row.instanceTag,
-        configured: row.configured,
-        displayLabel: row.configured.locator?.displayLabel ?? row.configured.localInstanceKey,
-        removable: !result.automaticSourceInstanceIds.includes(row.configured.instance.sourceInstanceId),
-        ...(row.configured.locator?.displayPath === undefined
+      const sources = Object.freeze(result.records.map((record) => Object.freeze({
+        sourceInstanceId: record.value.configured.instance.sourceInstanceId,
+        configurationRowId: record.rowId,
+        configurationRevision: record.revision,
+        configured: record.value.configured,
+        displayLabel: record.value.configured.locator?.displayLabel ?? record.value.configured.localInstanceKey,
+        removable: !result.automaticSourceInstanceIds.includes(record.value.configured.instance.sourceInstanceId),
+        ...(record.value.configured.locator?.displayPath === undefined
           ? {}
-          : { displayPath: row.configured.locator.displayPath }),
+          : { displayPath: record.value.configured.locator.displayPath }),
       })));
       setAcceptedRead({ collections: durable.collections, sources, loaded: true, unavailableReason: null });
       return true;

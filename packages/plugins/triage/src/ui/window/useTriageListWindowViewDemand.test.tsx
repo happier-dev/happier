@@ -306,7 +306,8 @@ describe('the mounted Triage list view-demand producer', () => {
     });
     expect(demand).not.toHaveBeenCalled();
 
-    // A genuine settled outage (pending: false, ready: false) recovering to ready: true MUST still reacquire.
+    // A transient ready: false -> true bounce (e.g. Chrome BFCache pageshow Socket.IO reconnect)
+    // on an already-populated fresh window MUST NOT trigger a redundant rescan.
     await harness.update({
       active: true,
       demand,
@@ -318,6 +319,29 @@ describe('the mounted Triage list view-demand producer', () => {
       demand,
       readiness: { pending: false, ready: true, revision: 3 },
       readOwner: freshOwner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // Genuine outage recovery on an empty window (window === undefined) MUST still trigger manual recovery.
+    const emptyOwner = {
+      getSnapshot: () => ({
+        pending: 'idle',
+        freshness: 'unknown',
+        passes: 0,
+      }),
+    };
+    const emptyHarness = render({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: false, revision: 0 },
+      readOwner: emptyOwner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+    await emptyHarness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 1 },
+      readOwner: emptyOwner,
     });
     expect(demand).toHaveBeenCalledTimes(1);
     expect(demand).toHaveBeenCalledWith('manual');
@@ -400,7 +424,8 @@ describe('the mounted Triage list view-demand producer', () => {
     expect(demand).toHaveBeenCalledTimes(1);
     expect(demand).toHaveBeenCalledWith('view');
 
-    // 5. Genuine active settled outage recovery on a fresh window MUST still refresh.
+    // 5. Transient ready: false -> true bounce while active on a fresh warm window (e.g. BFCache
+    // pageshow reconnect) stays silent, whereas recovery on a stale window MUST still trigger manual.
     snapshot = { ...snapshot, freshness: 'fresh' };
     await harness.update({
       active: true,
@@ -412,6 +437,21 @@ describe('the mounted Triage list view-demand producer', () => {
       active: true,
       demand,
       readiness: { pending: false, ready: true, revision: 3 },
+      readOwner: owner,
+    });
+    expect(demand).toHaveBeenCalledTimes(1);
+
+    snapshot = { ...snapshot, freshness: 'stale' };
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: false, revision: 3 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 4 },
       readOwner: owner,
     });
     expect(demand).toHaveBeenCalledTimes(2);

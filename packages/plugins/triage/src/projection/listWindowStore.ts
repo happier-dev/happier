@@ -389,6 +389,8 @@ export function createTriageListWindowStore(deps: Readonly<{
     let activeCycleReplacesGeneration = false;
     /** True only when the aggregate invocation produced no trustworthy lane result. */
     let activeCycleAggregateFailed = false;
+    /** True when this cycle omitted configured-scope RPCs during deferred machine recovery. */
+    let activeCycleOmittedConfiguredScope = false;
     /** Whether the running cycle was started by an append rather than a refresh. */
     let appending = false;
     /** Whether the last append ended with a connection this mount could not read. */
@@ -784,7 +786,9 @@ export function createTriageListWindowStore(deps: Readonly<{
             ...(resume === undefined ? {} : { resume }),
             limit,
             order: lens.order,
-            ...(lens.sort === undefined ? { includeConfiguredScope: false as const } : { sort: lens.sort }),
+            ...(lens.sort === undefined
+                ? (activeCycleOmittedConfiguredScope ? {} : { includeConfiguredScope: false as const })
+                : { sort: lens.sort }),
             smartPolicy: lens.smartPolicy,
             ...(lens.tasks === undefined ? {} : { tasks: lens.tasks }),
         };
@@ -798,7 +802,11 @@ export function createTriageListWindowStore(deps: Readonly<{
      * batch without reaching a provider. The opaque cursor stays only in this
      * running cycle; it is neither a second cache nor durable paging custody.
      */
-    function configuredSourcePageInput(censusLens: TriageListLensV1, cursor?: string): TriageListEntriesInputV1 {
+    function configuredSourcePageInput(
+        censusLens: TriageListLensV1,
+        cursor?: string,
+        options?: Readonly<{ includeConfiguredScope?: boolean }>,
+    ): TriageListEntriesInputV1 {
         return {
             v: 1,
             sources: {
@@ -807,12 +815,16 @@ export function createTriageListWindowStore(deps: Readonly<{
             },
             limit: 0,
             order: censusLens.order,
+            ...(options?.includeConfiguredScope === false ? { includeConfiguredScope: false as const } : {}),
             smartPolicy: censusLens.smartPolicy,
             ...(censusLens.tasks === undefined ? {} : { tasks: censusLens.tasks }),
         };
     }
 
-    async function enumerateConfiguredSources(censusLens: TriageListLensV1): Promise<Readonly<{
+    async function enumerateConfiguredSources(
+        censusLens: TriageListLensV1,
+        options?: Readonly<{ includeConfiguredScope?: boolean }>,
+    ): Promise<Readonly<{
         configuredSources: TriageListEntriesResultV1['configuredSources'];
         configuredSourcesStatus: 'complete';
     }>> {
@@ -820,7 +832,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         const seenCursors = new Set<string>();
         let cursor: string | undefined;
         do {
-            const result = await deps.readEntries(configuredSourcePageInput(censusLens, cursor));
+            const result = await deps.readEntries(configuredSourcePageInput(censusLens, cursor, options));
             all.push(...result.configuredSources);
             if (result.configuredSourcesStatus === 'complete') {
                 if (result.configuredSourcesNextCursor !== undefined) {
@@ -865,22 +877,56 @@ export function createTriageListWindowStore(deps: Readonly<{
         }
     }
 
+    function mergePreservedConfiguredSourceMetadata(
+        previous: TriageListEntriesResultV1['configuredSources'][number] | undefined,
+        next: TriageListEntriesResultV1['configuredSources'][number],
+    ): TriageListEntriesResultV1['configuredSources'][number] {
+        if (
+            previous === undefined
+            || next.scope !== undefined
+            || previous.scope === undefined
+            || !sameTriageSourceIdentity(previous.source, next.source)
+            || previous.configurationRowId !== next.configurationRowId
+            || (previous.configurationRevision !== undefined
+                && next.configurationRevision !== undefined
+                && previous.configurationRevision !== next.configurationRevision)
+            || previous.available !== next.available
+        ) {
+            return next;
+        }
+        const { sortFields: _omittedSortFields, ...nextWithoutSortFields } = next;
+        return {
+            ...nextWithoutSortFields,
+            scope: previous.scope,
+            ...(previous.sortFields === undefined ? {} : { sortFields: previous.sortFields }),
+        };
+    }
+
     function syncConfiguredSources(
         nextConfiguredSources: TriageListEntriesResultV1['configuredSources'],
         nextConfiguredSourcesStatus: TriageListEntriesResultV1['configuredSourcesStatus'],
+        preserveScope = false,
     ): Readonly<{ acquisitionChanged: boolean; availabilityChanged: boolean }> {
         const previousConfiguredSources = configuredSources;
-        const acquisitionChanged = !sameConfiguredSourceAcquisitionSet(
-            configuredSources,
-            nextConfiguredSources,
-        );
         const previousBySourceInstanceId = new Map(
             previousConfiguredSources.map((summary) => [summary.sourceInstanceId, summary]),
         );
-        configuredSources = retainTriageProjectionArray(previousConfiguredSources, nextConfiguredSources.map(summary =>
+        const reconciledConfiguredSources = preserveScope
+            ? Object.freeze(nextConfiguredSources.map((summary) =>
+                mergePreservedConfiguredSourceMetadata(
+                    previousBySourceInstanceId.get(summary.sourceInstanceId),
+                    summary,
+                ),
+            ))
+            : nextConfiguredSources;
+        const acquisitionChanged = !sameConfiguredSourceAcquisitionSet(
+            configuredSources,
+            reconciledConfiguredSources,
+        );
+        configuredSources = retainTriageProjectionArray(previousConfiguredSources, reconciledConfiguredSources.map(summary =>
             retainTriageProjectionValue(previousBySourceInstanceId.get(summary.sourceInstanceId), summary)));
         configuredSourcesStatus = nextConfiguredSourcesStatus;
-        const known = new Set(nextConfiguredSources.map((summary) => summary.sourceInstanceId));
+        const known = new Set(reconciledConfiguredSources.map((summary) => summary.sourceInstanceId));
         let availabilityChanged = false;
         for (const sourceInstanceId of [...lanes.keys()]) {
             if (known.has(sourceInstanceId)) continue;
@@ -945,25 +991,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             if (!requested.has(summary.sourceInstanceId)) return [summary];
             const next = nextBySourceInstanceId.get(summary.sourceInstanceId);
             if (next === undefined) return [];
-            if (
-                preserveScope
-                && next.scope === undefined
-                && summary.scope !== undefined
-                && sameTriageSourceIdentity(summary.source, next.source)
-                && summary.configurationRowId === next.configurationRowId
-                && (summary.configurationRevision === undefined
-                    || next.configurationRevision === undefined
-                    || summary.configurationRevision === next.configurationRevision)
-                && summary.available === next.available
-            ) {
-                const { sortFields: _omittedSortFields, ...nextWithoutSortFields } = next;
-                return [{
-                    ...nextWithoutSortFields,
-                    scope: summary.scope,
-                    ...(summary.sortFields === undefined ? {} : { sortFields: summary.sortFields }),
-                }];
-            }
-            return [next];
+            return [preserveScope ? mergePreservedConfiguredSourceMetadata(summary, next) : next];
         });
         for (const summary of nextBatch) {
             if (merged.some((candidate) => candidate.sourceInstanceId === summary.sourceInstanceId)) continue;
@@ -1378,6 +1406,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         activeCycleIsAppend = cycleWasAppend;
         activeCycleReplacesGeneration = generationReplacementPending && !cycleWasAppend;
         activeCycleAggregateFailed = false;
+        activeCycleOmittedConfiguredScope = false;
         const trigger = pendingTrigger;
         const sourceRefresh = pendingSourceRefresh;
         pendingSourceRefresh = undefined;
@@ -1410,13 +1439,19 @@ export function createTriageListWindowStore(deps: Readonly<{
                             .map((summary) => summary.sourceInstanceId),
                     );
                 }
-                const enumeration = await enumerateConfiguredSources(censusLens);
+                const omitDeferredRecoveryScope = isDeferredMachineRecovery && censusLens.sort === undefined;
+                activeCycleOmittedConfiguredScope = omitDeferredRecoveryScope;
+                const enumeration = await enumerateConfiguredSources(
+                    censusLens,
+                    omitDeferredRecoveryScope ? { includeConfiguredScope: false } : undefined,
+                );
                 if (!isCurrentRoster()) return;
                 rosterReadWhileResolving = resolving;
                 configuredSourceTaskScope = taskScope;
                 const configuredSourceChange = syncConfiguredSources(
                     enumeration.configuredSources,
                     enumeration.configuredSourcesStatus,
+                    omitDeferredRecoveryScope,
                 );
                 if (configuredSourceChange.acquisitionChanged && window !== null) {
                     // The first post-change invocation must start without an old frontier.

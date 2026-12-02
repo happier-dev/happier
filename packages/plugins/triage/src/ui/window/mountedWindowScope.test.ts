@@ -1,4 +1,8 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
+import { CORPUS_SOURCE_INSTANCES_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../corpus/collections/rowCodec.js';
+import type { CorpusSourceInstanceRowV1 } from '../../corpus/collections/rows.js';
+import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginUiDataClient, PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -872,6 +876,120 @@ it('coalesces multi-task internalTasks batch pushes into one source refresh inst
     expect(publications - publicationsBefore).toBeLessThanOrEqual(3);
   } finally {
     unsubscribe();
+    lease.release();
+  }
+});
+
+it('ignores unchanged source-instances collection catch-up notifications on a warm window, and refreshes when a source row is added, revised, or removed', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const { collections, control } = createTestkitCorpusCollections();
+  const makeRow = (
+    sourceInstanceId: string,
+    instanceTag: string,
+    configuredAtMs: number,
+  ): CorpusSourceInstanceRowV1 => ({
+    instanceTag,
+    sourceQualifiedId: `${SOURCE.pluginId}:${SOURCE.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+    configuredAtMs,
+    configured: {
+      v: 1,
+      instance: { source: SOURCE, sourceInstanceId },
+      binding: {
+        purpose: 'triage-source',
+        account: { service: { pluginId: SOURCE.pluginId, localId: 'accounts' }, accountId: 'acct-1' },
+      },
+      localInstanceKey: instanceTag,
+      configuration: { v: 1, tag: instanceTag },
+    },
+  });
+  const tagA = 'a'.repeat(32);
+  const tagB = 'b'.repeat(32);
+  control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 1)));
+
+  let listener: (() => void) | undefined;
+  let reads = 0;
+  const host: TriageListWindowHostV1 = {
+    async executeAction() {
+      reads++;
+      const page = await collections.sourceInstances.query({
+        index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
+        prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active],
+        order: 'asc',
+      });
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [
+          ...page.rows.map(row => {
+            const value = row.value as unknown as CorpusSourceInstanceRowV1;
+            return {
+              sourceInstanceId: value.configured.instance.sourceInstanceId,
+              configurationRowId: row.rowId,
+              configurationRevision: row.revision,
+              source: value.configured.instance.source,
+              available: true,
+            };
+          }),
+          {
+            sourceInstanceId: '00000000-0000-4000-8000-000000000001',
+            configurationRowId: 'internal-tasks',
+            configurationRevision: 1,
+            source: INTERNAL_TASK_SOURCE_V1,
+            available: true,
+          },
+        ],
+        configuredSourcesStatus: 'complete',
+        window: { v: 1, coverage: 'complete', assembledAtMs: reads, rows: [], lanes: [] },
+      });
+    },
+  };
+  const data = {
+    async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], next: () => void) {
+      if (selection.kind === 'collection' && selection.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION.id) {
+        listener = next;
+      }
+      return { dispose() { if (selection.kind === 'collection') listener = undefined; } };
+    },
+    collection: (() => collections.sourceInstances) as unknown as PluginUiDataClient['collection'],
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2);
+    const readsAfterInitial = reads;
+
+    // 1. Reconnect catch-up notification with ZERO changes in source-instances -> must NOT refresh!
+    listener?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(reads).toBe(readsAfterInitial);
+
+    // 2. Revising an existing source row (revision bumps 1 -> 2) -> MUST refresh!
+    const existing = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.put(
+      toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 2)),
+      { expectedRevision: existing!.revision },
+    );
+    listener?.();
+    await vi.waitFor(() => expect(
+      readTriageListWindowSnapshot(host, scope).configuredSources.find(s => s.sourceInstanceId === INSTANCE_A)?.configurationRevision,
+    ).toBe(2));
+    const readsAfterRevision = reads;
+    expect(readsAfterRevision).toBeGreaterThan(readsAfterInitial);
+
+    // 3. Adding a new source row -> MUST refresh!
+    control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_B, tagB, 3)));
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(3));
+    const readsAfterAdd = reads;
+    expect(readsAfterAdd).toBeGreaterThan(readsAfterRevision);
+
+    // 4. Removing a source row -> MUST refresh!
+    const rowB = await collections.sourceInstances.get(tagB);
+    await collections.sourceInstances.delete(tagB, { expectedRevision: rowB!.revision });
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2));
+    expect(reads).toBeGreaterThan(readsAfterAdd);
+  } finally {
     lease.release();
   }
 });

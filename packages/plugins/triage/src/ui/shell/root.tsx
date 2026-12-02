@@ -184,6 +184,7 @@ import {
   type TriageSurfaceActionV1,
   type TriageSurfaceStateV1,
 } from '../state/surface.js';
+import { hasConfiguredSourceRosterChanged } from '../window/mountedWindow.js';
 import { useTriageRefreshEligibilityNowV1 } from '../window/refreshEligibilityClock.js';
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
@@ -2633,18 +2634,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       || window.snapshot.pending !== 'idle') {
       return;
     }
-    const durableById = new Map(configuredSources.sources.map(source => [source.sourceInstanceId, source.configurationRowId] as const));
-    const snapshotIds = new Set(window.snapshot.configuredSources.map(source => source.sourceInstanceId));
-    const removedOrChanged = window.snapshot.configuredSources.some(source => {
-      if (sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)) return false;
-      const durableRowId = durableById.get(source.sourceInstanceId);
-      return durableRowId === undefined || durableRowId !== source.configurationRowId;
-    });
-    const addedForScope = taskAudience === undefined && configuredSources.sources.some(source =>
-      source.removable !== false
-      && !sameTriageSourceIdentity(source.configured.instance.source, INTERNAL_TASK_SOURCE_V1)
-      && !snapshotIds.has(source.sourceInstanceId));
-    if (removedOrChanged || addedForScope) {
+    const durableEntries = configuredSources.sources.map(source => ({
+      sourceInstanceId: source.sourceInstanceId,
+      configurationRowId: source.configurationRowId,
+      ...(source.configurationRevision === undefined ? {} : { configurationRevision: source.configurationRevision }),
+      source: source.configured.instance.source,
+      ...(source.removable === undefined ? {} : { removable: source.removable }),
+    }));
+    if (hasConfiguredSourceRosterChanged(
+      window.snapshot.configuredSources,
+      durableEntries,
+      { taskScoped: taskAudience !== undefined },
+    )) {
       void window.refresh('view');
     }
   }, [

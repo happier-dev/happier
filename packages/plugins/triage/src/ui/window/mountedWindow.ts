@@ -1,4 +1,5 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
+import { readActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
@@ -54,7 +55,54 @@ export type TriageListWindowHostV1 = Readonly<{
 /** A live acquisition. Releasing is the only thing a consumer may do to it. */
 export type TriageListWindowLeaseV1 = Readonly<{ release(): void }>;
 
-type AccountDataObserver = Pick<PluginUiDataClient, 'watchAccountData'>;
+type AccountDataObserver = Pick<PluginUiDataClient, 'watchAccountData'>
+  & Partial<Pick<PluginUiDataClient, 'collection'>>;
+
+export type TriageDurableSourceRosterEntryV1 = Readonly<{
+  sourceInstanceId: string;
+  configurationRowId: string;
+  configurationRevision?: number;
+  source: Readonly<{ pluginId: string; localId: string }>;
+  /** Built-in Account-data targets have no stored connection row to add or remove. */
+  removable?: boolean;
+}>;
+
+/**
+ * Compare the mounted list window's configured-source roster against durable
+ * `source-instances` rows. Ignores the built-in internal-tasks source, which
+ * has its own `internalTasks` watch and is never stored in `source-instances`.
+ */
+export function hasConfiguredSourceRosterChanged(
+  snapshotSources: TriageListEntriesResultV1['configuredSources'],
+  durableSources: readonly TriageDurableSourceRosterEntryV1[],
+  options?: Readonly<{ taskScoped?: boolean }>,
+): boolean {
+  const durableById = new Map(
+    durableSources.map(source => [source.sourceInstanceId, source] as const),
+  );
+  const snapshotIds = new Set(snapshotSources.map(source => source.sourceInstanceId));
+  const removedOrChanged = snapshotSources.some(source => {
+    if (sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)) return false;
+    const durable = durableById.get(source.sourceInstanceId);
+    if (durable === undefined) return true;
+    if (durable.configurationRowId !== source.configurationRowId) return true;
+    if (
+      durable.configurationRevision !== undefined
+      && source.configurationRevision !== undefined
+      && durable.configurationRevision !== source.configurationRevision
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (removedOrChanged) return true;
+  if (options?.taskScoped === true) return false;
+  return durableSources.some(source =>
+    source.removable !== false
+    && !sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)
+    && !snapshotIds.has(source.sourceInstanceId),
+  );
+}
 
 type MountedWindow = {
   readonly shared: SharedMountedWindow;
@@ -226,8 +274,43 @@ export function acquireTriageListWindow(
           ];
           for (const selection of selections) void next.watchAccountData(selection, change => {
             if (controller.signal.aborted) return;
-            if (selection.kind === 'collection') void store.refresh('view');
-            else if (change?.kind === 'internalTasks') {
+            if (selection.kind === 'collection') {
+              const snapshot = store.getSnapshot();
+              if (
+                snapshot.window !== undefined
+                && snapshot.configuredSourcesReady === true
+                && typeof next.collection === 'function'
+              ) {
+                void readActiveConfiguredSourceRows(
+                  next.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
+                  { signal: controller.signal },
+                ).then(result => {
+                  if (controller.signal.aborted) return;
+                  const latest = store.getSnapshot();
+                  if (latest.window === undefined || latest.configuredSourcesReady !== true) {
+                    void store.refresh('view');
+                    return;
+                  }
+                  const durableEntries: TriageDurableSourceRosterEntryV1[] = result.records.map(record => ({
+                    sourceInstanceId: record.value.configured.instance.sourceInstanceId,
+                    configurationRowId: record.rowId,
+                    configurationRevision: record.revision,
+                    source: record.value.configured.instance.source,
+                    removable: !result.automaticSourceInstanceIds.includes(
+                      record.value.configured.instance.sourceInstanceId,
+                    ),
+                  }));
+                  if (hasConfiguredSourceRosterChanged(latest.configuredSources, durableEntries)) {
+                    void store.refresh('view');
+                  }
+                }).catch(() => {
+                  if (controller.signal.aborted) return;
+                  void store.refresh('view');
+                });
+              } else {
+                void store.refresh('view');
+              }
+            } else if (change?.kind === 'internalTasks') {
               const source = store.getSnapshot().configuredSources.find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
               if (source === undefined || change.tasks.length === 0) return;
               if (change.tasks.length > 1) {
