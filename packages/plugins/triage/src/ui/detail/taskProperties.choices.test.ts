@@ -1,3 +1,4 @@
+import type { PropertyChoice } from '@happier-dev/plugin-ui';
 import { describe, expect, it } from 'vitest';
 
 import { projectTriageTaskPropertiesV1 } from './taskProperties.js';
@@ -10,6 +11,12 @@ const base = {
   commit: () => undefined,
   text,
 };
+
+
+/** A property's choices as its picker reads them (round-8: the projector hands a reader). */
+function listed(list: readonly PropertyChoice[] | Readonly<{ read(): readonly PropertyChoice[] }>): readonly PropertyChoice[] {
+  return 'read' in list ? list.read() : list;
+}
 
 describe('task properties with a source directory', () => {
   it('shows the source priority label while preserving its numeric edit value', () => {
@@ -27,14 +34,14 @@ describe('task properties with a source directory', () => {
     });
     const assignees = items.find(item => item.id === 'assigneeIds')!.editor!;
     expect(assignees).toMatchObject({ kind: 'choices', searchable: true, value: ['gone-user'] });
-    expect(assignees.kind === 'choices' && assignees.choices).toEqual([
+    expect(assignees.kind === 'choices' && listed(assignees.choices)).toEqual([
       { id: 'ada', label: 'ada', person: 'ada' },
       { id: 'gone-user', label: 'gone-user', person: 'gone-user' },
     ]);
     const labels = items.find(item => item.id === 'labelIds')!.editor!;
     expect(labels).toMatchObject({ kind: 'choices', searchable: true, chips: true });
-    expect(labels.kind === 'choices' && labels.choices.map(choice => choice.id)).toEqual(['bug', 'docs']);
-    expect(labels.kind === 'choices' && labels.choices.every(choice => choice.person === undefined)).toBe(true);
+    expect(labels.kind === 'choices' && listed(labels.choices).map(choice => choice.id)).toEqual(['bug', 'docs']);
+    expect(labels.kind === 'choices' && listed(labels.choices).every(choice => choice.person === undefined)).toBe(true);
   });
 
   it('commits the whole chosen set for the one field changed', () => {
@@ -52,7 +59,7 @@ describe('task properties with a source directory', () => {
     const items = projectTriageTaskPropertiesV1({ ...base, assigneeLabels: new Map([['gone-user', 'Grace Hopper']]) });
     const editor = items.find(item => item.id === 'assigneeIds')!.editor!;
     expect(editor).toMatchObject({ kind: 'choices', value: ['gone-user'], directory: { status: 'unavailable' } });
-    expect(editor.kind === 'choices' && editor.choices).toEqual([{ id: 'gone-user', label: 'Grace Hopper', person: 'Grace Hopper' }]);
+    expect(editor.kind === 'choices' && listed(editor.choices)).toEqual([{ id: 'gone-user', label: 'Grace Hopper', person: 'Grace Hopper' }]);
   });
 
   it('keeps typed names where the source offers no directory for that field', () => {

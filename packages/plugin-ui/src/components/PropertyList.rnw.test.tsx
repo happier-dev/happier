@@ -526,6 +526,36 @@ describe('lazy property choices', () => {
   });
 });
 
+// Round-8 P2 #2: a direct searchable pill's rows (choices, checked state, radio group) are built once per unchanged
+// choices and selection; typing in its search only filters them, so the host's projection memo holds.
+describe('direct property picker rows', () => {
+  it('hands the host the same rows and radio group across search keystrokes', async () => {
+    const presented: Array<NonNullable<Parameters<PluginUiPresentationHost['renderPopover']>[0]['menu']>> = [];
+    const mount = mountWithPopoverHost(
+      <PluginUi.PropertyList presentation="pills" testID="pills" items={[{ id: 'parent', label: 'Parent', value: 'Release checklist',
+        editor: { kind: 'choice', value: 'r', searchable: true, onCommit: () => undefined,
+          choices: [{ id: 'r', label: 'Release checklist' }, { id: 'f', label: 'Fix WebKit totals' }] } }]} />,
+      (input) => { if (input.open && input.menu) presented.push(input.menu); },
+    );
+    try {
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.parent.value"]')!.click(); });
+      const field = mount.container.querySelector<HTMLInputElement>('input')!;
+      for (const value of ['F', 'Fi', 'Fix']) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      expect(presented.length).toBeGreaterThan(1);
+      const first = presented[0]!;
+      for (const menu of presented.slice(1)) {
+        expect(menu.items).toBe(first.items);
+        expect(menu.radioGroups).toBe(first.radioGroups);
+      }
+    } finally { mount.unmount(); }
+  });
+});
+
 describe('public RelationList', () => {
   it('keeps a bound relation removal visible but unavailable without the host gesture bridge', () => {
     let prepared = 0;

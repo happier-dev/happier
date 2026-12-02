@@ -1,6 +1,6 @@
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import {
@@ -510,7 +510,7 @@ function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
 
 const MORE_ID_SEPARATOR = '\u0000';
 const NO_MENU_ITEMS: readonly MenuItem[] = [];
-const NO_CHOICES: readonly PropertyChoice[] = [];
+const SELECTION_SEPARATOR = '\u0000';
 
 /**
  * The pill row's ⋯: one row per rarer unset property, each opening that property's own choices as a submenu (with
@@ -521,7 +521,9 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
   const [open, setOpen] = useState(false);
   const write = usePropertyCommit();
   const label = translate('happier.plugin-ui.propertyList.more', 'More properties');
-  const items: MenuItem[] = props.items.map((item) => ({
+  // ⋯'s rows exist only while it is open: a page re-rendering under a closed ⋯ (a draft's title being typed) describes
+  // nothing (round-8 P3 #3).
+  const items = useMemo((): readonly MenuItem[] => !open ? NO_MENU_ITEMS : props.items.map((item) => ({
     id: item.id,
     label: item.label,
     ...(item.icon === undefined ? {} : { icon: item.icon }),
@@ -541,7 +543,7 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
           ? item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded')
           : translate('happier.plugin-ui.propertyList.nothingToChoose', 'Nothing to choose yet'),
     },
-  }));
+  })), [open, props.items, translate]);
   return (
     <Stack gap="small"><Menu
       open={open && !props.disabled}
@@ -597,31 +599,36 @@ function PropertyChoiceMenu(
   const clearable = item.clearable !== false && selected.size > 0;
   const radioGroupId = 'property';
   const directory = editor.directory;
-  // A directory's state is a line of the picker itself, never a second surface; picking stays the only way in.
-  const directoryItems: MenuItem[] = directory === undefined || directory.status === 'ready' ? []
-    : directory.status === 'loading'
-      ? [{ id: DIRECTORY_STATUS_ID, label: translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026'), disabled: true }]
-      : [{ id: DIRECTORY_STATUS_ID, label: directory.unavailableLabel
-          ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
-        ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again') }])];
-  // The choices become rows only while the picker is open.
-  const items: MenuItem[] = [
-    ...(open ? readPropertyChoices(editor.choices) : NO_CHOICES).map((choice): MenuItem => ({
-      ...propertyChoiceMenuItem(choice),
-      ...(multiple
-        ? { kind: 'checkbox' as const, checked: selected.has(choice.id) }
-        : { kind: 'radio' as const, radioGroupId }),
-    })),
-    ...(clearable && !multiple
-      ? [
-          {
-            id: CLEAR_ID,
-            label: item.clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear'),
-          },
-        ]
-      : []),
-    ...directoryItems,
-  ];
+  // What the rows show is the choices, the selection, the clear row and the directory's state, never the search: built
+  // once per unchanged set of those while the picker is open, and the query only filters them (round-8 P2 #2).
+  const selection = editor.kind === 'choices' ? editor.value.join(SELECTION_SEPARATOR) : editor.value ?? '';
+  const clearLabel = item.clearLabel;
+  const items = useMemo((): readonly MenuItem[] => {
+    if (!open) return NO_MENU_ITEMS;
+    const chosen = new Set(selection === '' ? [] : multiple ? selection.split(SELECTION_SEPARATOR) : [selection]);
+    // A directory's state is a line of the picker itself, never a second surface; picking stays the only way in.
+    const directoryItems: MenuItem[] = directory === undefined || directory.status === 'ready' ? []
+      : directory.status === 'loading'
+        ? [{ id: DIRECTORY_STATUS_ID, label: translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026'), disabled: true }]
+        : [{ id: DIRECTORY_STATUS_ID, label: directory.unavailableLabel
+            ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
+          ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again') }])];
+    return [
+      ...readPropertyChoices(editor.choices).map((choice): MenuItem => ({
+        ...propertyChoiceMenuItem(choice),
+        ...(multiple
+          ? { kind: 'checkbox' as const, checked: chosen.has(choice.id) }
+          : { kind: 'radio' as const, radioGroupId }),
+      })),
+      ...(clearable && !multiple
+        ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') }]
+        : []),
+      ...directoryItems,
+    ];
+  }, [open, editor.choices, selection, multiple, clearable, clearLabel, directory, translate]);
+  const radioGroups = useMemo(() => multiple ? undefined
+    : [{ id: radioGroupId, accessibilityLabel: item.label, selectedId: selection === '' ? null : selection }],
+  [multiple, item.label, selection]);
   return (
     <Stack gap="small"><Menu
       open={open && !props.disabled}
@@ -644,17 +651,7 @@ function PropertyChoiceMenu(
       items={items}
       {...(editor.searchable === true ? { search: { value: query, onValueChange: setQuery } } : {})}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
-      {...(multiple
-        ? {}
-        : {
-            radioGroups: [
-              {
-                id: radioGroupId,
-                accessibilityLabel: item.label,
-                selectedId: editor.kind === 'choice' ? editor.value : null,
-              },
-            ],
-          })}
+      {...(radioGroups === undefined ? {} : { radioGroups })}
       onSelect={(id) => {
         if (id === DIRECTORY_STATUS_ID) return;
         if (id === DIRECTORY_RETRY_ID) { directory?.retry?.(); return; }

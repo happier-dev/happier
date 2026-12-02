@@ -116,7 +116,8 @@ describe('task relation pickers (Parent, Blocked by)', () => {
         meta: '#877',
       },
     ];
-    expect(parent.kind === 'choice' && parent.choices).toEqual(expected);
+    const parentChoices = parent.kind === 'choice' ? parent.choices : [];
+    expect('read' in parentChoices ? parentChoices.read() : parentChoices).toEqual(expected);
     const blockerEditor = blockers.property().editor!;
     const blockerChoices = blockerEditor.kind === 'choices' ? blockerEditor.choices : [];
     expect('read' in blockerChoices ? blockerChoices.read() : blockerChoices).toEqual(expected);

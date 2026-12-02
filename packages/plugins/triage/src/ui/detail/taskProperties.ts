@@ -255,9 +255,9 @@ export function projectTriageTaskPropertiesV1(
           searchable: true,
           value: current,
           // A person the directory no longer lists (or that is not read yet) can still be removed from this task.
-          choices: [...people, ...current.filter(id => !people.some(choice => choice.id === id))
+          choices: lazyChoiceList(() => [...people, ...current.filter(id => !people.some(choice => choice.id === id))
             .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-            .map(choice => ({ ...choice, person: choice.label })),
+            .map(choice => ({ ...choice, person: choice.label }))),
           ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable',
             unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
@@ -278,7 +278,8 @@ export function projectTriageTaskPropertiesV1(
           searchable: true,
           value: current,
           // A label the directory no longer lists can still be removed from this task.
-          choices: [...directory, ...current.filter(id => !directory.some(choice => choice.id === id)).map(id => ({ id, label: id }))],
+          choices: lazyChoiceList(() => [...directory, ...current.filter(id => !directory.some(choice => choice.id === id))
+            .map(id => ({ id, label: id }))]),
           chips: true,
           ...fieldCommit(input, (next: readonly string[]) => ({ labelIds: [...next] })),
         } : {
@@ -376,16 +377,14 @@ export function projectTriageTaskPropertiesV1(
         input.self === undefined ? null : triageEntryRowKey(input.self);
       // A parent lives in the same source (a Linear issue's parent is a Linear issue).
       const own = input.self?.source ?? null;
-      const choices = [...input.candidates.values()].filter(
-        (candidate) =>
-          candidate.key !== self &&
-          (own === null || sameTriageSourceIdentity(candidate.ref.source, own)),
-      );
-      if (
-        current !== null &&
-        !choices.some((candidate) => candidate.key === current.key)
-      )
-        choices.unshift(current);
+      const eligible = (candidate: TriageTaskRelationCandidateV1) => candidate.key !== self
+        && (own === null || sameTriageSourceIdentity(candidate.ref.source, own));
+      // Listed only when its picker reads them: a draft re-projects this on every title keystroke (round-8 P2 #1).
+      const readChoices = () => {
+        const choices = [...input.candidates.values()].filter(eligible);
+        if (current !== null && !choices.some((candidate) => candidate.key === current.key)) choices.unshift(current);
+        return choices.map(choice);
+      };
       items.push({
         id: field,
         label: label(field),
@@ -403,11 +402,12 @@ export function projectTriageTaskPropertiesV1(
           kind: 'choice',
           searchable: true,
           value: current?.key ?? null,
-          choices: choices.map(choice),
+          choices: lazyChoiceList(readChoices),
           ...fieldCommit(input, (next: string | null) => {
             if (next === null) return { parent: null };
-            const chosen = choices.find((candidate) => candidate.key === next);
-            return chosen === undefined ? null : { parent: chosen.ref };
+            if (current !== null && next === current.key) return { parent: current.ref };
+            const chosen = input.candidates.get(next);
+            return chosen === undefined || !eligible(chosen) ? null : { parent: chosen.ref };
           }),
         },
       });
@@ -525,6 +525,17 @@ export function projectTriageTaskBlockersV1(
       } }),
     }),
   };
+}
+
+/**
+ * A property's choices as the picker reads them: built once, on the first read (the picker opening), never by the
+ * projection itself. `count` is answered from the same listing, so asking it lists them too; a caller that knows its
+ * count cheaply (the blockers) gives its own (round-8 P2 #1).
+ */
+function lazyChoiceList(build: () => readonly PropertyChoice[]): Readonly<{ count: number; read(): readonly PropertyChoice[] }> {
+  let built: readonly PropertyChoice[] | null = null;
+  const read = () => built ??= build();
+  return { get count() { return read().length; }, read };
 }
 
 /** A relation picker's options: how many there are, known at once, and the options themselves, listed on first read. */
