@@ -1215,7 +1215,11 @@ it('renders Vercel configuration and secret token fields with a stale registry a
     } finally { await screen.unmount(); }
 });
 
-it('persists an offered Vercel project after token and team sign-in and shows the chosen account name', () => withPortableSheetBrowser(async () => {
+it.each([
+    { label: 'token + Team ID, project chosen', teamId: 'team_fixture', projectId: 'prj_fixture' },
+    { label: 'token + Team ID, no project', teamId: 'team_fixture', projectId: null },
+    { label: 'token only, discovered team, no project', teamId: null, projectId: null },
+])('connects Vercel when projects are offered ($label) and shows the typed account name', ({ teamId, projectId }) => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503,
         undefined, undefined, undefined, undefined, true);
     const accountName = 'Sandbox work account';
@@ -1253,7 +1257,7 @@ it('persists an offered Vercel project after token and team sign-in and shows th
         await choosePortableTokenMethod(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
         await act(async () => {
-            screen.changeTextByTestId('connected-account-configuration:teamId', 'team_fixture');
+            if (teamId) screen.changeTextByTestId('connected-account-configuration:teamId', teamId);
             screen.changeTextByTestId('connected-account-manual:token', 'synthetic-inline-token');
             screen.changeTextByTestId('connected-account-manual:name', accountName);
         });
@@ -1261,11 +1265,13 @@ it('persists an offered Vercel project after token and team sign-in and shows th
         await submitEnabled();
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Vercel project Sandboxes'), { timeout: 10_000 });
-        await screen.pressByTestIdAsync('connected-account-configuration:projectId');
-        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
-        const choice = 'dropdown-option-_prj_fixture_';
-        await vi.waitFor(() => expect(screen.findHostByTestId(choice), screen.getTextContent()).not.toBeNull());
-        await screen.pressByTestIdAsync(choice);
+        if (projectId) {
+            await screen.pressByTestIdAsync('connected-account-configuration:projectId');
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            const choice = `dropdown-option-_${projectId}_`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(choice), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync(choice);
+        }
         await submitEnabled();
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => {
@@ -1277,9 +1283,11 @@ it('persists an offered Vercel project after token and team sign-in and shows th
         expect(fixture.promotions, screen.getTextContent()).toHaveLength(1);
         expect(fixture.promotions[0]!.connectedAccountCredentialMutation).toMatchObject({
             initialConfiguration: { replacementContentEnvelope: { t: 'plain', v: {
-                values: { teamId: 'team_fixture', projectId: 'prj_fixture' },
+                values: { teamId: 'team_fixture', ...(projectId ? { projectId } : {}) },
             } } },
         });
+        // The project stays optional: skipping it saves no empty choice.
+        if (!projectId) expect(JSON.stringify(fixture.promotions[0]!.connectedAccountCredentialMutation)).not.toContain('projectId');
         await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
         expect(presentationRevision).toBe(2);
         const { sync } = await import('@/sync/sync');

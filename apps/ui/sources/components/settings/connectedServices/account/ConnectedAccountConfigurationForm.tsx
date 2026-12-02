@@ -22,6 +22,7 @@ import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 import {
     buildConnectedAccountConfigurationSubmission,
@@ -174,12 +175,32 @@ export function useConnectedAccountConfigurationFields(
     props: ConnectedAccountConfigurationFieldsProps,
 ) {
     const styles = stylesheet;
-    const [initialDraft] = React.useState<ConnectedAccountConfigurationDraft>(() => (
-        createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values })
-    ));
+    const basisKey = React.useMemo(() => stableJsonStringify([props.fields, props.values]), [props.fields, props.values]);
+    const [basis, setBasis] = React.useState(() => ({ key: basisKey, fields: props.fields,
+        initialDraft: createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values }) }));
     const [draft, setDraft] = React.useState<ConnectedAccountConfigurationDraft>(() => (
-        initialDraft
+        basis.initialDraft
     ));
+    // A provider can stage a value or turn a field into offered choices mid sign-in. A field the
+    // person has not edited takes the owner's new value or new control; anything else stays as drafted.
+    if (basis.key !== basisKey) {
+        const nextInitialDraft = createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values });
+        const previousControls = new Map(basis.fields.map(field => [field.id, resolveConnectedAccountConfigurationControl(field)]));
+        const initial: Record<string, unknown> = {};
+        const rebased: Record<string, unknown> = {};
+        for (const field of props.fields) {
+            const known = previousControls.has(field.id);
+            const edited = JSON.stringify(draft[field.id]) !== JSON.stringify(basis.initialDraft[field.id]);
+            const ownerChanged = !known || Object.hasOwn(props.values, field.id)
+                || previousControls.get(field.id) !== resolveConnectedAccountConfigurationControl(field);
+            const follows = !edited && ownerChanged;
+            initial[field.id] = follows ? nextInitialDraft[field.id] : basis.initialDraft[field.id];
+            rebased[field.id] = follows ? nextInitialDraft[field.id] : draft[field.id];
+        }
+        setBasis({ key: basisKey, fields: props.fields, initialDraft: initial });
+        setDraft(rebased);
+    }
+    const initialDraft = basis.initialDraft;
     const [invalidFieldIds, setInvalidFieldIds] = React.useState<readonly string[]>([]);
     const [selectedSecrets, setSelectedSecrets] = React.useState<ConnectedAccountConfigurationSecretSelections>({});
 
