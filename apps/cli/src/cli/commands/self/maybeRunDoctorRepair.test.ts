@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { planDaemonServiceInstall } from '@/daemon/service/plan';
+import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
+import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import { maybeRunDoctorRepair } from './maybeRunDoctorRepair';
 
 const { spawnSyncMock } = vi.hoisted(() => ({ spawnSyncMock: vi.fn(() => ({ status: 0 })) }));
@@ -22,6 +25,36 @@ vi.mock('node:os', async (importOriginal) => {
 afterEach(() => { vi.restoreAllMocks(); spawnSyncMock.mockReset(); spawnSyncMock.mockReturnValue({ status: 0 }); });
 
 describe('post-update repair', () => {
+  it.each(['stable', 'publicdev'] as const)('repairs a healthy preview service onto the explicitly selected %s channel', async (channel) => {
+    await withConfiguredDaemonTestHome({ prefix: 'post-update-channel-switch-', env: {
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_CHANNEL: 'preview',
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
+    } }, async ({ homeDir }) => {
+      const previewBinary = resolveInstalledFirstPartyComponentPaths({
+        componentId: 'happier-cli', channel: 'preview', processEnv: process.env,
+      }).binaryPath;
+      process.env.HAPPIER_DAEMON_SERVICE_NODE_PATH = previewBinary;
+      const runtime = resolveDaemonServiceCliRuntimeFromEnv({ mode: 'user' });
+      const definition = planDaemonServiceInstall({
+        ...runtime, mode: 'user', targetMode: 'default-following', uid: runtime.uid ?? undefined,
+      }).files[0]!;
+      mkdirSync(dirname(definition.path), { recursive: true });
+      writeFileSync(definition.path, definition.content);
+      // Prove the existing preview definition is healthy before testing the channel switch.
+      const before = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
+        preferredMode: 'user', includeAllModes: false, systemUser: '',
+      });
+      expect(before.plan.actions).toEqual([]);
+      expect(await maybeRunDoctorRepair({ migrationRan: false, channel })).toBe(true);
+      const expected = resolveInstalledFirstPartyComponentPaths({
+        componentId: 'happier-cli', channel, processEnv: process.env,
+      }).binaryPath;
+      expect(spawnSyncMock).toHaveBeenCalledWith(expected, ['doctor', 'repair'], expect.objectContaining({
+        env: expect.objectContaining({ HAPPIER_HOME_DIR: homeDir, HAPPIER_DAEMON_SERVICE_CHANNEL: channel }),
+      }));
+    });
+  });
+
   it('skips follow-up already handled by migration', async () => {
     expect(await maybeRunDoctorRepair({ migrationRan: true, channel: 'stable' })).toBe(false);
     expect(spawnSyncMock).not.toHaveBeenCalled();

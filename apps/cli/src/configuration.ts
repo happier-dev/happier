@@ -374,7 +374,7 @@ class Configuration {
       env: process.env,
       isDaemonProcess: this.isDaemonProcess,
     })
-    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv, packageVersion: packageJson.version }).ringId
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
     this.happyHomeDir = resolveCliHappyHomeDir(process.env)

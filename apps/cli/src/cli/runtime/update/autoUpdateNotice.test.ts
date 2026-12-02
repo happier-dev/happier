@@ -16,6 +16,46 @@ function withUpdateHomeDir<T>(fn: (homeDir: string) => T): T {
 }
 
 describe('maybeAutoUpdateNotice', () => {
+  it('gives npm preview users commands for their happier entry point', () => {
+    withUpdateHomeDir((homeDir) => {
+      const output = captureConsoleText();
+      try {
+        const packageDir = join(homeDir, 'node_modules', '@happier-dev', 'cli');
+        mkdirSync(packageDir, { recursive: true });
+        writeJson(join(packageDir, 'package.json'), { name: '@happier-dev/cli', version: '0.2.26-preview.1' });
+        maybeAutoUpdateNotice({
+          argv: ['claude'], isTTY: true, homeDir, cliRootDir: packageDir,
+          env: {}, publicReleaseRing: 'preview', nowMs: 100_000, spawnDetached: vi.fn(),
+        });
+        expect(output.text()).toContain('happier self update --channel=stable');
+        expect(output.text()).toContain('happier self update --dev');
+        expect(output.text()).not.toContain('hprev self update');
+      } finally { output.restore(); }
+    });
+  });
+
+  it('shows retirement without a newer version and throttles it through the existing notice cache', () => {
+    withUpdateHomeDir((homeDir) => {
+      const output = captureConsoleText();
+      try {
+        const params = {
+          argv: ['claude'], isTTY: true, homeDir, cliRootDir: '/repo/apps/cli', env: {},
+          publicReleaseRing: 'preview' as const, nowMs: 100_000, notifyIntervalMs: 1000,
+          spawnDetached: vi.fn(),
+        };
+        maybeAutoUpdateNotice(params);
+        expect(output.text()).toContain('no longer receives updates');
+        expect(output.text()).toContain('hprev self update --channel=stable');
+        expect(output.text()).toContain('hprev self update --dev');
+        const lines = output.lines.length;
+        maybeAutoUpdateNotice({ ...params, nowMs: 100_001 });
+        expect(output.lines).toHaveLength(lines);
+        maybeAutoUpdateNotice({ ...params, publicReleaseRing: 'stable', nowMs: 100_002 });
+        expect(output.lines).toHaveLength(lines);
+      } finally { output.restore(); }
+    });
+  });
+
   it('prints a throttled update notice and updates notifiedAt', () => {
     withUpdateHomeDir((homeDir) => {
       const output = captureConsoleText();
