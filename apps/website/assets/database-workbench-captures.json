@@ -57,6 +57,86 @@
         1880
       ],
       "scene": "Exception triage with Regressed badge"
+    },
+    {
+      "path": "r11/real/database-workbench-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Populated capture database Overview"
+    },
+    {
+      "path": "r11/real/database-console-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Invoice query and its Explain plan"
+    },
+    {
+      "path": "r11/real/database-access-{dark,light}.webp",
+      "dimensions": [
+        786,
+        1704
+      ],
+      "scene": "Phone Database access sheet"
+    },
+    {
+      "path": "r11/media/databases/find-devservers-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Running capture service and discovered database connections"
+    },
+    {
+      "path": "r11/media/databases/console-explain-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Invoice query and its Explain plan"
+    },
+    {
+      "path": "r11/media/databases/deploy-pooler-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Built-in PostgreSQL draft with PgBouncer enabled"
+    },
+    {
+      "path": "r11/media/servers/database-workbench-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Populated capture database Overview"
+    },
+    {
+      "path": "r11/media/monitoring/otlp-setup-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Unsent OpenTelemetry setup brief for Billing Preview"
+    },
+    {
+      "path": "r11/media/monitoring/regression-recipe-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Prefilled regression workflow draft for Billing Preview"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAccess-sheet-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Desktop Database access popover"
     }
   ]
 }
