@@ -764,6 +764,10 @@ action rows through `MenuItem.submenu`:
   onSelect={id => moveToFolder(id)} />
 ```
 
+For choices that are expensive to project, set `items: []` and provide
+`readChoices`. The presentation host reads those leaf choices while the submenu
+is open. They use the menu's `onSelect` handler.
+
 Give every row a distinct id across the tree. Only choosing a leaf calls
 `onSelect`; a submenu row opens its choices. The same-realm RN/RNW presentation
 host uses Happier's shared dropdown owner for hover, Right/Left keys and focus

@@ -567,6 +567,8 @@ export type MenuItem = MenuItemBase & (
  */
 export type MenuSubmenu = Readonly<{
   items: readonly MenuItem[];
+  /** Ordinary leaf choices read when this submenu is active. Selection uses the menu's onSelect. */
+  readChoices?: () => readonly (MenuItem & Readonly<{ action?: never; submenu?: never; radioGroupId?: never }>)[];
   title?: string;
   search?: Readonly<{ placeholder: string }>;
   emptyLabel?: string;

@@ -95,9 +95,12 @@ export type CollectionConditionMenuItem = Readonly<{
   | Readonly<{ kind?: 'action'; checked?: never; submenu?: CollectionConditionMenuSubmenu }>
 )>;
 
+type CollectionConditionValueMenuItem = CollectionConditionMenuItem & Readonly<{ submenu?: never }>;
+
 export type CollectionConditionMenuSubmenu = Readonly<{
   title: string;
   items: readonly CollectionConditionMenuItem[];
+  readChoices?: () => readonly CollectionConditionValueMenuItem[];
   search?: Readonly<{ placeholder: string }>;
   emptyLabel?: string;
   onOpen?: () => void;
@@ -184,8 +187,8 @@ function fieldFor(model: CollectionConditionModel, fieldId: string): CollectionC
 
 /** A field that is one choice, on or off ("Needs me"): the menu checks it in place instead of opening values. */
 function isOneChoice(field: CollectionConditionField, source: CollectionConditionSource): boolean {
-  const choices = field.valueOptions.filter((option) => !option.disabled);
-  return !isMultiValue(field) && choices.length === 1 && field.kind !== 'time'
+  return !isMultiValue(field) && field.kind !== 'time'
+    && field.valueOptions.filter((option) => !option.disabled).length === 1
     && source.renderValuePicker?.(pickerInput(source, field, null, () => undefined)) == null;
 }
 
@@ -204,43 +207,60 @@ function pickerInput(source: CollectionConditionSource, field: CollectionConditi
   };
 }
 
-/**
- * A property's values as menu rows: the ones checked when the menu opened first (so a check never moves a row under
- * the pointer), each with its mark; then, while values arrive, one quiet row under the last-known ones.
- */
-export function buildCollectionConditionValueItems(
-  source: CollectionConditionSource,
-  field: CollectionConditionField,
-  options: Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string>; searchResult?: boolean }> = {},
-): readonly CollectionConditionMenuItem[] {
-  const rowId = options.rowId ?? null;
-  const row = liveRow(rowFor(source.model, field.id, rowId));
-  const checked = (option: CollectionConditionValueOption) => row !== null && isCollectionConditionOptionPicked(row.values, option);
-  const pinned = options.checkedAtOpen;
-  const first = (option: CollectionConditionValueOption) => pinned === undefined ? checked(option) : pinned.has(valueKey(option.value));
+function uniqueConditionOptions(options: readonly CollectionConditionValueOption[]): readonly CollectionConditionValueOption[] {
   const seen = new Set<string>();
-  const unique = field.valueOptions.filter((option) => {
+  return options.filter((option) => {
     const key = valueKey(option.value);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  const ordered = [...unique.filter(first), ...unique.filter((option) => !first(option))];
-  const items: CollectionConditionMenuItem[] = ordered.map((option) => ({
-    id: encodeId([options.searchResult === true ? 'search-value' : 'value', field.id, valueKey(option.value), rowId]),
-    label: optionLabel(option),
-    kind: 'checkbox' as const,
-    checked: checked(option),
-    ...(option.disabled === true ? { disabled: true } : {}),
-    ...(option.count === undefined ? {} : { meta: String(option.count) }),
-    ...(option.icon === undefined ? {} : { icon: option.icon }),
-    ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
-    ...(option.person === undefined ? {} : { person: option.person }),
-  }));
-  if (field.valuesLoading === true) {
-    items.push({ id: `${ID_PREFIX}loading:${field.id}`, label: source.labels.loadingValues, disabled: true });
+}
+
+type ConditionValueItemOptions = Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string>; searchResult?: boolean }>;
+
+/** Project the token's active field, with the values checked at open leading the list. */
+export function buildCollectionConditionValueItems(
+  source: CollectionConditionSource,
+  field: CollectionConditionField,
+  options: ConditionValueItemOptions = {},
+): readonly CollectionConditionValueMenuItem[] {
+  return projectConditionValueItems(source, field, uniqueConditionOptions(field.valueOptions), options);
+}
+
+function projectConditionValueItems(
+  source: CollectionConditionSource,
+  field: CollectionConditionField,
+  choices: readonly CollectionConditionValueOption[],
+  options: ConditionValueItemOptions,
+): CollectionConditionValueMenuItem[] {
+  const rowId = options.rowId ?? null;
+  const row = liveRow(rowFor(source.model, field.id, rowId));
+  const checked = (option: CollectionConditionValueOption) => row !== null && isCollectionConditionOptionPicked(row.values, option);
+  const pinned = options.checkedAtOpen;
+  const leading: CollectionConditionValueMenuItem[] = [];
+  const remaining: CollectionConditionValueMenuItem[] = [];
+  for (const option of choices) {
+    const key = valueKey(option.value);
+    const isChecked = checked(option);
+    const destination = (pinned === undefined ? isChecked : pinned.has(key)) ? leading : remaining;
+    destination.push({
+      id: encodeId([options.searchResult === true ? 'search-value' : 'value', field.id, key, rowId]),
+      label: optionLabel(option),
+      kind: 'checkbox',
+      checked: isChecked,
+      ...(options.searchResult === true ? { subtitle: field.label } : {}),
+      ...(option.disabled === true ? { disabled: true } : {}),
+      ...(option.count === undefined ? {} : { meta: String(option.count) }),
+      ...(option.icon === undefined ? {} : { icon: option.icon }),
+      ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
+      ...(option.person === undefined ? {} : { person: option.person }),
+    });
   }
-  return items;
+  if (field.valuesLoading === true && options.searchResult !== true) {
+    remaining.push({ id: `${ID_PREFIX}loading:${field.id}`, label: source.labels.loadingValues, disabled: true });
+  }
+  return leading.concat(remaining);
 }
 
 /** The values a submenu draws: a host picker or a time form in its surface, else its value rows with their search. */
@@ -249,6 +269,7 @@ function valueSubmenu(
   field: CollectionConditionField,
   input: Readonly<{
     rowId: string | null;
+    readOptions: () => readonly CollectionConditionValueOption[];
     checkedAtOpen?: ReadonlySet<string>;
     renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
   }>,
@@ -269,7 +290,8 @@ function valueSubmenu(
   }
   return {
     ...base,
-    items: buildCollectionConditionValueItems(source, field, input),
+    items: [],
+    readChoices: () => projectConditionValueItems(source, field, input.readOptions(), input),
     search: { placeholder: labels.valueSearch(field.label) },
     emptyLabel: labels.noValues(field.label),
   };
@@ -286,47 +308,61 @@ function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): 
       || (field.kind === 'time' && canAuthorTime)));
 }
 
-/**
- * The filter menu's rows for the current query. Properties lead (grouped as the list orders them); a query also finds
- * values by their words, each said with its property ("In progress · Status"). The host's shared menu filters and
- * draws them; the Views section is the host's to append.
- */
-export function buildCollectionConditionMenu(
-  source: CollectionConditionSource,
-  input: Readonly<{
-    query: string;
-    /** Values checked when the menu opened, per field: they lead their list for as long as it stays open. */
-    checkedAtOpen?: ReadonlyMap<string, ReadonlySet<string>>;
-    renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
-  }>,
-): Readonly<{ items: readonly CollectionConditionMenuItem[]; groups: readonly CollectionConditionMenuGroup[] }> {
-  const fields = menuFields(source, input.renderTimeValues !== undefined);
-  const property = (field: CollectionConditionField): CollectionConditionMenuItem => {
+type ConditionMenuOptions = Readonly<{
+  /** Values checked when the menu opened, per field: they lead their list for as long as it stays open. */
+  checkedAtOpen?: ReadonlyMap<string, ReadonlySet<string>>;
+  renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
+}>;
+
+/** The open funnel's property rows and the values it can find by their labels. */
+export function prepareCollectionConditionMenu(source: CollectionConditionSource, input: ConditionMenuOptions) {
+  const fields = menuFields(source, input.renderTimeValues !== undefined).map((field) => {
     const icon = field.icon === undefined ? {} : { icon: field.icon };
-    if (isOneChoice(field, source)) {
-      return { id: encodeId(['field', field.id]), label: field.label, kind: 'checkbox',
-        checked: liveRow(rowFor(source.model, field.id, null)) !== null, ...icon };
-    }
+    const oneChoice = isOneChoice(field, source);
+    let options: readonly CollectionConditionValueOption[] | undefined;
+    const readOptions = () => options ??= uniqueConditionOptions(field.valueOptions);
     const checkedAtOpen = input.checkedAtOpen?.get(field.id);
-    return { id: encodeId(['field', field.id]), label: field.label, ...icon,
-      submenu: valueSubmenu(source, field, { rowId: null,
+    const property: CollectionConditionMenuItem = oneChoice
+      ? { id: encodeId(['field', field.id]), label: field.label, kind: 'checkbox',
+        checked: liveRow(rowFor(source.model, field.id, null)) !== null, ...icon }
+      : { id: encodeId(['field', field.id]), label: field.label, ...icon, submenu: valueSubmenu(source, field, {
+        rowId: null, readOptions,
         ...(checkedAtOpen === undefined ? {} : { checkedAtOpen }),
         ...(input.renderTimeValues === undefined ? {} : { renderTimeValues: input.renderTimeValues }) }) };
-  };
+    return { field, property, oneChoice, readOptions };
+  });
   const groupsIn = source.fieldGroups ?? [];
   const grouped = new Set(groupsIn.flatMap((group) => group.fieldIds));
-  const items = fields.filter((field) => !grouped.has(field.id)).map(property);
+  const items = fields.filter(({ field }) => !grouped.has(field.id)).map(({ property }) => property);
   const groups = groupsIn.map((group) => ({
     id: group.id, title: group.title,
-    items: group.fieldIds.flatMap((id) => fields.filter((field) => field.id === id)).map(property),
+    items: group.fieldIds.flatMap((id) => fields.filter(({ field }) => field.id === id).map(({ property }) => property)),
   })).filter((group) => group.items.length > 0);
-  const needle = input.query.trim().toLocaleLowerCase();
-  if (needle === '') return { items, groups };
-  // A search result and its submenu row can coexist in the same menu tree. Each has its own id and the same edit.
-  const values = fields.filter((field) => !isOneChoice(field, source)).flatMap((field) =>
-    buildCollectionConditionValueItems(source, field, { searchResult: true }).filter((item) => item.kind === 'checkbox'
-      && item.label.toLocaleLowerCase().includes(needle)).map((item) => ({ ...item, subtitle: field.label })));
-  return { items: [...items, ...values], groups };
+  const search = (query: string) => {
+    const needle = query.trim().toLocaleLowerCase();
+    if (needle === '') return items;
+    // Search results can coexist with their submenu rows. Each has its own id and the same edit.
+    const values = fields.flatMap(({ field, oneChoice, readOptions }) => oneChoice ? [] :
+      projectConditionValueItems(source, field, readOptions().filter(option => optionLabel(option).toLocaleLowerCase().includes(needle)),
+        { searchResult: true }));
+    return [...items, ...values];
+  };
+  return { groups, search };
+}
+
+/** A snapshot for callers reading descriptors directly. Submenu values are read on access. */
+export function buildCollectionConditionMenu(
+  source: CollectionConditionSource,
+  input: ConditionMenuOptions & Readonly<{ query: string }>,
+): Readonly<{ items: readonly CollectionConditionMenuItem[]; groups: readonly CollectionConditionMenuGroup[] }> {
+  const menu = prepareCollectionConditionMenu(source, input);
+  const snapshot = (item: CollectionConditionMenuItem): CollectionConditionMenuItem => {
+    if (item.kind === 'checkbox' || item.submenu?.readChoices === undefined) return item;
+    const { readChoices, ...submenu } = item.submenu;
+    let items: readonly CollectionConditionValueMenuItem[] | undefined;
+    return { ...item, submenu: { ...submenu, get items() { return items ??= readChoices(); } } };
+  };
+  return { items: menu.search(input.query).map(snapshot), groups: menu.groups.map(group => ({ ...group, items: group.items.map(snapshot) })) };
 }
 
 /** The values checked now, per field: what `buildCollectionConditionMenu` pins first while it stays open. */

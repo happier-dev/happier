@@ -94,6 +94,7 @@ export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor }>;
 
 export type DropdownMenuSubmenu = Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
+    readChoices?: () => ReadonlyArray<DropdownMenuItem>;
     /**
      * Content instead of items (a filter editor beside its row): drawn in the submenu's own surface. Choices
      * inside it leave the submenu open; Escape, Left and the pointer leaving return to the menu.
@@ -492,7 +493,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
         : undefined;
     const toSelectableItem = (item: DropdownMenuItem): SelectableMenuItem => {
             // A submenu with no rows still opens when it says why (its empty line) or loads them on open.
-            const hasSubmenu = Boolean(item.submenu && (item.submenu.items.length > 0 || item.submenu.renderContent
+            const hasSubmenu = Boolean(item.submenu && (item.submenu.items.length > 0 || item.submenu.readChoices || item.submenu.renderContent
                 || item.submenu.emptyLabel || item.submenu.onOpen));
             return {
                 id: item.id,
@@ -600,6 +601,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
         if (!activeSubmenu) return null;
         return findMenuItem(activeSubmenu.itemId) ?? null;
     }, [activeSubmenu, findMenuItem]);
+    const openSubmenu = props.open ? activeSubmenuItem?.submenu : undefined;
+    const activeSubmenuItems = React.useMemo(() => openSubmenu?.readChoices?.() ?? openSubmenu?.items,
+        [openSubmenu]);
     React.useEffect(() => {
         if (!props.open && activeSubmenu) {
             setActiveSubmenu(null);
@@ -899,13 +903,13 @@ export function DropdownMenu(props: DropdownMenuProps) {
         commitSelection(item.id);
     }, [commitSelection, handleCreate, props, selection]);
     const handleSubmenuSelect = React.useCallback((itemId: string) => {
-        if (activeSubmenuItem?.submenu?.items.some((item) => item.id === itemId && item.keepMenuOpen)) {
+        if (activeSubmenuItems?.some((item) => item.id === itemId && item.keepMenuOpen)) {
             props.onSelect(itemId, selection);
             return;
         }
         setActiveSubmenu(null);
         commitSelection(itemId);
-    }, [activeSubmenuItem, commitSelection, props, selection]);
+    }, [activeSubmenuItems, commitSelection, props, selection]);
 
     const overlayArrowCfg = React.useMemo((): Omit<Exclude<FloatingOverlayArrow, boolean>, 'placement'> | null => {
         const arrow = props.overlayArrow;
@@ -1067,7 +1071,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                 onOpenChange={(next) => {
                                     if (!next) setActiveSubmenu(null);
                                 }}
-                                items={activeSubmenuItem.submenu.items}
+                                items={activeSubmenuItems ?? activeSubmenuItem.submenu.items}
                                 onSelect={handleSubmenuSelect}
                                 trigger={null}
                                 placement={activeSubmenuItem.submenu.placement ?? 'auto-horizontal'}

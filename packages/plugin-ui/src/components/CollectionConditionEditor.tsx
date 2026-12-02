@@ -2,9 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Platform, View } from 'react-native';
 
 import {
-  buildCollectionConditionMenu,
   buildCollectionConditionValueItems,
   HappierCollectionConditionTimeValues,
+  prepareCollectionConditionMenu,
   readCollectionConditionCheckedValues,
   resolveCollectionConditionMenuSelection,
   resolveCollectionConditionOperatorEdit,
@@ -153,8 +153,8 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
   const { labels } = filter;
   const menu = useMemo(() => {
     if (!open) return null;
-    const built = buildCollectionConditionMenu(filter, {
-      query, renderTimeValues, ...(checkedAtOpen.current === null ? {} : { checkedAtOpen: checkedAtOpen.current }),
+    const built = prepareCollectionConditionMenu(filter, {
+      renderTimeValues, ...(checkedAtOpen.current === null ? {} : { checkedAtOpen: checkedAtOpen.current }),
     });
     const groups: MenuGroup[] = built.groups.map((group) => ({ id: group.id, accessibilityLabel: group.title, items: asMenuItems(group.items) }));
     if (views !== undefined) {
@@ -163,8 +163,9 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
         ...(views.onSave === undefined ? [] : [{ id: SAVE_VIEW_ID, label: labels.saveView, icon: 'book' as const }]),
       ] });
     }
-    return { items: asMenuItems(built.items), groups };
-  }, [filter, labels, open, query, renderTimeValues, views]);
+    return { search: built.search, groups };
+  }, [filter, labels, open, renderTimeValues, views]);
+  const items = useMemo(() => menu === null ? NO_ITEMS : asMenuItems(menu.search(query)), [menu, query]);
   const onSelect = useCallback((id: string) => {
     if (id === SAVE_VIEW_ID) { setOpen(false); views?.onSave?.(); return; }
     if (views?.selectItem(id)) { setOpen(false); return; }
@@ -197,7 +198,7 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
       triggerAccessibilityLabel={props.trigger === 'add' ? labels.add : named}
       placement="bottom"
       sheet={{ title: labels.title, ...(done === undefined ? {} : { footer: done }) }}
-      items={menu?.items ?? NO_ITEMS}
+      items={items}
       groups={menu?.groups ?? NO_GROUPS}
       radioGroups={views?.radioGroups ?? NO_RADIO_GROUPS}
       showGroupLabels

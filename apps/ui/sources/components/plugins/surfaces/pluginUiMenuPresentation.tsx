@@ -50,9 +50,16 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
         ...(item.submenu ? { submenu: projectSubmenu(item.submenu) } : {}),
     });
     const projectSubmenu = (submenu: NonNullable<MenuItem['submenu']>): DropdownMenuSubmenu => {
-        const content = submenu.content;
+        const { content, readChoices } = submenu;
         return {
             items: submenu.items.map(child => project(child)),
+            ...(readChoices ? {
+                readChoices: () => {
+                    const choices = readChoices();
+                    resolveHappierMenuContent({ items: [...allItems, ...choices] });
+                    return choices.map(child => project(child));
+                },
+            } : {}),
             title: submenu.title,
             ...(submenu.search ? { search: true, searchPlaceholder: submenu.search.placeholder } : {}),
             ...(submenu.emptyLabel === undefined ? {} : { emptyLabel: submenu.emptyLabel }),

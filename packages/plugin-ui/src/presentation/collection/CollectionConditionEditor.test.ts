@@ -149,7 +149,7 @@ describe('the filter menu (polish lab filters:menu)', () => {
     const { source } = list(sessionWorkFilterFields, normalizeSessionListFilterV1({}), {
       fields: { projects: { label: 'Projects', valueOptions: [
         { value: project, label: 'Tools' },
-        { value: { ...project }, label: 'Tools' },
+        { value: { ...project }, label: 'Tools Alias' },
         { value: { ...project, serverId: 'home-b' }, label: 'Tools on Home B' },
       ] } },
     });
@@ -158,11 +158,35 @@ describe('the filter menu (polish lab filters:menu)', () => {
     const results = buildCollectionConditionMenu(source(), { query: 't' }).items
       .filter(item => item.subtitle === 'Projects');
     expect(results.map(item => item.label)).toEqual(['Tools', 'Tools on Home B']);
+    expect(buildCollectionConditionMenu(source(), { query: 'alias' }).items
+      .filter(item => item.subtitle === 'Projects')).toEqual([]);
     expect(options.map(item => item.label)).toEqual(['Tools', 'Tools on Home B']);
     expect(new Set([...options, ...results].map(item => item.id)).size).toBe(4);
     const edit = resolveCollectionConditionMenuSelection(source(), results[0]!.id);
     expect(edit).toMatchObject({ type: 'add', condition: { fieldId: 'projects', values: [project] } });
     expect(resolveCollectionConditionMenuSelection(source(), options[0]!.id)).toEqual(edit);
+  });
+
+  it('only builds rows matching each changed query while the value submenu stays unopened', () => {
+    const reads: string[] = [];
+    const option = (value: string) => ({
+      value,
+      label: value,
+      get count() {
+        reads.push(value);
+        return undefined;
+      },
+    });
+    const stage = stageList({
+      ...STAGE_DECLARATION,
+      valueOptions: [option('Ready'), option('Blocked'), option('Shipped')],
+    });
+    const source = stage.source();
+    buildCollectionConditionMenu(source, { query: 'nothing' });
+    expect(reads.splice(0)).toEqual([]);
+    const matches = buildCollectionConditionMenu(source, { query: 'block' }).items;
+    expect(reads).toEqual(['Blocked']);
+    expect(row(matches, 'Blocked')).toMatchObject({ kind: 'checkbox', subtitle: 'Stage' });
   });
 
   it("adds a condition from a property's values, checks it at once, and lists the property with its declared glyph", () => {

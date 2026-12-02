@@ -149,6 +149,39 @@ function PropertyMoreHarness({ onParent, empty = false }: Readonly<{ onParent: (
     </PluginUiProvider>;
 }
 
+function CountedFilterHarness({ reads, onChange }: Readonly<{
+    reads: string[];
+    onChange: NonNullable<React.ComponentProps<typeof AuthorComponents.CollectionFilterMenu>['filter']['onChange']>;
+}>) {
+    const context = React.useMemo(() => createSurfaceContext(), []);
+    const host = React.useMemo(() => createPluginUiPrivatePresentationHost(undefined), []);
+    const filter = React.useMemo(() => {
+        const choices = (labels: string[]) => labels.map(label => ({
+            value: label,
+            label,
+            get count() {
+                reads.push(label);
+                return undefined;
+            },
+        }));
+        return {
+            model: { rows: [], availableFields: [
+                { id: 'projects', label: 'Projects', kind: 'set' as const, operators: ['is' as const],
+                    valueOptions: choices(['Tools', 'Workspace']) },
+                { id: 'tags', label: 'Tags', kind: 'set' as const, operators: ['is' as const],
+                    valueOptions: choices(['Urgent', 'Deferred']) },
+            ] },
+            labels: AuthorComponents.buildCollectionConditionEditorLabels((_key, fallback) => fallback),
+            onChange,
+        };
+    }, [onChange, reads]);
+    return <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+            <AuthorComponents.CollectionFilterMenu filter={filter} testID="counted-filter" />
+        </PluginUiPresentationHostProviderInternal>
+    </PluginUiProvider>;
+}
+
 function SubmenuHarness({ component: MenuComponent = Menu, onSelect }: Readonly<{
     component?: typeof Menu;
     onSelect: (id: string) => void;
@@ -395,6 +428,45 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             await act(async () => storage.setState({ isDataReady: before.isDataReady, sessions: before.sessions,
                 sessionListRowsByServerId: before.sessionListRowsByServerId, sessionListIndexByServerId: before.sessionListIndexByServerId }));
         }
+    });
+
+    it('materializes only matching filter values or an opened submenu through the app menu host', async () => {
+        const reads: string[] = [];
+        const onChange = vi.fn();
+        const trigger = await renderDropdown(<CountedFilterHarness reads={reads} onChange={onChange} />, 'counted-filter');
+        await act(async () => { dispatchPointerPress(trigger); await waitForPopoverCommit(); });
+        const search = document.querySelector<HTMLInputElement>('input[placeholder="Add filter…"]')!;
+        expect(search).not.toBeNull();
+        expect(reads).toEqual([]);
+
+        const type = (input: HTMLInputElement, query: string) => act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, query);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await type(search, 'nothing');
+        expect(reads).toEqual([]);
+        await type(search, 'urge');
+        expect(reads).toEqual(['Urgent']);
+
+        await type(search, '');
+        const projects = document.querySelector<HTMLElement>('[role="button"][aria-label="Projects"]')!;
+        expect(projects).not.toBeNull();
+        await act(async () => dispatchPointerPress(projects));
+        const values = await vi.waitFor(() => {
+            const field = document.querySelector<HTMLInputElement>('input[placeholder="Projects…"]');
+            expect(field).not.toBeNull();
+            return field!;
+        });
+        expect(reads).toEqual(['Urgent', 'Tools', 'Workspace']);
+        await type(values, 'Tools');
+        await act(async () => {
+            values.focus();
+            values.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        await vi.waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith({
+            type: 'add', condition: { fieldId: 'projects', operator: 'is', values: ['Tools'] },
+        }));
+        expect(trigger.getAttribute('aria-expanded')).toBe('true');
     });
 
     it.each([Menu, Dropdown, ContextMenu])('opens public submenus with Right and returns with Left before selecting a leaf (%s)', async (component) => {
