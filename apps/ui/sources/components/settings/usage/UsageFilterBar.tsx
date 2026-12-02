@@ -18,7 +18,7 @@ import { isUsageScopeFilterNarrowed, USAGE_SCOPE_FILTER_ALL, USAGE_SOURCES_SHOW_
 import { useUsageAgentColor } from './usageAccent';
 import { UsageAgentMark } from './widgets/usageBodyKit';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { CurrentUiContextCommandInvocation, CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 const COST_BASIS_TITLE = { auto: 'usage.board.page.costBasisAuto', reported: 'usage.board.page.costBasisReported',
     estimated: 'usage.board.page.costBasisEstimated', api_equivalent: 'usage.board.page.factApiEquivalent' } as const;
@@ -49,8 +49,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
     /** The usage read that tells which cost bases exist has not answered yet. */
     costBasisPending: boolean;
-    onPeriodChange(period: UsagePeriod, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
-    onCostBasisChange(costBasis: UsageWidgetPageScope['costBasis'], callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
+    onPeriodChange(period: UsagePeriod, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): ReturnType<CurrentUiContextLocalCommand['invoke']>;
+    onCostBasisChange(costBasis: UsageWidgetPageScope['costBasis'], callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): ReturnType<CurrentUiContextLocalCommand['invoke']>;
     /** The metrics offered, in order; the account page's are `usageTokensCostMetricOptions()`. */
     metricOptions: readonly Readonly<{ id: M; label: string }>[];
     /** The shown metric; `null` when the displayed widgets differ or none is shown. */
@@ -174,7 +174,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             })),
             selectedId: props.costBasis,
             onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
-              void props.onCostBasisChange(id as UsageWidgetPageScope['costBasis'], callerContext, invocation);
+              return props.onCostBasisChange(id as UsageWidgetPageScope['costBasis'], callerContext, invocation);
             },
             testID: `${props.testID}.costBasis`,
           },
@@ -232,7 +232,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             selectedId: props.period,
             // The chooser's caller and foreground invocation travel with the choice, as the basis and scopes do.
             onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
-              void props.onPeriodChange(id as UsagePeriod, callerContext, invocation);
+              return props.onPeriodChange(id as UsagePeriod, callerContext, invocation);
             },
             testID: `${props.testID}.period`,
           }

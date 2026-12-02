@@ -1,7 +1,7 @@
 import type * as React from 'react';
 import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { CurrentUiContextCommandInvocation, CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { SelectionListDynamicSectionCache } from './selectionListDynamicSectionCache';
 
 import { SELECTION_LIST_STATUS_VARIANTS } from '@happier-dev/plugin-ui/components';
@@ -196,6 +196,10 @@ export type SelectionListFilterOption = Readonly<{
  * its own chooser (`renderPopoverContent`, e.g. the machine list the machine owner already has).
  * A filter with neither is a fixed scope: the chip shows the value and does not open.
  */
+type SelectionHandler<Args extends unknown[]> =
+    | ((...args: Args) => void)
+    | ((...args: Args) => ReturnType<CurrentUiContextLocalCommand['invoke']>);
+
 export type SelectionListFilter = Readonly<{
     id: string;
     /** What is being chosen ("Agent", "Machine"): the chip's accessible name is `<label>: <value>`. */
@@ -253,7 +257,7 @@ export type SelectionListFilter = Readonly<{
     selectedId?: string | null;
     /** Several choices at once: these rows are checked, the popover stays open, `onChange` gets the toggled id. */
     selectedIds?: ReadonlySet<string>;
-    onChange?: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    onChange?: SelectionHandler<[id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation]>;
     /** The canonical owner's own chooser. `close` dismisses the popover. */
     renderPopoverContent?: (context: Readonly<{ close: () => void; maxHeight: number }>) => React.ReactNode;
     /** Controlled popover state, for a page state that opens the filter ("Choose another"). */
@@ -428,7 +432,7 @@ export type SelectionListProps = Readonly<{
     inputValueEllipsizeMode?: SelectionListTextEllipsizeMode;
     onChangeInputValue?: (next: string) => void;
     /** Called when an option is selected (may close the popover). */
-    onSelect: (id: string, option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    onSelect: SelectionHandler<[id: string, option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation]>;
     /**
      * Cmd/Ctrl+Enter on the focused row: the row's secondary commit ("Add and place"). Without it,
      * Cmd/Ctrl+Enter selects like Enter.

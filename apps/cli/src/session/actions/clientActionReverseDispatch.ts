@@ -164,13 +164,13 @@ export function createClientActionReverseDispatcher(
       } });
     } catch { return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' }; }
     // A Session caller's parent stays admitted here while the App answers; its
-    // declared Workflow children return to this caller rather than to App relay.
+    // declared children return to this caller for ordinary Session admission.
     const parentRequestId = context.actionRequestId?.trim();
     const parentAccountId = context.externalActionExecutionAuthorization?.binding.accountId ?? context.runtimeAccountId;
     const releaseParent = context.actionCaller?.kind === 'session' && context.authority !== 'present_user'
       && parentRequestId && parentAccountId && executeChild
       ? retainAdmittedClientActionParent(parentRequestId, {
-        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, executeChild,
+        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, actionId, executeChild,
       })
       : null;
     let issued = false;

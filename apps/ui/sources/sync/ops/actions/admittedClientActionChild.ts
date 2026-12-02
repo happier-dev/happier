@@ -15,7 +15,7 @@ export type AdmittedClientActionParent = Readonly<{
 }>;
 
 /**
- * Return a Session caller's Workflow child to the daemon holding its admitted
+ * Return a Session caller's child to the daemon holding its admitted
  * parent. This App names the parent and supplies operands only; the daemon owns
  * the caller, Session, Run and Account facts.
  */

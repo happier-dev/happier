@@ -1,3 +1,4 @@
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
     TeamCredentialResourceActivityPageV1Schema,
     TeamCredentialResourceEntitledPageV1Schema,
@@ -578,13 +579,15 @@ export function queryTeamCredentialUsage(params: Readonly<{
     scope: ServerAccountScope;
     input: TeamCredentialUsageQueryInputV1;
     signal?: AbortSignal;
+    executeRead?: Parameters<typeof runTeamAction>[0]['executeRead'];
 }>): Promise<TeamCredentialOutcome<TeamCredentialUsageQueryResultV1>> {
     return runTeamAction({
         scope: params.scope,
-        actionId: 'teams.credentials.usage.query',
+        actionId: TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1,
         signal: params.signal,
         input: params.input,
-        parse: (value) => TeamCredentialUsageQueryResultV1Schema.parse(value),
+        executeRead: params.executeRead,
+        outputSchema: TeamCredentialUsageQueryResultV1Schema,
     });
 }
 

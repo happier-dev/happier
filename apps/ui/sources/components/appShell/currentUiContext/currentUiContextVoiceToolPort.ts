@@ -515,7 +515,8 @@ export function createCurrentUiContextVoiceToolPort(
                 // The local update may itself republish this mount. Preserve
                 // its known settlement; the callback fences its effect boundary.
                 return await resolved.command.invoke({ signal: mergedSignal.signal,
-                    context: request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' },
+                    context: { ...(request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' }),
+                        signal: mergedSignal.signal },
                     ...(request.input === undefined ? {} : { input: request.input }) });
             } catch {
                 return isCurrent() ? internalError() : stale();

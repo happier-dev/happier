@@ -26,13 +26,13 @@
 import type { GestureResponderEvent } from 'react-native';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { SelectionListOption, SelectionListStep } from './_types';
+import type { SelectionListOption, SelectionListProps, SelectionListStep } from './_types';
 import { readSelectionListSectionDisclosureSectionId } from './selectionListSectionDisclosure';
 
 export type ActivateSelectionListRowArgs = Readonly<{
     option: SelectionListOption;
     event?: GestureResponderEvent;
-    onSelect: (id: string, option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    onSelect: SelectionListProps['onSelect'];
     context?: ActionExecutorContext;
     invocation?: CurrentUiContextCommandInvocation;
     onPushStep: (step: SelectionListStep) => void;
@@ -45,7 +45,7 @@ export type ActivateSelectionListRowArgs = Readonly<{
     onRequiresInput?: () => void;
 }>;
 
-export function activateSelectionListRow(args: ActivateSelectionListRowArgs): boolean {
+export function activateSelectionListRow(args: ActivateSelectionListRowArgs) {
     const { option, onSelect, onPushStep, onRequiresInput } = args;
     if (option.disabled === true) return false;
     if (option.requiresInputValue === true) {
@@ -63,7 +63,8 @@ export function activateSelectionListRow(args: ActivateSelectionListRowArgs): bo
     }
     if (args.context || args.invocation) {
         option.onSelect?.(args.event, args.context, args.invocation);
-        onSelect(option.id, option, args.context, args.invocation);
+        const result = onSelect(option.id, option, args.context, args.invocation);
+        if (result instanceof Promise) return result;
     } else {
         option.onSelect?.(args.event);
         onSelect(option.id, option);

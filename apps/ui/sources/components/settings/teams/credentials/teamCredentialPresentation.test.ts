@@ -1,3 +1,4 @@
+import { resolveTeamCredentialUsageStartTimeSeconds } from '@/hooks/teams/useTeamCredentialResources';
 import { describe, expect, it } from 'vitest';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 
@@ -22,7 +23,6 @@ import {
     recoveryDestinationIsNavigable,
     teamCredentialRecoveryPresentation,
     resourceConnectedServiceMarkId,
-    resolveTeamCredentialUsageStartTimeSeconds,
     teamCredentialListSharedState,
 } from './teamCredentialPresentation';
 

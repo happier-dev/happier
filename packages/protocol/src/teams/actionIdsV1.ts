@@ -1,6 +1,7 @@
 import { TEAM_DIRECTORY_ACTION_IDS_V1 } from './directory/actionIds.js';
 import { TEAM_IDENTITY_ACTION_IDS_V1 } from './identity/actionIds.js';
 import { TEAM_EXTERNAL_GROUP_BINDING_ACTION_IDS_V1 } from './externalGroupBindings/actionIds.js';
+export { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from './credentials/actionIdsV1.js';
 import { TEAM_CREDENTIAL_HOME_ACTION_IDS_V1, TEAM_CREDENTIAL_HOST_ACTION_IDS_V1 } from './credentials/actionIdsV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '../actions/operations/actionIdsV1.js';

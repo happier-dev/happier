@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
 import {
@@ -144,6 +144,8 @@ export async function runTeamAction<TValue>(params: Readonly<{
     /** Nested Actions retain the originating caller's surface and authority. */
     actionContext?: ActionExecutorContext;
     signal?: AbortSignal;
+    /** A mounted read delegates admission and approval settlement to its originating invocation. */
+    executeRead?: (actionId: ActionId, input: unknown, signal: AbortSignal) => Promise<ActionExecuteResult>;
     /**
      * Receives this intent's real answer once a deferred approval executes.
      * Supplying it is what turns the thrown pending error into a result-bearing
@@ -182,11 +184,16 @@ export async function runTeamAction<TValue>(params: Readonly<{
         ...params.executorOptions,
         hostActionApprovalLifetime: { actionId: params.actionId, signal, surface: 'ui' as const },
     } : params.executorOptions;
-    const execute = scopedHomeActionExecutor(params.scope, canConsumeHomeReadOutput ? {
-        ...executorOptions,
-        onHomeDomainReadResponse: actionId => { if (actionId === params.actionId) receivedHomeReadResponse = true; },
-    } : executorOptions);
-    const result = await (params.approval === 'surface_confirmed' ? execute.confirmed : execute)(params.actionId, params.input, actionContext);
+    let result: ActionExecuteResult;
+    if (params.executeRead && signal && read) {
+        result = await params.executeRead(params.actionId, params.input, signal);
+    } else {
+        const execute = scopedHomeActionExecutor(params.scope, canConsumeHomeReadOutput ? {
+            ...executorOptions,
+            onHomeDomainReadResponse: actionId => { if (actionId === params.actionId) receivedHomeReadResponse = true; },
+        } : executorOptions);
+        result = await (params.approval === 'surface_confirmed' ? execute.confirmed : execute)(params.actionId, params.input, actionContext);
+    }
 
     const outcome = classifyHomeActionOutcome(result, params.actionId);
     if (outcome.kind === 'failed') {

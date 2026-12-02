@@ -206,6 +206,16 @@ existing Draft Save Action. Use matching 0.3 development clients and daemons
 for these strict Action DTOs. Save writes the same Workflow definition and
 trigger formats.
 
+## Mounted Team credential Usage reads (unreleased 0.3)
+
+A Team Usage period selected by a Session caller returns its typed Home result
+through the existing client Action child request. The pending command's daemon
+matches the App's Account and Session and admits the ordinary Team Usage query
+for the original requester. Use matching 0.3 development App and daemon builds
+for this operation. An older daemon rejects the child with
+`invalid_action_input`. The Team Usage Home request and response keep their
+existing shapes.
+
 ## Next-prompt permission staging (unreleased 0.3)
 
 `session.permission_mode.set` accepts `applyTiming: next_prompt` and routes that invocation to a connected Happier client. The client writes the existing Session draft field. The private continuation carries the Agent's admitted permission inputs for this Action so the receiving executor can enforce its ceiling.

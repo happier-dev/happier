@@ -1,6 +1,12 @@
 import * as React from 'react';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type {
-    TeamCredentialUsageBreakdownDimensionV1,
     TeamCredentialUsageLimitV1,
     TeamCredentialUsageQueryInputV1,
     TeamCredentialUsageQueryResultV1,
@@ -73,7 +79,6 @@ import {
     usageBreakdownLabel,
     usageBreakdownPresentation,
     usageRequestMetricLabel,
-    resolveTeamCredentialUsageStartTimeSeconds,
 } from './teamCredentialPresentation';
 import { exportTeamCredentialUsageCsv } from './teamCredentialUsageExport';
 import {
@@ -167,38 +172,10 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     const catalogResource = view?.catalogResource ?? null;
     const aggregate = target.subject !== undefined;
 
-    const [period, setPeriod] = React.useState<UsagePeriod>('30days');
     const [metric, setMetric] = React.useState<UsageVolumeMetric>('tokens');
-    const [breakdown, setBreakdown] = React.useState<TeamCredentialUsageBreakdownDimensionV1 | null>(null);
     const [breakdownOpen, setBreakdownOpen] = React.useState(false);
-    // The same cost modes the personal usage dashboard offers. The Home resolves
-    // the effective cost under the chosen mode, so the request, its cursor and
-    // any export all carry it.
-    const [costMode, setCostMode] = React.useState<UsageCostMode>('auto');
     const [exportBusy, setExportBusy] = React.useState(false);
     const [exportNotice, setExportNotice] = React.useState<string | null>(null);
-    // The end stays stable between refreshes, but a refresh — explicit, or woken
-    // by the Home recording usage for this resource — always moves it to the
-    // current instant instead of pinning the route's mount time.
-    const [nowMs, setNowMs] = React.useState(() => Date.now());
-    // The filter strip's writers: this screen's own read, applied at once.
-    const changePeriod = React.useCallback(async (next: UsagePeriod) => { setPeriod(next); return true; }, []);
-    const changeCostMode = React.useCallback(async (next: UsageCostMode) => { setCostMode(next); return true; }, []);
-
-    const range = React.useMemo(() => Object.freeze({
-        startMs: resolveTeamCredentialUsageStartTimeSeconds(period, nowMs) * 1000,
-        endMs: nowMs,
-        granularity: getUsagePeriodDefinition(period).granularity,
-    }), [nowMs, period]);
-
-    const input = React.useMemo<TeamCredentialUsageQueryInputV1>(() => ({
-        ...target,
-        startMs: range.startMs,
-        endMs: range.endMs,
-        granularity: range.granularity,
-        costMode,
-        ...(breakdown === null ? {} : { breakdown }),
-    }), [breakdown, costMode, range, target]);
 
     // A Group or member allowance names who it governs. Both rosters belong to
     // the same authority that may read these rules at all, and neither is read
@@ -233,11 +210,39 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     const usageEnabled = featureEnabled && (aggregate || resource !== null || catalogResource !== null);
     const usage = useTeamCredentialUsage({
         scope,
-        input,
-        period,
+        target,
         resourceRevision: resource?.revision ?? catalogResource?.resourceRevision ?? null,
         enabled: usageEnabled,
     });
+    const { input, selection: { period, costMode, breakdown } } = usage;
+    const execution = useMountedActionExecution(usageEnabled ? scope : null);
+    const select = usage.select;
+    const changeFilters = React.useCallback(async (next: Parameters<typeof select>[0], caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => {
+        if (caller && !invocation) return projectActionResultForCurrentUiCommand({
+            ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable',
+        });
+        const result = await select(next, caller && invocation ? {
+            signal: caller.signal,
+            presentUser: isPresentUserHostInvocation(caller),
+            executeRead: async (actionId, query, signal) => {
+                const result = await invocation.execute(execution, actionId, query, { signal });
+                return isDeferredApprovalResult(result) ? resumeActionExecutionResult({
+                    result, actionId, actionInput: query, scope, signal, onApprovalPending: execution.approval.requestApproval,
+                }) : result;
+            },
+        } : undefined);
+        return projectActionResultForCurrentUiCommand(result);
+    }, [execution, scope, select]);
+    const changePeriod = React.useCallback((next: UsagePeriod, caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => changeFilters({ period: next }, caller, invocation), [changeFilters]);
+    const changeCostMode = React.useCallback((next: UsageCostMode, caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => changeFilters({ costMode: next }, caller, invocation), [changeFilters]);
+    useCurrentUiContextLocalCommands(usageEnabled ? USAGE_PERIODS.map(next => ({
+        key: `team-usage-period:${next}`,
+        title: t(getUsagePeriodDefinition(next).translationKey),
+        invoke: (_input, caller, invocation) => changePeriod(next, caller, invocation),
+    })) : [], { contextKey: JSON.stringify([scope.serverId, scope.accountId, target]) });
     const externalApiKeyLabelRequests = React.useMemo(() => (
         breakdown === 'external_api_key'
             ? (usage.result?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
@@ -254,16 +259,9 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         enabled: usageEnabled && breakdown === 'external_api_key',
     });
     const seriesMotion = useUsageSeriesMotion(usage.result?.series.length ?? 0);
-    // Refresh moves the end to the current instant; a reread on the same
-    // instant would otherwise leave the query identity unchanged.
     const refreshToNow = React.useCallback(() => {
-        const current = Date.now();
-        if (current === nowMs) {
-            void usage.reload();
-        } else {
-            setNowMs(current);
-        }
-    }, [nowMs, usage.reload]);
+        void select({ endMs: Date.now() });
+    }, [select]);
     useTeamCredentialUsageWriteRefresh({
         scope,
         ...target,
@@ -368,7 +366,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     const exportUnavailable = exportBusy || !usage.resultIsCurrentQuery;
     // One slot per bucket of the range: a period the Home recorded nothing for is an empty slot, not a skipped one.
     const recordedBuckets = new Map((result?.series ?? []).map((bucket) => [bucket.bucketStartMs, bucket] as const));
-    const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], range).map(({ bucketStartMs }) => {
+    const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], input).map(({ bucketStartMs }) => {
         const bucket = recordedBuckets.get(bucketStartMs);
         return {
             timestamp: Math.floor(bucketStartMs / 1000),
@@ -424,7 +422,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 seriesMotion={seriesMotion}
                 refreshing={usage.status === 'loading'} onRefresh={refreshToNow} />
 
-            <ItemGroup><DropdownMenu open={breakdownOpen} onOpenChange={setBreakdownOpen} selectedId={breakdown ?? 'none'} items={[{ id: 'none', testID: 'team-credential-usage-breakdown:none', title: t('teams.credentials.usage.breakdownNone') }, ...dimensions.map((id) => ({ id, testID: `team-credential-usage-breakdown:${id}`, title: usageBreakdownLabel(id) }))]} onSelect={(id) => setBreakdown(id === 'none' ? null : dimensions.find((dimension) => dimension === id) ?? breakdown)} itemTrigger={{ title: t('teams.credentials.usage.breakdownLabel'), subtitle: administers ? undefined : t('teams.credentials.usage.breakdownRestricted'), itemProps: { testID: 'team-credential-usage-breakdown-trigger' } }} /></ItemGroup>
+            <ItemGroup><DropdownMenu open={breakdownOpen} onOpenChange={setBreakdownOpen} selectedId={breakdown ?? 'none'} items={[{ id: 'none', testID: 'team-credential-usage-breakdown:none', title: t('teams.credentials.usage.breakdownNone') }, ...dimensions.map((id) => ({ id, testID: `team-credential-usage-breakdown:${id}`, title: usageBreakdownLabel(id) }))]} onSelect={(id) => { void select({ breakdown: id === 'none' ? null : dimensions.find((dimension) => dimension === id) ?? breakdown }); }} itemTrigger={{ title: t('teams.credentials.usage.breakdownLabel'), subtitle: administers ? undefined : t('teams.credentials.usage.breakdownRestricted'), itemProps: { testID: 'team-credential-usage-breakdown-trigger' } }} /></ItemGroup>
 
             {breakdown !== null && result !== null ? (
                 (result.breakdown ?? []).length === 0 ? (

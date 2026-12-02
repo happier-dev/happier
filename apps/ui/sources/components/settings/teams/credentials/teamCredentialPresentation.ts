@@ -30,23 +30,11 @@ import { resolveQualifiedConnectedServiceMarkId } from '@/components/settings/co
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
-import { resolveUsageQueryPeriod, type UsageRelativePeriod } from '@happier-dev/protocol/inputs/usageQuery';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 import { teamCredentialReconnectPresentation } from './sourceHealthPresentation';
 import { teamCredentialRecoveryPresentation, teamCredentialStatusPresentation, type TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
 import { teamCredentialBrokerMachineLabel } from './teamCredentialBrokerMachineSelection';
 export { resourceStateLabel, type TeamCredentialResourceState } from './readinessPresentation';
-
-/** Team Usage requires explicit numeric bounds; its All range keeps the existing epoch contract. */
-export function resolveTeamCredentialUsageStartTimeSeconds(period: UsageRelativePeriod, nowMs: number): number {
-    if (period === 'all') return 0;
-    if (period === 'today') {
-        const today = new Date(nowMs);
-        today.setHours(0, 0, 0, 0);
-        return Math.floor(today.getTime() / 1000);
-    }
-    return resolveUsageQueryPeriod({ period: { relative: period }, timeZoneOffsetMinutes: 0 }, nowMs).startMs! / 1000;
-}
 
 /** Member keys are Account identities; their titles consume the Members presentation rule. */
 export function usageBreakdownPresentation(

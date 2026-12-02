@@ -2,6 +2,7 @@ export const TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 = 'teams.credentials.create';
 export const TEAM_CREDENTIAL_GET_ACTION_ID_V1 = 'teams.credentials.get';
 export const TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 = 'teams.credentials.entitled.list';
 export const TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 = 'teams.credentials.update';
+export const TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 = 'teams.credentials.usage.query';
 export const TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 = 'teams.credentials.externalKeys.create';
 
 export function isTeamCredentialRetainedLabelActionIdV1(actionId: string):
@@ -29,7 +30,7 @@ export const TEAM_CREDENTIAL_HOME_ACTION_IDS_V1 = [
   'teams.credentials.limits.list',
   'teams.credentials.limits.upsert',
   'teams.credentials.limits.delete',
-  'teams.credentials.usage.query',
+  TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1,
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
   'teams.credentials.externalKeys.authorize',
   'teams.credentials.externalKeys.list',

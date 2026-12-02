@@ -95,10 +95,11 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const { onChange } = filter;
     const multiple = filter.selectedIds !== undefined;
     const handleSelect = React.useCallback((id: string, _option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+        const result = context || invocation ? onChange?.(id, context, invocation) : onChange?.(id);
+        // A pending read retains the chooser's command lifetime until it settles.
+        if (result instanceof Promise) return result.finally(() => { if (!multiple) setOpen(false); });
         // Several choices stay open: each row toggles until the viewer is done.
         if (!multiple) setOpen(false);
-        if (context || invocation) onChange?.(id, context, invocation);
-        else onChange?.(id);
     }, [multiple, onChange, setOpen]);
 
     const localCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {

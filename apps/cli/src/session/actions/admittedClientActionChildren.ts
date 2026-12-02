@@ -1,13 +1,16 @@
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import {
+  isMountedTeamCredentialUsageChildActionV1,
   UiActionChildExecuteRequestV1Schema,
   type UiActionDispatchResultV1,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 type AdmittedClientActionParent = Readonly<{
   accountId: string;
   sessionId: string;
+  actionId?: ActionId;
 }> & (
   | Readonly<{ executeChild(actionId: ActionId, input: unknown): Promise<ActionExecuteResult> }>
   | Readonly<{ executeChildAtMachine(actionId: ActionId, input: unknown, machineId: string): Promise<ActionExecuteResult> }>
@@ -57,6 +60,9 @@ export async function executeAdmittedClientActionChild(
   )
     return refused('admission_unavailable');
   const { actionId, input, targetMachineId } = request.data;
+  if (actionId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1
+    && !isMountedTeamCredentialUsageChildActionV1(parent.actionId, actionId))
+    return refused('admission_unavailable');
   const execution = targetMachineId
     ? 'executeChildAtMachine' in parent && await parent.executeChildAtMachine(actionId, input, targetMachineId)
     : 'executeChild' in parent && await parent.executeChild(actionId, input);

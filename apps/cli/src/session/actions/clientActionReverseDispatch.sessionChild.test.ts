@@ -61,6 +61,41 @@ const child = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('admitted client Action Session children', () => {
+  it('settles a mounted Team Usage read under the Session requester and refuses a different Team member', async () => {
+    const query = { resourceId: 'resource-1', startMs: 1, endMs: 2, granularity: 'day', costMode: 'auto' };
+    const view = { ...parent, runtimeAccountId: 'account-b', expectedAccountId: 'account-b',
+      actionRequestId: 'usage-command' };
+    const leafCalls: ActionExecutorContext[] = [];
+    let foreign: UiActionDispatchResultV1 | undefined;
+    let teamRead: UiActionDispatchResultV1 | undefined;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      homeDomainAction: async ({ context }) => {
+        if (context) leafCalls.push(context);
+        // The Home HTTP boundary refuses account-b for this resource. The
+        // installed Machine's custodian account-a has access.
+        return { ok: false, errorCode: context?.runtimeAccountId === 'account-b'
+          ? 'not_found_or_not_visible' : 'unexpected_custodian', error: 'team_usage_refused' };
+      },
+      clientActionExecute: createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: () => true,
+        callConnectedClientRpc: async (_method, _payload, options) => {
+          options.onIssued();
+          const request = child({ parentRequestId: 'usage-command', actionId: 'teams.credentials.usage.query', input: query });
+          foreign = await executeAdmittedClientActionChild(request, admittedBy('account-c'));
+          teamRead = await executeAdmittedClientActionChild(request, admittedBy('account-b'));
+          return { ok: true, result: teamRead };
+        },
+      })),
+    });
+
+    const result = await executor.execute('ui.current_context.command.invoke', { commandId: 'period-choice' }, view);
+    expect(foreign?.execution).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'not_found_or_not_visible' });
+    expect(leafCalls).toHaveLength(1);
+    expect(leafCalls[0]).toMatchObject({ runtimeAccountId: 'account-b', actionCaller: leaf, defaultSessionId: leaf.sessionId });
+  });
+
   it('admits a Session-leaf Workflow child with Session and requester attribution only while its parent is pending', async () => {
     const children: ActionExecutorContext[] = [];
     const refusals: UiActionDispatchResultV1[] = [];

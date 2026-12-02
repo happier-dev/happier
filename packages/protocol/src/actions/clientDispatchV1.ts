@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
@@ -20,6 +20,7 @@ import { isVoiceConversationActionId } from './voiceConversationActionFamily.js'
 import type { SocketRpcAnsweringClientCandidateV1 } from '../rpc/socket.js';
 import { AdmittedHostReviewedChildrenV1Schema, type AdmittedHostReviewedChildrenV1 } from './executor/hostReviewedChildrenV1.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '../teams/credentials/actionIdsV1.js';
 import { PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { LOCAL_CLI_PATH_EXPOSURE_SET_ACTION_ID_V1 } from './specs/localDaemonServiceActionIdsV1.js';
 export { withoutClientActionInput } from './clientActionInput.js';
@@ -219,6 +220,11 @@ export function isWorkflowObservationSetupChildActionV1(parentId: ActionId, chil
   return parentId === WORKFLOW_AUTHORING_ACTION_ID.draftSave && childId === ACTION_INVOKE_ACTION_ID_V1;
 }
 
+/** The mounted Usage control carries the original command's Session through the Home query. */
+export function isMountedTeamCredentialUsageChildActionV1(parentId: ActionId | undefined, childId: ActionId): boolean {
+  return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1;
+}
+
 /**
  * A child of a client Action the dispatching daemon admitted and is still awaiting.
  * It names that parent; caller, Session, Run and Account facts stay with the daemon.
@@ -231,7 +237,8 @@ export const UiActionChildExecuteRequestV1Schema = lazyZodSchema(() => z.strictO
   actionId: ActionIdSchema,
   input: z.unknown(),
 }).check(z.refine(request => (isWorkflowHostAdmittedChildActionIdV1(request.actionId)
-  || request.actionId === ACTION_INVOKE_ACTION_ID_V1) && Object.hasOwn(request, 'input'), { message: 'Invalid admitted client Action child', path: ['actionId'] })));
+  || request.actionId === ACTION_INVOKE_ACTION_ID_V1
+  || request.actionId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1) && Object.hasOwn(request, 'input'), { message: 'Invalid admitted client Action child', path: ['actionId'] })));
 export type UiActionChildExecuteRequestV1 = z.infer<typeof UiActionChildExecuteRequestV1Schema>;
 
 export const UiActionDispatchResultV1Schema = lazyZodSchema(() => z.strictObject({

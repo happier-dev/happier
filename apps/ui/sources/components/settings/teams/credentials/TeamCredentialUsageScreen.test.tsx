@@ -15,11 +15,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
-    router: async () => ({
-        useRouter: () => ({ push: routerPush, back: vi.fn(), replace: vi.fn() }),
-        useNavigation: () => ({ setOptions: vi.fn() }),
-        useLocalSearchParams: () => ({}),
-    }),
+    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module,
 });
 
 const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
@@ -237,6 +233,183 @@ async function chooseCostBasisOption(screen: RenderedUsage, option: string, befo
 }
 
 describe('TeamCredentialUsageScreen', () => {
+    it('settles one Home read per mounted period switch for the visible control and the Session Action', async () => {
+        const serverId = await addHome();
+        await harness.switchAccount(serverId, 'account-ada', { currentAccount: true });
+        await harness.selectHomes([serverId]);
+        const page = <TeamCredentialUsageScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />;
+        const home = harness.findByServerUrl('https://home-a.example');
+        if (!home?.token) throw new Error('Expected Team Home credentials');
+        const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } =
+            await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        installDisconnectedServerSocketBoundary();
+        const connection = await restoreServerAccountForTest({
+            serverUrl: home.serverUrl, accountId: 'account-ada', credentials: { token: home.token },
+            request: (input, init) => harness.request(input, init),
+        });
+        try {
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { expectHomePageReadCosts } = await import('@/dev/testkit/harness/expectHomePageReadCosts');
+            const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+                await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+            const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+            const { getUsagePeriodDefinition } = await import('@/sync/api/account/usagePeriods');
+            const { t } = await import('@/text');
+            const store = getStorage().getState();
+            store.applyMachines(Array.from({ length: 600 }, (_, i) => createMachineFixture({ id: `machine-${i}` })),
+                true, { sourceServerId: serverId, sourceAccountId: 'account-ada' });
+            const sessions = Array.from({ length: 1000 }, (_, i) => createSessionFixture({ id: `session-${i}`, serverId }));
+            store.applySessions(sessions);
+            const requesterSession = sessions[0]!;
+            harness.answer(serverId, `/v2/sessions/${requesterSession.id}`, { body: createPlainSessionByIdResponseFixture(requesterSession) });
+            const initial = usageResult({ totalTokens: 4200 });
+            const switched = usageResult({ totalTokens: 8400 });
+            let respondAfter: Promise<void> | undefined;
+            harness.answer(serverId, USAGE_QUERY_PATH, { select: input => ({
+                body: (input as { granularity: string }).granularity === 'hour' ? switched : initial,
+                respondAfter,
+            }) });
+            function Publication() {
+                const commands = useCurrentUiContextComposedCommands();
+                const enrichment = React.useMemo(() => ({ commands }), [commands]);
+                usePublishCurrentUiContext(enrichment);
+                return null;
+            }
+            const presented = (visible: boolean) => (
+                <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+                    <Publication />
+                    {visible ? page : null}
+                </CurrentUiContextCommandsProvider>
+            );
+            const screen = await expectHomePageReadCosts({
+                // The connected Account also refreshes App-wide catalog data.
+                // Only this Usage projection belongs to the mounted period's budget.
+                home: { get requests() { return harness.requestsFor(USAGE_QUERY_PATH).map(({ path }) => ({ path })); } },
+                mount: () => renderMountedCurrentUiContext(presented(true)),
+                leave: <>{presented(false)}</>,
+                returnTo: <>{presented(true)}</>,
+                settled: view => expect(view.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBe(false),
+                cold: { [USAGE_QUERY_PATH]: 1 },
+                returning: { [USAGE_QUERY_PATH]: 1 },
+                checkIdleTimers: false,
+            });
+
+            const executor = createDefaultActionExecutor();
+            const origin = { serverId, surface: 'agent', authority: 'account_automation',
+                actionCaller: { kind: 'session', sessionId: requesterSession.id, starterDepth: 0, turnDepth: 0 },
+                defaultSessionId: requesterSession.id } as const;
+            const inventory = await executor.execute('ui.current_context.read', {}, origin);
+            if (!inventory.ok) throw new Error(`Expected Team Usage context (${inventory.errorCode})`);
+            const byPeriod = (period: 'today' | '30days') => CurrentUiContextSnapshotV1Schema.parse(inventory.result).commands
+                .find(command => command.title === t(getUsagePeriodDefinition(period).translationKey));
+            expect(byPeriod('today'), 'the mounted period choice').toBeDefined();
+            const press = async () => {
+                const before = harness.requestsFor(USAGE_QUERY_PATH).length;
+                await act(async () => { screen.pressByTestId('team-credential-usage-filters.period:today'); });
+                await vi.waitFor(() => {
+                    expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(before + 1);
+                    expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBe(false);
+                });
+                return harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input;
+            };
+            const invoke = async (period: 'today' | '30days') => {
+                const command = byPeriod(period);
+                if (!command) throw new Error('Expected mounted period command');
+                const before = harness.requestsFor(USAGE_QUERY_PATH).length;
+                const held = createDeferred<void>();
+                respondAfter = held.promise;
+                let settled = false;
+                let outcome: Awaited<ReturnType<typeof executor.execute>> | undefined;
+                await act(async () => {
+                    const running = executor.execute('ui.current_context.command.invoke', { commandId: command.id }, origin)
+                        .then(result => { settled = true; return result; });
+                    try {
+                        await vi.waitFor(() => expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(before + 1));
+                        expect(settled, 'the command awaits the Home').toBe(false);
+                    } finally { held.resolve(undefined); respondAfter = undefined; }
+                    outcome = await running;
+                });
+                expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(before + 1);
+                return outcome;
+            };
+            const clickInput = await press();
+            expect(await invoke('30days')).toMatchObject({ ok: true, result: { value: initial } });
+            expect(await invoke('today')).toMatchObject({ ok: true, result: { value: switched } });
+            expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toEqual(clickInput);
+        } finally {
+            await connection.dispose();
+        }
+    });
+
+    it('keeps the mounted period command under the agent’s Team Usage admission', async () => {
+        const serverId = await addHome();
+        await harness.switchAccount(serverId, 'account-ada', { currentAccount: true });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
+        const home = harness.findByServerUrl('https://home-a.example');
+        if (!home?.token) throw new Error('Expected Team Home credentials');
+        const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } =
+            await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        installDisconnectedServerSocketBoundary();
+        const connection = await restoreServerAccountForTest({
+            serverUrl: home.serverUrl, accountId: 'account-ada', credentials: { token: home.token },
+            request: (input, init) => harness.request(input, init),
+        });
+        try {
+            const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+                await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+            const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+            const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const { getUsagePeriodDefinition } = await import('@/sync/api/account/usagePeriods');
+            const { t } = await import('@/text');
+            function Publication() {
+                const commands = useCurrentUiContextComposedCommands();
+                const enrichment = React.useMemo(() => ({ commands }), [commands]);
+                usePublishCurrentUiContext(enrichment);
+                return null;
+            }
+            const screen = await renderMountedCurrentUiContext(
+                <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+                    <Publication />
+                    <TeamCredentialUsageScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />
+                </CurrentUiContextCommandsProvider>,
+            );
+            await waitForTestId(screen, 'team-credential-usage-export');
+            const before = harness.requestsFor(USAGE_QUERY_PATH).length;
+            const executor = createDefaultActionExecutor();
+            const origin = { surface: 'agent', authority: 'account_automation' } as const;
+            const inventory = await executor.execute('ui.current_context.read', {}, origin);
+            if (!inventory.ok) throw new Error('Expected Team Usage context');
+            const period = CurrentUiContextSnapshotV1Schema.parse(inventory.result).commands
+                .find(command => command.title === t(getUsagePeriodDefinition('7days').translationKey));
+            expect(period).toBeDefined();
+            const storage = getStorage();
+            const settings = storage.getState().settings;
+            try {
+                storage.setState({ settings: { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                    v: 1, actions: { 'teams.credentials.usage.query': { disabledSurfaces: ['agent'] } },
+                }) } });
+                await act(async () => {
+                    expect(await executor.execute('ui.current_context.command.invoke', { commandId: period!.id }, origin))
+                        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                });
+                await waitForTestId(screen, 'team-credential-usage-error');
+                expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(before);
+            } finally { storage.setState({ settings }); }
+        } finally { await connection.dispose(); }
+    });
+
     it('shows previously observed usage while the return query refreshes and waits to offer exports', async () => {
         const serverId = await addHome();
         const exportId = 'team-credential-usage-export';

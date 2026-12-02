@@ -217,7 +217,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
-import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
@@ -2847,9 +2847,30 @@ function deferActionPort<T>(create: () => T): () => T {
       const { admittedClientActionId: _parentAction, admittedClientActionParent: _parentCustody, ...ordinaryOptions } = opts ?? {};
       return createDefaultActionExecutor(ordinaryOptions).execute(actionId, input, context);
     },
-    uiCurrentContextAction: (request) => opts?.uiCurrentContextAction
-      ? opts.uiCurrentContextAction(request)
-      : executeCurrentUiContextAction(request, { execute: executor.execute, context: request.context }),
+    uiCurrentContextAction: (request) => {
+      const { actionCaller, executeOrdinaryChildAction, serverId, runtimeAccountId } = request.context;
+      let context = request.context;
+      if (opts?.admittedClientActionId === request.actionId && actionCaller?.kind === 'session'
+          && context.authority !== 'present_user' && executeOrdinaryChildAction) {
+        const parent = opts.admittedClientActionParent;
+        context = { ...context, executeOrdinaryChildAction: (actionId, input, operation) => {
+          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)) {
+            return executeOrdinaryChildAction(actionId, input, operation);
+          }
+          // The answering App can send operands back only to the same Home and
+          // Account that supplied its pending Session command.
+          if (!parent || !serverId || !runtimeAccountId || !operation || operation.serverId !== serverId
+              || operation.expectedAccountId !== runtimeAccountId) {
+            return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+          }
+          return executeAdmittedClientActionChildAtMachine({ parent, serverId, accountId: runtimeAccountId,
+            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal });
+        } };
+      }
+      return opts?.uiCurrentContextAction
+        ? opts.uiCurrentContextAction({ ...request, context })
+        : executeCurrentUiContextAction({ ...request, context }, { execute: executor.execute, context });
+    },
     accountHomeContinuationAction: (request) => executeCurrentUiContextAction(request),
     sessionAuthoringOpen: args => openSessionAuthoringDraft(args, accountContext ?? undefined, opts?.sessionAuthoringPresentation),
     sessionSpaceMembershipSet: args => setSessionSpaceMembership(args, accountContext ?? undefined),
