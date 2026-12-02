@@ -790,7 +790,9 @@ export function RelationData(
         />
       }
       footer={<Stack gap="small">{selectionBar}{footer}</Stack>}
-      minListWidth={360}
+      // The grid scrolls sideways, so it needs room only for its key and a value or two: beside a row's detail it
+      // keeps its columns in a 600 px details pane (lab dbRail/table); a phone still reads it as named rows.
+      minListWidth={280}
       minDetailWidth={320}
       preferredListRatio={0.66}
       detailHeader={detailHeader}

@@ -45,7 +45,10 @@ it('opens the addressed database and relation through the existing navigation ho
   const { serverId, machineId, installationId } = descriptor.placement;
   const prefix = `~run-on/${serverId}/${machineId}/${installationId}/`;
   expect(result.subPath.startsWith(prefix)).toBe(true);
-  expect(decodeWorkbenchSubPath(result.subPath.slice(prefix.length))).toEqual({ target: descriptor.target, place, root: false });
+  // The address names the database, so a page that cannot reach it still says which one it is (lab dbFind/offline).
+  expect(decodeWorkbenchSubPath(result.subPath.slice(prefix.length))).toEqual({
+    target: descriptor.target, display: { engine: 'postgresql', label: 'Database', origin: 'api' }, place, root: false,
+  });
   expect(openSurface).toHaveBeenCalledWith(WORKBENCH_PAGE_VIEW_ID, undefined, { subPath: result.subPath, signal });
   expect(() => invokeOpenWorkbench({ descriptor, place: { mode: 'other' } }, { ui: { openSurface }, signal })).toThrow();
   await expect(invokeOpenWorkbench({ descriptor }, { ui: { openSurface }, signal: AbortSignal.abort() })).resolves.toEqual({ status: 'unavailable' });

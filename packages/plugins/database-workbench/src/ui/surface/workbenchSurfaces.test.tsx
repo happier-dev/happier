@@ -3039,7 +3039,8 @@ describe('Database workbench surfaces', () => {
         expect.objectContaining({
           view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }),
           // The database's root: the Overview beside the rail, and on a phone the rail itself (lab tablesp).
-          subPath: `~run-on/home/machine/installation/${savedDatabasePath}`,
+          subPath: `~run-on/home/machine/installation/${encodeWorkbenchRootSubPath(descriptor.target,
+            { engine: 'postgresql', label: 'billing_dev', origin: 'web' })}`,
         }),
       );
       expect(openSurface.mock.lastCall?.[0]).not.toHaveProperty('input');
@@ -3250,7 +3251,7 @@ describe('Database workbench surfaces', () => {
       expect(dispatch).toHaveBeenCalledTimes(2);
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }),
-        subPath: expect.stringContaining(encodeWorkbenchRootSubPath(target)),
+        subPath: expect.stringContaining(encodeWorkbenchRootSubPath(target, { engine: 'sqlite', label: path, origin: path })),
       }));
     } finally { await fixture.dispose(); }
   });
@@ -3501,6 +3502,27 @@ describe('Database workbench surfaces', () => {
       expect(executeAction.mock.calls.some(([call]) => call.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1))).toBe(false);
     } finally {
       await fixture.dispose();
+    }
+  });
+  it('keeps a table opened from the Session rail a grid in a 600 px details tab (lab dbRail/table)', async () => {
+    // DBW-FINAL-VISUAL cut 74: the details tab at 600 px dropped the grid to phone rows (key over a byline).
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'details-grid', mountNonce: 'details-grid' }, authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'data/public/invoices' }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' }, container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-details-grid' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      // A grid row says its values in their columns; a phone row says them in one line under its key.
+      expect(await fixture.queryByText('INV-2026-04812 · open')).toBeUndefined();
+    } finally {
+      await fixture.dispose();
+      width.mockRestore();
     }
   });
   it('says a database without row estimates or table sizes lists its tables by name, never "biggest first"', async () => {

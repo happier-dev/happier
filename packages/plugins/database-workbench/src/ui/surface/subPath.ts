@@ -72,8 +72,9 @@ export function encodeWorkbenchPageSubPath(
     installationId: input.installationId,
   };
   const prefix = `~run-on/${placement.serverId}/${placement.machineId}/${placement.installationId}/`;
-  // Managed read setup may refuse before the demand can return a descriptor.
-  const display = target.kind === 'managed_deployment' && descriptor
+  // The address names the database, so a page that cannot reach it (a stopped dev server, managed read setup that
+  // refuses before describing) still says which one it is. A bare file target has no descriptor; its path names it.
+  const display = descriptor
     ? { engine: descriptor.engine, label: descriptor.label, origin: databaseOriginName(descriptor.origin) }
     : undefined;
   return encodeWorkbenchSubPath(location, target, display, prefix);

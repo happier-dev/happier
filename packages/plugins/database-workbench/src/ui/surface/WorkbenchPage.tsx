@@ -280,7 +280,7 @@ function UnreachedWorkbenchLayout({ context, target, display, place, state }: Re
       stackedPane="detail"
       list={() => (
         <UnreachedWorkbenchRail
-          // A worktree target's address carries no display facts: the rail names it by its role, as the state does.
+          // An address written without a descriptor carries no display facts: the rail names it by its role, as the state does.
           name={display?.label ?? translate('plugins.database.rail.unnamed', 'This database')}
           facts={display ? databaseFacts({ engine: display.engine, origin: { label: display.origin } }) : ''}
           mode={place?.mode}
