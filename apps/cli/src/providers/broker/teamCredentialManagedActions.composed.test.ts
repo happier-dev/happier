@@ -3,13 +3,24 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
+import { Server } from 'socket.io';
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerActionOpenResponseV3Schema, type ProviderBrokerActionOpenRequestV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ApiClient } from '@/api/api';
-import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorizationResult,
+  verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { SIGNED_ROOT_ACTION_EXECUTE_PATH } from '@/daemon/externalActions/signedRootActionControl';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
@@ -114,6 +125,8 @@ describe('two-Account Team provisioner managed entry point', () => {
     const { registerQualifiedConnectedAccountCredentialRoutesV4 }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
     const { resolvePeerMediationGrantSigningConfig }: typeof import('../../../../server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1') = await import(server + 'app/machines/peer/mediation/mintDirectRouteGrantV1');
     const { registerExternalActionRoutes }: typeof import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes') = await import(server + 'app/api/routes/actions/registerExternalActionRoutes');
+    const { createExternalActionDaemonDispatcher }: typeof import('../../../../server/sources/app/api/socket/externalActionDispatcher') = await import(server + 'app/api/socket/externalActionDispatcher');
+    const { machinesRoutes }: typeof import('../../../../server/sources/app/api/routes/machines/machinesRoutes') = await import(server + 'app/api/routes/machines/machinesRoutes');
     const { registerPluginAvailabilityRoutes }: typeof import('../../../../server/sources/app/plugins/availability/routes') = await import(server + 'app/plugins/availability/routes');
     const { accountRoutes }: typeof import('../../../../server/sources/app/api/routes/account/accountRoutes') = await import(server + 'app/api/routes/account/accountRoutes');
     const { featuresRoutes }: typeof import('../../../../server/sources/app/api/routes/features/featuresRoutes') = await import(server + 'app/api/routes/features/featuresRoutes');
@@ -158,14 +171,25 @@ describe('two-Account Team provisioner managed entry point', () => {
       archiveDigestSha256: declaration.manifestDigestSha256,
       uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
-    registerExternalActionRoutes(app);
+    let receiveAction: Parameters<typeof createExternalActionDaemonDispatcher>[0]['forwardRpc'];
+    const signedControlOptions = manifest.id === BOAT.id && role === 'options' && brokerRealm;
+    if (signedControlOptions) {
+      machinesRoutes(app);
+      const { registerSessionListingRoutes }: typeof import('../../../../server/sources/app/api/routes/session/registerSessionListingRoutes') = await import(server + 'app/api/routes/session/registerSessionListingRoutes');
+      registerSessionListingRoutes(app);
+      registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: new Server(),
+        forwardRpc: request => {
+          if (!receiveAction) throw new Error('Requester Machine receiver not installed');
+          return receiveAction(request);
+        } }) });
+    } else registerExternalActionRoutes(app);
     registerTeamCredentialResourceRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
     registerPluginAvailabilityRoutes(app);
     accountRoutes(app);
     featuresRoutes(app);
     changesRoutes(app);
-    registerManagedMachineRoutes(app);
+    if (!signedControlOptions) registerManagedMachineRoutes(app);
     const sessionBoundPath = '/test/session-bound-action';
     if (role === 'check' && brokerRealm) {
       app.post(sessionBoundPath, {
@@ -367,6 +391,16 @@ describe('two-Account Team provisioner managed entry point', () => {
       onTestFinished(() => account.registry.dispose());
       expect(account.registry.executionRealm).toBe('account');
       if (!account.purposeRuntime) throw new Error('Real requester purpose runtime unavailable');
+      if (brokerRealm && role === 'options') {
+        // Home signs the executing installation's loaded declaration for the V3 carrier.
+        const published = account.registry.contributes.pluginDeclarations?.find(entry => entry.pluginId === manifest.id)?.manifest;
+        if (!published) throw new Error('Missing provisioner declaration on the requester Account host');
+        const loadedDeclaration = createReleaseLessDeclarationV1(published);
+        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: shared.recipient.id, pluginId: manifest.id } },
+          data: { releaseLessDeclaration: loadedDeclaration } });
+        await db.pluginMachineMaterialization.updateMany({ where: { machineId: controller.machineId, pluginId: manifest.id },
+          data: { archiveDigestSha256: loadedDeclaration.manifestDigestSha256 } });
+      }
       const authority = createManagedProviderOperationAuthority({ materializationBaseDir: happyHomeDir,
         purposeBindingOwner: account.purposeRuntime.purposes,
         requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
@@ -380,15 +414,16 @@ describe('two-Account Team provisioner managed entry point', () => {
           canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https' as const, url: serverUrl }] }, authority: 'current_connection' }) };
       const options = { requestId, context, signal: new AbortController().signal };
       let invoke: () => Promise<unknown>;
+      let invokeAgentOptions: (() => Promise<ActionExecuteResult>) | undefined;
+      const adapter = createDaemonManagedMachineActionAdapter({ credentials, machineId: controller.machineId,
+        serverBaseUrl: serverUrl, serverId: 'two-account-home',
+        ...(brokerExecute ? { executeTeamCredentialBrokerAction: brokerExecute } : {}),
+        installationIdentity: { installationId, privateKey: signing.secretKey }, managedProviderOperationAuthority: authority,
+        resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl,
+          resolveCurrentMachineId: () => controller.machineId, resolveCurrentServerIdentityId: () => homeId }),
+        acquireRuntimeRegistryLease: () => native.controller.acquireRuntimeRegistry() });
       if (role !== 'acquire') {
-          const adapter = createDaemonManagedMachineActionAdapter({ credentials, machineId: shared.machine.id,
-            serverBaseUrl: serverUrl, serverId: 'two-account-home',
-            ...(brokerExecute ? { executeTeamCredentialBrokerAction: brokerExecute } : {}),
-            installationIdentity: { installationId, privateKey: signing.secretKey }, managedProviderOperationAuthority: authority,
-            resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl,
-              resolveCurrentMachineId: () => shared.machine.id, resolveCurrentServerIdentityId: () => homeId }),
-            acquireRuntimeRegistryLease: () => native.controller.acquireRuntimeRegistry() });
-          invoke = () => adapter({ actionId: `machines.provisioners.${role}`, input, context, signal: options.signal });
+        invoke = () => adapter({ actionId: `machines.provisioners.${role}`, input, context, signal: options.signal });
       }
       else {
         const client = createManagedMachineControllerClient(driverInput, options, 'machines.managed.acquire');
@@ -403,6 +438,100 @@ describe('two-Account Team provisioner managed entry point', () => {
           expect(retained).toMatchObject({ id: admitted.machine.id, custodianAccountId: shared.recipient.id,
             allocation: 'bound' });
           return acquired;
+        };
+      }
+      if (signedControlOptions) {
+        if (!shared.broker) throw new Error('Missing fixture broker Machine');
+        const brokerMachineId = shared.broker.id;
+        const makeExecutor = (requester?: RequesterAccountActionContext) => createCliActionExecutorFromCredentials({
+          credentials: requester?.credentials ?? credentials, machineId: controller.machineId, serverId: 'two-account-home',
+          serverApiUrl: serverUrl, serverIdentityId: homeId, managedMachineAction: adapter,
+          pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: createActionSettingsProvider(),
+        });
+        const executor = makeExecutor();
+        const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
+        // Only the Home-to-Machine RPC transport is replaced, keeping real admission and the receiver.
+        receiveAction = async request => {
+          const dispatched = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+          const execution = await executeExternalAction({ actionId: dispatched.actionId, envelope: dispatched.envelope,
+            principal: dispatched.principal, executionAuthorization: dispatched.executionAuthorization,
+            currentMachineId: controller.machineId, currentInstallationId: installationId,
+            currentServerId: 'two-account-home', currentServerHttpBaseUrl: serverUrl, currentAccountId: shared.recipient.id,
+            ...(request.machineAdmission ? { machineAdmission: request.machineAdmission } : {}),
+            externalActionMachineRequestPrivateKey: signing.secretKey,
+            verifyExecutionAuthorization: verification => verifyExternalActionExecutionAuthorizationCurrent({ ...verification,
+              installationId, privateKey: signing.secretKey, serverHttpBaseUrl: serverUrl }), executor, resolveTarget,
+            prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+              purpose: { kind: 'external_action' }, machineId: controller.machineId, installationId,
+              installationPrivateKey: signing.secretKey, serverId: 'two-account-home', serverIdentityId: homeId,
+              serverHttpBaseUrl: serverUrl, ownCredentials: credentials, isCurrent: async () => true, createExecutor: makeExecutor }),
+          });
+          return { ok: true, result: execution.kind === 'response' ? createExternalActionDaemonDispatchResponse(execution.prepared) : execution };
+        };
+        const control = createDaemonControlApp({ machineId: controller.machineId, getChildren: () => [],
+          stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => { throw new Error('Unexpected spawn'); },
+          requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-control-token',
+          externalActionApi: { currentServerId: 'two-account-home', currentAccountId: shared.recipient.id,
+            currentServerHttpBaseUrl: serverUrl, verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
+            executor, resolveTarget,
+            executeOriginalAccountAction: request => dispatchOriginalAccountAction({ credentials, serverHttpBaseUrl: serverUrl,
+              serverIdentityId: homeId, actionId: request.actionId, input: request.input, requestId: request.actionRequestId ?? crypto.randomUUID(),
+              target: request.target ?? { kind: 'machine', machineId: controller.machineId },
+              invocation: { caller: { kind: 'host' }, surface: request.surface ?? 'cli', authority: request.authority },
+              authority: request.authority, signal: request.signal }),
+          } });
+        onTestFinished(() => control.close());
+        const invokeLocalOptions = () => control.inject({ method: 'POST', url: SIGNED_ROOT_ACTION_EXECUTE_PATH,
+          headers: { 'x-happier-daemon-token': 'test-control-token' }, payload: { actionId: rootActionId,
+            actionRequestId: crypto.randomUUID(), target: authorization.binding.target, input } });
+        const recipientSession = await db.session.create({ data: { accountId: shared.recipient.id, tag: crypto.randomUUID(),
+          encryptionMode: 'plain', metadata: '{}' } });
+        const foreignSession = await db.session.create({ data: { accountId: shared.custodian.id, tag: crypto.randomUUID(),
+          encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: shared.recipient.id, machineId: controller.machineId,
+          sessionId: recipientSession.id, data: 'fixture-session-source' } });
+        const resolvePublisher = app.resolveCurrentSessionMachine;
+        // Provide the observed Session publisher at the socket boundary. Home still checks the signed origin and persisted access.
+        app.resolveCurrentSessionMachine = async request => request.accountId === shared.recipient.id && request.sessionId === recipientSession.id
+          ? controller.machineId : await resolvePublisher?.(request) ?? null;
+        const prepareAgentOptions = async (sessionId: string) => {
+          const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: crypto.randomUUID(),
+            caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'options-turn', callerPermissionMode: 'default' });
+          return await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: rootActionId, input,
+            requestId: sessionActionOrigin.requestId, target: authorization.binding.target, machineId: controller.machineId,
+            sourceMachineId: controller.machineId, accountId: shared.recipient.id, accountEncryptionMode: 'plain',
+            tokenEpochHint: shared.recipient.tokenEpoch, token: credentials.token, sessionActionOrigin, serverId: 'two-account-home',
+            serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, installationId, privateKey: signing.secretKey });
+        };
+        invokeAgentOptions = async () => {
+          const prepared = await prepareAgentOptions(recipientSession.id);
+          expect(prepared).toMatchObject({ authorization: { binding: { accountId: shared.recipient.id,
+            sessionActionOrigin: { caller: { sessionId: recipientSession.id } } } } });
+          if (!('authorization' in prepared)) throw new Error('Session Action authorization was refused');
+          const { binding } = prepared.authorization;
+          return await executor.execute('machines.provisioners.options', input, { surface: 'agent', authority: 'account_automation',
+            actionCaller: binding.sessionActionOrigin?.caller, runtimeAccountId: binding.accountId,
+            actionRequestId: binding.requestId, serverId: 'two-account-home', serverIdentityId: homeId,
+            externalActionTarget: binding.target, externalActionExecutionAuthorization: prepared.authorization,
+            originalActionEnvelope: prepared.envelope });
+        };
+        const machine = await db.machine.findUniqueOrThrow({ where: { id: brokerMachineId } });
+        await db.machine.update({ where: { id: brokerMachineId }, data: { operationProtocolCapabilities: {
+          ...machine.operationProtocolCapabilities as object, providerBrokerIngress: { protocolVersions: [1] },
+        } } });
+        const effectsBeforeRefusal = provider.request.mock.calls.length;
+        const obsolete = await invokeLocalOptions();
+        expect(obsolete.json()).toMatchObject({ ok: false, errorCode: 'update_required', effectAttempted: false });
+        await expect(invokeAgentOptions()).resolves.toMatchObject({ ok: false, errorCode: 'update_required', effectAttempted: false });
+        await expect(prepareAgentOptions(foreignSession.id)).resolves.toMatchObject({ ok: false, phase: 'mint', code: 'credential_scope_denied' });
+        expect(provider.request).toHaveBeenCalledTimes(effectsBeforeRefusal);
+        await db.machine.update({ where: { id: brokerMachineId }, data: {
+          operationProtocolCapabilities: { ...machine.operationProtocolCapabilities as object },
+        } });
+        invoke = async () => {
+          const result = (await invokeLocalOptions()).json();
+          if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+          return result.result;
         };
       }
       expect(accountCompositions).toBe(0);
@@ -443,6 +572,11 @@ describe('two-Account Team provisioner managed entry point', () => {
         purpose: { consumer: { pluginId: manifest.id, localId: role }, purpose: 'cloud-api' } } });
       expect(JSON.stringify(outcome)).not.toContain('shared-token');
       expect(authorization.binding.accountId).toBe(shared.recipient.id);
+      if (invokeAgentOptions) {
+        await expect(invokeAgentOptions()).resolves.toMatchObject({ ok: true, result: { dimensions: {
+          size: expect.arrayContaining([expect.objectContaining({ id: choices.size })]),
+        } } });
+      }
       if (role === 'check' && brokerRealm) {
         if (!firstBrokerOpen) throw new Error('Check did not send a broker Open');
         const url = PROVIDER_BROKER_OPEN_HTTP_PATH_V1;

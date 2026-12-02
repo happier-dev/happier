@@ -1,5 +1,5 @@
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportRequesterMachineUse } from './machine/requesterMachineNotice';
 export { deliverExternalActionRequest } from './deliverExternalActionRequest';
@@ -135,7 +135,7 @@ import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/m
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { MachineSetupPlanInputV1Schema, ManagedEnrollmentInstallationV1Schema, readMachineSetupPlanChildInputV1, isMachineSetupPlanRpcChildV1, MANAGED_CONTROL_ACTION_IDS_V1,
-  ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1,
+  ManagedAcquireInputV1Schema, ProvisionerProbeInputV1Schema, resolveManagedAcquireReviewV1,
   type MachineSetupApplyInputV1, type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -939,6 +939,12 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     // The installed target uses this Home admission to open the proposed preset.
     const plan = MachineSetupPlanInputV1Schema.safeParse(input);
     if (plan.success && machineSetupPlanNeedsHomeSources(plan.data)) return true;
+  }
+  const provisionerRole = readManagedProvisionerCredentialRootRoleV1(actionId);
+  if (provisionerRole === 'check' || provisionerRole === 'options') {
+    // Both Team delivery modes redeem their exact purpose under a Home-admitted root.
+    const probe = ProvisionerProbeInputV1Schema.safeParse(input);
+    if (probe.success && probe.data.credentials?.some(credential => 'selection' in credential)) return true;
   }
   // Every Action's declared Machine content/review demand needs the original
   // requester, even when this person's approval policy is waived.
