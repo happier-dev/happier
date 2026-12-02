@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { LocaleProvider } from '../i18n';
-import { USE_CASES, type UseCaseRecord } from '../r11/useCases';
+import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
 import { R11UseCasePage } from './R11UseCasePage';
 
 const render = (useCase: UseCaseRecord) => {
@@ -20,15 +20,19 @@ const render = (useCase: UseCaseRecord) => {
 describe('a use-case page on phones', () => {
   it('shows the hero and each spotlight at their own phone crop, so the screen they describe stays readable at 390px', () => {
     const base = USE_CASES[0];
+    const realShot = (s: UseCaseShot): Exclude<UseCaseShot, { kind: 'demo' }> => {
+      if (s.kind === 'demo') throw new Error('expected a captured shot');
+      return s;
+    };
     const useCase: UseCaseRecord = {
       ...base,
-      heroShot: { ...base.heroShot, mcrop: [740, 640, 1120, 920] },
+      heroShot: { ...realShot(base.heroShot), mcrop: [740, 640, 1120, 920] },
       spotlights: [
         {
           ...base.spotlights[0],
-          shot: { ...base.spotlights[0].shot, mcrop: [455, 24, 784, 600] },
+          shot: { ...realShot(base.spotlights[0].shot), mcrop: [455, 24, 784, 600] },
         },
-        { ...base.spotlights[1], shot: { ...base.spotlights[1].shot, mcrop: undefined } },
+        { ...base.spotlights[1], shot: { ...realShot(base.spotlights[1].shot), mcrop: undefined } },
       ],
     };
     const page = render(useCase);

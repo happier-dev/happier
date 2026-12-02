@@ -40,6 +40,7 @@ export type UseCaseShot =
           ar: number;
           w: number;
           alt: string;
+          crop?: undefined;
           mcrop?: undefined;
       };
 
