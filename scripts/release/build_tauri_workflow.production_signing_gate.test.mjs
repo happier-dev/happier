@@ -371,13 +371,10 @@ test('Tauri finalization prepares the bundled WebKit without changing the native
   assert.ok(sdkIndex < steps.findIndex((step) => step.name === 'Install trusted finalizer dependencies'));
 
   const action = parse(await loadFile('.github/actions/install-tauri-linux-dependencies/action.yml'));
-  const cache = action.runs.steps.find((step) => step.id === 'webkit-cache');
-  assert.ok(cache?.uses?.startsWith('actions/cache@'));
-  assert.equal(cache.with['restore-keys'], undefined);
-  assert.match(cache.with.key, /jammy.*x64/);
-  assert.match(cache.with.key, /prepare-tauri-webkit/);
+  assert.equal(action.runs.steps.some(step => step.uses?.startsWith('actions/cache@')), false);
   const installation = action.runs.steps.find((step) => step.name === 'Prepare and install bundled WebKit SDK');
-  assert.ok(installation.run.indexOf('prepare-tauri-webkit.sh') < installation.run.indexOf('sudo cp -a'));
+  assert.ok(installation.run.indexOf('download-tauri-webkit.mjs') < installation.run.indexOf('sudo cp -a'));
+  assert.doesNotMatch(installation.run, /prepare-tauri-webkit.sh/);
 
 });
 
