@@ -449,23 +449,31 @@ export function projectTriageTaskBlockersV1(
   entries: RelationListEntry[];
   /** Blockers not finished, the unseen ones counted as open (nobody read their status). */
   open: number;
-  choices: PropertyChoice[];
+  /**
+   * What "Add a blocker" can offer. `count` is known without listing them (whether Add has anything to offer); `read`
+   * lists them once, when the picker opens. A chapter without Add never lists them (round-5 re-hunt P2 #1).
+   */
+  choices: TriageTaskRelationChoicesV1;
   add(id: string): unknown;
   addAction?: PluginUiActionBinding<string>;
   /** The same blockers as one property, where they are a value rather than a chapter (a draft before it exists). */
-  property: PropertyListItem;
+  property(): PropertyListItem;
 }> {
   const current = input.blockedBy.map((ref) =>
     describe(ref, input.candidates, input.text),
   );
   const held = new Set(current.map((candidate) => candidate.key));
   const self = input.self === undefined ? null : triageEntryRowKey(input.self);
-  const choices = [...input.candidates.values()].filter(
-    (candidate) => candidate.key !== self && !held.has(candidate.key),
-  );
+  const offered = (key: string) => key !== self && !held.has(key);
+  // The candidates left to offer, listed on the first read only: a picker that never opens never walks the window.
+  let listed: TriageTaskRelationCandidateV1[] | null = null;
+  const readOffered = () => listed ??= [...input.candidates.values()].filter(candidate => offered(candidate.key));
+  let listedChoices: PropertyChoice[] | null = null;
+  const unoffered = [...held].filter(key => input.candidates.has(key)).length
+    + (self !== null && !held.has(self) && input.candidates.has(self) ? 1 : 0);
   const mutable = input.commit !== undefined || input.action !== undefined;
   const add = fieldCommit(input, (id: string) => {
-    const chosen = choices.find(candidate => candidate.key === id);
+    const chosen = offered(id) ? input.candidates.get(id) : undefined;
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
   const unseen = current.filter(candidate => !input.candidates.has(candidate.key)).length;
@@ -492,10 +500,10 @@ export function projectTriageTaskBlockersV1(
       ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
     ],
     open: unseen + named.filter(({ candidate }) => candidate.status !== 'completed' && candidate.status !== 'canceled').length,
-    choices: choices.map(choice),
+    choices: { count: input.candidates.size - unoffered, read: () => listedChoices ??= readOffered().map(choice) },
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),
-    property: {
+    property: () => ({
       id: 'blockedBy',
       label: triageTaskFieldTitleV1(input.text, 'blockedBy'),
       // A rarer property: unset, it waits behind the pills' ⋯ (polish-1130 follow-up c).
@@ -506,15 +514,18 @@ export function projectTriageTaskBlockersV1(
         kind: 'choices' as const,
         searchable: true,
         value: current.map((candidate) => candidate.key),
-        choices: [...current, ...choices].map(choice),
+        choices: [...current, ...readOffered()].map(choice),
         ...fieldCommit(input, (next: readonly string[]) => ({ blockedBy: next.flatMap((key) => {
-          const chosen = [...current, ...choices].find((candidate) => candidate.key === key);
+          const chosen = current.find((candidate) => candidate.key === key) ?? (offered(key) ? input.candidates.get(key) : undefined);
           return chosen === undefined ? [] : [chosen.ref];
         }) })),
       } }),
-    },
+    }),
   };
 }
+
+/** A relation picker's options: how many there are, known at once, and the options themselves, listed on first read. */
+export type TriageTaskRelationChoicesV1 = Readonly<{ count: number; read(): readonly PropertyChoice[] }>;
 
 /**
  * The host ShareSheet's exact task identity for a selected entry, or null when it is not a Happier task or the

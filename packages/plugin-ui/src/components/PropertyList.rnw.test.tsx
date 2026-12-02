@@ -586,6 +586,23 @@ describe('public RelationList', () => {
     }
   });
 
+  // Round-5 re-hunt P2 #1: "Add a blocker" lists its options when its picker opens, never while it is closed.
+  it('lists the add picker\'s options only once it opens', async () => {
+    let reads = 0;
+    const mount = mountWithPopoverHost(
+      <PluginUi.RelationList testID="rel" accessibilityLabel="Blocked by" entries={[]}
+        add={{ label: 'Add a blocker', choices: { count: 1, read: () => { reads++; return [{ id: 'b', label: 'Fix WebKit totals' }]; } },
+          onAdd: () => undefined }} />,
+    );
+    try {
+      expect(reads).toBe(0);
+      expect(mount.container.querySelector('[data-testid="rel.add"]')?.getAttribute('aria-disabled')).not.toBe('true');
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!.click(); });
+      expect(reads).toBeGreaterThan(0);
+      expect([...mount.container.querySelectorAll('[role="menuitem"]')].some(row => row.textContent?.includes('Fix WebKit totals'))).toBe(true);
+    } finally { mount.unmount(); }
+  });
+
   it('stands untitled inside a chapter that names it: named by its label, with the add control after its rows', async () => {
     const changes: string[] = [];
     const mount = mountWithPopoverHost(

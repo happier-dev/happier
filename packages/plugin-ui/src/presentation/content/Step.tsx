@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
@@ -9,6 +9,7 @@ import { HappierHeading } from './Foundation.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
+import { resolveHappierTypeScale } from '../text/typeScale.js';
 import { softenHappierWorkColor } from '../work/workStatus.js';
 
 /**
@@ -141,17 +142,20 @@ export function HappierStep(props: Readonly<{
   const hasAction = props.action !== undefined && props.action !== null;
   const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
     stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
-  // An unordered story's section header (a task's Notes, Blocked by) is one control tall whether or not it holds a
-  // control, and stands 4 over its body: the shared section-heading rhythm (round 2, owner 2026-12-01).
+  // An unordered story's section header (a task's Notes, Blocked by) is its words' own line, 4 over its body: the
+  // shared section-heading rhythm (round 2; delta check 33). A control in it (Notes' edit) centres on that line and
+  // reaches past it, so the header is never taller than its words.
+  const trailingOverhang = marker === undefined
+    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - resolveHappierTypeScale('label', Platform.OS).lineHeight) / 2) : 0;
   const titleLine = (
     <View testID={props.testID === undefined ? undefined : `${props.testID}:heading`}
       style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
-        minHeight: marker === undefined ? HAPPIER_PAGE_METRICS.smallControlHeightPx : MARKER_SIZE }}>
+        ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
       </View>
       {props.trailing === undefined || props.trailing === null ? null : (
-        <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>{props.trailing}</View>
+        <View style={{ flexShrink: 1, alignItems: 'flex-end', marginVertical: -trailingOverhang }}>{props.trailing}</View>
       )}
     </View>
   );

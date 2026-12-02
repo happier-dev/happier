@@ -94,7 +94,7 @@ describe('task relation pickers (Parent, Blocked by)', () => {
       commit: () => undefined,
     });
     expect(parent).toMatchObject({ kind: 'choice', searchable: true });
-    expect(blockers.property.editor).toMatchObject({
+    expect(blockers.property().editor).toMatchObject({
       kind: 'choices',
       searchable: true,
     });
@@ -117,12 +117,12 @@ describe('task relation pickers (Parent, Blocked by)', () => {
       },
     ];
     expect(parent.kind === 'choice' && parent.choices).toEqual(expected);
-    const blockerEditor = blockers.property.editor!;
+    const blockerEditor = blockers.property().editor!;
     expect(blockerEditor.kind === 'choices' && blockerEditor.choices).toEqual(
       expected,
     );
     // "Add a blocker" in the story chapter offers the same rows.
-    expect(blockers.choices).toEqual(expected);
+    expect(blockers.choices.read()).toEqual(expected);
   });
 
   // Round 2 decision 14: blockers the window cannot name are one quiet row ("1 blocker you can't see here"), counted
@@ -176,5 +176,41 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     expect(projected[0]).toMatchObject({ title: 'Task 0', designation: '#1000', status: 'completed' });
     // Cost contract (R2-UI-5): O(K) lookups, 0 full-map scans!
     expect(valuesScans).toBe(0);
+  });
+
+  // Round-5 re-hunt P2 #1: the blocker owner builds picker options only for a picker that exists and opens. A read-only
+  // chapter (no Add) and an editable one at rest scan no candidates; the draft's property is built only when asked.
+  it('builds blocker options only when a picker reads them, counting whole-candidate scans', () => {
+    const manyRows = Array.from({ length: 200 }, (_, i) => row(String(2000 + i), `Task ${i}`, { updatedAtMs: 2000 + i }));
+    const base = triageTaskRelationCandidatesV1(manyRows);
+    let scans = 0;
+    const instrumented: ReadonlyMap<string, ReturnType<typeof base.get> extends infer V ? NonNullable<V> : never> = {
+      get size() { return base.size; },
+      get: (key) => base.get(key),
+      has: (key) => base.has(key),
+      forEach: (...args) => { scans += 1; return base.forEach(...args); },
+      entries: () => { scans += 1; return base.entries(); },
+      keys: () => { scans += 1; return base.keys(); },
+      values: () => { scans += 1; return base.values(); },
+      [Symbol.iterator]: () => { scans += 1; return base[Symbol.iterator](); },
+    };
+    const plural = (_key: string, count: number, english: Readonly<{ one: string; other: string }>) =>
+      count === 1 ? english.one : english.other;
+    const held = manyRows.slice(0, 2).map(r => r.entryRef);
+    const readOnly = projectTriageTaskBlockersV1({ blockedBy: held, candidates: instrumented, text, pluralCount: plural });
+    expect(readOnly.entries).toHaveLength(2);
+    expect(scans).toBe(0);
+    const editable = projectTriageTaskBlockersV1({ blockedBy: held, self: manyRows[5]!.entryRef, candidates: instrumented,
+      text, pluralCount: plural, commit: () => undefined });
+    expect(editable.entries).toHaveLength(2);
+    // The Add control knows whether anything is left to add without listing it.
+    expect(editable.choices.count).toBe(200 - 2 - 1);
+    expect(scans).toBe(0);
+    // Opening the picker lists the options once, however often it reads them.
+    expect(editable.choices.read()).toHaveLength(197);
+    editable.choices.read();
+    expect(scans).toBe(1);
+    // The draft's property is its own read.
+    expect(editable.property().editor).toMatchObject({ kind: 'choices' });
   });
 });

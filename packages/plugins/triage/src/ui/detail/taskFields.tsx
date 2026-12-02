@@ -667,7 +667,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   crumb.current = destinationInBand ? destination : null;
   // Status, Assignee, Labels and Due date are pills on one row, the same pills a task's detail wears; Parent and
   // Blocked by wait behind the pills' ⋯ until set (the property owner marks them), chosen there in one step.
-  const pills = blockers === null ? properties : [...properties, blockers.property];
+  const pills = blockers === null ? properties : [...properties, blockers.property()];
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
   return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>

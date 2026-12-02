@@ -244,11 +244,11 @@ describe(
       const layout = await mount(
         <View style={{ paddingHorizontal: 20 }}>
           <TriageTaskStory notes={<View testID="notes-body" style={{ height: 40 }} />} renderAgentStep={() => null}
-            task={{ lead: null, controls: null, edit: null, form: null,
+            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false }, form: null,
               relations: { blockedBy: { title: 'Blocked by', summary: '2 open', list }, subTasks: null } }} />
         </View>,
         683,
-        ['Blocked by', "1 blocker you can't see here", 'Add a blocker'],
+        ['Notes', 'Blocked by', "1 blocker you can't see here", 'Add a blocker'],
       );
       const heading = layout.textRects('Blocked by')[0]!;
       const row = layout.rect('rel.a');
@@ -262,13 +262,42 @@ describe(
       expect(Math.abs(layout.rect('rel.unseen.mark').left - heading.left)).toBeLessThanOrEqual(1);
       expect(Math.abs(layout.rect('rel.add.mark').left - heading.left)).toBeLessThanOrEqual(1);
       expect(add.height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.compact);
-      // The header is one control tall (with or without a control in it), 16 under the hairline and 4 over its rows.
-      const header = layout.rect('triage-task-story:blockedBy:heading');
-      // Notes' body, the hairline, then the header: the shared gap on both sides of the rule.
-      const ruleAndGaps = header.top - notes.bottom - 2 * HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
+      // Delta check 33: the heading's own line sits 16 under the hairline and 4 over its body's first box; a control
+      // in the header (Notes' edit) never makes the header taller than its words.
+      const notesHeading = layout.textRects('Notes')[0]!;
+      // Notes' body, the hairline, then the heading: the shared gap on both sides of the rule.
+      const ruleAndGaps = heading.top - notes.bottom - 2 * HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
       expect(ruleAndGaps).toBeGreaterThan(0);
       expect(ruleAndGaps).toBeLessThanOrEqual(1);
-      expect(Math.round(row.top - header.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
+      expect(Math.round(row.top - heading.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
+      expect(Math.round(notes.top - notesHeading.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
+    });
+
+    // Delta check 33 D1: a detail's body (its pills, tabs and story) started 4 px left of its title and facts line.
+    // The body stands on the title's edge, the page text edge, beside a list and pushed alike.
+    it.each([false, true])("starts a detail's body on its title's edge (pushed: %s)", async (pushed) => {
+      const { PushedDetailHeader, DetailsPaneBody } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
+      const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/components');
+      const { HappierColumnEdgeContext } =
+        await import('../../../../../../packages/plugin-ui/src/presentation/layout/columnEdge');
+      const TITLE = 'Approval sheet loses the wrapped command';
+      // A pushed detail is the page: its column already draws the page's sheet edge.
+      const columnEdge = pushed ? HAPPIER_PAGE_METRICS.sheetInsetPx : 0;
+      const layout = await mount(
+        <View style={{ paddingHorizontal: columnEdge }}>
+          <HappierColumnEdgeContext.Provider value={columnEdge}>
+            <PushedDetailHeader placement="story" title={TITLE} subtitle={['Happier tasks', 'You opened last month']}
+              subtitleLeading={<View testID="source" style={{ width: 16, height: 16 }} />} onClose={() => {}} testID="story" />
+            <DetailsPaneBody inset><View testID="body-first" style={{ height: 28, width: 74 }} /></DetailsPaneBody>
+          </HappierColumnEdgeContext.Provider>
+        </View>,
+        683,
+        [TITLE.split(' ')[0]!],
+      );
+      const column = layout.rect('column');
+      const body = layout.rect('body-first');
+      expect(Math.round(body.left - column.left)).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+      expect(Math.abs(layout.rect('source').left - body.left)).toBeLessThanOrEqual(1);
     });
 
     // Delta check 31 R2a (cut 70c): a PR's read-only pills drew as 22 px badges beside the 28 px pills an issue wears.

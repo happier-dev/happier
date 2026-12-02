@@ -197,8 +197,8 @@ function PushedDetail(props: DetailsPaneProps): ReactElement {
 
 /**
  * @internal The body of a detail. Where the platform draws its title (`inset`: the details pane's band, the
- * pushed detail's header) its content stands on the title's edge, the page's sheet inset, so a plain line of text lines up under
- * the title instead of touching the pane's side. It draws only the part of that edge its column does not draw already:
+ * pushed detail's header) its content stands on the title's edge, the page's text edge (`pageTextInsetPx`), so its pills,
+ * tabs and story start under the title and its facts line instead of 4 px outside them (delta check 33). It draws only the part of that edge its column does not draw already:
  * a pushed detail is the page, whose host column already stands on the edge (a plugin page's gutter), so it adds
  * nothing there and the body, the band and the story's title share one edge. The details pane (a new root, see
  * `usePluginUiSurfaceBridge`) and the detail beside its list (`Collection`) are columns of their own and start at `0`. Sheets, page states and headings inside keep their own edges
@@ -209,7 +209,7 @@ const DetailsPaneBodyPaddingContext = createContext(0);
 
 export function DetailsPaneBody(props: Readonly<{ inset: boolean; children?: ReactNode }>): ReactElement {
   const columnEdgePx = useHappierColumnEdgePx();
-  const edgePx = props.inset ? Math.max(columnEdgePx, HAPPIER_PAGE_METRICS.sheetInsetPx) : 0;
+  const edgePx = props.inset ? Math.max(columnEdgePx, HAPPIER_PAGE_METRICS.pageTextInsetPx) : 0;
   const paddingPx = props.inset ? edgePx - columnEdgePx : 0;
   return (
     <View style={{ flex: 1, minHeight: 0, paddingHorizontal: paddingPx }}>

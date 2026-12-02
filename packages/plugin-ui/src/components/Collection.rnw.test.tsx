@@ -3279,11 +3279,12 @@ describe('detail auto', () => {
   });
 
   it.each([
-    ['pushed, the page itself', 390, 0],
-    ['beside the list, a column of its own', 1200, HAPPIER_PAGE_METRICS.sheetInsetPx],
+    ['pushed, the page itself', 390, HAPPIER_PAGE_METRICS.pageTextInsetPx - HAPPIER_PAGE_METRICS.sheetInsetPx],
+    ['beside the list, a column of its own', 1200, HAPPIER_PAGE_METRICS.pageTextInsetPx],
   ] as const)('stands a hosted detail\'s body on the page edge once when %s', async (_label, width, ownInsetPx) => {
-    // A plugin page's host column already draws the page edge (PluginPageContent): the pushed detail is that page and
-    // adds nothing; beside the list the detail is a new column and draws the edge itself (DESIGN-LIVE-225: 16 + 16).
+    // The body stands on its title's edge, the page text edge (delta check 33). A plugin page's host column already
+    // draws the sheet edge (PluginPageContent): the pushed detail is that page and adds only the rest; beside the list
+    // the detail is a new column and draws the whole edge itself.
     function Story(props: Readonly<{ itemKey: string }>) {
       return (
         <View testID="detail-story">
