@@ -544,7 +544,8 @@ describe('platform choice disclosure', () => {
     const two = drawPlatformFields([scope], {}, () => ({ status: 'ready', options: [{ value: 'a' }, { value: 'b' }] }), () => false);
     expect(two.fields.map((entry: { path: string }) => entry.path)).toEqual(['account']);
     expect(drawPlatformFields([scope], {}, loading, () => true).fields.map(entry => entry.path)).toEqual(['account']);
-    expect(drawPlatformFields([scope], { account: 'a' }, loading, () => false).fields.map(entry => entry.path)).toEqual(['account']);
+    // A selected scope can still be reloaded as the Setup form changes its option source.
+    expect(drawPlatformFields([scope], { account: 'a' }, loading, () => false).fields).toEqual([]);
   });
 
   // PAGE-ACCEPT-176 R8-D4 / R10-D6: a provider choice answered with its only option is not a second row of the same
