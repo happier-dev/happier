@@ -42,7 +42,7 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
 
-import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { admitProviderBrokerTestStream, createBrokerProviderRegistry } from './providerBroker.testkit';
 import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from './connectedServicesSource';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
@@ -218,9 +218,10 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
     openProviderConnectionSource: unused,
   });
   const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+  const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
   const runtime = await startDaemonProviderBrokerRuntimeWithCustody({ apiMachine, custody, runtime: {
     machineId: 'broker-machine', nowMs: () => 150, createRequestId: () => 'request-1', sourceOwner,
-    resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
+    resolveTrustRoots: () => trustRoots,
     resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: 'source-revision-7', application, source,
       policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
     admitRequest: async request => await api.admitTeamCredentialProviderBrokerRequest({ v: 1,
@@ -240,10 +241,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
     };
     const authority: SignedProviderBrokerModelRouteGrantV1 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
       valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url') } };
-    const target = await runtime.resolveProviderBrokerApplicationTarget({ handshake: { v: 1, kind: 'provider_broker', authority }, authority,
-      authenticatedRemoteEndpointId: payload.initiator.endpointId, localEndpointId: payload.target.endpointId, signal: new AbortController().signal });
-    if (!target) throw new Error('Expected admitted application stream');
-    return target;
+    return await admitProviderBrokerTestStream(runtime, { v: 1, kind: 'provider_broker', authority }, trustRoots, 150);
   };
   const infer = async (sessionId: string) => {
     const target = await open(sessionId);
@@ -346,6 +344,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
     const apiMachine = await api.machineSyncClient({ id: fixture.machineId, encryptionMode: 'plain', metadata: null,
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
     const current = new Map([['selected-connection', true], ['unrelated-connection', true]]);
     const reads: string[] = [];
     axiosPost.mockImplementation(async (_url: string, body: unknown) => {
@@ -393,7 +392,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
     const unused = (): never => { throw new Error('Unexpected source effect for an unopened stream'); };
     const runtime = await startDaemonProviderBrokerRuntimeWithCustody({ apiMachine, custody, runtime: {
       machineId: fixture.machineId, nowMs: () => 150, createRequestId: () => 'request-1',
-      resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
+      resolveTrustRoots: () => trustRoots,
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,
         selectConnectedServicesSourceMember: unused, openConnectedServicesSource: unused, openProviderConnectionSource: unused }),
       accountConnection: { homeId: 'home', accountId: 'account', open: unused, retire: unused },
@@ -411,10 +410,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
       current.set('unrelated-connection', false);
       reads.length = 0;
       const authority = authorityFor('selected-connection');
-      const target = await runtime.resolveProviderBrokerApplicationTarget({ handshake: { v: 2, kind: 'provider_broker', authority }, authority,
-        authenticatedRemoteEndpointId: authority.payload.initiator.endpointId, localEndpointId: authority.payload.target.endpointId,
-        signal: new AbortController().signal });
-      if (!target) throw new Error('Expected personal application stream');
+      const target = await admitProviderBrokerTestStream(runtime, { v: 2, kind: 'provider_broker', authority }, trustRoots, 150);
       await new Promise<void>((resolve, reject) => {
         const socket = connect({ host: '127.0.0.1', port: target.port });
         socket.once('error', reject);

@@ -32,7 +32,7 @@ import {
 } from '@happier-dev/protocol';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
 import { createProviderBrokerRouteGrantSigningInputV2, GITHUB_BROKER_WATCHER_V1,
-  type SignedProviderBrokerModelRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
+  type IrohProviderBrokerHandshake, type SignedProviderBrokerModelRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
   type SignedProviderBrokerWatcherRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
   ProviderContributionV1Schema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
@@ -171,13 +171,25 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
   };
   const runtime = await startDaemonProviderBrokerRuntime(input);
   closeTasks.push(runtime.close);
-  const target = await runtime.resolveProviderBrokerApplicationTarget({
-    handshake: { v: 3, kind: 'provider_broker', authority: finiteAuthority }, authority: finiteAuthority,
-    authenticatedRemoteEndpointId: payload.initiator.endpointId, localEndpointId: payload.target.endpointId,
-    signal: new AbortController().signal,
-  });
-  expect(target).not.toBeNull();
-  if (!target) return;
+  const handshake = { v: 3, kind: 'provider_broker', authority: finiteAuthority } as const;
+  const open = startBrokerAdmission(runtime, 150, handshake, input.resolveTrustRoots);
+  const verifySignature = vi.spyOn(tweetnacl.sign.detached, 'verify');
+  const target = await (async () => {
+    try {
+      const opened = await open();
+      expect(opened.statusCode).toBe(204);
+      const verifiesPerOpen = verifySignature.mock.calls.length;
+      const signedByDifferentKey = { ...finiteAuthority, signature: { ...finiteAuthority.signature,
+        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), homeKey.secretKey)).toString('base64url'),
+      } };
+      const forged = startBrokerAdmission(runtime, 150, { ...handshake, authority: signedByDifferentKey }, input.resolveTrustRoots);
+      expect((await forged()).statusCode).toBe(403);
+      expect(verifiesPerOpen).toBe(1);
+      return opened;
+    } finally {
+      verifySignature.mockRestore();
+    }
+  })();
   const body = JSON.stringify({ input: { region } });
   const response = await new Promise<string>((resolve, reject) => {
     const socket = connect({ host: '127.0.0.1', port: target.port });
@@ -980,13 +992,12 @@ describe('startDaemonProviderBrokerRuntime', () => {
     });
     closeTasks.push(runtime.close);
 
-    const openTarget = () => runtime.resolveProviderBrokerApplicationTarget({
-      handshake: { v: 1, kind: 'provider_broker', authority },
-      authority,
-      authenticatedRemoteEndpointId: authority.payload.initiator.endpointId,
-      localEndpointId: authority.payload.target.endpointId,
-      signal: new AbortController().signal,
-    });
+    const admit = startBrokerAdmission(runtime, 150, { v: 1, kind: 'provider_broker', authority });
+    const openTarget = async () => {
+      const target = await admit();
+      expect(target.statusCode).toBe(204);
+      return target;
+    };
     const metadataTarget = await openTarget();
     if (!metadataTarget) throw new Error('metadata target unavailable');
     const phaseLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
@@ -1366,34 +1377,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
     expect(retire).not.toHaveBeenCalled();
   });
 
-  it('fails closed when the verified application differs from the handshake', async () => {
-    const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
-      resolveTrustRoots: () => [],
-      nowMs: () => 150,
-      resolveRequestPolicy: vi.fn(),
-      admitRequest: vi.fn(),
-      authorizeModelCatalog: vi.fn(),
-      sourceOwner: createTeamCredentialBrokerSourceOwner({
-        selectConnectedServicesSourceMember: async () => null,
-        machineId: 'broker-machine',
-        custody: { retire: async () => true },
-        openConnectedServicesSource: async () => null,
-        openProviderConnectionSource: async () => null,
-      }),
-      createRequestId: () => 'request-1',
-    });
-    closeTasks.push(runtime.close);
-    await expect(runtime.resolveProviderBrokerApplicationTarget({
-      handshake: { v: 1, kind: 'provider_broker', authority },
-      authority: { ...authority, payload: { ...authority.payload,
-        application: { ...authority.payload.application, endpointTemplateId: 'other-endpoint' },
-      } },
-      authenticatedRemoteEndpointId: authority.payload.initiator.endpointId,
-      localEndpointId: authority.payload.target.endpointId,
-      signal: new AbortController().signal,
-    })).resolves.toBeNull();
-  });
 });
 
 async function rawRequestThroughApplicationTarget(input: Readonly<{
@@ -1531,12 +1514,12 @@ const signedAuthority = (payload: SignedProviderBrokerModelRouteGrantV1['payload
  * runtime; each call admits one new carrier stream. */
 function startBrokerAdmission(
   runtime: Awaited<ReturnType<typeof startDaemonProviderBrokerRuntime>>,
-  nowMs: number,
-  handshake?: Parameters<typeof runtime.resolveProviderBrokerApplicationTarget>[0]['handshake'],
+  nowMs: number | (() => number),
+  handshake?: IrohProviderBrokerHandshake,
   resolveTrustRoots?: () => typeof homeTrustRoots,
 ) {
   const admission = createPeerMediationLoopbackApp({
-    nowMs: () => nowMs,
+    nowMs: typeof nowMs === 'number' ? () => nowMs : nowMs,
     expected: {
       accountId: 'custodian-account',
       machineId: 'broker-machine',
@@ -1646,7 +1629,7 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
     }),
   });
   closeTasks.push(runtime.close);
-  const admit = startBrokerAdmission(runtime, nowMs, { v: 1, kind: 'provider_broker', authority: grant });
+  const admit = startBrokerAdmission(runtime, () => nowMs, { v: 1, kind: 'provider_broker', authority: grant });
   const target = await admit();
   expect(target).toMatchObject({ statusCode: 204, port: expect.any(Number) });
   expect((await admit('d'.repeat(64))).statusCode).toBe(403);
@@ -1896,15 +1879,12 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
     });
     closeTasks.push(runtime.close);
     const handshake = { v: 2 as const, kind: 'provider_broker' as const, authority: signed, intent: 'release' as const };
-    const target = await runtime.resolveProviderBrokerApplicationTarget({ handshake,
-      authority: signed, authenticatedRemoteEndpointId: payload.initiator.endpointId, localEndpointId: payload.target.endpointId,
-      signal: new AbortController().signal });
-    expect(target).not.toBeNull();
-    if (!target) throw new Error('personal release target unavailable');
+    const admit = startBrokerAdmission(runtime, nowMs, handshake);
+    const target = await admit();
+    expect(target.statusCode).toBe(204);
     const inference = await rawRequestThroughApplicationTarget({ ...target, method: 'POST', path: '/v1/responses', body: '{}' });
     expect(inference).toContain('HTTP/1.1 403');
     expect(retired).toBe(false);
-    const admit = startBrokerAdmission(runtime, nowMs, handshake);
     expect((await admit('c'.repeat(64))).statusCode).toBe(403);
     const tampered = startBrokerAdmission(runtime, nowMs, { ...handshake, authority: {
       ...signed, payload: { ...payload, source: { ...payload.source, connectionId: ProviderConnectionIdSchema.parse('foreign-connection') } },
@@ -2350,19 +2330,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       socket.end(target.localCapability, 'ascii');
       await closed;
     };
-    const abortUnusedStream = async (expired = false) => {
-      const handshake = streamHandshake(undefined, expired);
-      const nativeStream = new AbortController();
-      const target = await runtime.resolveProviderBrokerApplicationTarget({
-        handshake, authority: handshake.authority, signal: nativeStream.signal,
-        authenticatedRemoteEndpointId: handshake.authority.payload.initiator.endpointId,
-        localEndpointId: handshake.authority.payload.target.endpointId,
-      });
-      expect(target).not.toBeNull();
-      nativeStream.abort();
-    };
     return {
-      custody, homeReads, streamChecks, infer, admitStream, openInferenceStream, closeUnusedStream, abortUnusedStream, closeRuntime: runtime.close,
+      custody, homeReads, streamChecks, infer, admitStream, openInferenceStream, closeUnusedStream, closeRuntime: runtime.close,
       personalConnection,
       child: (consumer: Consumer = authority.payload.consumer) => children.get(operationKey(consumer))!,
       endConsumer: (consumer: Consumer = authority.payload.consumer) => consumers.set(operationKey(consumer), false),
@@ -2410,7 +2379,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       const socket = connect({ host: '127.0.0.1', port: stream.port });
       closeTasks.push(async () => { socket.destroy(); });
       await once(socket, 'connect');
-      let buffer = Buffer.alloc(0);
+      let buffer: Buffer = Buffer.alloc(0);
       let waiting: ((response: string) => void) | null = null;
       socket.on('data', (chunk: Buffer) => {
         buffer = Buffer.concat([buffer, chunk]);

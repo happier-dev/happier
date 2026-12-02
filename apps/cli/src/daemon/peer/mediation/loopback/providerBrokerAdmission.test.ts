@@ -249,8 +249,7 @@ describe('provider-broker machine/1 admission', () => {
     expect(result.statusCode).toBe(204);
     expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
       authenticatedRemoteEndpointId: sourceEndpoint,
-      localEndpointId: targetEndpoint,
-      authority,
+      handshake: expect.objectContaining({ value: { v: 1, kind: 'provider_broker', authority } }),
     }));
     await app.close();
   });
@@ -290,7 +289,7 @@ describe('provider-broker machine/1 admission', () => {
     expect(result.statusCode).toBe(403);
     expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
       authenticatedRemoteEndpointId: sourceEndpoint,
-      authority,
+      handshake: expect.objectContaining({ value: { v: 1, kind: 'provider_broker', authority } }),
     }));
     await app.close();
   });

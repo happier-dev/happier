@@ -1,9 +1,9 @@
-import { SignedProviderBrokerQuotaRouteGrantV4Schema, type ProviderBrokerQuotaProjectionV4, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SignedProviderBrokerActionRouteGrantV3Schema, type SignedProviderBrokerActionRouteGrantV3, type ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { SignedProviderBrokerActionRouteGrantV3, ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { verifyProviderBrokerActionRouteGrantV3 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
+import type { PeerMediationLoopbackIrohMachineAdmissionOptions } from '@/daemon/peer/mediation/loopback/irohMachineAdmission';
 import type {
   ProviderBrokerAdmissionFailureCodeV1,
   ProviderBrokerApplicationBindingV1,
@@ -13,9 +13,7 @@ import type {
   SignedProviderBrokerRouteGrantV1,
   UsageObservationTokens,
 } from '@happier-dev/protocol';
-import { decodeProviderBrokerAuthorityV1, encodeProviderBrokerAuthorityV1, encodeProviderBrokerAuthorityV2, SignedProviderBrokerRouteGrantV1Schema,
-  SignedProviderBrokerModelRouteGrantV1Schema, SignedProviderBrokerWatcherRouteGrantV1Schema,
-  SignedProviderBrokerRouteGrantV2Schema, type IrohProviderBrokerHandshake, type SignedProviderBrokerModelRouteGrantV1,
+import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1,
   type SignedProviderBrokerWatcherRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
   type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -24,9 +22,6 @@ import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import {
   providerBrokerRouteGrantExpectedBindingV1 as expectedBinding,
   verifyProviderBrokerRouteGrantV1,
-  verifyProviderBrokerRouteGrantV2,
-  providerBrokerRouteGrantExpectedBindingV2,
-  type ProviderBrokerRouteGrantVerificationResultV1,
 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
 import { startProviderBrokerApplicationServer } from './providerBrokerApplicationServer';
@@ -99,14 +94,9 @@ export function revalidateExternalProviderBrokerAuthorization(
   throw new Error('external broker authority unavailable');
 }
 
-type ProviderBrokerApplicationTargetInput = Readonly<{
-  handshake: IrohProviderBrokerHandshake;
-  /** The exact authority verified by Machine carrier admission for this peer. */
-  authority: IrohProviderBrokerHandshake['authority'];
-  authenticatedRemoteEndpointId: string;
-  localEndpointId: string;
-  signal: AbortSignal;
-}>;
+type ProviderBrokerApplicationTargetInput = Parameters<NonNullable<
+  PeerMediationLoopbackIrohMachineAdmissionOptions['resolveProviderBrokerApplicationTarget']
+>>[0];
 
 export type ProviderBrokerAccountConnectionAccess = Readonly<{
   access: ManagedProviderEndpointHttpAccess;
@@ -423,13 +413,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>): Promise<ProviderBrokerRequestHandlerResult>;
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   nowMs: () => number;
-  verifyAuthority?: (input: Readonly<{
-    authority: unknown;
-    authenticatedRemoteEndpointId: string;
-    expected: ReturnType<typeof expectedBinding>;
-    /** Only stream admission asks; application requests never do. */
-    enforceExpiry?: boolean;
-  }>) => ProviderBrokerRouteGrantVerificationResultV1;
   resolveRequestPolicy: Parameters<typeof createProviderBrokerRequestHandler>[0]['resolveRequestPolicy'];
   admitRequest(input: SelectedProviderBrokerRequestAdmission): Promise<ProviderBrokerRequestAdmissionResponseV1>;
   authorizeModelCatalog: NonNullable<Parameters<typeof createProviderBrokerRequestHandler>[0]['authorizeModelCatalog']>;
@@ -482,15 +465,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>): Promise<TeamCredentialResourceReadinessV1>;
   createRequestId: () => string;
 }>): Promise<DaemonProviderBrokerRuntime> {
-  const verify = input.verifyAuthority ?? ((request): ProviderBrokerRouteGrantVerificationResultV1 =>
-    verifyProviderBrokerRouteGrantV1({
-      authority: request.authority,
-      trustRoots: input.resolveTrustRoots(),
-      nowMs: input.nowMs(),
-      enforceExpiry: request.enforceExpiry ?? false,
-      expected: request.expected,
-      authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-    }));
   const retireExternalApiKey = async (request: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     application: ProviderBrokerSourceApplicationBindingV1;
@@ -755,30 +729,20 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     },
     async resolveProviderBrokerApplicationTarget(request) {
       request.signal.throwIfAborted();
-      if (request.handshake.v === 4) {
+      const handshake = request.handshake.value;
+      if (handshake.v === 4) {
         const read = input.quotaRead;
-        // The loopback admission already verified this exact grant against
-        // authenticated Iroh endpoint identities and the Home signing root.
-        const verified = SignedProviderBrokerQuotaRouteGrantV4Schema.safeParse(request.authority);
-        if (!read || !verified.success || verified.data.payload.target.machineId !== input.machineId
-          || verified.data.payload.target.endpointId !== request.localEndpointId) return null;
-        const authority = verified.data;
+        if (!read) return null;
+        const { authority } = handshake;
         return await application.createQuotaStreamTarget({
           kind: 'quota_read',
           read: signal => read({ authority, signal }),
         }, request.signal);
       }
-      if (request.handshake.v === 3) {
-        const parsed = SignedProviderBrokerActionRouteGrantV3Schema.safeParse(request.authority);
+      if (handshake.v === 3) {
         const executor = input.actionOperations;
-        if (!parsed.success || !executor) return null;
-        const authority = parsed.data;
-        if (authority.payload.target.machineId !== input.machineId
-          || authority.payload.target.endpointId !== request.localEndpointId) return null;
-        const verified = verifyProviderBrokerActionRouteGrantV3({ authority, trustRoots: input.resolveTrustRoots(),
-          nowMs: input.nowMs(),
-          authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId, enforceExpiry: true });
-        if (!verified.valid) return null;
+        if (!executor) return null;
+        const { authority } = handshake;
         return await application.createActionStreamTarget({ kind: 'action_operation', authority,
           execute: async ({ input: actionInput, signal }) => {
             const admitted = await executor.admit({ v: 3, authority }, signal);
@@ -788,23 +752,11 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           },
         }, request.signal);
       }
-      if (request.handshake.v === 2) {
-        const parsed = SignedProviderBrokerRouteGrantV2Schema.safeParse(request.authority);
+      if (handshake.v === 2) {
         const owner = input.accountConnection;
-        if (!parsed.success || !owner) return null;
-        const authority = parsed.data;
-        if (encodeProviderBrokerAuthorityV2(authority) !== encodeProviderBrokerAuthorityV2(request.handshake.authority)
-          || authority.payload.homeId !== owner.homeId || authority.payload.accountId !== owner.accountId
-          || authority.payload.target.machineId !== input.machineId
-          || authority.payload.target.endpointId !== request.localEndpointId) return null;
-        const verification = verifyProviderBrokerRouteGrantV2({
-          authority, trustRoots: input.resolveTrustRoots(), nowMs: input.nowMs(),
-          expected: providerBrokerRouteGrantExpectedBindingV2(authority),
-          authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-          enforceExpiry: false,
-        });
-        if (!verification.valid) return null;
-        if (request.handshake.intent === 'release' || authority.payload.expiresAt <= input.nowMs()) {
+        const { authority } = handshake;
+        if (!owner || authority.payload.homeId !== owner.homeId || authority.payload.accountId !== owner.accountId) return null;
+        if (handshake.intent === 'release' || authority.payload.expiresAt <= input.nowMs()) {
           return await application.createStreamTarget({
             kind: 'account_connection', authority, releaseOnly: true,
             authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
@@ -863,23 +815,12 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           throw error;
         }
       }
-      const parsedAuthority = SignedProviderBrokerRouteGrantV1Schema.safeParse(request.authority);
-      if (!parsedAuthority.success) return null;
-      if (
-        encodeProviderBrokerAuthorityV1(request.handshake.authority)
-          !== encodeProviderBrokerAuthorityV1(parsedAuthority.data)
-        || parsedAuthority.data.payload.target.machineId !== input.machineId
-        || parsedAuthority.data.payload.target.endpointId !== request.localEndpointId
-      ) return null;
-      if ('scope' in parsedAuthority.data.payload) {
-        const watcher = SignedProviderBrokerWatcherRouteGrantV1Schema.safeParse(parsedAuthority.data);
+      const { payload, signature } = handshake.authority;
+      if ('scope' in payload) {
         const read = input.watcherReads;
-        if (!watcher.success || !read) return null;
-        const authority = watcher.data;
+        if (!read) return null;
+        const authority = { payload, signature };
         const expected = expectedBinding(authority);
-        const verifyRead = (authority: SignedProviderBrokerWatcherRouteGrantV1) => verify({ authority, expected,
-          authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId, enforceExpiry: true });
-        if (!verifyRead(authority).valid) return null;
         return await application.createStreamTarget({
           kind: 'automation_event_watcher',
           authority,
@@ -890,16 +831,20 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               ? decodeProviderBrokerAuthorityV1(authorization.slice('Bearer '.length)) : null;
             if (!signed || !('scope' in signed.payload)) return { ok: false, reasonCode: 'transport_identity_mismatch' };
             const requestAuthority = { payload: signed.payload, signature: signed.signature };
-            const verified = verifyRead(requestAuthority);
+            const verified = verifyProviderBrokerRouteGrantV1({
+              authority: requestAuthority,
+              expected,
+              trustRoots: input.resolveTrustRoots(),
+              nowMs: input.nowMs(),
+              authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
+            });
             if (!verified.valid) return { ok: false,
               reasonCode: verified.reasonCode === 'grant_expired' ? 'grant_expired' : 'transport_identity_mismatch' };
             return await read({ authority: requestAuthority, requestId: input.createRequestId(), request: applicationRequest });
           },
         }, request.signal);
       }
-      const modelAuthority = SignedProviderBrokerModelRouteGrantV1Schema.safeParse(parsedAuthority.data);
-      if (!modelAuthority.success) return null;
-      const authority = modelAuthority.data;
+      const authority = { payload, signature };
       const expected = expectedBinding(authority);
       // Expiry bounds new work, not the operation (L10/04 §5.6, L10/11 A3):
       // a stream admitted on an expired authority exists only to release

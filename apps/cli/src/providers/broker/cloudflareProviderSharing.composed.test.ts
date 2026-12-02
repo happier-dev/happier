@@ -12,6 +12,7 @@ import { createProviderConnectionHttpTransport } from './providerConnectionHttpT
 import { openPinnedHttpStream, type PinnedHttpStreamRequest } from '@/network/pinnedHttp';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import { admitProviderBrokerTestStream } from './providerBroker.testkit';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
 import { deleteProviderConnectionV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -479,9 +480,10 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(await sourceOwner.selectSourceMember({ source: fixture.source, application,
       signal: new AbortController().signal })).not.toBeNull();
     let sequence = 0;
+    const trustRoots = [{ keyId: 'cf-u3-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
     const runtime = await startDaemonProviderBrokerRuntime({ machineId: home.broker.id,
       sourceOwner, nowMs: () => 150, createRequestId: () => `cf-u3-${++sequence}`,
-      resolveTrustRoots: () => [{ keyId: 'cf-u3-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
+      resolveTrustRoots: () => trustRoots,
       resolveRequestPolicy: async () => ({ resourceRevision: resource.revision, sourceRevision: catalog.sourceRevision,
         source: fixture.source, application, modelCatalog: catalog, policy: null }),
       admitRequest: async request => throughJsonTransport(ProviderBrokerRequestAdmissionResponseV1Schema.parse(
@@ -499,10 +501,8 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     });
     onTestFinished(runtime.close);
     const send = async () => {
-      const target = await runtime.resolveProviderBrokerApplicationTarget({
-        handshake: { v: 1, kind: 'provider_broker', authority: opened.authority }, authority: opened.authority,
-        authenticatedRemoteEndpointId: 'a'.repeat(64), localEndpointId: 'b'.repeat(64), signal: new AbortController().signal });
-      if (!target) throw new Error('Broker application target unavailable');
+      const target = await admitProviderBrokerTestStream(runtime,
+        { v: 1, kind: 'provider_broker', authority: opened.authority }, trustRoots, 150);
       const body = JSON.stringify({ model: 'gpt-5.1', input: 'reply', stream: true });
       return new Promise<string>((resolve, reject) => {
         const socket = connect({ host: '127.0.0.1', port: target.port });

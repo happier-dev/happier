@@ -65,10 +65,8 @@ export type PeerMediationLoopbackIrohMachineAdmissionOptions = Readonly<{
    * selects a destination.
    */
   resolveProviderBrokerApplicationTarget?: (input: Readonly<{
-    handshake: IrohProviderBrokerHandshake;
+    handshake: VerifiedIrohProviderBrokerHandshake;
     authenticatedRemoteEndpointId: string;
-    localEndpointId: string;
-    authority: IrohProviderBrokerHandshake['authority'];
     signal: AbortSignal;
   }>) => Readonly<{ port: number; localCapability?: string }> | null
     | Promise<Readonly<{ port: number; localCapability?: string }> | null>;
@@ -98,6 +96,47 @@ export type RegisterPeerMediationIrohMachineAdmissionRouteOptions = Readonly<{
  * acceptor could mistake for admission.
  */
 const IROH_MACHINE_ADMISSION_REJECT_STATUS = 403;
+
+/** Process-local proof that this exact handshake passed the carrier's grant verifier. */
+class VerifiedIrohProviderBrokerHandshake {
+  readonly #handshake: IrohProviderBrokerHandshake;
+
+  private constructor(handshake: IrohProviderBrokerHandshake) {
+    this.#handshake = handshake;
+  }
+
+  get value(): IrohProviderBrokerHandshake {
+    return this.#handshake;
+  }
+
+  static verify(handshake: IrohProviderBrokerHandshake, context: Readonly<{
+    trustRoots: readonly DirectRouteGrantTrustRoot[];
+    nowMs: number;
+    authenticatedRemoteEndpointId: string;
+  }>): VerifiedIrohProviderBrokerHandshake | null {
+    const verification = handshake.v === 4 ? verifyProviderBrokerQuotaRouteGrantV4({
+      ...context,
+      authority: handshake.authority,
+    }) : handshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
+      ...context,
+      authority: handshake.authority,
+    }) : handshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
+      ...context,
+      authority: handshake.authority,
+      enforceExpiry: false,
+      expected: providerBrokerRouteGrantExpectedBindingV2(handshake.authority),
+    }) : verifyProviderBrokerRouteGrantV1({
+      ...context,
+      authority: handshake.authority,
+      // Only model streams can use expired grants for claim release.
+      enforceExpiry: 'scope' in handshake.authority.payload,
+      expected: providerBrokerRouteGrantExpectedBindingV1(handshake.authority),
+    });
+    return verification.valid ? new VerifiedIrohProviderBrokerHandshake(handshake) : null;
+  }
+}
+
+export type { VerifiedIrohProviderBrokerHandshake };
 
 async function resolveWhileAdmissionRequestIsOpen<T>(
   request: FastifyRequest,
@@ -231,10 +270,8 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         ));
       }
       if (isProviderBroker) {
-        // The provider branch has no same-account `flow` or V2 proof. Its
-        // callback is the canonical resource/consumer verifier and target
-        // resolver; it must bind the transport identities before returning a
-        // local managed-provider target.
+        // The carrier binds and authenticates the grant. The application
+        // callback owns resource/consumer state and local target selection.
         const providerHandshake = parsedProviderBrokerHandshake.data;
         if (
           options.admission.role !== 'acceptor'
@@ -243,46 +280,16 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
           || providerHandshake.authority.payload.target.endpointId !== options.admission.localEndpointId
           || providerHandshake.authority.payload.initiator.endpointId !== authenticatedRemoteEndpointId
         ) return refuse('binding_invalid');
-        // The machine/1 transport identity check above is necessary but not
-        // sufficient: the Home-signed cross-account authority must also be
-        // authentic and bound to this exact transport. Reuse the broker grant
-        // verifier here; the callback owns the mutable resource/consumer
-        // decision and local application target selection. Expiry is also the
-        // callback's decision: an expired authority may still open a stream
-        // that can only release the exact claim it already holds (L10/04
-        // §5.6, L10/11 A3), which cannot be told apart before the request.
-        const verification = providerHandshake.v === 4 ? verifyProviderBrokerQuotaRouteGrantV4({
-          authority: providerHandshake.authority,
+        const handshake = VerifiedIrohProviderBrokerHandshake.verify(providerHandshake, {
           trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
           nowMs: options.nowMs(),
-          authenticatedRemoteEndpointId,
-        }) : providerHandshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
-          authority: providerHandshake.authority,
-          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
-          nowMs: options.nowMs(),
-          authenticatedRemoteEndpointId,
-        }) : providerHandshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
-          authority: providerHandshake.authority,
-          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
-          nowMs: options.nowMs(),
-          enforceExpiry: false,
-          expected: providerBrokerRouteGrantExpectedBindingV2(providerHandshake.authority),
-          authenticatedRemoteEndpointId,
-        }) : verifyProviderBrokerRouteGrantV1({
-          authority: providerHandshake.authority,
-          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
-          nowMs: options.nowMs(),
-          enforceExpiry: false,
-          expected: providerBrokerRouteGrantExpectedBindingV1(providerHandshake.authority),
           authenticatedRemoteEndpointId,
         });
-        if (!verification.valid) return refuse('grant_invalid');
+        if (!handshake) return refuse('grant_invalid');
         return await admitApplicationTarget((signal) => (
           options.admission.resolveProviderBrokerApplicationTarget!({
-            handshake: providerHandshake,
+            handshake,
             authenticatedRemoteEndpointId,
-            localEndpointId: options.admission.localEndpointId,
-            authority: verification.authority,
             signal,
           })
         ));

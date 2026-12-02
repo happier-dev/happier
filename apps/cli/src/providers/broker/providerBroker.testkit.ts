@@ -1,11 +1,50 @@
 import { connect } from 'node:net';
+import {
+  IROH_MACHINE_ADMISSION_PATH,
+  IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
+  IROH_MACHINE_APPLICATION_PORT_HEADER,
+  IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
+} from '@happier-dev/iroh-native/node';
 import { encodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol';
+import type { IrohProviderBrokerHandshake } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
+import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
+import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
+import type { DaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+
+export async function admitProviderBrokerTestStream(
+  runtime: DaemonProviderBrokerRuntime,
+  handshake: IrohProviderBrokerHandshake,
+  trustRoots: readonly DirectRouteGrantTrustRoot[],
+  nowMs: number,
+): Promise<{ port: number; localCapability: string }> {
+  const { target, initiator } = handshake.authority.payload;
+  const app = createPeerMediationLoopbackApp({
+    nowMs: () => nowMs,
+    expected: { accountId: target.custodianAccountId, machineId: target.machineId,
+      flowKind: 'bounded_transfer', routeKind: 'loopback_direct', endpointFingerprint: 'unused' },
+    trustRoots,
+    irohMachineAdmission: { localEndpointId: target.endpointId, role: 'acceptor', allowedFlows: [],
+      resolveApplicationTarget: () => null,
+      resolveProviderBrokerApplicationTarget: runtime.resolveProviderBrokerApplicationTarget },
+  });
+  try {
+    const response = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+      headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: initiator.endpointId }, payload: handshake });
+    if (response.statusCode !== 204) throw new Error(`Broker carrier admission returned ${response.statusCode}`);
+    return {
+      port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
+      localCapability: String(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]),
+    };
+  } finally {
+    await app.close();
+  }
+}
 
 /** Consume the SDK's reader boundary without assuming a native Web stream. */
 export async function readProviderBrokerResponseBody(body: ManagedServiceResponse['body']): Promise<Uint8Array<ArrayBuffer>> {
