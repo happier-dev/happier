@@ -1026,7 +1026,7 @@ function AgentDirectory(
 /** Provider rows: each opens its setup (the S20 hand-off); a contribution the Account already connected reads Added. */
 export function useProviderRows(items: StoreKindList<'provider'>['items'], presented: boolean): readonly DirectoryRow[] {
   const openReference = useStoreOpenReference();
-  const isAdded = useProviderAdded(presented);
+  const isAdded = useProviderAdded(presented && items.length > 0);
   return React.useMemo(
     () =>
       items.map(

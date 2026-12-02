@@ -187,9 +187,6 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const addRegistry = useAddRegistryItem();
   const openListing = useOpenStoreListing();
   const go = useGo('StoreSearchPage.plugin');
-  const mcpAdded = useMcpAdded(props.presented);
-  const skillAdded = useSkillAdded(props.presented);
-  const agentAdded = useAgentAdded(props.presented);
   const { sources, sourceTitle } = useSourceCatalog();
   const pick = <Item,>(items: readonly Item[] | undefined): readonly Item[] =>
     (items ?? []).filter((item) => visible.has(item));
@@ -227,6 +224,10 @@ function useStoreSearchSections(props: SearchSectionsInput) {
       ),
     [agentItems],
   );
+  // Only a displayed registry item consumes Account membership for its Added state.
+  const mcpAdded = useMcpAdded(props.presented && mcpItems.length > 0);
+  const skillAdded = useSkillAdded(props.presented && skillItems.length > 0);
+  const agentAdded = useAgentAdded(props.presented && registryAgents.length > 0);
   const mcp = useRegistryRows(
     { items: mcpItems, curation: NO_CURATION },
     openRegistry,

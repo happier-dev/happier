@@ -110,6 +110,9 @@ vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
 
 const { MarketplaceIndexSourceSnapshotV1Schema, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
 const { HAPPIER_PICKS_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } =
+  await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+const { getProviderCatalogSnapshot } = await import('@/sync/store/settings/providerCatalogSnapshot');
 const { useRegistrySources } = await import('@/registries/useRegistrySources');
 const { createPlainPromptLibraryCatalogHomeFixture } =
   await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
@@ -211,6 +214,9 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
     ] : [], disabledSourceIds: [] } },
     'updated',
     {
+      handleRequest: async path => path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1
+        ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } })
+        : null,
       handleExternalRequest: async (url) => {
         if (url !== DEFAULT_CURATED_MARKETPLACE_SOURCE_URL && !withFailures) {
           // Mark resolution now follows the reference into its native Registry. This fixture keeps that item unavailable.
@@ -256,7 +262,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   </NavigationContext.Provider>;
   const screen = await renderScreen(tree(options?.focused, options?.visible));
   if (options) await waitForHomeGovernance(() => expect(sourcesReady).toBe(true));
-  return { screen, reference, tree, catalogReads, itemReads, failureProbe };
+  return { screen, reference, tree, catalogReads, itemReads, failureProbe, fixture };
 }
 
 it.each(['jobs', 'job', 'category'])('acquires only the displayed choices on the %s page', async view => {
@@ -342,6 +348,25 @@ it('does not report catalogs that wait for a Machine as unreachable when Discove
   await waitForHomeGovernance(() => expect(reported().length).toBeGreaterThan(0));
   await flushHookEffects();
   expect(reported().filter(line => /needs_machine|needsMachine/.test(line))).toEqual([]);
+});
+
+it('keeps the fallback on reopening Discover without reading Account inventory for missing catalog items', async () => {
+  const { screen, tree, fixture } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, curatedUnavailable: true });
+  const fallback = () => screen.findAllByTestId('store.kind.search.failure');
+  await waitForHomeGovernance(() => expect(fallback().length).toBeGreaterThan(0));
+  const scope = { serverId: fixture.home.id, accountId: 'artifact-account' };
+  await waitForHomeGovernance(() => expect(getProviderCatalogSnapshot(scope)?.status).toBe('ready'));
+  await flushHookEffects();
+  const warmStart = fixture.requests.length;
+  await screen.update(tree(false, false));
+  await screen.update(tree(true, true));
+  await waitForHomeGovernance(() => expect(fallback().length).toBeGreaterThan(0));
+  await flushHookEffects();
+
+  const catalogReads = fixture.requests.map(request => request.path).filter(path =>
+    /^\/v1\/account\/entity-rows\/(mcp|acp|prompt-library(?:\/skill-rules)?)$/.test(path));
+  expect(catalogReads).toEqual([]);
+  expect(fixture.requests.slice(warmStart).filter(request => request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toEqual([]);
 });
 
 it('says the curated outage and the other catalogs\' outage as one line when Discover falls back to the catalogs', async () => {
