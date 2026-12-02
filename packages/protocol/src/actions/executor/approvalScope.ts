@@ -6,7 +6,7 @@ import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
-import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema } from '../specs/machine/services.js';
 import { MachineServiceExecInputV1Schema } from '../specs/machine/services.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -66,13 +66,15 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
     return { ...operandFacts, ...(admission?.scope ? { approvalScope: admission.scope } : {}) };
   }
   if (args.environmentOnly && !environmentScoped) return operandFacts;
+  const nativeBuildLog = actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+    && readRecord(input).kind === 'build' && typeof readRecord(input).machineId === 'string';
   if (spec.approvalScope === 'environment' && spec.sideEffectClass === 'read' && spec.approvalPolicy?.uiConfirmation === 'direct'
     && ((spec.serverTransport?.method === 'GET' && spec.executionPlacement === 'account' && !spec.executionPlacementForInput)
-      || actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1)
+      || actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 || nativeBuildLog)
     && isDeploymentActionIdV1(actionId) && args.phase === 'prepare' && args.dispatchImmediately
     && context.surface === 'ui' && context.callerSurface === undefined && isPresentUserHostInvocation(context)
     && !context.approvalProfileId && !context.approvalProfile && !context.sessionApprovalConsents?.rows.length) {
-    // Home admits access in each GET. Keep the exact scope for Ask and whenever
+    // Home admits access in the read transport. Keep the exact scope for Ask and whenever
     // an Environment or its Preview template could supply a saved preference.
     const settings = deps.readActionsSettings?.(context) ?? context.actionsSettings;
     if (settings && !settings.scopedApprovalPreferences?.some(row => row.actionId === actionId

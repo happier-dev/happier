@@ -34,6 +34,53 @@ describe('deployment receipt list Action', () => {
 });
 
 describe('present-user deployment read approval', () => {
+  it('lets the native transport admit a direct build log read when no scoped Ask applies', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1();
+    const actionId = 'deployments.logs.read';
+    const target = { environmentId: environment.id, deploymentId: 'historical-receipt', targetLinkId: 'build-target',
+      machineId: 'build-machine', installationId: 'build-installation' };
+    const input = { serverId: environment.serverId, ...target, kind: 'build', tail: true };
+    const result = { ok: true, ...target, kind: 'build', logs: { kind: 'unavailable', reason: 'secret_redaction_unavailable' } };
+    const requests: string[] = [];
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async id => {
+      requests.push(id);
+      return id === 'deployments.environments.get' ? { ok: true, environment, targetLinks: [] } : result;
+    };
+    const executor = createActionExecutor({ deploymentAction, readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction) });
+    await expect(executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: input.serverId }))
+      .resolves.toEqual({ ok: true, result });
+    expect(requests).toEqual([actionId]);
+  });
+
+  it('resolves inherited Ask before reading a native preview build log', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1({ purpose: 'preview', previewTemplateEnvironmentId: 'template',
+      previewRepositoryId: 'source-app', previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
+    const actionId = 'deployments.logs.read';
+    const input = { serverId: environment.serverId, environmentId: environment.id, deploymentId: 'historical-receipt',
+      kind: 'build', targetLinkId: 'build-target', machineId: 'build-machine', installationId: 'build-installation', tail: true };
+    const settings = setScopedActionApprovalPreference({ settings: normalizeActionsSettingsV1({ v: 1 }),
+      scope: { kind: 'environment', environmentId: 'template' }, actionId, surface: 'ui', mode: 'required' });
+    const requests: string[] = [];
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async id => {
+      requests.push(id);
+      if (id !== 'deployments.environments.get') throw new Error('Review must settle before the log read');
+      return { ok: true, environment, targetLinks: [] };
+    };
+    const reviews: unknown[] = [];
+    const executor = createActionExecutor({ deploymentAction, readActionsSettings: () => settings,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction),
+      presentUserActionConfirmation: async review => {
+        reviews.push({ actionId: review.actionId, input: review.input });
+        return false;
+      },
+    });
+    await expect(executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: input.serverId }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(reviews).toEqual([{ actionId, input }]);
+    expect(requests).toEqual(['deployments.environments.get']);
+  });
+
   it.each([
     { scope: 'Account', nativeConfirmation: true },
     { scope: 'Account', nativeConfirmation: false },
