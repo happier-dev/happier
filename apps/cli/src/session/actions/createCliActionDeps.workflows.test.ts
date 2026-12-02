@@ -134,8 +134,9 @@ afterAll(async () => {
 });
 
 describe('createCliActionDeps workflow boundary', () => {
-  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session'] as const).flatMap(custody =>
-    (['get', 'invocation', 'automatic'] as const).map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))))(
+  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session', 'bare'] as const).flatMap(custody =>
+    (['get', 'invocation', 'automatic'] as const).filter(read => custody !== 'bare' || read !== 'automatic')
+      .map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))))(
     'opens signed requester Workflow content only with its admitted custody ($mode, $custody, invocation=$readInvocation, automatic=$readAutomatic)', async ({ mode, custody, readInvocation, readAutomatic }) => {
     const channel = custody === 'session' ? await createRequesterCurrentnessSocketHarness() : null;
     onTestFinished(async () => { await channel?.close(); });
@@ -159,14 +160,16 @@ describe('createCliActionDeps workflow boundary', () => {
         requestId: 'requester-get' }, sessionActionSource: { machineId, installationId: identity.installationId } } : {}),
     } });
     http.post.mockResolvedValue({ status: 200, data: { ok: true } });
-    let authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+    let authorization = custody === 'bare' ? root : await projectExternalActionRequesterHttpAuthorization({ authorization: root,
       serverId: 'requester-profile', serverIdentityId: 'requester-home', serverHttpBaseUrl: home,
       target: root.binding.target, installationId: identity.installationId, privateKey, isCurrent: async () => true });
     if (!authorization) throw new Error('signed_requester_projection_required');
     // A keyless request must refuse even when the foreign receiver can decrypt;
-    // a Session request must use its own custody when the receiver cannot.
+    // a Session request must use its own custody when the receiver cannot. A
+    // bare root (no custody, no projection) must never borrow the receiver's
+    // material, even when that material could open or seal the content.
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-other-account' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const,
-      secret: new Uint8Array(32).fill(custody === 'keyless' ? 20 : 19) } };
+      secret: new Uint8Array(32).fill(custody === 'session' ? 19 : 20) } };
     const requesterCredentials = { token: 'admitted-requester-account', encryption: mode === 'plain' ? null
       : { type: 'legacy' as const, secret: new Uint8Array(32).fill(20) } };
     const material = createAutomationAccountEncryptionMaterialSnapshotV1({ ...requesterCredentials,
@@ -293,6 +296,10 @@ describe('createCliActionDeps workflow boundary', () => {
       }
       expect(context.externalActionExecutionAuthorization).toBe(originalAuthorization);
       expect(originalAuthorization.binding.actionId).toBe('machines.command.run');
+      return;
+    }
+    if (custody === 'bare') {
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'not_authenticated' });
       return;
     }
     await expect(result).resolves.toMatchObject(mode === 'plain' || custody === 'session'

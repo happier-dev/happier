@@ -222,6 +222,39 @@ describe('Machine Execution Run owner account snapshot', () => {
             await requester.dispose();
         }
     });
+    it('refuses a Machine Run requester without Machine admission instead of reading the installed Account', async () => {
+        const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
+            homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },
+            machineAccess: { custodianAccountId: 'custodian', role: 'use' } });
+        const ingressLifetime = new AbortController();
+        const requester = await admitRequesterAccountActionContext({
+            authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'unadmitted-run-root', binding: {
+                accountId: 'requester', custodianAccountId: 'custodian',
+                authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                serverIdentityId: 'srv_session_home', machineId: 'machine',
+                installationId: f.installation.installationId, actionId: 'execution.run.start', admittedMachineRole: 'use',
+                requestId: 'unadmitted-run', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+            } }),
+            credentials: f.bootstrap.credentials, serverId: 'session-home', serverIdentityId: 'srv_session_home',
+            serverHttpBaseUrl: 'https://session-home.test', isCurrent: async () => f.isHomeCurrent(),
+            isRetainedCustodyCurrent: async () => f.isHomeCurrent(), signal: ingressLifetime.signal,
+        });
+        if (!requester) throw new Error('Account requester admission failed');
+        // The installed Account's credential reader is the boundary that must stay untouched.
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
+            serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: () => true, readHostAgentExecutionContext: async () => null, onSettings() {} });
+        try {
+            const read = resolver.forInvocation({ signal: ingressLifetime.signal, callerInputAuthorization: requester.authorization });
+            await expect(read()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+            await expect(read({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+            expect(readInstalledCredentials).not.toHaveBeenCalled();
+        } finally {
+            await resolver.dispose();
+            await requester.dispose();
+        }
+    });
     it('prepares a detached Machine Action Run with the admitted settings after the Action settles', async () => {
         let settingsReads = 0;
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',

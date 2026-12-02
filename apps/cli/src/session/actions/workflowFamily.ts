@@ -323,7 +323,10 @@ export function createCliWorkflowFamily(
     const requester = readRequesterAccountActionContext(authorization);
     const requesterHttp = requester ? undefined : authorization?.requesterHttpProjection;
     const credentials = requester?.credentials ?? params.credentials;
-    if (!credentials) {
+    // A signed root for another Account that carries neither custody nor an
+    // admitted projection never borrows this executor's Account material.
+    if (!credentials || authorization && !requester && !requesterHttp
+      && authorization.binding.accountId !== readAccountIdFromToken(credentials.token)) {
       throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
     }
     return await resolveValidatedAutomationAccountEncryptionV1({
