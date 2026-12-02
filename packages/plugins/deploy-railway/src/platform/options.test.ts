@@ -12,18 +12,19 @@ const draft = { credentialRef: railwayAccount, credentialPrincipal: { kind: 'acc
   target: { kind: 'account', account: railwayAccount } } };
 
 type OptionsDraft = Readonly<Record<string, JsonValue>>;
+type OptionsRequest = { query: string; variables: Record<string, unknown>; url: string; method: string | undefined; headers: unknown };
 
 function withOptions(respond: (query: string, variables: Record<string, unknown>) => unknown, assert: (read: (fieldPath: string, input: OptionsDraft, cursor?: string, creating?: boolean) => Promise<unknown>,
-  requests: readonly { query: string; variables: unknown }[]) => Promise<void>, savedProject: string | null = projectId) {
+  requests: readonly OptionsRequest[]) => Promise<void>, savedProject: string | null = projectId) {
   return (async () => {
-    const requests: { query: string; variables: Record<string, unknown> }[] = [];
+    const requests: OptionsRequest[] = [];
     const unavailable = (): never => { throw new Error('Unexpected Connected Account operation'); };
     const plugin = definePlugin({ ...railwayIdentity, hostAccess: railwayHostAccess,
       actions: { 'target-options-read': optionsAction }, resources: optionsResources });
     const http = createPluginHttpFixture({ async request(request) {
       expect(request.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-api' });
-      const document = JSON.parse(new TextDecoder().decode(request.body)) as typeof requests[number];
-      requests.push(document);
+      const document = JSON.parse(new TextDecoder().decode(request.body)) as Pick<OptionsRequest, 'query' | 'variables'>;
+      requests.push({ ...document, url: request.url, method: request.method, headers: request.headers });
       const result = respond(document.query, document.variables);
       const response = result instanceof Response ? result : Response.json({ data: result });
       return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
@@ -152,16 +153,16 @@ it('offers the granted workspace and its projects for a Railway workspace token'
   await expect(read('providerAccountId', draft)).resolves.toMatchObject({ options: [{ value: projectId, label: 'Backend project' }] });
 }, null));
 
-it('retains the vendor failure and retry when staging a new Railway project', () => withOptions((query, variables) => {
-  expect(query).toBe('query { me { workspaces { id name } } }');
-  expect(variables).toEqual({});
-  return Response.json({ errors: [{ extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
-}, async (read, requests) => {
+it('sends the Railway workspace query and retains the vendor failure when staging a project', () => withOptions(() =>
+  Response.json({ errors: [{ extensions: { code: 'INTERNAL_SERVER_ERROR' } }] }), async (read, requests) => {
   await expect(read('providerAccountId', { ...draft, providerEnvironment: { selection: { kind: 'newProject' } } }, undefined, true))
     .rejects.toMatchObject({ code: 'railway_options_unavailable', data: { retryable: true, failureCause: {
       phase: 'deployment.railway.options', errorCode: 'railway_graphql_unavailable', nativeErrorCode: 'INTERNAL_SERVER_ERROR',
     } } });
-  expect(requests).toHaveLength(1);
+  expect(requests).toEqual([{
+    url: 'https://backboard.railway.com/graphql/v2', method: 'POST', headers: { 'content-type': 'application/json' },
+    query: 'query { me { workspaces { id name } } }', variables: {},
+  }]);
 }, null));
 
 it('returns the typed Railway refusal if a remaining workspace disappears between project pages', () => {
