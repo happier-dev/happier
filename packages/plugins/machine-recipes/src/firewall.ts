@@ -3,12 +3,12 @@ import { getMachineFirewallOpenPortsInputSchemaV1, type MachineRecipeV1 } from '
 /** A person opens ports; the one firewall renderer lowers them to the owned table the native owner stages and restores. */
 export const firewall: Omit<MachineRecipeV1, 'id'> = {
   revision: '1', title: 'Firewall', software: true, icon: 'shield',
-  description: 'Blocks everything you didn’t open, and keeps your access to this machine.',
+  description: 'Blocks incoming connections on ports you leave closed.',
   inputSchema: { type: 'object', properties: { open: getMachineFirewallOpenPortsInputSchemaV1() },
     required: ['open'], additionalProperties: false },
   inputHints: { fields: [
-    { path: 'open.tcp', title: 'TCP ports', widget: 'text_list', listSeparator: 'comma', required: true, defaultValue: ['22'],
-      description: 'For example 22 for SSH, 80 and 443 for a website. Leave out 22 only if you reach this machine another way.' },
+    { path: 'open.tcp', title: 'TCP ports', widget: 'text_list', listSeparator: 'comma', required: true,
+      description: 'Include the port you use for SSH. Add 80 and 443 for a website.' },
     { path: 'open.udp', title: 'UDP ports', widget: 'text_list', listSeparator: 'comma',
       description: 'Only if a service needs them, such as 51820 for WireGuard.' },
     { path: 'open.from', title: 'Allow from', widget: 'text_list', listSeparator: 'comma',

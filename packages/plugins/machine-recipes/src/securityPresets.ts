@@ -25,6 +25,7 @@ export const securityPresets: Readonly<Record<string, SecurityPreset>> = {
   'private-box-v1': {
     revision: '1', title: 'Private box',
     description: 'Security updates, key-only SSH, bounded logs, Tailscale with a saved key you choose, and a firewall open only for SSH.',
-    setup: recipeSetup(['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall']),
+    setup: recipeSetup(['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall'],
+      { firewall: { open: { tcp: ['22'] } } }),
   },
 };

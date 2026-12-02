@@ -18,9 +18,9 @@ it('offers ordered setup-only security presets that state only what makes each b
     expect(preset.setup.items?.map(item => item.kind === 'app' ? 'app' : item.selection.ref.recipeId)).toEqual(recipeIds);
     for (const item of preset.setup.items ?? []) {
       if (item.kind === 'app') continue;
-      // A web host opens 80 and 443 beside SSH; nothing else is chosen for the person.
-      expect(item.selection.inputs).toEqual(id === 'secure-web-host-v1' && item.selection.ref.recipeId === 'firewall'
-        ? { open: { tcp: ['22', '80', '443'] } } : {});
+      // Both presets explicitly open their SSH port. A web host also opens HTTP and HTTPS.
+      expect(item.selection.inputs).toEqual(item.selection.ref.recipeId === 'firewall'
+        ? { open: { tcp: id === 'secure-web-host-v1' ? ['22', '80', '443'] : ['22'] } } : {});
     }
   }
 });

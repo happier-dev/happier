@@ -13,6 +13,8 @@ export type MachineSetupChangeLine = Readonly<{
     machineIds: readonly string[];
     /** The exact native operand ("apt · docker-ce 27.3", "happier → docker", "$ corepack enable"). */
     operand?: string;
+    /** Literal config bytes carried by a file effect in the reviewed Plan. */
+    fileContent?: string;
     /** Public host ports the firewall leaves reachable from outside. */
     publicPorts?: readonly number[];
     /** A firewall change that exposes nothing publicly, or a Machine restart: said in words, not as an operand. */
@@ -95,7 +97,7 @@ export function groupMachineSetupChanges(
     const add = (kind: MachineSetupChangeKind, { machineId, ...change }: LineFacts, weight = 1) => {
         const group = groups.get(kind) ?? { lines: new Map(), weights: new Map(), added: 0, removed: 0 };
         groups.set(kind, group);
-        const key = JSON.stringify([change.removes, change.operand, change.publicPorts, change.note]);
+        const key = JSON.stringify([change.removes, change.operand, change.fileContent, change.publicPorts, change.note]);
         const previousWeight = group.weights.get(key) ?? 0;
         const nextWeight = Math.max(previousWeight, weight);
         group.weights.set(key, nextWeight);
@@ -168,9 +170,16 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
                     // Where packages come from, listed with them but not one to install.
                     add('packages', line(`${step.manager} · ${step.url}${step.manager === 'apt' ? ` ${step.suite}` : ''}`), 0);
                     break;
-                case 'file':
-                    add('files', line(step.path));
+                case 'file': {
+                    if (step.state === 'absent') {
+                        add('files', line(step.path));
+                        break;
+                    }
+                    const mode = step.mode.toString(8).padStart(4, '0');
+                    add('files', { ...line(`${step.path} · ${mode}`),
+                        ...(step.content?.kind === 'literal' ? { fileContent: step.content.value } : {}) });
                     break;
+                }
                 case 'directory':
                     add('files', line(step.path.endsWith('/') ? step.path : `${step.path}/`));
                     break;

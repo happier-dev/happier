@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { omitBlankSoftwareInputs, SoftwareInputFields } from '@/components/store/StoreSoftwareInputs';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -14,6 +17,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
+import { buildNetworkInspectInput } from '@/components/machines/security/network/networkSurface';
+import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { MachineSetupReviewFooter } from './MachineSetupPlanReview';
 import { readHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 import { readMachineSetupRecipeInputState, seedMachineSetupRecipeInputDefaults } from './machineSetupRecipeInputsModel';
@@ -57,7 +62,31 @@ export function MachineSetupRecipeInputs(props: Readonly<{
     </ItemGroup>)}</>;
 }
 
-type ReviewParams = Readonly<{ setup: MachineSetupV1; context: ActionExecutorContext; isCurrent: () => boolean }>;
+type ReviewParams = Readonly<{
+    setup: MachineSetupV1; context: ActionExecutorContext; isCurrent: () => boolean;
+    target?: Readonly<{ machineId: string; executeAction: ReturnType<typeof createDefaultActionExecutor>['execute'] }>;
+}>;
+
+/** The standalone recipe can seed SSH from the existing protected Check on a fresh firewall. */
+async function seedStandaloneFirewallPorts(params: ReviewParams): Promise<MachineSetupV1> {
+    const { setup, context, target } = params;
+    const item = setup.items?.[0];
+    if (!target || typeof context.serverId !== 'string' || setup.items?.length !== 1 || !item
+        || !isMachineSetupRecipeItemV1(item) || item.selection.ref.pluginId !== 'happier.machine.recipes'
+        || item.selection.ref.recipeId !== 'firewall' || !sameStrictJsonValue(item.selection.inputs, {})) return setup;
+
+    // When Inspect cannot answer, the recipe's required TCP field remains unanswered.
+    const result = await target.executeAction(MACHINE_REACHABILITY_ACTION_IDS_V1[0],
+        buildNetworkInspectInput({ serverId: context.serverId, machineId: target.machineId }), context).catch(() => null);
+    if (!result?.ok) return setup;
+    const inspected = MachineReachabilityInspectResultV1Schema.safeParse(result.result);
+    if (!inspected.success || inspected.data.machineId !== target.machineId) return setup;
+    const firewall = inspected.data.observation.nativeFirewall;
+    // The port-only recipe cannot represent the interface and source scopes of an installed firewall.
+    if (firewall?.status !== 'available' || firewall.ownedTable !== 'absent') return setup;
+    const tcp = [...new Set(firewall.retainedSshEndpoints.map(endpoint => String(endpoint.port)))];
+    return tcp.length === 0 ? setup : { ...setup, items: [{ ...item, selection: { ...item.selection, inputs: { open: { tcp } } } }] };
+}
 
 /** Required inputs settle before effects Plan. No new preset parameters, defaults or declaration reader. */
 export async function reviewMachineSetupRecipeInputs(params: ReviewParams): Promise<MachineSetupV1 | null> {
@@ -67,7 +96,9 @@ export async function reviewMachineSetupRecipeInputs(params: ReviewParams): Prom
         ? { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: expectedAccountId } : null;
     const projection = readCurrentAppShellPluginUiProjection(scope ? { scope, declarationsOnly: true } : undefined);
     // Each recipe starts from its declared defaults; only what is still unanswered opens the review.
-    const seeded = seedMachineSetupRecipeInputDefaults(params.setup, projection);
+    const setup = await seedStandaloneFirewallPorts(params);
+    if (!params.isCurrent() || params.context.signal?.aborted) return null;
+    const seeded = seedMachineSetupRecipeInputDefaults(setup, projection);
     if (readMachineSetupRecipeInputState(seeded, projection).valid) return seeded;
     return new Promise(resolve => {
         const finish = (setup: MachineSetupV1 | null) => {

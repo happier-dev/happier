@@ -108,6 +108,7 @@ export function MachineSetupChangeGroupRow(
                   {line.operand}
                 </Text>
                 {machines}
+                {line.fileContent ? <Text selectable style={changeStyles.operand}>{'\n'}{line.fileContent}</Text> : null}
               </Text>
             );
           })}

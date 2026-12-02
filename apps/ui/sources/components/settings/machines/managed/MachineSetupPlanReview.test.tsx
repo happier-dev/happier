@@ -112,6 +112,36 @@ const row = (screen: Screen, testID: string) =>
   )[0]?.props as { title: string; subtitle?: string; detail?: string } | undefined;
 
 describe('MachineSetupPlanReview', () => {
+  it.each([
+    { recipeId: 'ssh-fail2ban', values: ['maxretry=5', 'findtime=600', 'bantime=3600', 'maxretry=3', 'findtime=86400', 'bantime=604800'] },
+    { recipeId: 'bounded-journal', values: ['SystemMaxUse=1G'] },
+    { recipeId: 'caddy', values: ['# Apps add their sites here when you deploy them.', '0640'] },
+  ])('discloses the applied $recipeId defaults in Plan changes', async ({ recipeId, values }) => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
+    const { resolveMachineRecipeStepInputsV1 } = await import('@happier-dev/protocol/machines/setup/machineRecipeV1');
+    const { seedMachineSetupRecipeInputDefaults } = await import('./machineSetupRecipeInputsModel');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const definition = PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === recipeId)!;
+    const ref = { pluginId: PLUGIN_MANIFEST.id, recipeId, revision: definition.revision };
+    const id = `${ref.pluginId}/${recipeId}`;
+    const setup = seedMachineSetupRecipeInputDefaults({ items: [{ kind: 'setupRecipe', selection: { ref, inputs: {} } }] },
+      { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [id]: { id, pluginId: ref.pluginId, pluginVersion: '1', definition } } });
+    const item = setup.items?.[0];
+    if (item?.kind !== 'setupRecipe') throw new Error('Expected a seeded recipe');
+    const steps = definition.steps.filter(step => step.kind === 'file').map(step =>
+      resolveMachineRecipeStepInputsV1(step, item.selection.inputs, { 'daemon.primaryGroup': 'happier' }));
+    const prepared: MachineSetupPreparedReview = { ok: true, facts: [], input: MachineSetupApplyInputV1Schema.parse({
+      homeId: 'home', machineId: 'vps', targets: [{ ...target('vps'),
+        sources: [{ kind: 'direct', setup }],
+        recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: reviewPlan('vps', steps) }],
+      }],
+    }) };
+    const screen = await renderScreen(<MachineSetupPlanReview testID="review" prepared={prepared} nameOf={id => names[id] ?? id} />);
+    await screen.pressByTestIdAsync('review.changes.files');
+    for (const value of values) expect(screen.getTextContent()).toContain(value);
+    await screen.unmount();
+  });
+
   it.each([false, true])('discloses an admitted Agent install beside its native changes (native: %s)', async (withNative) => {
     const { t } = await import('@/text');
     const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'vps', targets: [{

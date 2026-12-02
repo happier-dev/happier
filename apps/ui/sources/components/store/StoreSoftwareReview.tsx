@@ -220,7 +220,8 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         context: { surface: 'ui' as const, serverId: props.scope.serverId, expectedAccountId: props.scope.accountId, signal: controller.signal },
         homeId, machineId, ...(removeItemKeys === undefined ? {} : { removeItemKeys }),
         isCurrent: () => binding.isCurrent() && !controller.signal.aborted };
-      const setup = recipe ? await reviewMachineSetupRecipeInputs({ ...request, setup: { items: [recipe] } }) : null;
+      const setup = recipe ? await reviewMachineSetupRecipeInputs({ setup: { items: [recipe] },
+        context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } }) : null;
       const next = preset ? await prepareMachineSetupPresetApplyInput({ ...request, preset })
         : recipe ? setup && await prepareMachineSetupSourcesAdditionApplyInput({
           ...request, selectedMachineId: machineId, sources: [{ kind: 'direct', setup }],

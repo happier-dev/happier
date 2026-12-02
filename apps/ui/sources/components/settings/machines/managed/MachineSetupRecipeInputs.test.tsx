@@ -1,9 +1,10 @@
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MachineRecipeV1Schema, resolveMachineRecipeStepInputsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -20,6 +21,7 @@ installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof 
 afterEach(() => standardCleanup());
 const { ModalProvider } = await import('@/modal');
 const { prepareMachineSetupPresetApplyInput } = await import('./machineSetupApply');
+const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
 const { showManagedCreationReview } = await import('./ManagedCreationReview');
 const ref = { pluginId: 'example.host', recipeId: 'journal', revision: '1' };
 const recipe = { id: 'example.host/journal', pluginId: ref.pluginId, pluginVersion: '1', definition: MachineRecipeV1Schema.parse({
@@ -27,6 +29,55 @@ const recipe = { id: 'example.host/journal', pluginId: ref.pluginId, pluginVersi
     inputSchema: { type: 'object', properties: { maximumUse: { type: 'string', minLength: 1 } }, required: ['maximumUse'], additionalProperties: false },
     inputHints: { fields: [{ path: 'maximumUse', title: 'Maximum disk use', widget: 'text', required: true }] }, steps: [],
 }) };
+
+it.each([2222, null])('reviews standalone Firewall with an inspected SSH port of %s', async (port) => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
+    const definition = PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === 'firewall')!;
+    const firewallRef = { pluginId: PLUGIN_MANIFEST.id, recipeId: definition.id, revision: definition.revision };
+    const id = `${firewallRef.pluginId}/${firewallRef.recipeId}`;
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+        machineRecipesById: { [id]: { id, pluginId: firewallRef.pluginId, pluginVersion: '1', definition } },
+    })));
+    const inspected = MachineReachabilityInspectResultV1Schema.parse({
+        machineId: 'host', metadataVersion: 0, posture: null, selections: [], observation: {
+            revision: 0, management: { daemon: 'ready', providers: [], publicSsh: port === null ? 'unknown' : 'open' },
+            privateNetworks: [], ingress: [],
+            nativeFirewall: port === null ? { status: 'unavailable', requiredFact: 'retainedSshPolicy' }
+                : { status: 'available', ownedTable: 'absent', externalInterfaces: ['eth0'], privateInterfaces: [],
+                    retainedSshEndpoints: [{ interfaceName: 'eth0', hostAddress: '0.0.0.0', port, sourceCidrs: ['0.0.0.0/0'] }] },
+        },
+    });
+    const executeAction = vi.fn(async () => ({ ok: true as const, result: inspected }));
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    let completed: boolean = false;
+    let pending: ReturnType<typeof reviewMachineSetupRecipeInputs>;
+    const review = { setup: { items: [{ kind: 'softwareRecipe' as const, selection: { ref: firewallRef, inputs: {} } }] },
+        target: { machineId: 'host', executeAction },
+        context: { surface: 'ui' as const, serverId: 'fixture-home', expectedAccountId: 'owner' }, isCurrent: () => true };
+    await act(async () => {
+        pending = reviewMachineSetupRecipeInputs(review).then(setup => { completed = true; return setup; });
+    });
+    if (port === null) {
+        expect(completed).toBe(false);
+        const field = screen.tree.findAll(node => node.props?.testID === 'machine-setup-inputs.0.open.tcp'
+            && typeof node.props.onChangeText === 'function')[0];
+        expect(field?.props.value).toBe('');
+        expect(screen.findByTestId('machine-setup-inputs.confirm')?.props.disabled).toBe(true);
+        await act(async () => { field!.props.onChangeText('2205'); });
+        await screen.pressByTestIdAsync('machine-setup-inputs.confirm');
+    } else {
+        expect(completed).toBe(true);
+    }
+    const setup = await pending!;
+    const item = setup?.items?.[0];
+    if (item?.kind !== 'softwareRecipe') throw new Error('Expected the reviewed Firewall selection');
+    expect(item.selection.inputs).toEqual({ open: { tcp: [String(port ?? 2205)] } });
+    expect(resolveMachineRecipeStepInputsV1(definition.steps[0]!, item.selection.inputs))
+        .toMatchObject({ kind: 'firewall', exposures: [{ hostPort: port ?? 2205, protocol: 'tcp' }] });
+    expect(executeAction).toHaveBeenCalledExactlyOnceWith('machines.reachability.inspect',
+        { serverId: 'fixture-home', machineId: 'host' }, review.context);
+    await screen.unmount();
+});
 
 it('keeps managed creation incomplete until the saved preset inputs are edited', async () => {
     const onConfirm = vi.fn();
