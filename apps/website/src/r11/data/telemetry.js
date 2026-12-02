@@ -461,10 +461,10 @@ const paths = {
       ],
       shot: {
         ...INV_START,
-        crop: [1040, 120, 1700, 980],
-        alt: 'An Investigate session starting with the relevant logs, traces and check results.',
+        crop: [900, 480, 1840, 1340],
+        alt: 'The GET /orders trace shows three queries behind a new Codex Session draft with the Suspected N+1 queries finding attached.',
       },
-      cap: 'Investigate opens a session with the evidence attached.',
+      cap: 'Send to agent opens a Session draft with the trace finding attached.',
     },
   ],
 };
@@ -764,13 +764,13 @@ export default {
           label: 'Investigate with an agent',
           icon: 'agent',
           title: 'Hand the evidence to an agent in one step',
-          text: 'From a slow request, an exception or a failed comparison, Investigate or Send to agent opens a session on the right checkout with the trace, logs and numbers attached. Fixes and deploys still wait for your approval.',
+          text: 'Use Investigate or Send to agent to open a Session draft on the relevant checkout with the selected evidence attached. Review the brief and choose an agent to start the Session.',
           pic: {
             ...INV_START,
-            crop: [1040, 120, 1700, 980],
-            alt: 'An Investigate session starting with the relevant logs, traces and check results on the affected Machine.',
+            crop: [900, 480, 1840, 1340],
+            alt: 'A new Codex Session draft with the Suspected N+1 queries finding attached, beside the GET /orders trace and its three query calls.',
           },
-          cap: 'The agent starts with the evidence, not a blank prompt.',
+          cap: 'The brief carries the finding and the evidence to check it.',
         },
         {
           id: 'widgets',

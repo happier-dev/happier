@@ -191,11 +191,12 @@ export default {
             { mark: 'antigravity', label: 'Antigravity' },
           ],
           title: 'Tap Investigate',
-          text: 'Happier hands scoped logs, traces, and check results to Claude Code, Codex, or Antigravity on the affected Machine or Project checkout.',
+          text: 'Happier opens a Session draft on the relevant Machine or Project checkout with the selected evidence attached. Review the brief and choose an agent to start.',
           pic: {
             lab: 'monitoring/inv-start',
             size: [2880, 1880],
-            alt: 'Investigate session starting with scoped logs, traces, and check results on the affected Machine.',
+            crop: [900, 480, 1840, 1340],
+            alt: 'The GET /orders trace shows three queries alongside a new Codex Session draft with the Suspected N+1 queries finding attached.',
           },
         },
         {
