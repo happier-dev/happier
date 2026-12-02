@@ -1117,14 +1117,35 @@ describe('Session placement on a managed target (driver)', () => {
         expect(h.calls.every(role => ['bootstrap', 'exec', 'putFile', 'stream'].includes(role))).toBe(true);
     });
 
-    it.skipIf(process.platform === 'win32')('places requested holder artifacts through the admitted Sync target native port', async () => {
-        const guestHome = await mkdtemp(join(tmpdir(), 'sync-target-holder-'));
+    it.skipIf(process.platform !== 'linux').each([
+        'same placement', 'resource', 'guest home', 'guest user', 'holder digest', 'helper digest',
+        'restart', 'lifecycle intent', 'ended Session', 'guest file changed',
+    ] as const)('opens Sync holder under independent admission after Session delivery (%s)', async change => {
+        const root = await mkdtemp(join(tmpdir(), 'sync-target-holder-'));
+        let guestHome = join(root, 'guest');
+        await mkdir(guestHome);
+        const bootId = join(root, 'boot-id');
+        await writeFile(bootId, '11223344-1122-1122-1122-112233445566\n');
+        const bins = join(root, 'bin');
+        await mkdir(bins);
+        await writeFile(join(bins, 'id'), '#!/bin/sh\nif [ "$1" = "-un" ] && [ -n "$TEST_GUEST_USER" ]; then echo "$TEST_GUEST_USER"; else exec /usr/bin/id "$@"; fi\n', { mode: 0o755 });
+        let guestUser = '';
+        const session = new AbortController();
         const lifetime = new AbortController();
-        onTestFinished(async () => { lifetime.abort(); await rm(guestHome, { recursive: true, force: true }); });
-        const h = harness({ targetExec: async body => {
+        onTestFinished(async () => { session.abort(); lifetime.abort(); await rm(root, { recursive: true, force: true }); });
+        const guestCommands: string[] = [];
+        let abortSessionOnNextGuestExec = false;
+        const h = harness({ onNativeRole: async (role, _body, context) => {
+            if (role !== 'exec' || !abortSessionOnNextGuestExec) return;
+            abortSessionOnNextGuestExec = false;
+            session.abort();
+            expect(context.signal?.aborted).toBe(false);
+        }, targetExec: async body => {
             const request = body as { argv: string[]; inputBase64?: string };
-            const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], {
-                cwd: guestHome, env: { ...process.env, HOME: guestHome, PATH: '/usr/bin:/bin' },
+            const command = request.argv[2]!;
+            guestCommands.push(command);
+            const child = promisify(execFile)('/bin/sh', ['-c', command.replaceAll('/proc/sys/kernel/random/boot_id', safeBashSingleQuote(bootId))], {
+                cwd: guestHome, env: { ...process.env, HOME: guestHome, PATH: `${bins}:/usr/bin:/bin`, TEST_GUEST_USER: guestUser },
             });
             child.child.stdin?.on('error', () => {});
             child.child.stdin?.end(request.inputBase64 ? Buffer.from(request.inputBase64, 'base64') : '');
@@ -1142,19 +1163,60 @@ describe('Session placement on a managed target (driver)', () => {
             await writeFile(request.guestPath, Buffer.from(request.bytesBase64, 'base64'));
         } });
         const artifact = (contents: string) => ({ bytes: Buffer.from(contents), sha256: createHash('sha256').update(contents).digest('hex') });
-        const artifacts = { holder: artifact('fixture native holder'), helper: artifact('fixture filesystem helper') };
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
-        const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
-        const request = { managedId: row.id, relationshipId: 'account-sync', requesterAccountId: 'owner',
+        let artifacts = { holder: artifact('fixture native holder'), helper: artifact('fixture filesystem helper') };
+        let row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        const admissions: Parameters<NonNullable<ManagedMachineAcquisitionDriverInput['readTargetCurrent']>>[1][] = [];
+        // The daemon opens one bound driver (and provider lease) per request.
+        const placements: NonNullable<Parameters<typeof createManagedMachineAcquisitionDriver>[1]> = new Map();
+        const openDriver = () => createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async (_id, requester) => {
+            admissions.push(requester);
+            return { machine: row, admitted: requester.requesterAccountId !== 'denied' };
+        } }, placements);
+        const holder = { version: 'sync-v1', resolveArtifacts: async () => artifacts };
+        const first = await openDriver().openSessionTarget({ managedId: row.id, sessionId: 'session', committedSessionId: 'session',
+            requesterAccountId: 'owner', lifetime: session.signal, holder });
+        expect(h.calls.filter(role => role === 'putFile')).toHaveLength(2);
+        const request = { managedId: row.id, relationshipId: 'account-sync', requesterAccountId: 'project-requester',
             workspace: { ...syncWorkspace, rootPath: join(guestHome, 'workspace') }, lifetime: lifetime.signal,
-            holder: { version: 'sync-v1', resolveArtifacts: async () => artifacts } };
-        const target = await driver.openWorkspaceSyncTarget(request);
-        const holderPath = join(guestHome, '.happier', 'holder', 'sync-v1', 'happier-session-holder');
-        const helperPath = join(guestHome, '.happier', 'holder', 'sync-v1', 'happier-process-custody');
+            holder };
+        h.calls.length = 0;
+        guestCommands.length = 0;
+        await expect(openDriver().openWorkspaceSyncTarget({ ...request, requesterAccountId: 'denied' }))
+            .rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
+        expect(h.calls).toEqual([]);
+        if (change === 'resource') row = { ...row, resource: { ...row.resource!, value: { guest: 'b' } } };
+        if (change === 'guest home') { guestHome = join(root, 'other-home'); await mkdir(guestHome); }
+        if (change === 'guest user') guestUser = 'other-guest';
+        if (change === 'holder digest') artifacts = { ...artifacts, holder: artifact('changed holder') };
+        if (change === 'helper digest') artifacts = { ...artifacts, helper: artifact('changed helper') };
+        if (change === 'restart') await writeFile(bootId, 'aabbccdd-aabb-aabb-aabb-aabbccddeeff\n');
+        if (change === 'lifecycle intent') row = { ...row, intentRevision: row.intentRevision + 1 };
+        if (change === 'ended Session') session.abort();
+        if (change === 'guest file changed') await writeFile(first.holderPath!, Buffer.from('tampered native files'));
+
+        abortSessionOnNextGuestExec = change === 'same placement';
+        const target = await openDriver().openWorkspaceSyncTarget(request);
+        const holderPath = join(guestHome, '.happier', 'holder', holder.version, 'happier-session-holder');
+        const helperPath = join(guestHome, '.happier', 'holder', holder.version, 'happier-process-custody');
         expect(target).toMatchObject({ holderPath, helperPath, home: guestHome });
         expect(await readFile(holderPath)).toEqual(artifacts.holder.bytes);
         expect(await readFile(helperPath)).toEqual(artifacts.helper.bytes);
-        expect(h.calls).not.toContain('acquire');
+        expect(guestCommands.filter(command => command.startsWith('uname -s'))).toHaveLength(change === 'same placement' ? 0 : 1);
+        expect(guestCommands.filter(command => command.includes('sha256sum')).length).toBe(change === 'same placement' ? 0
+            : ['guest home', 'holder digest', 'helper digest', 'guest file changed'].includes(change) ? 2 : 1);
+        expect(h.calls.filter(role => role === 'putFile')).toHaveLength(change === 'guest home' ? 2
+            : ['holder digest', 'helper digest', 'guest file changed'].includes(change) ? 1 : 0);
+        if (change === 'same placement') expect(h.calls).toEqual(['bootstrap', 'exec']);
+        expect(admissions).toEqual([
+            { requesterAccountId: 'owner', committedSessionId: 'session' },
+            { requesterAccountId: 'denied', includePresetContent: true },
+            { requesterAccountId: 'project-requester', includePresetContent: true },
+        ]);
+        session.abort();
+        await expect(first.exec('true', lifetime.signal)).rejects.toMatchObject({ code: 'intent_changed' });
+        await expect(target.exec('true', lifetime.signal)).resolves.toMatchObject({ status: 0 });
+        lifetime.abort();
+        await expect(target.exec('true', new AbortController().signal)).rejects.toMatchObject({ code: 'intent_changed' });
     });
 
     it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report'] as const)(

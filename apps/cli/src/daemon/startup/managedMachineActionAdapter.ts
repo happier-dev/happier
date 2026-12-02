@@ -100,6 +100,8 @@ export const MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT = Object.freeze({
     outcome: 'satisfied',
 } as const);
 
+type TargetHolderPlacements = NonNullable<Parameters<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>[1]>;
+
 function isManagedMachinePolicyRetentionSatisfiedAbort(reason: unknown): boolean {
     return reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT;
 }
@@ -108,7 +110,8 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
     execute: (driver: ReturnType<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>,
         controllerCredentials: StoredCredentials, host: Readonly<{ homeId: string; installationId: string;
             registry: PluginRuntimeRegistryLease['registry']; isCurrent(): boolean;
-            readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'] }>) => Promise<T>): Promise<T> {
+            readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'] }>) => Promise<T>,
+    holderPlacements?: TargetHolderPlacements): Promise<T> {
         if (!params.managedProviderOperationAuthority) {
             throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
         }
@@ -175,7 +178,7 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 ...(params.readTargetCurrent ? { readTargetCurrent: params.readTargetCurrent } : {}),
                 ...(params.prepareTeamCredentialNativeSource ? { prepareTeamCredentialNativeSource: params.prepareTeamCredentialNativeSource } : {}),
                 ...(params.subscribeManagedMachineChanges ? { subscribeManagedMachineChanges: params.subscribeManagedMachineChanges } : {}),
-            }), controllerCredentials, { homeId: origin.serverIdentityId, installationId: params.installationIdentity.installationId,
+            }, holderPlacements), controllerCredentials, { homeId: origin.serverIdentityId, installationId: params.installationIdentity.installationId,
                 // Finite Prepare retains this registry until its owned cleanup
                 // settles; the operation signal separately stops new work.
                 registry: lease.registry, isCurrent: () => current, readCredentialConfigurationRevision });
@@ -204,6 +207,9 @@ async function serializeNativeCredentialWrite<T>(homeId: string, managedId: stri
 }
 
 export function createDaemonManagedMachineActionAdapter(params: ManagedMachineActionAdapterParams) {
+    // Both target opens use fresh bound drivers. The adapter carries only
+    // verified placement facts across that boundary.
+    const holderPlacements: TargetHolderPlacements = new Map();
     const executeNativeActionNow: NonNullable<ActionExecutorDeps['managedMachineAction']> = async ({ actionId, input, context, signal }) => {
         const requestId = context.actionRequestId;
         if (!requestId) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
@@ -536,7 +542,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     }));
                     if (request.lifetime.aborted) return;
                     await new Promise(settle => request.lifetime.addEventListener('abort', settle, { once: true }));
-                }).catch(reject);
+                }, holderPlacements).catch(reject);
             }),
         openWorkspaceSyncTarget: (request: import('@/machines/managed/acquire').ManagedWorkspaceSyncTargetRequest) =>
             new Promise<import('@/machines/managed/acquire').ManagedWorkspaceSyncTarget>((resolve, reject) => {
@@ -544,7 +550,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     resolve(await driver.openWorkspaceSyncTarget(request));
                     if (request.lifetime.aborted) return;
                     await new Promise(settle => request.lifetime.addEventListener('abort', settle, { once: true }));
-                }).catch(reject);
+                }, holderPlacements).catch(reject);
             }),
         openProjectWorkspaceTarget: (request: import('@/machines/managed/acquire').ManagedProjectWorkspaceTargetRequest) =>
             new Promise<import('@/machines/managed/acquire').ManagedSessionTarget>((resolve, reject) => {

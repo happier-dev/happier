@@ -65,7 +65,7 @@ import { readManagedGuestHomeWarning } from './homeQualification';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { executeManagedMachineAcquire, readManagedGuestDiagnostics, createManagedNativeBootstrapIO, ensureManagedGuestSessionHolder, prepareManagedWorkspaceAttachment, probeManagedNativeGuestPlatform,
-    type ManagedGuestPlatform, type SessionHolderArtifact } from '@happier-dev/cli-common/machines/managed';
+    type ManagedGuestPlatform, type SessionHolderArtifact, type VerifiedManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
 import { openManagedNativeChannel } from '@happier-dev/cli-common/machines/managed/nativeChannel';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -699,7 +699,13 @@ function readManagedGuestCommandWrapper(identity: ManagedMachineFullV1['enrollme
     return identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand : undefined;
 }
 
-export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcquisitionDriverInput) {
+type TargetHolderPlacementScope = Pick<ManagedMachineFullV1,
+    'homeId' | 'controller' | 'resource' | 'intentRevision' | 'enrollmentIdentity' | 'workspaceAttachment'>
+    & Readonly<{ transport: 'native' | 'ssh'; providerOccurrenceId: string }>;
+type TargetHolderPlacements = Map<string, Readonly<{ scope: TargetHolderPlacementScope; verified: VerifiedManagedGuestSessionHolder }>>;
+
+export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcquisitionDriverInput,
+    holderPlacements?: TargetHolderPlacements) {
     const inFlight = new Map<string, Promise<JsonValue | null>>();
     async function reconcileOnce(params: Parameters<typeof reconcileManagedMachine>[0]): Promise<void> {
         const active = inFlight.get(params.machine.id);
@@ -776,6 +782,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             return await openPolicyMachine(current.machine, { ...options, signal }, 'machines.managed.inspect', hydrator, request.committedSessionId);
         };
         let current = await admit(await readCurrent(finiteSignal), finiteSignal);
+        const admitted = current;
         if (current.acquisitionMode === 'resource-bound' && request.operation && !request.committedSessionId) {
             throw new ManagedMachineControllerError('admission_unavailable');
         }
@@ -841,7 +848,15 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         });
         let placed: Readonly<{ platform: ManagedGuestPlatform }> & Partial<Pick<ManagedSessionTarget, 'holderPath' | 'helperPath' | 'socketDirectory'>>;
         let ensureWorkspaceRuntime!: ManagedSessionTarget['ensureWorkspaceRuntime'];
-        let transportKind: ManagedSessionTarget['transportKind'] = 'native';
+        let transportKind: 'native' | 'ssh' = 'native';
+        let verifiedHolder: VerifiedManagedGuestSessionHolder | undefined;
+        const placementScope = (machine: ManagedMachineFullV1, transport: 'native' | 'ssh'): TargetHolderPlacementScope | undefined => {
+            const providerOccurrenceId = input.runtimeRegistry.readPluginOccurrenceId?.(machine.launch.provider.pluginId);
+            if (!providerOccurrenceId) return;
+            const { homeId, controller, resource, intentRevision, enrollmentIdentity, workspaceAttachment } = machine;
+            return { homeId, controller, resource, intentRevision, enrollmentIdentity, workspaceAttachment, transport, providerOccurrenceId };
+        };
+        let holderScope: TargetHolderPlacementScope | undefined;
         try {
             const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', await authority.readBootstrapInput(), { signal: finiteSignal }));
             const canStreamInstall = carrier.kind === 'ssh'
@@ -863,10 +878,14 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             }
             const phaseCorrelation = { sessionId: request.committedSessionId, managedId: request.managedId };
             const holder = request.holder;
+            holderScope = holder && (session || sync) ? placementScope(admitted, transportKind) : undefined;
+            const carried = sync ? holderPlacements?.get(request.managedId) : undefined;
+            const previous = holderScope && isDeepStrictEqual(carried?.scope, holderScope) ? carried?.verified : undefined;
             placed = holder ? await measureSessionLaunchPhase('guest_holder_delivery', phaseCorrelation, () =>
                 ensureManagedGuestSessionHolder({ io, version: holder.version,
-                    ...(current.workspaceAttachment ? { platform: current.workspaceAttachment } : {}),
-                    resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal }))
+                    ...(!carried && admitted.workspaceAttachment ? { platform: admitted.workspaceAttachment } : {}),
+                    resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal, previous,
+                    ...(session && holderPlacements && holderScope ? { retainVerification: verified => { verifiedHolder = verified; } } : {}) }))
                 : { platform: await probeManagedNativeGuestPlatform(io.exec, finiteSignal) };
             const setup = hydrator.readSetupDefinition(current);
             const setupRemaining = current.machineSetup?.state !== 'succeeded' && current.machineSetup?.state !== 'skipped'
@@ -964,6 +983,14 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             unsubscribe?.();
             revoked.abort();
             throw error;
+        }
+        if (holderPlacements && verifiedHolder && holderScope && !lifetime.aborted
+            && isDeepStrictEqual(holderScope, placementScope(current, transportKind))) {
+            const entry = { scope: holderScope, verified: verifiedHolder };
+            holderPlacements.set(request.managedId, entry);
+            lifetime.addEventListener('abort', () => {
+                if (holderPlacements.get(request.managedId) === entry) holderPlacements.delete(request.managedId);
+            }, { once: true });
         }
         return Object.freeze({
             id: `managed:${current.id}`, holderPath: placed.holderPath, helperPath: placed.helperPath, socketDirectory: placed.socketDirectory,
