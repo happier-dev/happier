@@ -24,7 +24,7 @@ export const agyDaemonSpawnHooks: DaemonSpawnHooks = {
     });
     if (probe.kind === 'exited' && probe.status === 0) {
       // Some installations print help to stderr. Generic top-level help is not ACP support.
-      if (/^Usage:\s+agy\s+acp(?:\s|$)/mi.test(probe.stdout + '\n' + probe.stderr)) return { ok: true };
+      if (/^Usage:\s+agy(?:\.(?:exe|cmd|bat))?\s+acp(?:\s|$)/mi.test(probe.stdout + '\n' + probe.stderr)) return { ok: true };
     }
     return {
       ok: false,
