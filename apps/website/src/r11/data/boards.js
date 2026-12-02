@@ -13,12 +13,12 @@ import { paintMarks } from '../engines/marks-r11.js';
 const WIDGETS_HOME = {
   r11: 'monitoring/widgets-home',
   size: [2880, 1920],
-  alt: 'A Happier Home page arranged from widgets: app vitals, p95 request time, a failing checkout key flow, open errors, daily usage and LLM cost.',
+  alt: 'A Happier Home page arranged from widgets: machines, local services, latest runs, Billing app vitals, p95 request time and a key flow card.',
 };
 const WIDGETS_DETAIL = {
   ...WIDGETS_HOME,
-  crop: [880, 120, 1900, 1250],
-  alt: 'Close-up of Home page widgets with the Customize button: app vitals, request time, checkout key flow, open errors and daily usage.',
+  crop: [740, 440, 2100, 1310],
+  alt: 'Close-up of Home page widgets: machines, local services, latest runs, Billing app vitals, request time and a key flow card.',
 };
 
 const esc = (s) =>

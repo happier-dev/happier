@@ -382,9 +382,9 @@ export default {
           pic: {
             r11: 'monitoring/widgets-home',
             size: [2880, 1920],
-            // Two pinned widgets, not the whole Home (Boards shows that): App vitals and the Checkout key flow failing its limit.
-            crop: [900, 300, 920, 710],
-            alt: 'Pinned widgets: App vitals for billing-api with requests, p95 and errors sparklines, and the Checkout key flow Failing at 1.42 s against an 800 ms limit.',
+            // Pinned widgets, not the whole Home (Boards shows that): App vitals, p95 request time and the GET /checkout key flow card.
+            crop: [740, 1140, 2100, 620],
+            alt: 'Pinned widgets: App vitals for Billing with requests, p95 and errors sparklines, p95 request time, and a GET /checkout key flow card.',
           },
         },
       ],

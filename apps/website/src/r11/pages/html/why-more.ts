@@ -237,8 +237,8 @@ export const MORE_REASONS: Reason[] = [
     shot: {
       src: '/r11/media/monitoring/widgets-home',
       size: [2880, 1920],
-      crop: [880, 120, 1900, 1250],
-      alt: 'A Home page arranged from widgets with the Customize button: app vitals, request time, a failing checkout key flow, open errors and daily usage.',
+      crop: [740, 440, 2100, 1310],
+      alt: 'A Home page arranged from widgets: machines, local services, latest runs, Billing app vitals, request time and a key flow card.',
       art: 'orbit',
       seed: 41,
     },

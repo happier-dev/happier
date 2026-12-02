@@ -717,9 +717,9 @@ export default {
           label: 'Live activity & locks',
           icon: 'pulse',
           title: 'See what is running, inspect lock waits, and stop what blocks',
-          text: 'Watch running queries and lock waits on PostgreSQL (including blocking PIDs and one-tap Cancel, even while another read is blocked) and MySQL (InnoDB row locks and table metadata locks behind DDL). Activity refreshes only while open, at your chosen interval or manually, and pauses offline.',
-          pic: { ...INSIGHTS_ACTIVITY, crop: [1240, 60, 1640, 1300], alt: 'Database Workbench Insights showing table health, unused indexes, and live blocking PIDs with one-tap Cancel.' },
-          cap: 'Live activity, lock chains, and one-tap PostgreSQL query Cancel.',
+          text: 'Watch running queries and lock waits on PostgreSQL (including which session is blocking the others, and a reviewed Cancel for people who can write, even while another read is blocked) and MySQL (InnoDB row locks and table metadata locks behind DDL). Activity refreshes only while open, at your chosen interval or manually, and pauses offline.',
+          pic: { ...INSIGHTS_ACTIVITY, crop: [600, 230, 2200, 1000], alt: 'Database Workbench Insights Activity: a session idle in a transaction that blocks another, the waiting query, and its Cancel activity button.' },
+          cap: 'Live activity, who blocks whom, and a reviewed PostgreSQL query Cancel.',
         },
         {
           id: 'local-n1',

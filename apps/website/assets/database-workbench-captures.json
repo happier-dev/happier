@@ -177,6 +177,22 @@
         1880
       ],
       "scene": "Standalone PostgreSQL backup schedule"
+    },
+    {
+      "path": "r11/media/databases/insights-activity-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Blocked queries behind a held row lock, with Cancel"
+    },
+    {
+      "path": "r11/media/monitoring/widgets-home-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1920
+      ],
+      "scene": "Home with Billing app vitals, request time and a key flow card"
     }
   ]
 }

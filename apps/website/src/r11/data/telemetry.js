@@ -781,8 +781,8 @@ export default {
           pic: {
             ...WIDGETS,
             // The route trace and its errors, not the whole Home (Boards shows that).
-            crop: [1830, 300, 920, 710],
-            alt: 'Pinned widgets: p95 request time for POST /checkout at 412 ms, up from 188 ms before v1.43, and billing-api errors with a regressed TypeError and a new failed fetch.',
+            crop: [1830, 1140, 1000, 330],
+            alt: 'A pinned p95 request time widget for Billing showing 4.75 sec over the last 24 hours.',
           },
           cap: 'Your app’s health beside your sessions.',
         },
