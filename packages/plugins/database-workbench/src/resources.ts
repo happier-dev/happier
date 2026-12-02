@@ -62,19 +62,10 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 ...(context.authority ? { authority: context.authority } : {}),
             }).then(({ descriptor, connection }) => ({ descriptor: projectDatabaseDescriptor(descriptor), connection }));
             const opening = open();
-            // The driver ends a held session after a cancelled statement or a lost database.
-            // The next demand then opens a fresh one, as the statistics session already does.
+            // The driver ends a held session after a cancelled statement or a lost database, and
+            // an ended session refuses before sending anything. A demand then runs on a fresh one.
             let session = opening;
-            let sessionEnded = false;
             let disposed = false;
-            function openSession() {
-                if (sessionEnded && !disposed) {
-                    sessionEnded = false;
-                    session = open();
-                    session.catch(() => { sessionEnded = true; });
-                }
-                return session;
-            }
             let statisticsConnection: ReturnType<typeof open> | undefined;
             function openStatisticsConnection() {
                 // Activity reads lock waits while the primary connection is busy.
@@ -111,18 +102,27 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     const statistics = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
                         && (operation.request.group === 'activity' || operation.request.group === 'indexAdvice')
                         ? openStatisticsConnection() : undefined;
-                    const held = statistics ? undefined : openSession();
+                    const held = statistics ? undefined : session;
                     const executionConnection = statistics ? (await statistics).connection : (await held!).connection;
                     const { serverId, machineId } = descriptor.placement;
-                    const result = operation.operation === 'describe'
+                    let result = operation.operation === 'describe'
                         ? { ok: true as const, operation: 'describe' as const, descriptor }
                         : await executionConnection.execute(operation, invocation.signal);
                     let cleanupFailureCode: string | undefined;
-                    if (held && session === held && !result.ok && (result.code === 'database_connection_unavailable'
-                        || (result.code === 'database_cancelled' && invocation.signal.aborted))) {
-                        sessionEnded = true;
-                        try { await executionConnection.close(); }
-                        catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
+                    if (held && !disposed && !result.ok && result.code === 'database_connection_unavailable') {
+                        if (session === held) {
+                            session = open();
+                            void session.catch(() => {});
+                            try { await executionConnection.close(); }
+                            catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
+                        }
+                        const replacement = session;
+                        // While the database stays unreachable the typed refusal stands; the next demand opens again.
+                        const fresh = await replacement.catch(() => {
+                            if (session === replacement) session = held;
+                            return undefined;
+                        });
+                        if (fresh && !disposed) result = await fresh.connection.execute(operation, invocation.signal);
                     }
                     if (statistics && statisticsConnection === statistics && !result.ok && result.code === 'database_connection_unavailable') {
                         // This driver session has ended. The next demand can open a fresh one.

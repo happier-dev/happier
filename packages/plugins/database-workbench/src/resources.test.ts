@@ -106,7 +106,7 @@ describe('database connection Resource', () => {
         } finally { await write.close(); controller.abort(); await producer.dispose(); }
     });
 
-    it('opens a fresh session for the next demand once the held driver session has ended', async () => {
+    it('runs the demand on a fresh session once the held driver session has ended', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-demand-')); directories.push(directory);
         const path = join(directory, 'selected.sqlite');
         const db = openSqliteDatabaseSync(path);
@@ -131,10 +131,9 @@ describe('database connection Resource', () => {
             statement: { sql: 'SELECT label FROM selected', parameters: [] } };
         try {
             expect(await producer.invoke!(read, { signal: controller.signal })).toMatchObject({ result: { ok: true } });
-            // The driver ends its session after a cancelled statement or a lost database.
+            // The driver ends its session after a cancelled statement or a lost database. An ended
+            // session refuses before sending anything, so the demand runs it on a fresh session.
             await sessions[0]!.close();
-            expect(await producer.invoke!(read, { signal: controller.signal }))
-                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
             expect(await producer.invoke!(read, { signal: controller.signal }))
                 .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'held' }] }] }] } });
             expect(sessions).toHaveLength(2);
