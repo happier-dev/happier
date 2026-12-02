@@ -19,7 +19,7 @@ import { getRandomBytes } from 'expo-crypto';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
 import { machineExternalSessionMaterializeStart, machineExternalSessionOperationResume } from '@/sync/ops/machineExternalSessions';
-import { presentExternalSessionOperationActionError } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { presentExternalSessionOperationProgress, resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 
 function createMaterializeIdempotencyKey(): string {
@@ -158,7 +158,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                     targetRuntimeMode: null,
                 },
             }, { serverId, signal }).catch((error: unknown) => {
-                if (signal.aborted) return null;
+                if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return null;
                 throw error;
             });
             if (!result || signal.aborted) return;
@@ -208,7 +208,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                 operationId: progress.operationId,
                 revision: progress.revision,
             }, { serverId, signal }).catch((error: unknown) => {
-                if (signal.aborted) return null;
+                if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return null;
                 throw error;
             });
             if (!result || signal.aborted) return;

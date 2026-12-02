@@ -19,6 +19,7 @@ import { t } from '@/text';
 import {
     createExternalSessionTranscriptLiveSourceKeyFromLink,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
+import { tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { resolveExternalSessionTakeoverTargetDirectory } from '@/components/sessions/external/takeover/resolveExternalSessionTakeoverTargetDirectory';
 
 type DirectTakeoverMode = 'direct' | 'persisted';
@@ -269,7 +270,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
             return true;
         } catch (error) {
-            if (isRequestCurrent()) {
+            if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSwitchControl'));
             }
             return false;

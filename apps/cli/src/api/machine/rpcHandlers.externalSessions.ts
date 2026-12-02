@@ -3,7 +3,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_SESSION_IMPORT_PUBLICATION_FENCE_VERSION_V1, EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1 } from '@happier-dev/protocol';
 
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
@@ -26,7 +27,6 @@ import type { ExternalSessionActionContext } from '@/session/actions/externalSes
 import {
   externalSessionsError,
   internalErrorResponse,
-  mapActionFailureToExternalSessionsError,
   logExternalSessionsInternalError,
 } from '@/session/actions/externalSessions/responseErrors';
 
@@ -489,36 +489,18 @@ function internalExternalSessionOperationActionFailure(): ActionExecuteResult {
   };
 }
 
-function mapExternalSessionDurableOperationActionResult(
-  actionId: ActionId,
-  result: ActionExecuteResult,
-): ActionExecuteResult {
-  if (!result.ok) return internalExternalSessionOperationActionFailure();
-  const schema = getActionSpec(actionId).surfaceBindings?.rpc?.outputSchema;
-  const parsed = schema?.safeParse(result.result);
-  return parsed?.success
-    ? { ok: true, result: parsed.data }
-    : internalExternalSessionOperationActionFailure();
-}
-
 function createExternalSessionGenericRpcActionExecutor(
   executor: RpcActionExecutor,
 ): RpcActionExecutor {
   return {
     execute: async (actionId, input, context) => {
       try {
-        const result = await executor.execute(actionId, input, context);
-        if (isExternalSessionDurableOperationAction(actionId)) {
-          return mapExternalSessionDurableOperationActionResult(actionId, result);
-        }
-        if (result.ok) {
-          return result;
-        }
-        return {
-          ok: true,
-          result: mapActionFailureToExternalSessionsError(result),
-        };
+        // The generic registrar owns Action failure projection and output encoding.
+        return await executor.execute(actionId, input, context);
       } catch (error) {
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
+        if (readRpcErrorCode(error)) throw error;
         if (isExternalSessionDurableOperationAction(actionId)) {
           return internalExternalSessionOperationActionFailure();
         }

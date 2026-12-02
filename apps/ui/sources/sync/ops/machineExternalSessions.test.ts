@@ -131,6 +131,42 @@ describe('machine direct sessions ops server-scoped routing', () => {
         });
     });
 
+    it.each(['Action', 'RPC handler'] as const)('carries a returned %s refusal through the Browse Action envelope', async (delivery) => {
+        const failureCause = { phase: 'execution_authorization', errorClass: 'RpcError' as const,
+            errorCode: 'machine_offline', httpStatus: null };
+        const refusal = { ok: false, errorCode: 'machine_offline', error: 'machine_offline', failureCause, effectAttempted: false };
+        const { ok: _ok, ...rpcFailure } = refusal;
+        machineRpcWithServerScopeMock.mockResolvedValueOnce(delivery === 'Action' ? refusal : rpcFailure);
+        const { executeExternalSessionBrowseAction } = await import('./actions/externalSessionBrowseAction');
+        await expect(executeExternalSessionBrowseAction({
+            actionId: 'sessions.external.candidates.list',
+            input: { machineId: 'machine-1', agentId: 'codex', source: directSource },
+            context: { surface: 'ui', serverId: 'home-b', authority: 'present_user' },
+        })).resolves.toMatchObject(refusal);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the durable Action refusal and accepts the earlier daemon response', async () => {
+        const refusal = { ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
+        machineRpcWithServerScopeMock.mockResolvedValueOnce(refusal).mockResolvedValueOnce(materializeStartResponse);
+        const { machineExternalSessionMaterializeStart } = await import('./machineExternalSessions');
+        await expect(machineExternalSessionMaterializeStart({ machineId: 'machine-1', request: materializeStartRequest }))
+            .rejects.toMatchObject(refusal);
+        await expect(machineExternalSessionMaterializeStart({ machineId: 'machine-1', request: materializeStartRequest }))
+            .resolves.toEqual(materializeStartResponse);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not report missing materialization support for a returned child RPC refusal', async () => {
+        const code = RPC_ERROR_CODES.METHOD_NOT_FOUND;
+        const refusal = { ok: false, errorCode: code, error: code, effectAttempted: false };
+        machineRpcWithServerScopeMock.mockResolvedValueOnce(refusal);
+        const { machineExternalSessionMaterializeStart } = await import('./machineExternalSessions');
+        await expect(machineExternalSessionMaterializeStart({ machineId: 'machine-1', request: materializeStartRequest }))
+            .rejects.toMatchObject(refusal);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+    });
+
     it('retains the typed Browse RPC refusal and correlation through its Action envelope', async () => {
         const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
         const failureCause = { phase: 'rpc.admission.machine', errorClass: 'RpcError' as const,

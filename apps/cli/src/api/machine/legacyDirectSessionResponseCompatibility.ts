@@ -1,5 +1,7 @@
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 /**
- * Maps the canonical External Sessions error literal to the response shape
+ * Maps canonical External Session failures to the closed response shape
  * consumed by cli-v0.2.1, cli-v0.2.2-preview.1775586717.26498, and the
  * inspected remote-dev predecessor's legacy direct-session RPC readers.
  *
@@ -10,15 +12,17 @@
 export function mapCanonicalExternalSessionResponseToLegacyDirectSession(
   response: unknown,
 ): unknown {
-  if (!response || typeof response !== 'object' || Array.isArray(response)) {
-    return response;
+  if (!isActionExecuteFailure(response)) return response;
+  switch (response.errorCode) {
+    case 'agent_unavailable':
+      return { ...response, errorCode: 'provider_unavailable' };
+    case 'invalid_request':
+    case 'machine_offline':
+    case 'internal_error':
+      return response;
+    case 'invalid_parameters':
+      return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+    default:
+      return { ok: false, errorCode: 'internal_error', error: 'internal_error' };
   }
-  const record = response as Record<string, unknown>;
-  if (record.ok !== false || record.errorCode !== 'agent_unavailable') {
-    return response;
-  }
-  return {
-    ...record,
-    errorCode: 'provider_unavailable',
-  };
 }

@@ -1498,6 +1498,15 @@ readers need matching Protocol, daemon and UI source for the compact reply.
 The stored receipt and the public Action result keep their existing shapes.
 The inspected `../0.2` frontier at `73c533b470` has no operation status contract.
 
+Canonical External Session Machine RPCs carry Action refusals through the generic
+Action failure envelope. The UI decodes that envelope before the operation or
+Browse response. It still accepts the earlier response shapes from 0.3 daemons.
+Reload an older development UI before using the canonical endpoints on the newer
+daemon. The released direct-session aliases still return the closed 0.2
+failure vocabulary inspected at `cli-v0.2.1`,
+`cli-v0.2.2-preview.1775586717.26498` and the `../0.2` frontier `1c3f0df1380`.
+A refusal outside that vocabulary has the released `internal_error` shape.
+
 ## Retained Provider helper models (unreleased 0.3)
 
 `ProviderRuntimeBindingBasisV1` retains optional `roleModels` through the existing

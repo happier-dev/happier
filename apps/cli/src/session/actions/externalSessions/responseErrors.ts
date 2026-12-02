@@ -1,5 +1,4 @@
 import type {
-    ActionExecuteResult,
     ExternalSessionTakeoverPersistResponse,
 } from '@happier-dev/protocol';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
@@ -40,24 +39,6 @@ export function externalSessionsError(
     error?: string,
 ): { ok: false; errorCode: ExternalSessionsErrorCode; error: string } {
     return { ok: false, errorCode, error: typeof error === 'string' && error.trim() ? error : errorCode };
-}
-
-export function mapActionFailureToExternalSessionsError(
-    result: Extract<ActionExecuteResult, { ok: false }>,
-): { ok: false; errorCode: ExternalSessionsErrorCode; error: string } {
-    const errorCode = result.errorCode === 'machine_offline'
-        ? 'machine_offline'
-        : result.errorCode === 'agent_unavailable'
-            ? 'agent_unavailable'
-            : result.errorCode === 'invalid_request' || result.errorCode === 'invalid_parameters'
-                ? 'invalid_request'
-                : 'internal_error';
-    return externalSessionsError(
-        errorCode,
-        result.error === 'external_session_takeover_failed'
-            ? result.error
-            : undefined,
-    );
 }
 
 /**

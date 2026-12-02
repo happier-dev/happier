@@ -25,7 +25,6 @@ export {
 export {
     externalSessionsError,
     internalErrorResponse,
-    mapActionFailureToExternalSessionsError,
     mapExternalTakeoverResultToDirectTakeoverPersistResponse,
     type ExternalSessionsErrorCode,
 } from './responseErrors';

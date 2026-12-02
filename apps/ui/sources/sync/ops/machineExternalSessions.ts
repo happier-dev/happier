@@ -17,12 +17,16 @@ import {
     type ExternalSessionOperationStatusResponseV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isActionExecuteFailure, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { ExternalSessionsRpcErrorCodeSchema } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import { ExternalSessionAttachRequestSchema, ExternalSessionAttachResponseSchema, ExternalSessionDetachRequestSchema, ExternalSessionDetachResponseSchema, ExternalSessionFollowPolicySetRequestSchema, ExternalSessionFollowPolicySetResponseSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionLinkEnsureResponseSchema, ExternalSessionStatusGetRequestSchema, ExternalSessionStatusGetResponseSchema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionCandidateDeleteResponseSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema, type ExternalSessionAttachRequest, type ExternalSessionAttachResponse, type ExternalSessionDetachRequest, type ExternalSessionDetachResponse, type ExternalSessionFollowPolicySetRequest, type ExternalSessionFollowPolicySetResponse, type ExternalSessionLinkEnsureRequest, type ExternalSessionLinkEnsureResponse, type ExternalSessionStatusGetRequest, type ExternalSessionStatusGetResponse, type ExternalSessionCandidateDeleteRequest, type ExternalSessionCandidateDeleteResponse, type ExternalSessionsCandidatesListRequest, type ExternalSessionsCandidatesListResponse, type ExternalSessionTranscriptPageRequest, type ExternalSessionTranscriptPageResponse, type ExternalSessionTranscriptReadAfterRequest, type ExternalSessionTranscriptReadAfterResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, shouldResyncExternalSessionTranscriptReadAfterV1, type ExternalSessionTranscriptRefreshReadAfterRequestV1, type ExternalSessionTranscriptRefreshReadAfterResponseV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     isRpcMethodNotAvailableError,
     isRpcMethodNotFoundError,
+    RpcError,
 } from '@happier-dev/protocol/rpcErrors';
 import type { ZodMiniType } from 'zod/mini';
 
@@ -57,6 +61,11 @@ type ExternalSessionMaterializeOperationRequest = Readonly<{
 type MachineExternalSessionOperationRequest = Readonly<{
     machineId: string;
 }> & ExternalSessionOperationReferenceV1;
+
+function isExternalSessionRpcMethodMissing(error: unknown): boolean {
+    // Only the transport can prove that this RPC method was never invoked.
+    return isRpcMethodNotFoundError(error) && !isActionExecuteFailure(error);
+}
 
 function throwUnsupportedResponse(method: string): never {
     throw new Error(`Unsupported response from machine RPC (${method})`);
@@ -144,7 +153,7 @@ async function requestExternalSessionMachineRpc<Request>(
         // Timeouts and ambiguous/domain failures never retry.
         const legacyMethodUnavailable = params.legacy?.fallbackOnRelayMethodUnavailable === true
             && isRpcMethodNotAvailableError(error);
-        if (!params.legacy || (!isRpcMethodNotFoundError(error) && !legacyMethodUnavailable)) {
+        if (!params.legacy || (!isExternalSessionRpcMethodMissing(error) && !legacyMethodUnavailable)) {
             throw error;
         }
         params.legacy.beforeCall?.();
@@ -158,6 +167,13 @@ async function requestExternalSessionMachineRpc<Request>(
             payload: params.legacy.input,
         });
         response = mapReleasedExternalSessionResponseToCanonical(response, params.legacy.method);
+    }
+    const failure = parseActionExecuteFailure(readMachineActionRpcResult(response));
+    if (failure && (!ExternalSessionsRpcErrorCodeSchema.safeParse(failure.errorCode).success
+        || failure.failureCause !== undefined || failure.effectAttempted !== undefined || failure.requestId !== undefined)) {
+        // Action refusals share some codes with older domain replies. Their
+        // Action evidence survives before an output schema can strip it.
+        throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
     }
     return response;
 }
@@ -397,7 +413,7 @@ export async function machineExternalSessionAttach(
             opts,
         });
     } catch (error) {
-        if (!isRpcMethodNotFoundError(error)) throw error;
+        if (!isExternalSessionRpcMethodMissing(error)) throw error;
         // The inspected predecessor's legacy attach succeeds by acquiring a
         // transcript-bearing raw-delta follow lease. Current servers and UIs
         // intentionally reject that retired data plane, so the lease would be
@@ -444,7 +460,7 @@ export async function machineExternalSessionFollowPolicySet(
                 opts,
             });
         } catch (error) {
-            if (!isRpcMethodNotFoundError(error)) throw error;
+            if (!isExternalSessionRpcMethodMissing(error)) throw error;
             // The inspected predecessor emits transcript-bearing raw deltas,
             // which this client intentionally cannot consume. A legacy method
             // name is not a compatible follow data plane, so fail before the
@@ -624,7 +640,7 @@ export async function machineExternalSessionTakeoverStart(
             routeTarget,
         });
     } catch (error) {
-        if (!isRpcMethodNotFoundError(error)) throw error;
+        if (!isExternalSessionRpcMethodMissing(error)) throw error;
         return {
             ok: false,
             error: {
@@ -656,7 +672,7 @@ export async function machineExternalSessionMaterializeStart(
             opts,
         });
     } catch (error) {
-        if (!isRpcMethodNotFoundError(error)) throw error;
+        if (!isExternalSessionRpcMethodMissing(error)) throw error;
         return {
             ok: false,
             error: {
@@ -696,7 +712,7 @@ async function machineExternalSessionOperationAction<Response>(
             opts,
         });
     } catch (error) {
-        if (!isRpcMethodNotFoundError(error)) throw error;
+        if (!isExternalSessionRpcMethodMissing(error)) throw error;
         return {
             ok: false,
             error: {

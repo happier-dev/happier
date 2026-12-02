@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -1206,14 +1207,15 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     expect(calls).toEqual(['sessions.external.backgroundFollow.set']);
   });
 
-  it('maps generic external-session ActionExecuteResult failures to direct-session response envelopes', async () => {
-    const actionExecutor: RpcActionExecutor = {
-      execute: async () => ({
-        ok: false,
-        errorCode: 'unexpected_action_failure',
-        error: 'unexpected_action_failure',
-      }),
+  it('keeps canonical candidate Action refusals and answers the released alias with its legacy envelope', async () => {
+    const refusal = {
+      ok: false as const,
+      errorCode: 'action_disabled',
+      error: 'action_disabled',
+      failureCause: { phase: 'execution_authorization', errorClass: 'RpcError' as const, errorCode: 'action_disabled', httpStatus: null },
+      effectAttempted: false,
     };
+    const actionExecutor: RpcActionExecutor = { execute: async () => refusal };
 
     const rpcHandlerManager = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({
@@ -1233,12 +1235,14 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       limit: 10,
     });
 
-    expect(response).toEqual({
-      ok: false,
-      errorCode: 'internal_error',
-      error: 'internal_error',
-    });
-    expect(ExternalSessionsCandidatesListResponseSchema.safeParse(response).success).toBe(true);
+    expect(response).toEqual(refusal);
+    const releasedHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST_LEGACY);
+    await expect(releasedHandler!({
+      machineId: 'machine-1',
+      providerId: 'codex',
+      source: { kind: 'codexHome', home: 'user' },
+      limit: 10,
+    })).resolves.toEqual({ ok: false, errorCode: 'internal_error', error: 'internal_error' });
   });
 
   it.each([
@@ -1299,13 +1303,13 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     },
   );
 
-  it('maps an Action-domain durable failure through the same strict operation response binding', async () => {
+  it.each(['returned', 'thrown'] as const)('preserves a %s durable Action refusal outside the operation response', async (delivery) => {
+    const refusal = { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
     const actionExecutor: RpcActionExecutor = {
-      execute: async () => ({
-        ok: false,
-        errorCode: 'external_session_action_failed',
-        error: 'external_session_action_failed',
-      }),
+      execute: async () => {
+        if (delivery === 'thrown') throw createActionExecuteFailureError(refusal);
+        return refusal;
+      },
     };
     const rpcHandlerManager = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({
@@ -1320,13 +1324,7 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     const response = await rpcHandlerManager.handlers.get(
       RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
     )!(MATERIALIZE_START_TRANSPORT_INPUT);
-    expect(response).toMatchObject({
-      ok: false,
-      error: { code: 'internal_error' },
-    });
-    expect(
-      ExternalSessionOperationActionResponseV1Schema.safeParse(response).success,
-    ).toBe(true);
+    expect(response).toEqual(refusal);
   });
 
   it(

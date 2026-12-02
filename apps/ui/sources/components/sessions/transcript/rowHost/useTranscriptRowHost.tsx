@@ -63,7 +63,7 @@ import {
     machineExternalSessionOperationRetry,
 } from '@/sync/ops/machineExternalSessions';
 import { t } from '@/text';
-import { presentExternalSessionOperationActionError } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { PluginTranscriptActivityCard } from '@/components/sessions/transcript/PluginTranscriptActivityCard';
 import { matchesExternalSessionOperationPresentation } from '@/sync/runtime/external/externalSessionOperationPresentationIdentity';
 import { TurnViewWithSessionCommon } from '../turns/TurnView';
@@ -366,12 +366,12 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 );
             }
             onExternalSessionOperationActionResult(result.progress);
-        } catch {
+        } catch (error) {
             clearExternalSessionOperationFocusTransition(
                 focusTransition.itemId,
                 focusTransition.kind,
             );
-            if (signal.aborted) return;
+            if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return;
             Modal.alert(
                 t('common.error'),
                 t('externalSessions.operationActionErrorUnavailable'),

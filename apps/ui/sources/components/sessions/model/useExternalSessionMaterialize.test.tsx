@@ -1,6 +1,7 @@
 import { renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,6 +85,28 @@ describe('useExternalSessionMaterialize', () => {
 
     afterEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('presents the daemon Action refusal with its safe diagnostic facts', async () => {
+        materializeStartSpy.mockRejectedValueOnce(createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'action_disabled',
+            error: 'action_disabled',
+            requestId: 'request-from-daemon',
+            effectAttempted: false,
+        }));
+        const harness = await renderHarness({
+            externalSessionLink,
+            status: onlineStatus,
+            refreshNow: async () => onlineStatus,
+            sessionServerId: 'server-owned',
+        });
+        await act(async () => { await harness.getCurrent().requestMaterialize(); });
+        const reveal = modalAlertSpy.mock.lastCall?.[2]?.find((button: { text: string }) => button.text === 'approvals.technicalDetails');
+        expect(reveal?.onPress).toBeTypeOf('function');
+        reveal.onPress();
+        expect(modalAlertSpy).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('request-from-daemon'));
+        await harness.unmount();
     });
 
     it('starts materialization with public intent only on the owning session server', async () => {

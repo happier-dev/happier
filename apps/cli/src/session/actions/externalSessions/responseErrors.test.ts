@@ -23,7 +23,6 @@ import {
     logExternalSessionsInternalError,
     logExternalSessionSourceDiscontinuity,
     mapExternalSessionCorridorFailureToExternalSessionsError,
-    mapActionFailureToExternalSessionsError,
     mapExternalSessionProviderFailureToExternalSessionsError,
 } from './responseErrors';
 
@@ -330,7 +329,7 @@ describe('External Sessions structural error diagnostics', () => {
         expectNoSentinels(debugLog.mock.calls);
     });
 
-    it('does not expose provider or action failure messages in outward diagnostics', () => {
+    it('does not expose provider failure messages in outward diagnostics', () => {
         const providerFailure = new ExternalSessionProviderFailureError({
             code: 'agent_error',
             message: `${SENTINELS[1]} ${SENTINELS[0]} ${SENTINELS[4]}`,
@@ -350,15 +349,6 @@ describe('External Sessions structural error diagnostics', () => {
             code: 'agent_error',
             errorCode: 'agent_error',
             retryable: true,
-        });
-        expect(mapActionFailureToExternalSessionsError({
-            ok: false,
-            errorCode: 'action_failed',
-            error: `${SENTINELS[2]} ${SENTINELS[3]} ${SENTINELS[4]}`,
-        })).toEqual({
-            ok: false,
-            errorCode: 'internal_error',
-            error: 'internal_error',
         });
     });
 

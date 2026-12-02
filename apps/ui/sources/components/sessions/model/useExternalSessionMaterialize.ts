@@ -3,6 +3,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 
 import {
     presentExternalSessionOperationActionError,
+    tryAlertExternalSessionOperationActionFailure,
 } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
@@ -171,8 +172,8 @@ export function useExternalSessionMaterialize(
                     return null;
                 }
                 return result.progress;
-            } catch {
-                if (isRequestCurrent()) {
+            } catch (error) {
+                if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                     Modal.alert(
                         t('common.error'),
                         t('externalSessions.operationActionErrorUnavailable'),
