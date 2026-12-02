@@ -9,7 +9,11 @@ description: Happier's working method and taste for designing and building user-
 1. Open the reference: the lab scene image (not a board) or the shipped/0.2 screen.
 2. Render your change while building: the surface's `/dev` specimen for each state you touch
    (add the state there if missing), then the real page in its shell.
-3. Capture the real page in its shell (not the specimen) at 1440 and 390, light and dark, in the same state as the reference. Capture after your last commit to it, and include every popover, sheet and state the reference draws.
+3. For visual sign-off, capture the page inside the running Happier shell on repo-dev or a QA
+   export at 1440×900 and 390×844, each in light and dark. Keep the real iframe, CSP, sidebar and
+   phone chrome where applicable. Standalone fixture screenshots are for iteration only. Match the
+   reference state, capture after your last commit, and include every popover, sheet and state the
+   reference draws.
 4. Put reference and live side by side and write every difference (frame, grid, type, rhythm,
    surface, elements both ways, copy). "Looks fine" is not a list. Fix defects at the owner.
 5. Commit with the four frames + the list in your report. Can't render? Report `BLOCKED: render
@@ -41,8 +45,11 @@ means the owner's value; never copy a number from this file into a component.
    destructive actions last.
 4. **What does each control change, and can they see it?** If a choice changes what the app looks
    like, show it (visual tiles, live preview). If it changes behaviour, say the consequence in words.
-5. **What happens while it loads, when it fails, offline, empty, and on a phone?** Decide these now;
-   they are part of the design, not polish.
+5. **What states does this surface need?** Before the first build round, inventory first-paint
+   loading, empty (0 items), populated, a primary click-through, and error. Verify the resulting
+   route or DOM after the click and assert that the error state shows zero raw error codes.
+   Include applicable canceled, conflict or already-exists, offline, and phone states. Add missing
+   Design Lab scenes before building and check the build against the inventory.
 
 ## Information design comes before components
 
@@ -225,8 +232,11 @@ A surface that existed in `../0.2` must match or beat 0.2 side by side before it
 state and size, and record the pair. Being newer is not being better; a 0.3 surface that loses to 0.2 is a
 defect even when it matches its lab.
 
-Any lane that changes rendered output, Sol logic lanes included, gets whole-page design acceptance from an
-Opus pass before it reports done. The lane names the surfaces it changed; the pass judges each whole page live.
+Codex owns logic, plumbing, tests, Playwright driving, real-shell navigation, DOM, CSP and network
+probes, and saving screenshots. Opus owns visible craft, including layout, styling, spacing,
+typography, empty, loading and error presentation, and controls. For any change to rendered
+output, name the affected surfaces and get whole-page design acceptance from Opus through
+side-by-side review of the saved real-shell screenshots against the Design Labs.
 A lane that cannot get that pass reports `visual: not seen`, not done.
 
 This loop applies to every change that alters what renders, whatever the lane is called. A
