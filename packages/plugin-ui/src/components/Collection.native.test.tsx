@@ -82,3 +82,24 @@ it('mounts the native task-detail layout through the current HappierStack owner'
     expect.arrayContaining([expect.objectContaining({ flexDirection: 'row' })]),
   );
 });
+
+// Yoga resolves `flex: 1` to a zero basis, so in a content-sized parent (DBW Structure's Stack) a page collection
+// and its page scroller measured 0 px high on iOS and Android while web CSS sized them to their rows.
+it('sizes a page-scrolling table to its rows on native, in a content-sized parent', () => {
+  const context = createSurfaceContext({ platform: 'ios' });
+  function ColumnsTable() {
+    const model = useHappierCollection({ items: ['id', 'name'], keyOf: item => item, openKey: null, onOpenChange: () => {} });
+    return <Collection model={model} presentation="table" detail="none" scroll="page" testID="columns" accessibilityLabel="Columns"
+      anatomy={{ glyph: () => null, title: item => item, accessibilityLabel: item => item, columnTitles: { title: 'Name' } }} />;
+  }
+  act(() => {
+    renderer = create(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}><View><ColumnsTable /></View></PluginUiProvider>);
+  });
+  const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+  const root = flat(renderer!.root.find(node => node.type === 'View' && node.props.testID === 'columns').props.style);
+  const scroller = flat(renderer!.root.find(node => node.type === 'ScrollView').props.style);
+  for (const style of [root, scroller]) {
+    expect(style.flex).toBeUndefined();
+    expect(style).toMatchObject({ flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minHeight: 0 });
+  }
+});

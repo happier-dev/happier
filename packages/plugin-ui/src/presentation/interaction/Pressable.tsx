@@ -571,7 +571,11 @@ export function HappierPressable({
       aria-haspopup={hasPopup}
       aria-controls={controls}
       aria-keyshortcuts={keyboardShortcuts}
-      tabIndex={isDisabled && !keepsDisabledReachable ? -1 : tabIndex}
+      // React Native's View makes `tabIndex` its `focusable`, and only a focusable Android view takes the click that
+      // Enter, Space and the D-pad centre fire. Native has no roving arrow keys (they are web key handlers), while
+      // Android Tab still reaches the control through `accessible`; so a roving `-1` stays on the web and a native
+      // control drops out of the keyboard only while it is disabled.
+      tabIndex={isDisabled && !keepsDisabledReachable ? -1 : Platform.OS === 'web' ? tabIndex : undefined}
       disabled={isDisabled && !keepsDisabledReachable}
       // A touch target is a hit area, never a drawn size: native reaches it with hitSlop, the web
       // (whose Pressable ignores hitSlop) with the invisible frame above, and the box keeps its size.

@@ -322,4 +322,16 @@ describe('plugin-ui selectable List collection semantics on native', () => {
       heading: false,
     });
   });
+
+  // React Native's View turns `tabIndex` into `focusable` (`!tabIndex`), and only a focusable Android view carries the
+  // click listener that Enter, Space and the D-pad centre fire. Android Tab still reaches a non-focusable row through
+  // `accessible`, so a roving `-1` left every row but the stop reachable and inert (DBW rail, 12-02).
+  it('keeps every enabled row activatable by Android Enter, Space and D-pad centre, not only the roving stop', () => {
+    renderSelectableList();
+    for (const id of ['a', 'b', 'c']) {
+      const row = frame('Pressable', `row-${id}`);
+      const focusable = row.tabIndex !== undefined ? !row.tabIndex : row.focusable !== false;
+      expect({ id, focusable }).toEqual({ id, focusable: true });
+    }
+  });
 });
