@@ -1,9 +1,13 @@
-import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import type { RpcHandlerContext } from '@/api/rpc/types';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@/daemon/agentIsolation/agentLaunchRuntimeFs';
 import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
@@ -18,9 +22,25 @@ import { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary as
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
 import { readSessionHandoffAgentBundleFile, writeSessionHandoffAgentBundleArtifact } from './file';
 import { prepareMemberSessionHandoffImport } from './memberImport';
+import { createSessionHandoffSourceExportStore } from '../state/sessionHandoffSourceExportStore';
+import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
 let onStagedBundleRead: (() => void) | undefined;
+let projectExportPath: ((path: unknown) => unknown) | undefined;
+let projectExportRealpath: ((path: unknown) => unknown) | undefined;
+
+function restrictExportReads(actual: typeof import('node:fs/promises'), filesystem = actual): typeof actual {
+  const project = (path: unknown) => projectExportPath?.(path) ?? path;
+  return {
+    ...filesystem,
+    realpath: (async (path, ...args) => projectExportPath
+      ? projectExportRealpath?.(await actual.realpath(project(path) as string, ...args))
+      : filesystem.realpath(path, ...args)) as typeof actual.realpath,
+    stat: ((path, ...args) => filesystem.stat(project(path) as string, ...args)) as typeof actual.stat,
+    lstat: ((path, ...args) => filesystem.lstat(project(path) as string, ...args)) as typeof actual.lstat,
+  };
+}
 
 function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
   return {
@@ -46,12 +66,12 @@ function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
-  return workspaceCheckoutFilesystemBoundary(actual);
+  return restrictExportReads(actual, workspaceCheckoutFilesystemBoundary(actual));
 });
 vi.mock('fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
-  return workspaceCheckoutFilesystemBoundary(actual);
+  return restrictExportReads(actual, workspaceCheckoutFilesystemBoundary(actual));
 });
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -74,7 +94,7 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
     if (!('action' in frame) || frame.action !== 'retire_operation' || !frame.nativeIdentity) {
       throw new Error('Expected native operation retirement');
     }
-    await retireAgentLaunchOperationRuntime(frame.nativeIdentity.home, frame.runtimeHome);
+    await boundary.identity.run('member', () => retireAgentLaunchOperationRuntime(frame.nativeIdentity!.home, frame.runtimeHome));
     return { stdout: '', stderr: '' };
   } };
 });
@@ -120,6 +140,116 @@ function memberDaemon(backing: string, signal = new AbortController().signal) {
   };
   return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, home: identity.home, resolveHostHomeServerIdentityId: async () => 'home' };
 }
+
+it.skipIf(process.platform !== 'linux').each(['own', 'other member', 'outside', 'symlink'] as const)(
+  'exports through the admitted member process only for an authorized transcript (%s)', async source => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(() => plugins.dispose());
+    await withTempDir('handoff-native-export-', async root => {
+      const daemon = memberDaemon(root);
+      const activeServerDir = join(root, 'custodian');
+      const memberHome = join(root, 'member-home');
+      const otherHome = `${daemon.home}-other`;
+      const otherBacking = join(root, 'other-home');
+      const outside = join(root, 'outside');
+      const configDir = source === 'outside' ? outside : join(source === 'other member' ? otherHome : daemon.home,
+        source === 'symlink' ? 'alias' : '.claude');
+      const configBacking = source === 'outside' || source === 'symlink' ? outside
+        : join(source === 'other member' ? otherBacking : memberHome, '.claude');
+      boundary.mounts.push({ path: otherHome, backing: otherBacking, uid: 2402, gid: 2402, mode: 0o40700 });
+      await mkdir(activeServerDir, { mode: 0o700 });
+      await mkdir(memberHome, { mode: 0o700 });
+      await mkdir(otherBacking, { mode: 0o700 });
+      await mkdir(join(configBacking, 'projects', 'source'), { recursive: true });
+      if (source === 'symlink') await symlink(outside, join(memberHome, 'alias'));
+      const body = 'a'.repeat(2 * 1024 * 1024);
+      const record = { type: 'assistant', text: body };
+      await writeFile(join(configBacking, 'projects', 'source', 'native.jsonl'), JSON.stringify(record) + '\n');
+
+      // Admitted Agent modules load outside Vitest. Apply the 0700 UID boundary
+      // at their native filesystem API while the real Worker and Agent run.
+      const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
+      const { realpath: originalRealpath, stat: originalStat, lstat: originalLstat } = nativeFs;
+      const denied = () => Object.assign(new Error('Permission denied traversing member home'), { code: 'EACCES' });
+      projectExportPath = (path: unknown) => {
+        const value = String(path);
+        const isUnder = (home: string) => value === home || value.startsWith(`${home}/`);
+        if (isUnder(otherHome)) throw denied();
+        if (!isUnder(daemon.home)) return path;
+        if (boundary.identity.getStore() !== 'member') {
+          boundary.phases.push('export_daemon_eacces');
+          throw denied();
+        }
+        return memberHome + value.slice(daemon.home.length);
+      };
+      projectExportRealpath = physical => typeof physical === 'string' && (physical === memberHome || physical.startsWith(`${memberHome}/`))
+        ? daemon.home + physical.slice(memberHome.length) : physical;
+      Object.assign(nativeFs, restrictExportReads({ ...nativeFs }));
+      syncBuiltinESMExports();
+      try {
+        await expect(nativeFs.realpath(join(daemon.home, '.claude'))).rejects.toMatchObject({ code: 'EACCES' });
+        boundary.phases.length = 0;
+        const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+        const rpcHandlerManager = { registerHandler: (method: string, handler: RpcHandler<unknown, unknown>) => handlers.set(method, handler) } as unknown as RpcHandlerManager;
+        const machineId = daemon.context.machineAdmission!.machineId;
+        const context: RpcHandlerContext = { ...daemon.context, sessionActionOrigin: {
+          v: 1, caller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'member-export',
+        }, requesterSessionBootstrap: {
+          attribution: { serverId: 'home', accountId: 'member', machineId, installationId: 'installation' },
+          homeServerIdentityId: 'home', allowNativeAccountCredentials: false, isCurrent: async () => true,
+          getBoundSessionId: () => 'source-session',
+        } as NonNullable<RpcHandlerContext['requesterSessionBootstrap']> };
+        const handoffRuntime = {
+          rpcHandlerManager, runtimeConfig: { activeServerDir }, runtimeDependencies: { createUuid: () => 'member-export' },
+          memberHandoffRuntime: daemon,
+          loadSessionMetadata: async () => ({ machineId, path: daemon.workspaceRoot, externalSessionV1: {
+            v: 1, agentId: 'claude', machineId, remoteSessionId: 'native',
+            source: { kind: 'claudeConfig', configDir, projectId: 'source' },
+          } }),
+          stopSessionForHandoff: async () => 'already_inactive' as const,
+          resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({
+            features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: {
+              enabled: true, transfer: { enabled: true },
+            } }, capabilities: {},
+          }) }),
+        };
+        registerMachineSessionHandoffRpcHandlers(handoffRuntime);
+        const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
+          sessionId: 'source-session', sourceMachineId: machineId, targetMachineId: 'target-machine',
+          sessionStorageMode: 'direct', preferredTransportStrategies: ['server_routed_stream'],
+        }, context);
+        const published = (await createSessionHandoffSourceExportStore({ activeServerDir }).load('handoff_member-export'))?.agentBundle;
+        if (source === 'own') {
+          expect(result, JSON.stringify({ phases: boundary.phases, childFailure: boundary.childFailure })).toMatchObject({
+            handoffId: 'handoff_member-export', status: { status: 'pending' },
+          });
+          expect(published).toBeDefined();
+          expect((await stat(published!.filePath)).mode & 0o777).toBe(0o600);
+          const bundle = await readSessionHandoffAgentBundleFile(published!.filePath);
+          expect(await readSessionHandoffAgentBundleRecords(bundle)).toEqual([record]);
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: 'source_export_failed',
+            failureCause: { phase: 'session_handoff.source_export', errorCode: 'handoff_failed' } });
+          expect(published).toBeUndefined();
+          expect(JSON.stringify(result)).not.toContain(configDir);
+        }
+        expect(boundary.phases).toContain('native_spawn');
+        expect(boundary.phases).not.toContain('export_daemon_eacces');
+        expect(boundary.childFailure).toBeUndefined();
+        expect((await stat(activeServerDir)).mode & 0o777).toBe(0o700);
+        expect(await readdir(agentLaunchOperationParent(memberHome))).toEqual([]);
+        const staging = await readdir(join(activeServerDir, 'session-handoff', 'handoff_member-export'));
+        expect(staging.some(name => name.endsWith('.tmp'))).toBe(false);
+      } finally {
+        projectExportPath = undefined;
+        projectExportRealpath = undefined;
+        Object.assign(nativeFs, { realpath: originalRealpath, stat: originalStat, lstat: originalLstat });
+        syncBuiltinESMExports();
+      }
+    });
+  });
 
 it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'foreign reference'] as const)(
   'imports a custodian-private bundle through the member runtime and retires it on %s', async outcome => {

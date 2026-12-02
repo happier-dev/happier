@@ -14,7 +14,7 @@ import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWo
 import { configuration } from '@/configuration';
 
 import type { SessionHandoffAgentBundle } from '../types';
-import { writeSessionHandoffAgentBundleArtifact } from '../agentBundle/file';
+import { writeSessionHandoffAgentBundleArtifact, type SessionHandoffArtifactWriter } from '../agentBundle/file';
 import { buildSessionHandoffAgentBundleTransferId } from '../agentBundle/transferPublication';
 import { disposeTransferPayloadSource, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
 import type { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
@@ -299,14 +299,16 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
 
     async writeAgentBundleFile(params: Readonly<{
       handoffId: string;
-      agentBundle: SessionHandoffAgentBundle;
       onProgress?: (progress: Readonly<{ currentBytes: number; totalBytes: number }>) => void;
-    }>): Promise<z.infer<typeof AgentBundleFileSchema>> {
+    }> & (
+      Readonly<{ agentBundle: SessionHandoffAgentBundle }>
+      | Readonly<{ writeArtifact: SessionHandoffArtifactWriter }>
+    )): Promise<z.infer<typeof AgentBundleFileSchema>> {
       const handoffId = assertSafeHandoffId(params.handoffId);
       const directory = resolveHandoffDirectory(activeServerDir, handoffId);
       await mkdir(directory, { recursive: true });
       const filePath = resolveAgentBundleFilePath(activeServerDir, handoffId);
-      const artifact = await writeSessionHandoffAgentBundleArtifact({
+      const artifact = 'writeArtifact' in params ? await params.writeArtifact(filePath, params.onProgress) : await writeSessionHandoffAgentBundleArtifact({
         agentBundle: params.agentBundle,
         filePath,
         ...(params.onProgress ? { onProgress: params.onProgress } : {}),

@@ -9,13 +9,16 @@ import {
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import { logger } from '@/ui/logger';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
 import { resolveConnectedServicesMaterializationBaseDir } from '@/daemon/connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
-import { listSessionHandoffAgentBundleSourceFilePaths } from './file';
+import { listSessionHandoffAgentBundleSourceFilePaths, type SessionHandoffArtifactWriter } from './file';
+import { projectSessionHandoffExportFailure } from './exportFailure';
+import { writeMemberSessionHandoffArtifact } from './memberExport';
+import { prepareSessionHandoffMemberRuntime, type MemberSessionHandoffRuntimeDeps } from './memberRuntime';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -26,6 +29,11 @@ export type PreparedSessionHandoffAgentBundleExport = () => Promise<Readonly<{
   agentBundle: SessionHandoffAgentBundle;
   targetPath: string;
 }>>;
+
+export type PreparedSessionHandoffSourceExport = PreparedSessionHandoffAgentBundleExport | Readonly<{
+  targetPath: string;
+  writeArtifact: SessionHandoffArtifactWriter;
+}>;
 
 /**
  * A requester's Session runs on Agent homes its launch owner placed under that
@@ -55,13 +63,15 @@ function assertRequesterOwnsBundleSources(params: Readonly<{
   });
 }
 
-/** Resolve export eligibility before Stop; read the final native snapshot afterwards. */
-export async function prepareSessionHandoffAgentBundleExport(params: Readonly<{
+type ExportPreparation = Readonly<{
   metadata: unknown;
   activeServerDir: string;
   /** The requester bound to this Session at admission; absent for the Machine's own Sessions. */
   requester?: Pick<RequesterWorkAttributionV1, 'accountId'>;
-}>): Promise<PreparedSessionHandoffAgentBundleExport> {
+}>;
+
+/** Resolve export eligibility before Stop; read the final native snapshot afterwards. */
+async function prepareAgentExportRequest(params: ExportPreparation) {
   const metadata = asRecord(params.metadata);
   if (!metadata) {
     throw new Error('Session metadata is unavailable');
@@ -110,28 +120,15 @@ export async function prepareSessionHandoffAgentBundleExport(params: Readonly<{
     throw new Error(`Unsupported handoff provider: ${eligibility.agentId}`);
   }
 
+  return { targetPath, agentId: eligibility.agentId, providerOps,
+    request: { sessionId: eligibility.vendorHandoffId, metadata: agentMetadata } };
+}
+
+function prepareHostExport(params: ExportPreparation, prepared: Awaited<ReturnType<typeof prepareAgentExportRequest>>): PreparedSessionHandoffAgentBundleExport {
   return async () => {
-    const agentBundle = await providerOps.exportBundle({
-      sessionId: eligibility.vendorHandoffId,
-      metadata: agentMetadata,
-      directory: params.activeServerDir,
-    });
+    const agentBundle = await prepared.providerOps.exportBundle({ ...prepared.request, directory: params.activeServerDir });
     if (!agentBundle.ok) {
-      const closedMessage = `Session handoff export failed: ${agentBundle.code}`;
-      // A requester's own metadata names the home the Agent read; its free text can describe
-      // another person's files. The requester gets the closed message; the Machine log keeps the cause.
-      if (params.requester && agentBundle.message) {
-        logger.warnLocalFile('[session-handoff] requester source export refused', { errorClass: 'Error',
-          errorCode: agentBundle.code, message: agentBundle.message });
-      }
-      throw createActionExecuteFailureError({
-        ok: false,
-        errorCode: agentBundle.code,
-        error: params.requester ? closedMessage : agentBundle.message ?? closedMessage,
-        ...(agentBundle.diagnostics?.length ? { details: { diagnostics: agentBundle.diagnostics } } : {}),
-        failureCause: { phase: 'session_handoff.source_export', errorClass: 'Error',
-          errorCode: agentBundle.code, httpStatus: null },
-      });
+      throw createActionExecuteFailureError(projectSessionHandoffExportFailure(agentBundle, !!params.requester));
     }
     if (params.requester) {
       assertRequesterOwnsBundleSources({ bundle: agentBundle.value.bundle, activeServerDir: params.activeServerDir,
@@ -139,8 +136,31 @@ export async function prepareSessionHandoffAgentBundleExport(params: Readonly<{
     }
     return {
       agentBundle: agentBundle.value.bundle as SessionHandoffAgentBundle,
-      targetPath,
+      targetPath: prepared.targetPath,
     };
+  };
+}
+
+export async function prepareSessionHandoffAgentBundleExport(params: ExportPreparation): Promise<PreparedSessionHandoffAgentBundleExport> {
+  return prepareHostExport(params, await prepareAgentExportRequest(params));
+}
+
+export async function prepareSessionHandoffSourceExport(params: ExportPreparation & Readonly<{
+  context?: RpcHandlerContext;
+  memberHandoffRuntime?: MemberSessionHandoffRuntimeDeps;
+}>): Promise<PreparedSessionHandoffSourceExport> {
+  const prepared = await prepareAgentExportRequest(params);
+  const { context, memberHandoffRuntime } = params;
+  if (!memberHandoffRuntime || !context || (!context.requesterSessionBootstrap && !context.machineAdmission)) {
+    return prepareHostExport(params, prepared);
+  }
+  const member = await prepareSessionHandoffMemberRuntime(context, memberHandoffRuntime);
+  if (!member) return prepareHostExport(params, prepared);
+  return {
+    targetPath: prepared.targetPath,
+    writeArtifact: (filePath, onProgress) => writeMemberSessionHandoffArtifact({
+      member, agentId: prepared.agentId, request: prepared.request, filePath, onProgress, signal: context.signal,
+    }),
   };
 }
 

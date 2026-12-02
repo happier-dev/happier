@@ -13,6 +13,7 @@ import { readWorkspaceSyncNativeCopyOnceBaseline } from '@/workspaces/sync/works
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { executeMemberScmRead, type MemberScmReadEffect, type MemberScmRemovalService } from '@/scm/rpc/memberScmRead';
 import { executeMemberSessionImport, type MemberSessionImportEffect, type MemberSessionImportRecord, type ReadMemberSessionImportBundleChunk } from '@/session/handoff/agentBundle/memberImportEffect';
+import { executeMemberSessionExport, type MemberSessionExportEffect, type MemberSessionExportRecord, type WriteMemberSessionExportBundleChunk } from '@/session/handoff/agentBundle/memberExportEffect';
 import { executeMemberSessionDirectoryRemoval, type MemberSessionDirectoryRemovalEffect, type MemberSessionDirectoryRemovalService } from '@/session/creation/memberSessionDirectoryRemoval';
 
 import { executeMemberScmComparison, type MemberScmComparisonEffect, type MemberScmComparisonServices } from '@/scm/rpc/memberScmComparison';
@@ -35,6 +36,8 @@ export type WorkspaceEffectServices = Partial<MemberScmComparisonServices> & Rea
   /** A member's handoff Session import: the Agent's native result or typed failure. */
   completeSessionImport?(record: MemberSessionImportRecord): Promise<void>;
   readSessionImportBundleChunk?: ReadMemberSessionImportBundleChunk;
+  completeSessionExport?(record: MemberSessionExportRecord): Promise<void>;
+  writeSessionExportBundleChunk?: WriteMemberSessionExportBundleChunk;
   removeSessionDirectory?: MemberSessionDirectoryRemovalService;
   completeSessionDirectoryRemoval?(): Promise<void>;
   readProject?: MemberProjectReadService;
@@ -65,7 +68,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
         if (message.kind !== 'run' || running) throw new Error('workspace_effect_protocol_invalid');
         // Admission/source descriptors are inherited solely from the parent
         // owner, exactly as in the existing background-process bootstrap.
-        const dispatched = message.context as WorkspaceCheckoutEffect | WorkspaceNativeSyncEffect | WorkspaceNativeCopyBaselineEffect | MemberScmReadEffect | MemberScmComparisonEffect | MemberSessionImportEffect | MemberSessionDirectoryRemovalEffect | MemberProjectReadEffect;
+        const dispatched = message.context as WorkspaceCheckoutEffect | WorkspaceNativeSyncEffect | WorkspaceNativeCopyBaselineEffect | MemberScmReadEffect | MemberScmComparisonEffect | MemberSessionImportEffect | MemberSessionExportEffect | MemberSessionDirectoryRemovalEffect | MemberProjectReadEffect;
         const effect = 'kind' in dispatched && dispatched.kind === 'native_sync' ? dispatched.checkout : dispatched;
         if (effect.workspaceRoot !== (io.currentDirectory ?? process.cwd)()) {
           throw privateProjectCheckoutRefusal();
@@ -108,6 +111,12 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
               send({ kind: 'settled', id: runId });
               return;
             }
+            if ('kind' in dispatched && dispatched.kind === 'session_export') {
+              if (!services.completeSessionExport || !services.writeSessionExportBundleChunk) throw privateProjectCheckoutRefusal();
+              await services.completeSessionExport(await executeMemberSessionExport(dispatched, signal, services.writeSessionExportBundleChunk));
+              send({ kind: 'settled', id: runId });
+              return;
+            }
             if ('kind' in dispatched && dispatched.kind === 'session_directory_remove') {
               if (!services.removeSessionDirectory || !services.completeSessionDirectoryRemoval) throw privateProjectCheckoutRefusal();
               await executeMemberSessionDirectoryRemoval(dispatched, signal, { removeSessionDirectory: services.removeSessionDirectory });
@@ -142,7 +151,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
             send({ kind: 'settled', id: runId });
           } catch (error) {
             // Cancellation can close the service bridge before the process receives its stop signal.
-            if ('kind' in dispatched && (dispatched.kind === 'scm_read' || dispatched.kind === 'session_import')
+            if ('kind' in dispatched && (dispatched.kind === 'scm_read' || dispatched.kind === 'session_import' || dispatched.kind === 'session_export')
               && (signal.aborted || readRpcErrorCode(error) === 'background_service_process_bridge_closed')) return;
             // The existing bridge ErrorValue preserves PluginError.data,
             // including reason/phase. Do not flatten it into failed.code/message.

@@ -10,7 +10,7 @@ import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import type { SessionHandoffAgentBundleTransferPublication } from '../../../session/handoff/agentBundle/transferPublication';
 import type { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 
-import type { PreparedSessionHandoffAgentBundleExport } from '@/session/handoff/agentBundle/export';
+import type { PreparedSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
 
 export type PrepareStartedStateCallInput = Readonly<{
   handoffId: string;
@@ -18,7 +18,7 @@ export type PrepareStartedStateCallInput = Readonly<{
   metadata: Record<string, unknown>;
   sourceStopState: 'stopped' | 'already_inactive';
   onProgress?: (progress: Readonly<{ currentBytes: number; totalBytes: number }>) => void;
-  exportSessionBundle?: PreparedSessionHandoffAgentBundleExport;
+  exportSessionBundle?: PreparedSessionHandoffSourceExport;
 }>;
 
 export type StoredHandoffState = Readonly<{
@@ -89,11 +89,13 @@ export async function prepareStartedState(input: Readonly<{
       });
       workspaceSeed = await input.sourceExportStore.writeWorkspaceSeedFiles({ handoffId: callInput.handoffId, transferId, seed });
     }
-    const exported = await (callInput.exportSessionBundle?.() ?? input.exportSessionBundle(callInput.metadata));
+    const prepared = callInput.exportSessionBundle;
+    const exported = prepared && typeof prepared !== 'function'
+      ? prepared : await (prepared?.() ?? input.exportSessionBundle(callInput.metadata));
 
     const persistedAgentBundle = await input.sourceExportStore.writeAgentBundleFile({
       handoffId: callInput.handoffId,
-      agentBundle: exported.agentBundle,
+      ...('writeArtifact' in exported ? { writeArtifact: exported.writeArtifact } : { agentBundle: exported.agentBundle }),
       ...(callInput.onProgress ? { onProgress: callInput.onProgress } : {}),
     });
 

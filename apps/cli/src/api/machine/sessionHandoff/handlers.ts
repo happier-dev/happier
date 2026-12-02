@@ -50,7 +50,8 @@ import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import {
 } from './prepareTransport';
 import { createSessionHandoffStartActionHandler } from './start';
-import { prepareSessionHandoffAgentBundleExport } from '@/session/handoff/agentBundle/export';
+import { prepareSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
+import type { MemberSessionHandoffRuntimeDeps } from '@/session/handoff/agentBundle/memberRuntime';
 import {
   prepareStartedState as prepareStartedStateCore,
   type PrepareStartedStateCallInput,
@@ -136,6 +137,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
   readHandoffTargetMachineMetadata?: () => MachineMetadataFieldReadV1;
   prepareManagedDirectoryPlacement?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['prepareManagedDirectoryPlacement'];
   prepareMemberImport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['prepareMemberImport'];
+  memberHandoffRuntime?: MemberSessionHandoffRuntimeDeps;
   requesterSessionRuntime?: NonNullable<Parameters<typeof registerSessionLifecycleRpcHandlers>[0]['requesterSessionRuntime']>;
   requesterBootstrapBoundary?: NonNullable<Parameters<typeof registerSessionLifecycleRpcHandlers>[0]['requesterBootstrapBoundary']>;
   sessionOperationExclusion?: ExternalSessionOperationExclusionOwner;
@@ -359,8 +361,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     exportSessionBundle,
     prepareSessionBundleExport: params.exportSessionBundle
       ? async metadata => async () => await exportSessionBundle(metadata)
-      : async (metadata, requester) => await prepareSessionHandoffAgentBundleExport({ metadata,
-        activeServerDir: runtimeConfig.activeServerDir, ...(requester ? { requester } : {}) }),
+      : async (metadata, requester, context) => await prepareSessionHandoffSourceExport({ metadata, requester, context,
+        activeServerDir: runtimeConfig.activeServerDir, memberHandoffRuntime: params.memberHandoffRuntime }),
     buildStartPendingStatus,
     buildStartRecoveryStatus,
     buildPrepareJobRecord,
@@ -383,7 +385,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     importSessionBundle,
     existingStateSupported,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.prepareManagedDirectoryPlacement } : {}),
-    ...(params.prepareMemberImport ? { prepareMemberImport: params.prepareMemberImport } : {}),
+    prepareMemberImport: params.prepareMemberImport ?? (async context =>
+      (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context, params.memberHandoffRuntime)),
     resolveExistingSessionState: async (request, targetPath, context) => {
       if (!request.sessionId) throw Object.assign(new Error('Existing Session identity is missing'), { code: 'invalid_request' });
       return resolveExistingSessionState({ ...request, sessionId: request.sessionId }, targetPath, context);

@@ -19,7 +19,7 @@ import type {
 } from '@/session/external/operationExclusion';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import type { PreparedSessionHandoffAgentBundleExport } from '@/session/handoff/agentBundle/export';
+import type { PreparedSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
 import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './workspaceSyncGuard';
 
 type SessionHandoffSourceStopState = 'stopped' | 'already_inactive' | 'failed';
@@ -70,7 +70,7 @@ export type RegisterSessionHandoffStartRpcHandlerInput = Readonly<{
     request: SessionHandoffStartRequest;
     metadata: Record<string, unknown>;
     sourceStopState: Exclude<SessionHandoffSourceStopState, 'failed'>;
-    exportSessionBundle?: PreparedSessionHandoffAgentBundleExport;
+    exportSessionBundle?: PreparedSessionHandoffSourceExport;
     onProgress?: (progress: Readonly<{ currentBytes: number; totalBytes: number }>) => void;
   }>) => Promise<PrepareStartedStateResult>;
   exportSessionBundle: (
@@ -83,7 +83,8 @@ export type RegisterSessionHandoffStartRpcHandlerInput = Readonly<{
   prepareSessionBundleExport?: (
     metadata: Record<string, unknown>,
     requester?: Readonly<{ accountId: string }>,
-  ) => Promise<PreparedSessionHandoffAgentBundleExport>;
+    context?: RpcHandlerContext,
+  ) => Promise<PreparedSessionHandoffSourceExport>;
   buildStartPendingStatus: (input: Readonly<{
     handoffId: string;
     sourceStopState: 'stopped' | 'already_inactive';
@@ -245,14 +246,14 @@ export function createSessionHandoffStartActionHandler(
       if (refusal) return refusal;
       context?.signal?.throwIfAborted();
     }
-    let preparedExport: PreparedSessionHandoffAgentBundleExport | undefined;
+    let preparedExport: PreparedSessionHandoffSourceExport | undefined;
     if (request.stateTransfer !== 'existing' && params.prepareSessionBundleExport) {
       try {
         // The admission owner already marked the custodian's own bootstrap (native credentials allowed).
         const bound = context?.requesterSessionBootstrap;
         const requester = bound?.getBoundSessionId() === request.sessionId && !bound.allowNativeAccountCredentials
           ? bound.attribution : undefined;
-        preparedExport = await params.prepareSessionBundleExport(metadata, requester);
+        preparedExport = await params.prepareSessionBundleExport(metadata, requester, context);
       } catch (error) {
         const failureCause = projectActionFailureCauseV1(error, 'session_handoff.source_export');
         logger.warnLocalFile('[session-handoff] source_export_failed', { catch: 'preparation',
