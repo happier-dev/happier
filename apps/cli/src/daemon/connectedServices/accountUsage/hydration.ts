@@ -314,9 +314,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
   const nowMs = Number.isFinite(input.nowMs)
     ? Math.max(0, Math.trunc(input.nowMs))
     : 0;
-  const accountEncryptionMode = await resolveAccountEncryptionModeForHydration(
-    input.api,
-  );
+  let accountEncryptionMode: Awaited<ReturnType<typeof resolveAccountEncryptionModeForHydration>> | undefined;
   const refuseSource = (source: ProviderAccountUsageHydrationSource): void => {
     input.store.removeSource(source.localSource);
     dispositions.push({ source: source.localSource, status: 'ownership_unproven' });
@@ -364,6 +362,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
 
     let hydrated = snapshotsByRecordId.get(parsedRecordId.data);
     if (hydrated === undefined) {
+      accountEncryptionMode ??= await resolveAccountEncryptionModeForHydration(input.api);
       hydrated = await openProviderAccountUsageSnapshotForHydration({
         api: input.api,
         credentials: input.credentials,

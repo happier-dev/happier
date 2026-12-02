@@ -75,6 +75,20 @@ function v4HydrationSource(): ProviderAccountUsageHydrationSource {
 }
 
 describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
+  it('finishes empty startup hydration without an Account encryption mode request', async () => {
+    const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+    const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
+      sources: [],
+      resolveRecordIdForSource: async () => null,
+      api: { getAccountEncryptionMode, readProviderAccountUsageRecord: async () => null },
+      credentials: { token: 'token', encryption: null },
+      store: createProviderAccountUsageStore(),
+      nowMs: 1_000,
+    });
+    expect(result).toEqual({ hydratedRecordIds: [], dispositions: [], refreshSources: [] });
+    expect(getAccountEncryptionMode).not.toHaveBeenCalled();
+  });
+
   it('withdraws an actually refused exact source while preserving accepted siblings and recovers on the next read', async () => {
     const snapshot = createSnapshot();
     const store = createProviderAccountUsageStore();
