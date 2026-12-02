@@ -17,6 +17,7 @@ import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionP
 import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useSetting } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
+import { resolveGlassRimStyle } from '@/shadowElevation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ChromeGlyph, useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
@@ -171,9 +172,26 @@ export function useCockpitTabBarHeight(): number {
     const insets = useChromeSafeAreaInsets();
     const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
     const { theme } = useUnistyles();
-    const label = metrics.showLabels ? theme.space.s4 + (Typography.variant('micro').lineHeight ?? 0) : 0;
-    return resolveFloatingTabBarHeight({ rowHeight: metrics.tabPaddingVertical * 2 + metrics.iconSize + label,
-        bottomInset: insets.bottom, isIos: Platform.OS === 'ios' });
+    return resolveCockpitTabBarHeight({ metrics, bottomInset: insets.bottom, platformOS: Platform.OS, theme });
+}
+
+/**
+ * The bar's drawn height: its row (a tab's padding and glyph, and its label when labels show), the floating surface
+ * around it, and the glass edge its capsule draws (`GlassPanel`: one line above and below on dark, none on light).
+ * A browser draws a border of a pixel or more at whole CSS pixels (dark's 1.5 px edge draws 1 px), so on web the
+ * edge counts as drawn.
+ */
+export function resolveCockpitTabBarHeight(input: Readonly<{
+    metrics: Readonly<{ tabPaddingVertical: number; iconSize: number; showLabels: boolean }>;
+    bottomInset: number;
+    platformOS: string;
+    theme: Parameters<typeof resolveGlassRimStyle>[0] & Readonly<{ space: Readonly<{ s4: number }> }>;
+}>): number {
+    const label = input.metrics.showLabels ? input.theme.space.s4 + (Typography.variant('micro').lineHeight ?? 0) : 0;
+    const rim = resolveGlassRimStyle(input.theme).borderWidth ?? 0;
+    const edge = input.platformOS === 'web' && rim >= 1 ? Math.floor(rim) : rim;
+    return resolveFloatingTabBarHeight({ rowHeight: input.metrics.tabPaddingVertical * 2 + input.metrics.iconSize + label + edge * 2,
+        bottomInset: input.bottomInset, isIos: input.platformOS === 'ios' });
 }
 
 function cockpitTabBarScrolls(props: Pick<CockpitTabBarProps<string>, 'layout' | 'tabs'>): boolean {

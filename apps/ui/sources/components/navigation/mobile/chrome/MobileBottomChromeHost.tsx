@@ -396,6 +396,9 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const foldIn = React.useRef(new Animated.Value(1)).current;
     const chromeHeight = React.useRef(new Animated.Value(0)).current;
     const previousPageBarFoldsRef = React.useRef<boolean | null>(null);
+    // Once the bar has drawn, its drawn height is the room it holds, for every later reservation (a fold's hold, its
+    // return): the estimate only stands in before it draws, so the two never disagree after a cycle.
+    const drawnBarHeightRef = React.useRef<number | null>(null);
     // Latest desired chrome, tracked so the cross-fade completion always settles on
     // the freshest node even if the signature changed mid-transition.
     const latestResolvedChromeRef = React.useRef(resolvedChrome);
@@ -415,7 +418,10 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     }, [foldIn, progress]);
 
     const handleChromeLayout = React.useCallback((event: LayoutChangeEvent) => {
-        if (event.nativeEvent.layout.height > 0) chromeHeight.setValue(event.nativeEvent.layout.height);
+        if (event.nativeEvent.layout.height > 0) {
+            chromeHeight.setValue(event.nativeEvent.layout.height);
+            drawnBarHeightRef.current = event.nativeEvent.layout.height;
+        }
         setBottomChromeHeight(event.nativeEvent.layout.height);
     }, [chromeHeight, setBottomChromeHeight]);
 
@@ -558,9 +564,12 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
 
     // Where a detail host's bar will stand but the host has not mounted it yet (a slow Home delays it by seconds), its
     // room is reserved from the first frame: the composer's first top is its settled top, and the bar lands in it.
-    const reservedBarHeight = presenter !== 'system' && !pageBarFolds
+    // While a page bar's fold slides the bar away, the bar's room stays reserved: the composer above it folds out
+    // from where it sits, and the page bar's own band takes over once the fold settles (owner 12-02).
+    const foldExitHolding = pageBarFolds && foldMotionRef.current && renderedChrome.previous !== null;
+    const reservedBarHeight = presenter !== 'system' && ((!pageBarFolds
         && ((model.kind === 'detailPending' && isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience }))
-            || resolvedChrome !== null) ? knownBarHeight : 0;
+            || resolvedChrome !== null)) || foldExitHolding) ? (drawnBarHeightRef.current ?? knownBarHeight) : 0;
     React.useLayoutEffect(() => {
         // Publish owner geometry even when registration arrived before this host mounted.
         // DOM measurement may not exist yet; it refines this reservation below.
@@ -577,7 +586,10 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     React.useLayoutEffect(() => {
         if (renderedChromeKey === null) return;
         const height = readLaidOutHeight(currentChromeNodeRef.current);
-        if (height !== null) setBottomChromeHeight(height);
+        if (height !== null) {
+            drawnBarHeightRef.current = height;
+            setBottomChromeHeight(height);
+        }
     }, [contentHidden, renderedChromeKey, setBottomChromeHeight]);
 
     // The launch curtain hides portal content, not its route-owned geometry publisher.

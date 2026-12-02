@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, useHappierPageBarFrame, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 
 import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
-import { useSessionCockpitPageBottomClearance, useReportSessionCockpitFloatingBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitBottomChromeHeight, useSessionCockpitPageBottomClearance, useReportSessionCockpitFloatingBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import { useLayerOverlayPortal } from '@/components/ui/popover/OverlayPortal';
 import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
@@ -93,9 +93,14 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
     const bottom = useSelectionActionBarPinnedBottom(props.active);
     // The screen's portal may stand above the chrome registry: publish beside the page, before moving its frame.
     const report = useReportSessionCockpitFloatingBottomChromeHeight(props.active);
+    // A travelling capsule takes over the bar's room only once the bar has let it go: while the folded bar still
+    // holds its room, the band adds nothing, so the composer folds out from where it sits (owner 12-02).
+    const shellBarHeight = useSessionCockpitBottomChromeHeight();
+    const band = props.active && !(props.travels === true && shellBarHeight > 0)
+        ? bottom + HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX : 0;
     React.useEffect(() => {
-        report(props.active ? bottom + HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX : 0);
-    }, [bottom, props.active, report]);
+        report(band);
+    }, [band, report]);
     const content = props.active ? <SelectionActionBarPinnedFrame bottom={bottom}
         testID={props.testID === undefined ? undefined : `${props.testID}:phone-slot`}>{capsule}</SelectionActionBarPinnedFrame> : null;
     useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: props.active, content });
