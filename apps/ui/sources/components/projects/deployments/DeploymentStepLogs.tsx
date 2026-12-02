@@ -161,7 +161,7 @@ function DeploymentLogBandWaiting(props: Readonly<{ testID: string; style?: Styl
  * come, then the one working line, so the card neither grows as they arrive nor changes its words before they do (R9 D4).
  */
 function BandWaiting(props: Readonly<{ testID: string; lines: number }>) {
-  return <><NativeLogTailSpacer count={props.lines - 1} /><BandWorkingLine testID={props.testID} /></>;
+  return <View><NativeLogTailSpacer count={props.lines - 1} /><BandWorkingLine testID={props.testID} /></View>;
 }
 
 /**
@@ -171,10 +171,14 @@ function BandWaiting(props: Readonly<{ testID: string; lines: number }>) {
 function BandWorkingLine(props: Readonly<{ testID: string }>) {
   const label = t('projects.deployments.overviewStatus.runLogWaiting');
   const status = React.useMemo(() => resolveWorkStatusTone({ kind: 'deployment', facts: { state: 'running', word: label } }), [label]);
+  // It takes exactly one log line's row, so the band keeps its height when a line takes its place (R9 D4).
   return (
-    <View testID={`${props.testID}.working`} style={styles.bandWorking}>
-      <WorkStatusGlyph status={status} testIDSuffix="deployment-log-band-working" />
-      <Text variant="meta" numberOfLines={1} style={styles.bandWorkingText}>{label}</Text>
+    <View testID={`${props.testID}.working`}>
+      <NativeLogTailSpacer count={1} />
+      <View style={styles.bandWorking}>
+        <WorkStatusGlyph status={status} testIDSuffix="deployment-log-band-working" />
+        <Text variant="meta" numberOfLines={1} style={styles.bandWorkingText}>{label}</Text>
+      </View>
     </View>
   );
 }
@@ -604,6 +608,17 @@ function StepLogBody(
   const working = props.working === true || bandRunning && (logs.stale || blank);
   // The card's band only ever holds the newest lines: saying earlier ones are missing would be noise there.
   const truncated = props.tail === undefined && projection?.kind === 'index' && projection.truncated;
+  const lines = (
+    <NativeLogLines
+      testID={`${id}.lines`}
+      lines={viewer.lines}
+      getLineRanges={viewer.getLineRanges}
+      revealedLine={viewer.viewState?.revealedLine ?? null}
+      navigation={logs.navigation}
+      {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working,
+        tailReserved: bandRunning } : {})}
+    />
+  );
   return (
     <View style={props.tail !== undefined ? styles.bandBody : styles.body} testID={id}>
       {projection?.kind === 'sourceChanged' ? (
@@ -631,25 +646,17 @@ function StepLogBody(
           {t('machineServices.logs.truncated')}
         </Text>
       ) : null}
-      {blank && bandRunning ? <NativeLogTailSpacer count={props.tail! - 1} /> : blank ? (working ? null : (
+      {blank && bandRunning ? <BandWaiting testID={id} lines={props.tail!} /> : blank ? (
         <SurfaceStateCard
           testID={`${id}.empty`}
           kind="empty"
           size="line"
           title={t('projects.deployments.stepLogEmpty')}
         />
-      )) : (
-        <NativeLogLines
-          testID={`${id}.lines`}
-          lines={viewer.lines}
-          getLineRanges={viewer.getLineRanges}
-          revealedLine={viewer.viewState?.revealedLine ?? null}
-          navigation={logs.navigation}
-          {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working,
-            tailReserved: bandRunning } : {})}
-        />
-      )}
-      {working ? <BandWorkingLine testID={id} /> : null}
+      ) : working ? (
+        // The newest lines and the working row are one block, row against row, so the band keeps its height.
+        <View>{lines}<BandWorkingLine testID={id} /></View>
+      ) : lines}
     </View>
   );
 }
@@ -703,6 +710,6 @@ const styles = StyleSheet.create((theme) => ({
   // The card's floor (lab siaR3 `r3-log`): the inset surface edge to edge under the strip.
   band: { backgroundColor: theme.colors.surface.inset },
   bandBody: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx, paddingVertical: theme.space.s12 },
-  bandWorking: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
+  bandWorking: { ...StyleSheet.absoluteFillObject, flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
   bandWorkingText: { color: theme.colors.text.tertiary, flexShrink: 1 },
 }));

@@ -446,8 +446,11 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
         <Reanimated.View key={line.id} style={index === 0 && shown.length === props.count ? styles.tailOldest : null}
           entering={firstIds.current!.has(line.id) ? undefined : reducedMotion
             ? FadeIn.duration(motionTokens.inPlaceMorph.reducedCrossFadeMs) : logLineRise}>
+          {/* While the run goes on, each line keeps one row (lab dt10): the band never grows as long lines arrive. Once
+              it has ended, the lines that say what stopped it wrap so they can be read whole. */}
           <LogLine style={styles.tailLine} gutter={{ value: String(line.number), minChars: digits }}
-            message={{ tokens: line.tokens, plainText: line.plainText, ranges: NO_RANGES }} />
+            message={{ tokens: line.tokens, plainText: line.plainText, ranges: NO_RANGES,
+              ...(props.reserved ? { numberOfLines: 1 } : {}) }} />
         </Reanimated.View>
       ))}
     </View>

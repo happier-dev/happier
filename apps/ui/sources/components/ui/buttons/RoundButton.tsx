@@ -93,6 +93,8 @@ function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolea
  * text button in the danger ink: a leave or remove action beside the view's primary one (Turn off · Done).
  */
 
+const LABEL_INK_ROOM = (theme: Readonly<{ space: Readonly<{ s2: number }> }>) => theme.space.s2;
+
 const stylesheet = StyleSheet.create((theme) => ({
     reasonAnchor: {
         position: 'absolute',
@@ -125,6 +127,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: theme.space.s16,
+        paddingEnd: theme.space.s16 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s8,
         borderRadius: 9999,
     },
@@ -136,6 +139,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // (`body` words in the 32 control height).
     contentContainerSecondary: {
         paddingHorizontal: theme.space.s12,
+        paddingEnd: theme.space.s12 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s6,
     },
     // `normal` and `small` draw at the page control heights (see `DRAWN_HEIGHT_PX`); their label is centred
@@ -145,11 +149,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     contentContainerSmall: {
         paddingHorizontal: theme.space.s10,
+        paddingEnd: theme.space.s10 - LABEL_INK_ROOM(theme),
         paddingVertical: 0,
     },
     // The smallest inline action; inside a capsule it shares the capsule's height band instead.
     contentContainerMini: {
         paddingHorizontal: theme.space.s12,
+        paddingEnd: theme.space.s12 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s4,
     },
     contentContainerInCapsule: {
@@ -159,6 +165,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     // edge; the hit area still reaches the touch target around them.
     contentContainerQuietText: {
         paddingHorizontal: 0,
+        paddingEnd: 0,
+        marginEnd: -LABEL_INK_ROOM(theme),
     },
     // Applied only when a mark is present, so a title-only button keeps the exact
     // single-child layout it has always had.
@@ -182,8 +190,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     capsuleBox: {
         justifyContent: 'center',
     },
+    // A one-line label clips at its own box, and its last glyph's ink (a "t" under the role's negative tracking) can
+    // reach past its advance: the label keeps that room after its words and the pill gives it back from its own end
+    // padding, so the pill and the words stay where they were and the label is never cut ("Open receip|t", R9 D5).
     text: {
         includeFontPadding: false,
+        paddingEnd: LABEL_INK_ROOM(theme),
     },
 }));
 

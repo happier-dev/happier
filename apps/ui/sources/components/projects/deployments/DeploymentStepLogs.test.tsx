@@ -334,8 +334,11 @@ it.each(['already settled', 'following'] as const)('leads a failed Build band wi
   try {
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
     screen = await renderScreen(renderBand(initial === 'following'));
+    const clampedLines = () => (screen!.findByTestId('band.log.lines')?.findAll(node => node.props?.numberOfLines === 1) ?? []).length;
     if (initial === 'following') {
       await vi.waitFor(() => expect(screen!.getTextContent()).toContain('Compiling Worker'));
+      // While the run goes on each line keeps one row, so the card never grows as long lines arrive (R9 D4).
+      expect(clampedLines()).toBeGreaterThan(0);
       logText = text;
       await screen.update(renderBand(false));
     }
@@ -346,6 +349,8 @@ it.each(['already settled', 'following'] as const)('leads a failed Build band wi
       .map(node => node.props.children as string));
     // Line 2 is Wrangler's cause and line 16 the wrapper's error: those two, and nothing else.
     expect([...numbers].sort()).toEqual(['16', '2']);
+    // Once it has ended, the cause wraps so it can be read whole.
+    expect(clampedLines()).toBe(0);
   } finally {
     await screen?.unmount();
     account.dispose();

@@ -16,7 +16,7 @@ export type LogLineProps = Readonly<{
   prefix?: ReactNode;
   prefixTestID?: string;
   /** Supply plainText for a structured log or pre-tokenized text for terminal output. */
-  message?: Pick<AnsiTextProps, 'plainText' | 'tokens' | 'ranges' | 'tone' | 'selectable'>;
+  message?: Pick<AnsiTextProps, 'plainText' | 'tokens' | 'ranges' | 'tone' | 'selectable' | 'numberOfLines'>;
   testID?: string;
   messageTestID?: string;
   style?: HappierStyleProp;
