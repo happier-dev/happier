@@ -49,7 +49,7 @@ export type DeploySuggestionOutcome =
         droppedQuestions: NonNullable<DeploySuggestionCheckResultV1['droppedQuestions']> }>
     | Readonly<{ kind: 'noAgent'; machines: readonly DeploySuggestionUnavailableMachine[] }>
     /** Where it failed: before any agent ran (`setup`), or in the agent's Run (`run`, with the Run's typed error when it settled). */
-    | Readonly<{ kind: 'failed'; code: string; stage: 'setup' }>
+    | Readonly<{ kind: 'failed'; code: string; stage: 'setup'; runError?: ExecutionRunError; machineId?: string }>
     /** `runner`: the explicit runner the Run used, so the failure can offer that Agent's other routes (usage limit). */
     | Readonly<{ kind: 'failed'; code: string; stage: 'run'; runError?: ExecutionRunError; runner: LlmTaskRunnerConfigV1; runId?: string }>
     | Readonly<{ kind: 'stopRefused'; code: string }>
@@ -155,7 +155,8 @@ export async function suggestDeploySetup(params: Readonly<{
             if (params.signal?.aborted) return { kind: 'stopped' };
             if (!resolved.ok) {
                 if (resolved.errorCode !== 'LLM_TASK_RUNNER_UNAVAILABLE' || !resolved.reason) {
-                    return { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable', stage: 'setup' };
+                    return { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable', stage: 'setup',
+                        ...(resolved.runError ? { runError: resolved.runError, machineId: machine.machineId } : {}) };
                 }
                 unavailable.push({ machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}),
                     online: true, reason: resolved.reason, unavailableAgents: resolved.unavailableAgents ?? [] });

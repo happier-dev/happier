@@ -7413,6 +7413,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               disabled: "此 Team 模型已關閉。請選擇其他模型。",
               source_owner_required: "只有共用此 Team 模型的人才能在這裡使用它。請選擇其他模型。",
               source_replaced_or_missing: "此 Team 模型的連線已被取代或移除。請共用它的人重新設定。",
+              runTeamContextRequired: "此模型僅供團隊工作使用。請選擇其他模型。",
+              runTeamVisibilityRequired: "使用此模型時，工作必須讓其團隊看得到。請選擇其他模型。",
               team_context_required: "此 Team 模型只能用於屬於其 Team 的工作階段。請在該 Team 中開始工作階段。",
               team_visibility_required: "此模型要求工作階段的存取範圍包含其所屬團隊。請選擇相應的存取範圍，或選擇其他模型。",
               authentication_required: "此 Team 要求先登入才能使用其模型。請登入 Team，然後重試。",

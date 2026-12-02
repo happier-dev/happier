@@ -140,8 +140,9 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
     const permissionMode = readLlmTaskPermissionModeV1(task, props.value?.permissionMode);
     const eligibleFacts = React.useMemo(() => ({
         ...facts,
+        standaloneTeamCredentialUse: task === 'deploy_suggestion',
         agentTargets: facts.agentTargets?.filter(option => supportsLlmTaskRunnerPermissionV1(permissionMode, option.noTools)),
-    }), [facts, permissionMode]);
+    }), [facts, permissionMode, task]);
     const values = React.useMemo(() => projectLlmTaskRunnerAuthoringSelection(choice, facts), [choice, facts]);
     const sessionAgentTargetKey = props.sessionAgentTargetKey ?? null;
     const resolutionState = useLlmTaskRunnerAutoResolution({ task, machineId: props.machineId, serverId: props.serverId,

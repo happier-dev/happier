@@ -67,7 +67,7 @@ import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges
 import {
   readExecutionRunWorkflowObservationSink,
 } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
-import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readExecutionRunStartPreparationReason } from '@/agent/runtime/bridges/executionRun/errors';
+import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readExecutionRunStartPreparationReason, readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDispatchAdapter';
@@ -659,6 +659,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const rawDetails = withExecutionRunStartFailureDetails(errorDetails,
         readExecutionRunStartRunCreation(errorDetails), readUnexpectedActionErrorDiagnosticV1(error).errorClass);
       const runCreation = readExecutionRunStartRunCreation(rawDetails);
+      const teamRefusal = readTeamCredentialRefusal(error);
+      if (teamRefusal) {
+        return classifyFailure({ ok: false, errorCode: teamRefusal.code, error: readExecutionRunErrorMessage(error),
+          details: { ...rawDetails, reason: teamRefusal.reason } }, runCreation, error);
+      }
       const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
       if (typeof code === 'string' && (AGENT_START_REFUSAL_CODES_V1 as readonly string[]).includes(code)) {
         return classifyFailure({ ok: false, errorCode: code, error: code,

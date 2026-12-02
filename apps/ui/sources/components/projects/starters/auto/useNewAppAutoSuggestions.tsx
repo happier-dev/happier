@@ -292,8 +292,9 @@ export function useNewAppAutoSuggestions(
       // With Auto, open a usage-limit recovery on the runner that hit the limit so its other routes are available.
       const previousRunner = runnerChoice !== undefined && isLlmTaskRunnerAutoV1(runnerChoice) && outcome.stage === 'run'
         && isUsageLimitedRuntimeIssue(outcome.runError?.runtimeIssueV1 ?? { code: outcome.code }) ? outcome.runner : runnerChoice;
+      const machineId = phase.runner?.machineId ?? (outcome.stage === 'setup' ? outcome.machineId : undefined);
       return { kind: 'failed', code: outcome.code, reason: deploySuggestionFailedReason(outcome, phase.runner),
-        runner: phase.runner && params.serverId ? { serverId: params.serverId, machineId: phase.runner.machineId,
+        runner: machineId && params.serverId ? { serverId: params.serverId, machineId,
           choice: phase.retryChoice ?? previousRunner, onChange: changeRetryChoice } : null };
     }
     // Why the check dropped each part of the answer, by its typed reason, for Details.
@@ -464,7 +465,7 @@ function noReadyAgentStatus(machine: DeploySuggestionUnavailableMachine): string
  * Happier not reaching an agent.
  */
 export function deploySuggestionFailedReason(outcome: Extract<DeploySuggestionOutcome, { kind: 'failed' }>, runner: Runner | null): string {
-    if (outcome.stage === 'setup') return t('newApp.auto.failedSetupBody');
+    if (outcome.stage === 'setup' && !outcome.runError) return t('newApp.auto.failedSetupBody');
     const run = presentExecutionRunFailureSummary(outcome.runError ?? { code: outcome.code });
     // The cause in words, then where it ran on its own facts line (DESIGN-ACCEPT-4 F1/F2).
     return [[run.summary, run.reset].filter(Boolean).join(' · '), runner ? runsOnLine(runner) : null].filter(Boolean).join('\n');

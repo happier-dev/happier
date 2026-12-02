@@ -29,7 +29,10 @@ it('explains the settled Run’s typed Team credential policy refusal', async ()
         details: { reason: 'team_context_required' },
     };
 
-    expect(presentExecutionRunFailureSummary(error).summary).toBe(t('session.startFailure.teamCredentialBinding.team_context_required'));
+    expect(presentExecutionRunFailureSummary(error).summary).toMatch(/Team work only.*choose another model/i);
+    expect(presentExecutionRunFailureSummary({ ...error, runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, source: 'dependency_failure', code: 'unknown',
+    } }).summary).toBe(presentExecutionRunFailureSummary(error).summary);
     expect(presentExecutionRunFailureSummary({ code: 'resource_forbidden', details: error.details }).summary)
         .toBe(presentExecutionRunFailureSummary({ code: 'resource_forbidden' }).summary);
 });

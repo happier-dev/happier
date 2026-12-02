@@ -136,6 +136,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     apply(undefined);
                 },
                 renderDetailContent: () => <SessionAuthoringEngineDetail values={latest.current.values}
+                    standaloneTeamCredentialUse={latest.current.facts?.standaloneTeamCredentialUse}
                     onSelectionChange={apply} detail={{
                     ...(latest.current.mixedSelection && !latest.current.values.agentTarget
                         ? { mixedSelection: latest.current.mixedSelection } : {}),

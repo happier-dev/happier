@@ -185,6 +185,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
     allowAutomatic?: boolean;
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    standaloneTeamCredentialUse?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;

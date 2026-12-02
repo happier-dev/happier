@@ -10270,6 +10270,8 @@ const enSession = {
       disabled: "This Team model is turned off. Choose another model.",
       source_owner_required: "Only the person who shared this Team model can use it here. Choose another model.",
       source_replaced_or_missing: "This Team model’s connection was replaced or removed. Ask the person who shared it to set it up again.",
+      runTeamContextRequired: "This model is shared for Team work only. Choose another model.",
+      runTeamVisibilityRequired: "This model requires work that its Team can see. Choose another model.",
       team_context_required: "This Team model works only in sessions that belong to its Team. Start the session in that Team.",
       team_visibility_required: "This Team model needs an audience that includes its Team. Choose that audience or choose another model.",
       authentication_required: "This Team asks you to sign in before you use its models. Sign in to the Team, then try again.",

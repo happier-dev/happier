@@ -22,6 +22,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
@@ -1199,6 +1200,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'Error' } },
       failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
+  });
+
+  it('preserves the typed Team credential refusal when Run Start throws it', async () => {
+    const refusal = new SessionTeamCredentialBindingRejectedError('team_context_required');
+    const start = vi.fn(async () => { throw refusal; });
+    await expect(createAgentExecutionRunStartExecutor(start).execute(
+      'execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc' },
+    )).resolves.toMatchObject({ ok: false, errorCode: refusal.code, details: { reason: refusal.reason } });
   });
 
   it('starts an attached Run on its own Team selection without touching its parent Session', async () => {

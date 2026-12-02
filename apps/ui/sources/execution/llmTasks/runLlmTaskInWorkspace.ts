@@ -8,10 +8,14 @@ import { parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/pr
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { type LlmTaskRunnerUnavailableAgentV1, type LlmTaskIdV1, LLM_TASK_DECLARATIONS_V1, LlmTaskRunnerResolutionWireV1Schema, needsLlmTaskRunnerCandidatesV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import { presentExecutionRunTeamCredentialFailure, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
 
 const executeAction = createFrontDoorActionExecute();
 
@@ -21,7 +25,7 @@ export type LlmTaskRunStop = () => Promise<ActionExecuteResult | null>;
 export type LlmTaskRunResult =
     | { ok: true; terminal: ExecutionRunGetResponse }
     | { ok: false; error: string; errorCode?: string; failureCause?: ActionExecuteFailure['failureCause']; runId?: string; outcome?: 'pending' | 'unknown'; reason?: 'no_ready_agent' | 'no_matching_model'; unavailableAgents?: readonly LlmTaskRunnerUnavailableAgentV1[];
-        /** The settled Run's own typed error (its runtime issue included), when the Run itself failed. */
+        /** The typed refusal before Start or the settled Run's own typed error. */
         runError?: ExecutionRunError; stopRefused?: true };
 
 export type LlmTaskHostV1 =
@@ -36,11 +40,13 @@ function readObject(value: unknown): Record<string, unknown> | null {
 
 function readActionError(
     value: ActionExecuteFailure,
-): { ok: false; error: string; errorCode?: string; failureCause?: ActionExecuteFailure['failureCause'] } {
+): Extract<LlmTaskRunResult, { ok: false }> {
+    const refusal = readExecutionRunTeamCredentialRejection(value.errorCode, readObject(value.details)?.reason);
     return {
         ok: false,
-        error: value.error,
+        error: refusal ? presentRunTeamCredentialRejection(refusal.reason) : value.error,
         ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode } : {}),
+        ...(refusal ? { runError: { code: refusal.code, details: { reason: refusal.reason } } } : {}),
         ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }),
     };
 }
@@ -70,12 +76,33 @@ function waitObservationFailure(code: string, runId: string): LlmTaskRunResult {
     return { ok: false, error: 'Task could not be observed', errorCode: code, runId, outcome: 'unknown' };
 }
 
+function readStandaloneRunnerTeamCredentialRefusal(host: LlmTaskHostV1, choice: LlmTaskRunnerChoiceV1 | null) {
+    const model = choice && 'modelSelection' in choice ? choice.modelSelection : null;
+    if (host.kind !== 'workspace' || !model || !('source' in model) || model.source !== 'team_resource') return null;
+    const scope = readCurrentServerCredentialAccountScopeLifetime(host.workspace.serverId)?.scope;
+    const { expectedAccountId } = llmTaskActionContext(host);
+    if (!scope || (expectedAccountId && scope.accountId !== expectedAccountId)) return null;
+    // Only the exact current catalog revision can explain a saved choice. Home still decides admission.
+    const catalog = getTeamCredentialResourceCatalogSnapshot(scope, { serverId: scope.serverId, teamId: model.teamId });
+    if (!catalog?.selectionCurrent || catalog.stale) return null;
+    const resource = catalog.data?.find(row => row.id === model.resourceId && row.resourceRevision === model.expectedResourceRevision);
+    return resource?.sessionUsePolicy ? readTeamCredentialSessionUseRequirementV1({
+        policy: resource.sessionUsePolicy, teamId: resource.teamId, primaryTeamId: null,
+    }) : null;
+}
+
 /**
  * Auto and no-tools choices resolve on the executing Machine. Explicit choices
  * that allow tools use the same resolver without a Machine read.
  */
 export async function resolveWorkspaceLlmTaskRunner(host: LlmTaskHostV1, choice: LlmTaskRunnerChoiceV1 | null, task: LlmTaskIdV1):
     Promise<Readonly<{ ok: true; runner: LlmTaskRunnerConfigV1; title?: string }> | Extract<LlmTaskRunResult, { ok: false }>> {
+    const refusal = readStandaloneRunnerTeamCredentialRefusal(host, choice);
+    if (refusal) {
+        const code = 'session_team_credential_binding_rejected';
+        return { ok: false, errorCode: code, runError: { code, details: { reason: refusal } },
+            error: presentRunTeamCredentialRejection(refusal) };
+    }
     if (!needsLlmTaskRunnerCandidatesV1(task, choice)) {
         const explicit = resolveLlmTaskRunnerV1({ task, choice, candidates: [] });
         if (explicit.ok) return { ok: true, runner: explicit.runner };
@@ -322,7 +349,7 @@ function readLlmTaskRunResult(terminal: ExecutionRunGetResponse, runId: string):
         const runError = terminal.run.error;
         return {
             ok: false,
-            error: runError?.message ?? 'Task failed',
+            error: (runError && presentExecutionRunTeamCredentialFailure(runError)) ?? runError?.message ?? 'Task failed',
             ...(runError?.code ? { errorCode: runError.code, runError } : {}),
             runId,
         };

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 // Home HTTP and Machine RPC are the boundaries; the front door, the UI Action executor and the
 // account Machine-action path stay real. AUTO-LIVE U1: Describe your app's runner read failed
@@ -53,6 +54,10 @@ const { standardCleanup } =
   await import('@/dev/testkit/cleanup/standardCleanup');
 const { resolveWorkspaceLlmTaskRunner } =
   await import('./runLlmTaskInWorkspace');
+const { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+  await import('@/sync/domains/scope/serverCredentialAccountScope');
+const { applyTeamCredentialResourceCatalog } =
+  await import('@/sync/store/teams/teamsSnapshots');
 
 const runner = {
   v: 1,
@@ -206,4 +211,29 @@ it('keeps an explicit read-only runner without a Machine lookup', async () => {
   const choice = { ...runner, permissionMode: 'read_only' } as const;
   expect(await resolveWorkspaceLlmTaskRunner(host, choice, 'session_replay_summary')).toEqual({ ok: true, runner: choice });
   expect(env.inputs).toHaveLength(0);
+});
+
+it('preserves the Home policy refusal for a saved Team-only model on a standalone task', async () => {
+  const { homeId, machine } = await setup(true);
+  const selection = { source: 'team_resource', agentTargetKey: runner.modelSelection.agentTargetKey,
+    teamId: 'runner-team', resourceId: 'runner-share', expectedResourceRevision: 7,
+    deliveryMode: 'brokered', modelId: runner.modelSelection.modelId } as const;
+  const resolvedScope = await resolveServerCredentialAccountScope(homeId);
+  if (resolvedScope.kind !== 'bound') throw new Error(`Fixture Home scope: ${resolvedScope.kind}`);
+  const lifetime = captureServerCredentialAccountScopeLifetime(resolvedScope);
+  expect(readCurrentServerCredentialAccountScopeLifetime(homeId)).toBe(lifetime);
+  const scope = lifetime.scope;
+  applyTeamCredentialResourceCatalog({ scope, address: { serverId: scope.serverId, teamId: selection.teamId }, resources: [TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: selection.resourceId, resourceRevision: 7, teamId: selection.teamId, displayName: null,
+    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'team_context_required',
+    providerModels: [], sourcePresentation: { kind: 'provider', provider: {
+      identity: { pluginId: 'provider.openai', localId: 'openai' }, definitionRevision: 1,
+    } },
+  })], observedAt: 1 });
+  const host = { kind: 'workspace', workspace: { serverId: homeId, machineId: machine.id, rootPath: '/projects' } } as const;
+  expect(await resolveWorkspaceLlmTaskRunner(host, { ...runner, modelSelection: selection }, 'deploy_suggestion')).toMatchObject({
+    ok: false, errorCode: 'session_team_credential_binding_rejected',
+    runError: { code: 'session_team_credential_binding_rejected', details: { reason: 'team_context_required' } },
+  });
 });

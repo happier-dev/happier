@@ -29,14 +29,14 @@ const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringE
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
-async function restoreTeamModelContext() {
+async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed') {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'qa-ent-1107-sd-muse', teamId: 'team-b', displayName: {
             content: { t: 'plain', v: 'Team Muse' }, recipientEnvelope: null, legacyPlaintext: true,
         }, resourceRevision: 1,
         readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-        allowedRoutes: ['brokered'], directMaterialState: 'revoked', sessionUsePolicy: 'personal_allowed',
+        allowedRoutes: ['brokered'], directMaterialState: 'revoked', sessionUsePolicy,
         connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
             service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
         providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'qa-ent-1107-sd-muse',
@@ -81,8 +81,8 @@ async function restoreTeamModelContext() {
     return { resource, serverId, entry, values, agentTargetKey };
 }
 
-it('authors the exact Team route when a task runner moves from Auto to a brokered model', async () => {
-    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+it.each(['personal_allowed', 'team_context_required'] as const)('offers a standalone task only eligible Team models (%s)', async (policy) => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext(policy);
     const { LlmTaskRunnerControls } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
     const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
     const onChange = vi.fn();
@@ -99,6 +99,14 @@ it('authors the exact Team route when a task runner moves from Auto to a brokere
     const modelScreen = await renderScreen(detail);
     const { kind: _kind, ...ref } = resource.providerModels[0]!.selection;
     const row = `model-picker-overlay-option:${sessionModelSelectionKey(resource.providerModels[0]!.selection)}`;
+    if (policy === 'team_context_required') {
+        const unavailable = 'selection-list-section-disclosure:unavailable';
+        await vi.waitFor(() => expect(modelScreen.findByTestId(unavailable)).toBeTruthy());
+        await modelScreen.pressByTestIdAsync(unavailable);
+        expect(modelScreen.findByTestId(row)?.props.disabled).toBe(true);
+        expect(modelScreen.findByTestId(row)?.props.accessibilityLabel).toMatch(/Team work only/i);
+        return;
+    }
     await vi.waitFor(() => expect(modelScreen.findByTestId(row)?.props.disabled).toBe(false));
     await modelScreen.pressByTestIdAsync(row);
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0]).toMatchObject({ modelSelection: { source: 'team_resource', ...ref } }));

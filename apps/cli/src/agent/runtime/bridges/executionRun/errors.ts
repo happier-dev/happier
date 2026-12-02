@@ -131,7 +131,7 @@ function readExecutionRunProviderRefusal(error: unknown) {
   return parsed.success ? parsed.data : undefined;
 }
 
-function readTeamCredentialRefusal(error: unknown) {
+export function readTeamCredentialRefusal(error: unknown) {
   if (!error || typeof error !== 'object' || !('reason' in error)) return undefined;
   const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
     code: readExecutionRunErrorCode(error),

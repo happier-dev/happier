@@ -31,6 +31,20 @@ const terminal = (output: unknown) => ({ run: { runId: 'run_1', callId: 'call_1'
 
 beforeEach(() => { execute.mockReset(); });
 
+it('preserves the typed Team policy reason when Start refuses Describe before a Run is created', async () => {
+    const refusal = { code: 'session_team_credential_binding_rejected', details: { reason: 'team_context_required' } } as const;
+    execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
+        executionRunStart: async () => ({ ok: false, errorCode: refusal.code, error: 'Team credential binding refused',
+            details: { ...refusal.details, executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }),
+    })).execute);
+
+    await expect(suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog })).resolves.toMatchObject({
+        kind: 'failed', stage: 'run', code: refusal.code, runError: refusal,
+    });
+});
+
 it('uses the first ready online Machine once and checks model output against the held catalog', async () => {
     const machines: string[] = [];
     let starts = 0;

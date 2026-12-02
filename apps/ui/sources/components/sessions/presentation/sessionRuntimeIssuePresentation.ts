@@ -259,6 +259,23 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details'>>;
 
+export function presentRunTeamCredentialRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
+    if (reason === 'team_context_required') return t('session.startFailure.teamCredentialBinding.runTeamContextRequired');
+    if (reason === 'team_visibility_required') return t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired');
+    return presentSessionTeamCredentialBindingRejection(reason);
+}
+
+export function readExecutionRunTeamCredentialRejection(code: unknown, reason: unknown) {
+    return SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({ code, reason }).data;
+}
+
+export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFailureInput): string | null {
+    if (error.code !== 'session_team_credential_binding_rejected') return null;
+    const refusal = readExecutionRunTeamCredentialRejection(error.code, error.details?.reason)
+        ?? readExecutionRunTeamCredentialRejection(error.code, error.runtimeIssueV1?.failureCause?.providerErrorCode);
+    return refusal ? presentRunTeamCredentialRejection(refusal.reason) : null;
+}
+
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code. A failed Run never shows nothing.
@@ -269,16 +286,12 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     recovery: string | null;
 }> | null {
     if (!error) return null;
+    const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
+    if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1);
         const message = issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return { message, reset: issue.reset, recovery: issue.recovery };
-    }
-    const bindingRejection = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
-        code: error.code, reason: error.details?.reason,
-    });
-    if (bindingRejection.success) {
-        return { message: presentSessionTeamCredentialBindingRejection(bindingRejection.data.reason), reset: null, recovery: null };
     }
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
@@ -298,6 +311,8 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined): ExecutionRunFailureSummary | null {
     if (!error) return null;
     if (error.runtimeIssueV1) {
+        const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
+        if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1);
         if (issue.summary) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }

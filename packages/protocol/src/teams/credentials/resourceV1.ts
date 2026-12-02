@@ -79,6 +79,20 @@ export const TeamCredentialSessionUsePolicyV1Schema = lazyZodSchema(() => z.enum
   'team_visibility_required',
 ]));
 
+/** Evaluate the resource's context requirement before Home resolves any required visibility grant. */
+export function readTeamCredentialSessionUseRequirementV1(input: Readonly<{
+  policy: string;
+  teamId: string;
+  primaryTeamId: string | null;
+}>): 'team_context_required' | 'team_visibility_required' | 'resource_corrupt' | null {
+  switch (input.policy) {
+    case 'personal_allowed': return null;
+    case 'team_context_required': return input.primaryTeamId === input.teamId ? null : input.policy;
+    case 'team_visibility_required': return input.policy;
+    default: return 'resource_corrupt';
+  }
+}
+
 export const TeamCredentialDeliveryModeV1Schema = lazyZodSchema(() => z.enum([
   'brokered',
   'direct',

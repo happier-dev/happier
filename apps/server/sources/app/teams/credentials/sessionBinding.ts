@@ -10,7 +10,7 @@ import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCred
 import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
-import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -900,21 +900,10 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
             };
         }
     }
-    switch (resource.sessionUsePolicy) {
-        case "personal_allowed":
-            break;
-        case "team_context_required":
-            if (input.policy.primaryTeamId !== resource.teamId) {
-                return { ok: false, reason: "team_context_required" };
-            }
-            break;
-        case "team_visibility_required":
-            if (!await input.policy.isVisibleToTeam(resource.teamId)) {
-                return { ok: false, reason: "team_visibility_required" };
-            }
-            break;
-        default:
-            return { ok: false, reason: "resource_corrupt" };
+    const requirement = readTeamCredentialSessionUseRequirementV1({ policy: resource.sessionUsePolicy,
+        teamId: resource.teamId, primaryTeamId: input.policy.primaryTeamId });
+    if (requirement && (requirement !== "team_visibility_required" || !await input.policy.isVisibleToTeam(resource.teamId))) {
+        return { ok: false, reason: requirement };
     }
     const parsedSourceBinding = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!parsedSourceBinding.success) return { ok: false, reason: "resource_corrupt" };

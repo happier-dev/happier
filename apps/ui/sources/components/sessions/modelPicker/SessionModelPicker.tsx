@@ -210,6 +210,7 @@ export type SessionModelPickerProps = Readonly<{
     nativeModels: readonly SessionNativeModelOption[];
     providerGroups: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    standaloneTeamCredentialUse?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
@@ -563,6 +564,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         selectedTeamCredentialModel: props.selectedTeamCredentialModel ?? undefined,
         currentSelectionRecovery: props.currentSelectionRecovery,
         teamCredentialResources: props.teamCredentialResources,
+        standaloneTeamCredentialUse: props.standaloneTeamCredentialUse,
         teamCredentialDisplayNames: props.teamCredentialDisplayNames,
         teamNameById: props.teamNameById,
         homeNameByTeamId: props.homeNameByTeamId,
@@ -590,6 +592,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.selected,
         props.selectedTeamCredentialModel,
         props.teamCredentialResources,
+        props.standaloneTeamCredentialUse,
         props.teamCredentialDisplayNames,
         props.teamNameById,
         props.homeNameByTeamId,

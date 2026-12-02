@@ -19,6 +19,7 @@ type DetailParams = Parameters<typeof buildSessionAgentPickerDetailContent>[0];
 export function SessionAuthoringEngineDetail(props: Readonly<{
     detail: Omit<DetailParams, 'onSelectionChange'>;
     values: WorkflowStepExecutionSelection;
+    standaloneTeamCredentialUse?: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection, sourceFields?: Partial<WorkflowStepExecutionSelection>) => void;
 }>) {
     const { detail, values, onSelectionChange } = props;
@@ -69,6 +70,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
         selection: selectedTeam ? { ...detail.selection, modelId: selectedTeam.modelId, modelSelection: null } : detail.selection,
         teamModels: {
             probe: catalog.probe,
+            standaloneTeamCredentialUse: props.standaloneTeamCredentialUse,
             teamCredentialResources: catalog.resources, teamCredentialDisplayNames: catalog.displayNames,
             teamNameById: catalog.teamNameById, homeNameByTeamId: catalog.homeNameByTeamId,
             teamCredentialResourceStatusByKey: catalog.resourceStatusByKey,
