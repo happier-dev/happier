@@ -146,7 +146,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                 const batch = stateIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
                 try {
                     const captured = await inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx,
-                        batch.map(id => ({ id, privateState: privateStateIds.has(id) }))));
+                        batch.map(id => ({ id, privateState: privateStateIds.has(id) }))), { singleStatementRead: true });
                     for (const row of captured) rows.set(row.id, row);
                 } catch (reason) {
                     for (const id of batch) failures.set(id, unavailable(reason));
@@ -168,7 +168,8 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                 });
                 if (subjects.length === 0) continue;
                 try {
-                    const captured = await inReadSnapshot(tx => readSessionMessageEvidenceRowsInTx(tx, subjects, USAGE_COLLABORATION_TOOL_LEAF_KEYS));
+                    const captured = await inReadSnapshot(tx => readSessionMessageEvidenceRowsInTx(tx, subjects, USAGE_COLLABORATION_TOOL_LEAF_KEYS),
+                        { singleStatementRead: true });
                     for (const row of captured) rows.push(row);
                     for (const { id } of subjects) admitted.add(id);
                 } catch (reason) {

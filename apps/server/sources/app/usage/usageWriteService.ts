@@ -512,7 +512,8 @@ function accountingMetadataForWrite(request: UsageEventIngestRequest, overlap?: 
     } : undefined) : runtime ? runtimeEvidence : undefined;
     return {
         ...(request.subject ? {} : metadata),
-        accountingSubject: subject,
+        // Persist the agent identity as a plain JSON object so a stored replay compares by value.
+        accountingSubject: { ...subject, agent: { ...subject.agent } },
         captureOrigin: request.subject ? 'native' : 'runtime',
         usageAccounting: {
             ...evidence,
@@ -802,10 +803,42 @@ type NativeUsageBatchAuthority = {
     bindings: ReadonlySet<string>;
 };
 
+type NativeUsageLinkCandidate = Readonly<{ subject: UsageNativeAccountingSubject; externalIdentityTag?: string }>;
+
+function nativeUsageLinkCandidate(request: UsageEventIngestRequest): NativeUsageLinkCandidate | undefined {
+    const { subject, nativeSessionLink } = request;
+    if (subject?.linkedSessionId) return { subject };
+    if (subject && nativeSessionLink?.externalIdentityTag && resolveBundledAgentIdFromContributionIdentity(subject.agent) === 'codex') {
+        return { subject: { ...subject, linkedSessionId: nativeSessionLink.sessionId }, externalIdentityTag: nativeSessionLink.externalIdentityTag };
+    }
+}
+
+function nativeUsageLinkKey({ subject, externalIdentityTag }: NativeUsageLinkCandidate): string {
+    return JSON.stringify([subject.linkedSessionId, subject.machineId, subject.agent.pluginId, subject.agent.localId,
+        subject.sourceRootKey, subject.nativeSessionKey, externalIdentityTag]);
+}
+
+async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, events: readonly NativeUsageEvent[],
+    authority: NativeUsageBatchAuthority): Promise<ReadonlyMap<string, boolean>> {
+    const witnesses = new Map<string, boolean>();
+    for (const event of events) {
+        const candidate = nativeUsageLinkCandidate(event);
+        if (!candidate) continue;
+        const key = nativeUsageLinkKey(candidate);
+        if (!witnesses.has(key)) {
+            witnesses.set(key, await hasNativeSessionLinkWitnessInTx(tx, accountId,
+                candidate.subject, candidate.externalIdentityTag, authority));
+        }
+    }
+    return witnesses;
+}
+
 type NativeUsageBatchRow = {
     authority: NativeUsageBatchAuthority;
+    witnesses: ReadonlyMap<string, boolean>;
     idempotencyKey: string;
     existing: UsageEvent | null;
+    write?: <T>(operation: (tx: Tx) => Promise<T>) => Promise<T>;
     settled?: UsageEvent;
     wake?: (tx: Tx) => void;
 };
@@ -831,6 +864,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         const provider = getDbProviderFromEnv(process.env, 'postgres');
         const reader = nativeUsageBatchReader(tx, provider, accountId);
         const authority = await readNativeUsageBatchAuthority(reader, events);
+        // Link witnesses come from runtime producers. Native events cannot add
+        // a witness while this admitted batch settles its observed prefix.
+        const witnesses = await readNativeUsageBatchLinkWitnesses(tx, accountId, events, authority);
         const existing = new Map<string, UsageEvent>();
         for (const inKeys of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 2 })) {
             const rows = await reader.readReplays(inKeys);
@@ -841,13 +877,20 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         let accountingChangeRecorded = false;
         for (const { event, key } of keyed) {
             if (isReaderClosed()) break;
-            const batch: NativeUsageBatchRow = { authority, idempotencyKey: key, existing: existing.get(key) ?? null };
+            const batch: NativeUsageBatchRow = { authority, witnesses, idempotencyKey: key, existing: existing.get(key) ?? null };
             let result: RecordUsageEventResult;
             try {
-                // A failed SQL statement can abort the current scope. Prisma's
-                // nested transaction rolls it back to a savepoint, preserving
-                // earlier successful rows in the outer transaction.
-                result = await tx.$transaction(rowTx => recordUsageEventInTx(rowTx, accountId, event, batch));
+                const record = (rowTx: Tx) => recordUsageEventInTx(rowTx, accountId, event, batch);
+                if (event.sessionId) {
+                    // Internal direct calls may still read Session/Turn attribution
+                    // inside the per-row scope that preserves the settled prefix.
+                    result = await tx.$transaction(record);
+                } else {
+                    // Native HTTP rows use the batch's authority and replay reads. Open a
+                    // savepoint only once a mutation is due, so SQL failure preserves the prefix.
+                    batch.write = write => tx.$transaction(write);
+                    result = await record(tx);
+                }
             } catch (cause) {
                 if (cause instanceof TransactionReplayRequiredError
                     || isRetryableTransactionError({ provider, err: cause })) throw cause;
@@ -910,7 +953,7 @@ function nativeUsageBindingKey(machineId: string, sessionId: string): string {
 
 async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEventIngestRequest,
     batch?: NativeUsageBatchRow): Promise<RecordUsageEventResult> {
-    const { nativeSessionLink, ...event } = incoming;
+    const { nativeSessionLink: _nativeSessionLink, ...event } = incoming;
     let request = event;
     if (request.sessionId && !(batch ? batch.authority.ownedSessions.has(request.sessionId)
         : await ensureSessionOwnedByAccount(tx, { accountId, sessionId: request.sessionId }))) {
@@ -922,12 +965,13 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         if (!areSameAgentRoutingIdentity(request.agentId, buildQualifiedPluginContributionKey(subject.agent))) return { ok: false, error: 'invalid-params' };
         if (request.machineId && request.machineId !== subject.machineId) return { ok: false, error: 'invalid-params' };
         if (!(await ensureNativeSubjectOwnedInTx(tx, accountId, subject, request.sessionId ?? subject.linkedSessionId, batch?.authority))) return { ok: false, error: 'machine-not-found' };
-        if (request.subject?.linkedSessionId && !(await hasNativeSessionLinkWitnessInTx(tx, accountId, subject, undefined, batch?.authority))) return { ok: false, error: 'native-link-not-found' };
-        if (request.subject && !subject.linkedSessionId && nativeSessionLink?.externalIdentityTag
-            && resolveBundledAgentIdFromContributionIdentity(subject.agent) === 'codex') {
-            const candidate = { ...subject, linkedSessionId: nativeSessionLink.sessionId };
-            if (await hasNativeSessionLinkWitnessInTx(tx, accountId, candidate, nativeSessionLink.externalIdentityTag, batch?.authority)) {
-                subject = candidate;
+        const link = nativeUsageLinkCandidate(incoming);
+        if (link) {
+            const proved = batch ? batch.witnesses.get(nativeUsageLinkKey(link)) === true
+                : await hasNativeSessionLinkWitnessInTx(tx, accountId, link.subject, link.externalIdentityTag);
+            if (!proved && request.subject?.linkedSessionId) return { ok: false, error: 'native-link-not-found' };
+            if (proved) {
+                subject = link.subject;
                 request = { ...request, subject };
             }
         }
@@ -939,7 +983,10 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         turnId: request.turnId ?? null,
     }) : emptySessionUsageAttribution();
 
-    const refreshCounters = async (previous?: Pick<UsageEvent, 'sessionId' | 'teamCredentialResourceId' | 'observedAt'>) => {
+    const write = <T>(operation: (writeTx: Tx) => Promise<T>) => (
+        batch?.write ? batch.write(operation) : operation(tx)
+    );
+    const refreshCounters = async (writeTx: Tx, previous?: Pick<UsageEvent, 'sessionId' | 'teamCredentialResourceId' | 'observedAt'>) => {
         const affected = {
             changedObservedAts: [new Date(request.observedAt), ...(previous ? [previous.observedAt] : [])],
             resourceIds: [attribution.resourceId, previous?.teamCredentialResourceId]
@@ -947,7 +994,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             sessionIds: [request.sessionId, subject?.linkedSessionId, previous?.sessionId]
                 .filter((id): id is string => Boolean(id)),
         };
-        await refreshTeamCredentialUsageCountersInTx(tx, affected);
+        await refreshTeamCredentialUsageCountersInTx(writeTx, affected);
     };
     const overlap = normalizeUsageOverlap(accountId, request, subject);
     const publishAfterSettlement = async () => {
@@ -1003,62 +1050,67 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 const stale = request.observedAt < previousAt || (request.observedAt === previousAt
                     && previousAsOf !== undefined && incomingAsOf !== undefined && incomingAsOf < previousAsOf);
                 if (!stale && Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
-                    const updated = await tx.usageEvent.update({
-                        where: { id: existing.id, observedAt: existing.observedAt,
-                            metadata: { equals: existing.metadata ?? prismaRuntime.DbNull } },
-                        data: next,
-                    }).catch(error => {
-                        if (isPrismaErrorCode(error, 'P2025')) throw new TransactionReplayRequiredError('usage-native-order-changed');
-                        throw error;
+                    await write(async writeTx => {
+                        const updated = await writeTx.usageEvent.update({
+                            where: { id: existing.id, observedAt: existing.observedAt,
+                                metadata: { equals: existing.metadata ?? prismaRuntime.DbNull } },
+                            data: next,
+                        }).catch(error => {
+                            if (isPrismaErrorCode(error, 'P2025')) throw new TransactionReplayRequiredError('usage-native-order-changed');
+                            throw error;
+                        });
+                        if (batch) batch.settled = updated;
+                        await refreshCounters(writeTx, existing);
                     });
-                    if (batch) batch.settled = updated;
-                    await refreshCounters(existing);
                     await publishAfterSettlement();
                 }
             } else if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,
                 replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
-                await refreshCounters(existing);
+                await refreshCounters(tx, existing);
             }
             return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
         }
 
         const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap);
         const create = { ...next, executionRunId: attribution.executionRunId };
-        const created = request.subject
-            ? await tx.usageEvent.create({ data: create }).catch(error => {
-                // A concurrent first insert must go through the same settlement decision.
-                if (isPrismaUniqueConstraintError(error)) throw new TransactionReplayRequiredError('usage-native-order-changed');
-                throw error;
-            })
-            : await tx.usageEvent.upsert({ where: { idempotencyKey: idempotencyKey ?? "" }, update: {}, create });
-        if (batch) batch.settled = created;
-        if (!request.subject) await reconcileRuntimeUsageReplayInTx(tx, created, request, attribution,
-            replay || runtimeOverlap ? subject ?? undefined : undefined, runtimeOverlap);
-        // A competing first insert can win the upsert. Preserve write-once
-        // attribution for its row just as for a fresh insert.
-        if (attribution.executionRunId !== null && created.executionRunId !== attribution.executionRunId) {
-            if (created.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
-            const updated = await tx.usageEvent.updateMany({
-                where: { id: created.id, executionRunId: null },
-                data: { executionRunId: attribution.executionRunId },
-            });
-            if (updated.count !== 1) {
-                const current = await tx.usageEvent.findUnique({
-                    where: { id: created.id },
-                    select: { executionRunId: true },
+        const settled = await write(async writeTx => {
+            const created = request.subject
+                ? await writeTx.usageEvent.create({ data: create }).catch(error => {
+                    // A concurrent first insert must go through the same settlement decision.
+                    if (isPrismaUniqueConstraintError(error)) throw new TransactionReplayRequiredError('usage-native-order-changed');
+                    throw error;
+                })
+                : await writeTx.usageEvent.upsert({ where: { idempotencyKey: idempotencyKey ?? "" }, update: {}, create });
+            if (batch) batch.settled = created;
+            if (!request.subject) await reconcileRuntimeUsageReplayInTx(writeTx, created, request, attribution,
+                replay || runtimeOverlap ? subject ?? undefined : undefined, runtimeOverlap);
+            // A competing first insert can win the upsert. Preserve write-once
+            // attribution for its row just as for a fresh insert.
+            if (attribution.executionRunId !== null && created.executionRunId !== attribution.executionRunId) {
+                if (created.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
+                const updated = await writeTx.usageEvent.updateMany({
+                    where: { id: created.id, executionRunId: null },
+                    data: { executionRunId: attribution.executionRunId },
                 });
-                if (current?.executionRunId !== attribution.executionRunId) {
-                    throw new Error("usage event execution run attribution changed during write");
+                if (updated.count !== 1) {
+                    const current = await writeTx.usageEvent.findUnique({
+                        where: { id: created.id },
+                        select: { executionRunId: true },
+                    });
+                    if (current?.executionRunId !== attribution.executionRunId) {
+                        throw new Error("usage event execution run attribution changed during write");
+                    }
                 }
             }
-        }
-        if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
-            admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
+            if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(writeTx, {
+                admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
+            });
+            await refreshCounters(writeTx);
+            await publishAttributedUsageChangedInTx(writeTx, attribution);
+            return { id: created.id, createdAt: created.createdAt };
         });
         await publishAfterSettlement();
-        await refreshCounters();
-        await publishAttributedUsageChangedInTx(tx, attribution);
-        return { ok: true, event: { id: created.id, createdAt: created.createdAt } };
+        return { ok: true, event: settled };
     }
 
     const created = await tx.usageEvent.create({
@@ -1072,7 +1124,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
     });
     await publishUsageEventChange(tx, accountId, request, overlap);
-    await refreshCounters();
+    await refreshCounters(tx);
     await publishAttributedUsageChangedInTx(tx, attribution);
 
     return { ok: true, event: created };

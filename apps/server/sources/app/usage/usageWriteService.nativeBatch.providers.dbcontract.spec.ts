@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageNativeEventIngestBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { storageSql } from '@/storage/storageSql';
@@ -77,9 +82,12 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 let crossedReadBoundary = false;
                 const stop = observePrismaRequests(db, { async after(request) {
                     if (!request.transactionId) return;
+                    const raw = request.action === 'queryRaw' ? JSON.stringify(request.args) : '';
+                    // The Account Changes upsert also references related rows. Count the batch's authority locks.
                     const readTable = request.action === 'findMany' ? request.model
-                        : request.action === 'queryRaw' ? /\b(?:Machine|Session|AccessKey|UsageEvent)\b/.exec(JSON.stringify(request.args))?.[0]
-                        : undefined;
+                        : /\b(?:FOR KEY SHARE|LOCK IN SHARE MODE)\b/.test(raw)
+                            ? /\b(?:Machine|Session|AccessKey|UsageEvent)\b/.exec(raw)?.[0]
+                            : undefined;
                     if (!readTable) return;
                     writerTx ??= request.transactionId;
                     if (writerTx !== request.transactionId) return;
@@ -132,6 +140,96 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
         },
     );
 
+    it('reads one state and one message evidence statement per chunk without transaction framing', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const sessions = Array.from({ length: SESSION_ACCESS_SESSION_BATCH_SIZE + 1 }, () => ({
+            id: randomUUID(), accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        }));
+        try {
+            await db.session.createMany({ data: sessions });
+            const evidenceReads: Array<{ kind: string; framed: boolean }> = [];
+            const stop = observePrismaRequests(db, { before(request) {
+                if (request.action !== 'queryRaw') return;
+                const sql = JSON.stringify(request.args);
+                const kind = sql.includes('usage_state') ? 'state' : sql.includes('envelopeType') ? 'messages' : null;
+                if (kind) evidenceReads.push({ kind, framed: request.transactionId !== undefined });
+            } });
+            try {
+                await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                    const response = await app.inject({
+                        method: 'POST', url: USAGE_SESSION_EVIDENCE_PATH,
+                        headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                        payload: { nowMs: Date.now(), requests: [{ sessionIds: sessions.map(row => row.id), query: normalizeUsageQuery({
+                            period: { relative: '90days' }, includeTranscriptEvidence: true, includeWorkEvidence: false,
+                        }) }] },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    const body = response.json();
+                    expect(body.results).toHaveLength(sessions.length);
+                    expect(body.results.every((row: { messagesComplete?: boolean }) => row.messagesComplete)).toBe(true);
+                });
+                for (const kind of ['state', 'messages']) {
+                    expect(evidenceReads.filter(read => read.kind === kind)).toEqual([
+                        { kind, framed: false }, { kind, framed: false },
+                    ]);
+                }
+            } finally { stop(); }
+        } finally {
+            await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.account.delete({ where: { id: owner.id } });
+        }
+    });
+
+    it.each(['unlinked', 'linked'] as const)(
+        'uses one savepoint per changed %s event and none for acknowledged replays',
+        async (link) => {
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const machineId = randomUUID();
+            try {
+                await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+                const session = link === 'linked' ? await db.session.create({
+                    data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+                }) : null;
+                const subject = { kind: 'native' as const, machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-session', linkedSessionId: session?.id };
+                if (session) await db.usageEvent.create({
+                    data: { accountId: account.id, sessionId: session.id, machineId, observedAt: new Date(1),
+                        agentId: 'codex', source: 'runtime', scope: 'turn_delta',
+                        metadata: { captureOrigin: 'runtime', accountingSubject: subject } },
+                });
+                const events = Array.from({ length: 5 }, (_, i) => ({
+                    subject,
+                    observedAt: 10, agentId: 'codex', source: 'codex-native', scope: 'turn_delta',
+                    externalKey: `cost-${i}`, isCumulative: false,
+                    tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+                    cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+                } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
+                const changed = { ...events[0], observedAt: 11, tokens: { ...events[0].tokens, input: 2, total: 2 } };
+                const mixed = [changed, ...events.slice(1)];
+                await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                    const submit = async (rows: typeof events) => {
+                        const response = await app.inject({
+                            method: 'POST', url: '/v2/usage-events/batch', headers: { 'x-test-user-id': account.id },
+                            payload: { events: rows },
+                        });
+                        expect(response.statusCode).toBe(200);
+                        expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json())).toEqual({ acknowledgedCount: rows.length });
+                    };
+                    expect(await countSavepoints(() => submit(events))).toBe(events.length);
+                    expect(await countSavepoints(() => submit(mixed))).toBe(1);
+                    expect(await countSavepoints(() => submit(mixed))).toBe(0);
+                });
+                expect(await db.usageEvent.findMany({
+                    where: { accountId: account.id, source: 'codex-native' }, orderBy: { externalKey: 'asc' }, select: { totalTokens: true },
+                })).toEqual([{ totalTokens: 2 }, ...events.slice(1).map(() => ({ totalTokens: 1 }))]);
+            } finally {
+                await db.session.deleteMany({ where: { accountId: account.id } });
+                await db.machine.deleteMany({ where: { accountId: account.id } });
+                await db.account.delete({ where: { id: account.id } });
+            }
+        },
+    );
+
     it('commits and acknowledges the prefix when the next row is rejected by SQL', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();
@@ -171,3 +269,37 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
         }
     });
 });
+
+/** Inspect the real savepoint statements at the network database boundary. */
+async function countSavepoints(run: () => Promise<void>): Promise<number> {
+    if (isMysql) {
+        // This contract already verifies it owns the disposable root-connected server.
+        await db.$executeRaw`SET GLOBAL log_output = 'TABLE'`;
+        await db.$executeRaw`SET GLOBAL general_log = 'ON'`;
+        try {
+            const [{ since }] = await db.$queryRaw<{ since: string }[]>`SELECT CAST(NOW(6) AS CHAR) AS since`;
+            await run();
+            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
+                SELECT COUNT(*) AS count FROM mysql.general_log
+                WHERE event_time >= ${since} AND command_type IN ('Query', 'Execute')
+                    AND UPPER(argument) LIKE 'SAVEPOINT %'`;
+            return Number(count);
+        } finally {
+            await db.$executeRaw`SET GLOBAL general_log = 'OFF'`;
+        }
+    }
+    let count = 0;
+    const original = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(new Proxy(original, {
+        apply(target, receiver, args) {
+            const input: unknown = args[0];
+            const sql = typeof input === 'string' ? input : input && typeof input === 'object' && 'text' in input ? input.text : '';
+            if (typeof sql === 'string' && /^SAVEPOINT\s/i.test(sql.trimStart())) count++;
+            return Reflect.apply(target, receiver, args);
+        },
+    }));
+    try {
+        await run();
+        return count;
+    } finally { spy.mockRestore(); }
+}
