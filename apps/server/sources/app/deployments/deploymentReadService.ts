@@ -750,7 +750,8 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
 }
 
 /** One exact teardown retry or one newest-first history window, without private content. */
-export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string, input: DeploymentReceiptListInputV1,
+export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
+    input: DeploymentReceiptListInputV1 & Readonly<{ orderBy?: 'requestedAt' | 'settledAt' }>,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {
@@ -789,15 +790,28 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
             AND: { state: { in: deploymentInProgressStates() } } } });
         return { ok: true as const, items: busy ? [projectDeploymentReceiptHeader(busy)] : [], nextCursor: null };
     }
+    const orderBy = input.orderBy ?? 'requestedAt';
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     const cursor = input.cursor ? await tx.deployment.findFirst({
-        where: { id: input.cursor, environmentId, ...linkScope }, select: { id: true, requestedAt: true },
+        where: { id: input.cursor, environmentId, ...linkScope }, select: { id: true, requestedAt: true, settledAt: true },
     }) : null;
-    if (input.cursor && !cursor) return deploymentFailure('deployment_invalid');
-    const rows = await tx.deployment.findMany({ where: { ...filters,
-        ...(cursor ? { OR: [{ requestedAt: { lt: cursor.requestedAt } },
-            { requestedAt: cursor.requestedAt, id: { lt: cursor.id } }] } : {}) },
-    orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], take: limit + 1 });
+    if (input.cursor && (!cursor || (orderBy === 'settledAt' && cursor.settledAt === null))) return deploymentFailure('deployment_invalid');
+    const rows = await tx.deployment.findMany({
+        where: orderBy === 'settledAt'
+            ? {
+                ...filters,
+                settledAt: { not: null },
+                ...(cursor ? { OR: [{ settledAt: { lt: cursor.settledAt! } },
+                    { settledAt: cursor.settledAt!, id: { lt: cursor.id } }] } : {}),
+            }
+            : {
+                ...filters,
+                ...(cursor ? { OR: [{ requestedAt: { lt: cursor.requestedAt } },
+                    { requestedAt: cursor.requestedAt, id: { lt: cursor.id } }] } : {}),
+            },
+        orderBy: orderBy === 'settledAt' ? [{ settledAt: 'desc' }, { id: 'desc' }] : [{ requestedAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+    });
     const hasNext = rows.length > limit;
     const selected = rows.slice(0, limit);
     const items = selected.flatMap(row => {
