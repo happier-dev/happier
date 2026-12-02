@@ -137,6 +137,22 @@
         1880
       ],
       "scene": "Desktop Database access popover"
+    },
+    {
+      "path": "r11/media/databases/rail-tab-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Database in the worktree Session details rail"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbEdit-review-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Staged invoice edit review"
     }
   ]
 }
