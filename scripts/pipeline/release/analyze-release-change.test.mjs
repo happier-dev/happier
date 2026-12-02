@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveHotfixReleasePlan } from './analyze-release-change.mjs';
 import { buildReleaseChangeAnalysis } from './analyze-release-change.mjs';
 import { renderReleaseChangeAnalysisGitHubOutput } from './analyze-release-change.mjs';
 
@@ -123,4 +124,63 @@ test('release analyze CLI preserves the advertised legacy v1 envelope when chann
     'schemaVersion',
     'skippedHeavySuites',
   ]);
+});
+
+
+test('hotfix analysis derives single and multiple artifact scopes from canonical changed components', () => {
+  const analyze = (paths, extra = {}) => buildReleaseChangeAnalysis({
+    base: 'stable-tag', head: 'fix-sha', releaseChannel: 'stable', paths,
+    profileId: 'hotfix', hasCliCandidate: false, hasServerCandidate: false,
+    hasPublishedRelayPredecessor: true, ...extra,
+  });
+  assert.deepEqual(analyze(['apps/server/sources/server.ts']).hotfixScope, {
+    deployTargets: ['server'], uiExpoAction: 'none', desktopMode: 'none', publishUiWeb: false, nativeSelection: 'not-applicable',
+  });
+  assert.deepEqual(analyze(['apps/ui/sources/components/Card.tsx', 'apps/cli/src/client.ts'], {
+    nativeRuntime: { storeBuildRequired: false },
+  }).hotfixScope, {
+    deployTargets: ['ui', 'cli'], uiExpoAction: 'ota', desktopMode: 'none', publishUiWeb: true, nativeSelection: 'unchanged',
+  });
+  assert.deepEqual(analyze(['apps/ui/src-tauri/src/main.rs']).hotfixScope, {
+    deployTargets: ['ui'], uiExpoAction: 'none', desktopMode: 'build_and_publish', publishUiWeb: false, nativeSelection: 'not-applicable',
+  });
+  assert.deepEqual(analyze(['apps/ui/src-tauri/src/main.rs', 'apps/server/sources/server.ts']).hotfixScope, {
+    deployTargets: ['ui', 'server'], uiExpoAction: 'none', desktopMode: 'build_and_publish', publishUiWeb: false, nativeSelection: 'not-applicable',
+  });
+  assert.equal(analyze(['apps/ui/sources/components/Card.tsx']).hotfixScope.nativeSelection, 'unavailable');
+  assert.equal(analyze(['apps/ui/app.config.js'], { nativeRuntime: { storeBuildRequired: true } }).hotfixScope.uiExpoAction, 'full');
+});
+
+
+test('hotfix planning consumes analysis, permits scope additions and refuses missing store runtime evidence', () => {
+  const analysis = buildReleaseChangeAnalysis({ base: 'ui-web-v0.2.27', head: 'a'.repeat(40),
+    releaseChannel: 'stable', paths: ['apps/server/sources/server.ts'], profileId: 'hotfix',
+    hasCliCandidate: false, hasServerCandidate: true, hasPublishedRelayPredecessor: true });
+  assert.deepEqual(resolveHotfixReleasePlan(analysis, ['website']), {
+    deployTargets: ['server', 'website'], uiExpoAction: 'none', desktopMode: 'none', publishUiWeb: false,
+  });
+  assert.throws(() => resolveHotfixReleasePlan({ ...analysis, hotfixScope: {
+    deployTargets: ['ui'], uiExpoAction: 'ota', desktopMode: 'none', nativeSelection: 'unavailable',
+  } }, []), /last store build.*fingerprint/i);
+});
+
+ test('explicit hotfix additions schedule additional UI artifacts and cannot narrow required publication', () => {
+  const analysis = {hotfixScope: {deployTargets: ['server'], uiExpoAction: 'none', desktopMode: 'none', publishUiWeb: false, nativeSelection: 'not-applicable'}};
+  assert.deepEqual(resolveHotfixReleasePlan(analysis, ['ui'], {uiExpoAction: 'ota', desktopMode: 'build_and_publish'}), {
+    deployTargets: ['server', 'ui'], uiExpoAction: 'ota', desktopMode: 'build_and_publish', publishUiWeb: true,
+  });
+  const required = {...analysis, hotfixScope: {...analysis.hotfixScope, deployTargets: ['ui'], uiExpoAction: 'full', desktopMode: 'build_and_publish'}};
+  const plan = resolveHotfixReleasePlan(required, [], {uiExpoAction: 'ota', desktopMode: 'none'});
+  assert.equal(plan.uiExpoAction, 'full');
+  assert.equal(plan.desktopMode, 'build_and_publish');
+ });
+
+
+test('prepared hotfix admission refuses a newly required artifact instead of widening approval', () => {
+  const analysis = {hotfixScope: {deployTargets: ['ui'], uiExpoAction: 'full', desktopMode: 'none', publishUiWeb: true, nativeSelection: 'changed'}};
+  assert.throws(() => resolveHotfixReleasePlan(analysis, ['ui'], {uiExpoAction: 'ota', desktopMode: 'none', publishUiWeb: true, prepared: true}), /HOTFIX_SCOPE_CHANGED/);
+  assert.throws(() => resolveHotfixReleasePlan(analysis, ['server'], {uiExpoAction: 'full', desktopMode: 'none', publishUiWeb: true, prepared: true}), /HOTFIX_SCOPE_CHANGED/);
+  assert.throws(() => resolveHotfixReleasePlan(analysis, ['ui'], {uiExpoAction: 'full', desktopMode: 'none', publishUiWeb: false, prepared: true}), /HOTFIX_SCOPE_CHANGED/);
+  assert.equal(resolveHotfixReleasePlan(analysis, ['ui'], {uiExpoAction: 'full', desktopMode: 'none', publishUiWeb: true, prepared: true}).uiExpoAction, 'full');
+  assert.equal(resolveHotfixReleasePlan(analysis).uiExpoAction, 'full', 'fresh manual admission derives its scope');
 });
