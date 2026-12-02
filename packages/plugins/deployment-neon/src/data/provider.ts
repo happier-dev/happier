@@ -113,15 +113,24 @@ function operations(body: RecordValue) {
 }
 export async function projects(input: Input & { cursor?: string; search?: string; projectId?: string; includeBranches?: boolean }, context: Context) {
   if (input.projectId) {
-    const body = await request(context, projectPath(input.projectId));
+    const projectId = input.projectId;
+    const path = projectPath(projectId);
+    const projectRead = request(context, path);
+    const branchQuery = input.cursor ? `?${new URLSearchParams({ cursor: input.cursor })}` : '';
+    // Start both GETs together while keeping the Project's refusal authoritative.
+    const branchRead = input.includeBranches
+      ? request(context, `${path}/branches${branchQuery}`).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      ) : null;
+    const body = await projectRead;
     const found = project(body.project, account(input));
-    if (found.providerProjectId !== input.projectId) throw new PluginError({ code: 'deployment_conflict' });
-    if (!input.includeBranches) return { projects: [found], unavailableProjectIds: [] };
-    const query = new URLSearchParams();
-    if (input.cursor) query.set('cursor', input.cursor);
-    const observed = await request(context, `${projectPath(input.projectId)}/branches${query.size ? `?${query}` : ''}`);
-    return { projects: [found], unavailableProjectIds: [], branches: list(observed.branches).map(value => branch(value, input.projectId!)),
-      ...next(observed, 'branches') };
+    if (found.providerProjectId !== projectId) throw new PluginError({ code: 'deployment_conflict' });
+    if (!branchRead) return { projects: [found], unavailableProjectIds: [] };
+    const observed = await branchRead;
+    if (!observed.ok) throw observed.error;
+    return { projects: [found], unavailableProjectIds: [], branches: list(observed.value.branches).map(value => branch(value, projectId)),
+      ...next(observed.value, 'branches') };
   }
   const query = new URLSearchParams({ org_id: account(input) });
   if (input.cursor) query.set('cursor', input.cursor);

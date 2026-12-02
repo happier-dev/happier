@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, PluginError, type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -244,6 +244,46 @@ describe('activated Neon managed data target', () => {
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
     } finally { await h.kit.dispose(); }
   });
+
+  it('starts the selected project and branch-page GETs in the same request wave', async () => {
+    const projectPath = `https://console.neon.tech/api/v2/projects/${project.id}`;
+    const branchPath = `${projectPath}/branches?cursor=page-two`;
+    let releaseProject!: (response: { project: typeof project }) => void;
+    const projectRead = new Promise<{ project: typeof project }>(resolve => { releaseProject = resolve; });
+    const h = await host(request => {
+      if (request.url === projectPath) return projectRead;
+      if (request.url === branchPath) return { branches: [mainBranch], pagination: { next: 'page-three' } };
+      throw new Error('Unexpected provider request');
+    });
+    const pending = h.kit.invokeAction('projects-list-read', {
+      ...preparation('projects-list-read'), projectId: project.id, includeBranches: true, cursor: 'page-two',
+    });
+    try {
+      await vi.waitFor(() => expect(h.requests.map(request => [request.method, request.url])).toEqual([
+        ['GET', projectPath], ['GET', branchPath],
+      ]));
+      releaseProject({ project });
+      await expect(pending).resolves.toMatchObject({ projects: [{ providerProjectId: project.id }],
+        branches: [{ branchId: mainBranch.id }], nextCursor: 'page-three' });
+    } finally {
+      releaseProject({ project });
+      await pending.catch(() => {});
+      await h.kit.dispose();
+    }
+  });
+
+  it('keeps the selected organization refusal when the branch read also fails', async () => {
+    const h = await host(request => {
+      if (request.url.endsWith('/branches')) throw new PluginError({ code: 'provider_request_failed' });
+      return { project: { ...project, org_id: 'another-organization' } };
+    });
+    try {
+      await expect(h.kit.invokeAction('projects-list-read', {
+        ...preparation('projects-list-read'), projectId: project.id, includeBranches: true,
+      })).rejects.toMatchObject({ code: 'deployment_conflict' });
+    } finally { await h.kit.dispose(); }
+  });
+
   it('contributes real data roles without inventing runtime deployment or query authority', async () => {
     const h = await host(() => ({}));
     try {
