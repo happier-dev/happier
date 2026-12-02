@@ -3436,6 +3436,16 @@ describe('own-server target at the Action host boundary', () => {
                         source: { kind: 'repository' as const, backupOperationId: 'recorded-volume-backup',
                             snapshotId: volumeCapture.source.snapshot.snapshotId } };
                     const context = { ...sourceContext, operationAcceptance: { operationId: 'volume-prepare', accept() {} } };
+                    const beforeVolumeMismatch = await readFile(boundary.eventsFile, 'utf8');
+                    await expect(target.restore({ input: { ...input, destination: { kind: 'volume' as const, service: 'app', volume: 'other-volume' } },
+                        context: { ...context, operationAcceptance: { operationId: 'volume-prepare-mismatch', accept() {} } },
+                        backup: { manifest: volumeCapture.source, capture: volumeCapture } }))
+                        .rejects.toMatchObject({ code: 'stale_input' });
+                    await expect(target.restore({ input: { ...input, destination: { kind: 'database' as const, service: 'app', database } },
+                        context: { ...context, operationAcceptance: { operationId: 'volume-prepare-database-kind', accept() {} } },
+                        backup: { manifest: volumeCapture.source, capture: volumeCapture } }))
+                        .rejects.toMatchObject({ code: 'stale_input' });
+                    expect(await readFile(boundary.eventsFile, 'utf8')).toBe(beforeVolumeMismatch);
                     const prepared = await target.restore({ input, context,
                         backup: { manifest: volumeCapture.source, capture: volumeCapture } });
                     expect(prepared).toMatchObject({ kind: 'prepared', prepared: {
@@ -3843,11 +3853,31 @@ describe('own-server target at the Action host boundary', () => {
                 expect(await docker.readInvocations()).toHaveLength(before.length);
                 if (scenario === 'standalone_public_restore_stale_input') {
                     const beforeStale = await readFile(boundary.eventsFile, 'utf8');
+                    const succeededBefore = operations.store.list({ accountId, machineId: 'machine-a' }).items
+                        .filter(item => item.state === 'succeeded').length;
                     expect(await executor.execute('deployments.backups.restore', { ...restoreInput, mode: 'confirm',
                         prepareOperationId: discarded.operationId, source: { ...restoreInput.source, snapshotId: 'f'.repeat(64) } },
                         { ...actionContext, actionRequestId: 'stale-confirm' }))
                         .toMatchObject({ ok: false, errorCode: 'stale_input' });
+                    expect(await executor.execute('deployments.backups.restore', { ...restoreInput,
+                        destination: { kind: 'database' as const, service: 'app', database: 'qa72b_recovered' } },
+                        { ...actionContext, actionRequestId: 'stale-prepare-database' }))
+                        .toMatchObject({ ok: false, errorCode: 'stale_input' });
+                    expect(await executor.execute('deployments.backups.restore', { ...restoreInput,
+                        destination: { kind: 'database' as const, service: 'other', database } },
+                        { ...actionContext, actionRequestId: 'stale-prepare-service' }))
+                        .toMatchObject({ ok: false, errorCode: 'stale_input' });
+                    expect(await executor.execute('deployments.backups.restore', { ...restoreInput,
+                        destination: { kind: 'volume' as const, service: 'app', volume: 'shared' } },
+                        { ...actionContext, actionRequestId: 'stale-prepare-volume-kind' }))
+                        .toMatchObject({ ok: false, errorCode: 'stale_input' });
                     expect(await readFile(boundary.eventsFile, 'utf8')).toBe(beforeStale);
+                    expect(operations.store.list({ accountId, machineId: 'machine-a' }).items
+                        .filter(item => item.state === 'succeeded')).toHaveLength(succeededBefore);
+                    expect(await executor.execute('deployments.backups.restore', { ...restoreInput,
+                        destination: { kind: 'database' as const, service: 'app', database } },
+                        { ...actionContext, actionRequestId: 'matching-prepare-destination' }))
+                        .toMatchObject({ ok: true, result: { kind: 'prepared' } });
                     return;
                 }
                 // The stale-input case has its own receipt; this preparation reaches the actual effect.

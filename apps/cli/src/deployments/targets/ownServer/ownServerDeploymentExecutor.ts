@@ -98,6 +98,24 @@ type NonMysqlRestorePreparation = Omit<ProjectedRestorePreparation, 'destination
     destination: Exclude<ProjectedRestorePreparation['destination'], { adapter: 'mysql-v1' }>;
 };
 
+type SameEnvironmentRestoreTarget =
+    | Readonly<{ adapter: 'postgres-v1'; service: string; database: string }>
+    | Readonly<{ adapter: 'sqlite-v1'; service: string; path: string }>
+    | Readonly<{ adapter: 'volume-v1'; service: string; volume: string }>;
+
+function matchesSameEnvironmentRestoreDestination(
+    selected: NonNullable<OwnServerRestoreRequestForHost['input']['destination']>,
+    target: SameEnvironmentRestoreTarget,
+): boolean {
+    if (target.adapter === 'postgres-v1') {
+        return selected.kind === 'database' && selected.service === target.service && selected.database === target.database;
+    }
+    if (target.adapter === 'sqlite-v1') {
+        return selected.kind === 'database' && selected.service === target.service && selected.database === target.path;
+    }
+    return selected.kind === 'volume' && selected.service === target.service && selected.volume === target.volume;
+}
+
 /** Publishes private phase observations through the admitted receipt's existing CAS writer. */
 export async function publishOwnServerDeploymentReceiptContentForHost(
     receipt: OwnServerDeploymentReceipt,
@@ -870,6 +888,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     : backup?.target ?? operands?.destination : retained?.prepared.destination;
                 if (!target) refuse('operation_unavailable');
                 if (target.adapter === 'mysql-v1') refuse('unsupported_action');
+                if (input.mode === 'prepare' && !copy && input.destination
+                    && !matchesSameEnvironmentRestoreDestination(input.destination, target)) refuse('stale_input');
                 const observation = {
                     operationId: input.mode === 'prepare' ? operationId : retained!.prepared.operationId,
                     environmentId: input.environmentId, revision: snapshot.environment.environment.revision };
