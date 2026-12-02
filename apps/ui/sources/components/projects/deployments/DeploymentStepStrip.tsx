@@ -144,7 +144,7 @@ function DeploymentStepTracks(
             <View style={[styles.bar, { backgroundColor: fill }]} />
             <View style={styles.trackLabel}>
               <WorkStatusGlyph status={status} testIDSuffix={`deployment-strip-${step.id}`} />
-              <Text numberOfLines={1} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
+              <Text numberOfLines={2} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
                 {step.label}
               </Text>
               {!props.narrow && step.durationMs !== undefined ? (
@@ -171,17 +171,21 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border.default,
   },
   // Equal tracks across the card's width (lab siaR3 `r3-strip`): the bar on top, the step's name and time beneath.
+  // A name never truncates (DESIGN-ACCEPT-OWNED-1202 §1 c): it wraps to two lines, and a track keeps the width a
+  // two-word name needs, so six steps on a phone sit as two rows of three instead of "Ac… Cr… St…".
   tracksBlock: {
     gap: theme.space.s8,
   },
   tracks: {
     flexDirection: 'row',
-    gap: theme.space.s8,
+    flexWrap: 'wrap',
+    columnGap: theme.space.s8,
+    rowGap: theme.space.s16,
   },
   track: {
-    flex: 1,
+    flexGrow: 1,
     flexBasis: 0,
-    minWidth: 0,
+    minWidth: theme.space.s48 + theme.space.s40,
     gap: theme.space.s8,
   },
   bar: {
@@ -190,7 +194,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   trackLabel: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: theme.space.s6,
     minWidth: 0,
   },

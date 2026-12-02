@@ -249,6 +249,8 @@ it('searches starters with the same field as Your code (lab f1src: one search)',
     // At rest the starters wait for the search (lab dt10-what-repo): only the step's ways in are tiles.
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
     expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
+    // Starters to browse: All starters is offered beside the section title.
+    expect(screen.findByTestId('newApp.allStarters')).toBeTruthy();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       for (const prefix of ['e', 'ex', 'exp', 'expo']) {
@@ -308,6 +310,9 @@ it('says starters come from an online Machine when none is online, and an empty 
       const settled = online ? 'newApp.startersEmpty' : 'newApp.needsMachine';
       await waitForHomeGovernance(() => expect(screen.findByTestId(settled)).toBeTruthy());
       expect(screen.findByTestId(online ? 'newApp.needsMachine' : 'newApp.startersEmpty')).toBeNull();
+      // All starters would leave the step for an empty Store page: with nothing to browse it is not offered, and the
+      // line above says why (DESIGN-ACCEPT-OWNED-1202 §1).
+      expect(screen.findByTestId('newApp.allStarters')).toBeNull();
       await screen.unmount();
     } finally {
       await standardCleanup();

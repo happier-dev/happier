@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 import { resolveFloatingTabBarAccessorySlotWidth, resolveFloatingTabBarSlotCount } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { layout } from '@/components/ui/layout/layout';
@@ -60,9 +61,13 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
     const destinations = props.destinations?.tabs ?? NO_DESTINATIONS;
     const accessorySize = baseMetrics.iconSize + baseMetrics.tabPaddingVertical * 2;
     const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (props.more ? 1 : 0);
-    // The "+" keeps its square and only its centring mirror gives way, so the items have the rest.
+    // The "+" keeps its square and only its centring mirror gives way, so the items have the rest. Icons squeeze to
+    // the touch target before the bar scrolls: six icons at 390 pt get 49 of their 50 pt rather than a track that
+    // clips one (DESIGN-ACCEPT-OWNED-1202 D2). Labelled tabs keep their width.
+    const fitWidth = baseMetrics.showLabels ? baseMetrics.tabMinWidth
+        : Math.min(baseMetrics.tabMinWidth, resolveHappierMinimumInteractiveTargetSize(Platform.OS));
     const scrolls = slots > resolveFloatingTabBarSlotCount({
-        windowWidth, maxWidth: layout.maxWidth, tabMinWidth: baseMetrics.tabMinWidth, accessorySize,
+        windowWidth, maxWidth: layout.maxWidth, tabMinWidth: fitWidth, accessorySize,
     });
     // Fitting icons share what the "+" and its mirror leave; scrolling tabs keep their own width.
     const metrics = baseMetrics.showLabels || scrolls ? baseMetrics : { ...baseMetrics, tabMinWidth: resolveFloatingTabBarAccessorySlotWidth({

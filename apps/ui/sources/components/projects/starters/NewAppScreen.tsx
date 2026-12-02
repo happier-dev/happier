@@ -868,8 +868,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         ) : null}
         {/* Something new or already built: Describe your app (it suggests a starter), an image, a Compose file or a
             folder. Starters themselves are one press away (All starters) or found by the step's search. */}
+        {/* All starters leaves the step for the Store's starter kind; with nothing there (no Machine online, or none
+            listed) it would open an empty page, so the cause line below stands alone (DESIGN-ACCEPT-OWNED-1202 §1). */}
         <ItemGroup testID="newApp.other" surface="none" title={t('newApp.startNew')}
-          action={<TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
+          action={starterState === 'needsMachine' || starterState === 'empty' ? undefined
+            : <TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
           <View style={styles.startNewStack}>
             <SelectionTiles
               density="compact"

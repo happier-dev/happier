@@ -111,12 +111,9 @@ it('as its own page, a way out goes straight to its destination and Back leaves 
     await waitForHomeGovernance(() =>
       expect(screen.findByTestId('newApp.fromCatalog')).toBeTruthy(),
     );
-    // Every starter is a way out to the Store's starter kind; going back first would race the push.
-    await screen.pressByTestIdAsync('newApp.allStarters');
-    expect(routerMock.spies.push).toHaveBeenCalledWith(
-      expect.stringMatching(/view=kind.*kind=starter/),
-    );
-    expect(routerMock.spies.back).not.toHaveBeenCalled();
+    // No starter source answers here, so All starters (a way out to an empty Store page) is not offered.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.needsMachine')).toBeTruthy());
+    expect(screen.findByTestId('newApp.allStarters')).toBeNull();
     await screen.pressByTestIdAsync('newApp.back');
     expect(
       routerMock.spies.back.mock.calls.length + routerMock.spies.replace.mock.calls.length,

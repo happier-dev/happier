@@ -18,6 +18,7 @@ import { useInStepActionConfirmation } from '@/components/approvals/useInStepAct
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { DeploymentPartialProgress } from './DeploymentPartialProgress';
+import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { DeploymentProjectChoiceGroups, type DeploymentProjectChoiceModel } from './DeploymentProjectChoice';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -438,7 +439,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [folderEnvFiles, setFolderEnvFiles] = React.useState(false);
     const [ref, setRef] = React.useState<string | null>(null);
     // A copy is a new Environment beside its source, never a second production one by default (PAGE-ACCEPT-176 R10-D12).
-    const [production, setProduction] = React.useState(props.createProduction || (!props.copyFrom && Boolean(stepped)));
+    // A stepped draft is named Production and marked so; until the person sets the switch, the mark follows that name,
+    // so one renamed Staging is not production (DESIGN-ACCEPT-OWNED-1202 §1).
+    const [productionChoice, setProductionChoice] = React.useState<boolean | null>(props.createProduction ? true : null);
+    const production = productionChoice
+      ?? (!props.copyFrom && stepped && isSameDeploymentName(name, t('newApp.deploy.defaultEnvironmentName')));
     const [deployerMode, setDeployerMode] = React.useState<DeploymentEnvironmentDetailV1['environment']['deployerMode']>(
       props.copyFrom?.environment.deployerMode ?? 'managers',
     );
@@ -1767,9 +1772,9 @@ export const DeploymentEnvironmentDraft = React.memo(
               title={t(onPlatform ? 'newApp.deploy.protectEnvironment' : 'projects.deployments.production')}
               subtitle={t(onPlatform ? 'newApp.deploy.protectEnvironmentHint' : 'projects.deployments.productionHint')}
               rightElement={
-                <Switch value={production} disabled={props.createProduction} onValueChange={setProduction} />
+                <Switch value={production} disabled={props.createProduction} onValueChange={setProductionChoice} />
               }
-              onPress={props.createProduction ? undefined : () => setProduction((current) => !current)}
+              onPress={props.createProduction ? undefined : () => setProductionChoice(!production)}
               showChevron={false}
             />
           </ItemGroup>

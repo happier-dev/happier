@@ -264,6 +264,29 @@ describe('MainAppTabBar', () => {
         await wide.unmount();
     });
 
+    // DESIGN-ACCEPT-OWNED-1202 D2: the four tabs, one kept destination and More are 6 icons; at 390 each gets
+    // 49 pt of the 50 it prefers. Icons squeeze to the platform touch target before the bar starts to scroll.
+    it('fits six icon tabs on a 390 pt phone without a scrolling track or a clipped tab', async () => {
+        const { MainAppTabBar } = await import('./MainAppTabBar');
+        badgeSettingsState.showLabels = false;
+        const bar = (pinned: readonly string[]) => <MainAppTabBar activeTab="sessions" selectedDestinationId={pinned[0]} onTabPress={() => {}}
+            trailingAccessory={React.createElement('TrailingAccessory')}
+            destinations={{ tabs: pinned.map(id => ({ id, label: id, icon: 'robot' as const })), onPress: () => {} }}
+            more={() => React.createElement('MoreAction')} />;
+        const tracks = (screen: Awaited<ReturnType<typeof renderTabBar>>) =>
+            screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props.horizontal === true);
+
+        const fits = await renderTabBar(bar(['deployments']));
+        expect(fits.findHostByTestId('tabbar-tab-deployments')).not.toBeNull();
+        expect(tracks(fits)).toHaveLength(0);
+        await fits.unmount();
+
+        // Below the touch target the bar still scrolls rather than squeezing a tab past what a finger can hit.
+        const overflows = await renderTabBar(bar(['deployments', 'bots', 'artifacts']));
+        expect(tracks(overflows)).toHaveLength(1);
+        await overflows.unmount();
+    });
+
     it('hands a long-pressed tab to its destinations owner', async () => {
         const { MainAppTabBar } = await import('./MainAppTabBar');
         const held: string[] = [];

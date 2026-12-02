@@ -250,6 +250,12 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           document,
         ),
       );
+      // A stepped draft is named Production and marked so; renamed (Staging) with its switch untouched, the mark
+      // follows the name instead of calling Staging production (DESIGN-ACCEPT-OWNED-1202 §1).
+      if (result === 'created') {
+        await act(async () => screen.findByTestId('project-deployments.draft.more')!.props.onPress());
+        await act(async () => field('project-deployments.draft.nameField')!.props.onChangeText('Staging'));
+      }
 
       // Back to Where and forward again: the same instance, so the document is still there.
       await act(async () => frame().back());
@@ -285,6 +291,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         await act(async () => frame().press());
         await settle(() => expect(committed).toHaveLength(2));
         expect(authored).toHaveLength(2);
+        expect(authored[0]).toMatchObject({ protection: 'production' });
         await screen.unmount();
         return;
       }
@@ -294,6 +301,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(authored[0]).toMatchObject({
         newProject: { name: 'Operations' },
         definition: { from: 'compose' },
+        name: 'Staging',
+        protection: 'nonProduction',
       });
       expect(committed).toHaveLength(1);
       expect(deployed).toEqual([expect.objectContaining({ environmentId: 'created-environment', targetLinkId: 'runtime-link' })]);
