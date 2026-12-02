@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,38 @@ func TestMain(m *testing.M) {
 	transport.CloseIdleConnections()
 	catalogProxy.Close()
 	os.Exit(code)
+}
+
+func TestManagedGatewayLeavesCredentialRefreshToBroker(t *testing.T) {
+	cfg := Config{
+		Host: "127.0.0.1", Port: reserveLoopbackPort(t), DownstreamBearer: "fixture-downstream",
+		RuntimeDir: t.TempDir(), AuthEntries: []AuthEntry{testAuthEntry("codex", ProviderCodex, "upstream")},
+		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
+	}
+	gateway, err := NewGateway(cfg, testRuntimeIdentity(), &sequenceBroker{}, &protocolFixtureRoundTripper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, result := runGateway(t, gateway)
+	defer stopGateway(t, cancel, result)
+	_ = awaitManagedHealthIdentity(t, cfg)
+
+	// The SDK cancels the loop asynchronously. Give it the same settling
+	// window as gateway readiness, then look for an actual live worker.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var goroutines bytes.Buffer
+		if err := pprof.Lookup("goroutine").WriteTo(&goroutines, 1); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(goroutines.Bytes(), []byte("/auth.(*authAutoRefreshLoop).")) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("managed gateway still runs the SDK credential auto-refresh loop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestPinnedSDKRequestAuthRefusalKeepsTypedStatusWithoutUpstreamOrReplay(t *testing.T) {

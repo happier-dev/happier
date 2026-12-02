@@ -130,6 +130,9 @@ func newGateway(
 	service, err := cliproxy.NewBuilder().
 		WithConfig(upstreamConfig).
 		WithHooks(cliproxy.Hooks{OnBeforeStart: func(*sdkconfig.Config) {
+			// SDK startup has started auto-refresh. Managed entries are sentinels
+			// and the broker owns credential refresh for every request lease.
+			manager.StopAutoRefresh()
 			// The SDK installs its empty dynamic-plugin host during startup. The
 			// managed service owns codecs and has no dynamic plugins/config watcher.
 			sdktranslator.SetPluginHooks(mcpNamespaceTranslation{})
