@@ -90,6 +90,34 @@ describe('SessionHandoffProgressModal', () => {
         expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
     });
 
+    it.each([
+        ['agent_cli_missing', 'session.collaboration.readiness.cause.agentNotInstalled', undefined],
+        ['requester_session_custody_unavailable', 'session.startFailure.cause.requester_session_custody_unavailable',
+            'requester_session_custody_account_mismatch'],
+    ] as const)('shows the typed target resume refusal %s in the failed handoff receipt', async (code, messageKey, nativeErrorReason) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const operation = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'handoff-resume-operation', requestId: 'handoff-request', revision: 3,
+            actionId: 'session.handoff', state: 'failed', scope: { accountId: 'account-1', machineId: 'source-machine' },
+            title: 'Handoff session', createdAt: 1, startedAt: 1, settledAt: 3, cancellation: 'unsupported',
+            progress: { kind: 'phase', phase: 'resuming_target', label: 'Resuming target session' },
+            error: {
+                errorCode: 'SPAWN_VALIDATION_FAILED', error: 'SPAWN_VALIDATION_FAILED',
+                handoffRecovery: { kind: 'session_handoff_source_stopped' },
+                failureCause: { phase: 'session.handoff.resume', errorClass: 'Error', errorCode: code, httpStatus: null,
+                    ...(nativeErrorReason ? { nativeErrorReason } : {}) },
+            },
+        });
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()} operation={operation} />);
+        const status = screen.findByTestId('session-handoff-progress-status');
+        expect(status?.props.accessibilityLabel).toContain(messageKey);
+        expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+        await expandProgressDetails(screen);
+        expect(screen.getTextContent()).toContain(code);
+        if (nativeErrorReason) expect(screen.getTextContent()).toContain(nativeErrorReason);
+    });
+
     it('shows how to recover when the receiving Machine requires a sandbox preset', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}

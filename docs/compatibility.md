@@ -10238,6 +10238,14 @@ The feature's integrated and live evidence is tracked in its existing execution 
 
 ### Workspace-sync handoff rollout
 
+When the target provides a typed resume refusal in a 0.3 development handoff,
+the Action receipt keeps the spawn status code and carries the target's public
+refusal code in the existing optional `failureCause`. The app uses that code
+to explain the refusal alongside any available source recovery. Both immediate
+and nonce-settled refusals use this projection. Older receipts can still omit
+the cause. The receipt excludes native launch messages, stack traces, and host
+paths.
+
 Workspace Sync Actions return `workspace_sync_update_required` when the
 selected controller explicitly lacks the requested RPC method. A routing miss
 keeps `RPC_METHOD_NOT_AVAILABLE` in the approved conflict resolution result.

@@ -59,7 +59,9 @@ export async function readFiniteActionOutcome(params: Readonly<{
       refuse('outcome_unknown', { input: params.input }, 'Operation result does not match the requested address.');
     }
     if (operation.state === 'failed') {
-      refuse(operation.error!.errorCode, { operation }, operation.error!.error);
+      const { errorCode, error, failureCause } = operation.error!;
+      throwCliActionFailure({ ok: false, errorCode, error, details: { operation },
+        ...(failureCause ? { failureCause } : {}) });
     }
     if (operation.state === 'cancelled') refuse('cancelled', { operation }, 'Operation was cancelled.');
     if (operation.state !== 'succeeded') {

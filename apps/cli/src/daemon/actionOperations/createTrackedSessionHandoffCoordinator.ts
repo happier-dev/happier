@@ -3,7 +3,8 @@ import { HandoffWorkspaceActionV1Schema } from '@happier-dev/protocol/sessions/c
 import { HandoffTargetReplacementApprovalV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -20,7 +21,8 @@ import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/m
 import { prepareExternalActionHandoffContinuationAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
-import { awaitSpawnedSessionId } from '@/session/services/awaitSpawnedSessionId';
+import { awaitSpawnedSessionId, type AwaitSpawnedSessionIdResult } from '@/session/services/awaitSpawnedSessionId';
+import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildMachineResumeRequest } from '@/session/services/requestInactiveSessionResume';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -78,7 +80,7 @@ type CoordinatorDeps = Readonly<{
     spawnNonce: string;
     spawnResult: unknown;
     signal: AbortSignal;
-  }>) => Promise<Readonly<{ type: 'success'; sessionId: string } | { type: 'error'; errorCode: string; errorMessage: string }>>;
+  }>) => Promise<AwaitSpawnedSessionIdResult>;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
   /** Actual installed Machine socket; context stays host-private and is never an Action field. */
   callWorkspaceSourcePhase?: (input: Parameters<NonNullable<PrepareWorkspaceSyncHandoffInput['callWorkspaceSourcePhase']>>[0],
@@ -106,6 +108,29 @@ type PreparedHandoffTarget = SessionHandoffPrepareTargetResponse & Readonly<{
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function projectTargetResumeRefusal(response: unknown, fallback: string): Extract<ActionExecuteResult, { ok: false }> {
+  const record = response && typeof response === 'object' ? response : null;
+  const errorCode = readActionErrorCodeV1(record) ?? fallback;
+  const detail = normalizeSpawnSessionErrorDetail(record && Reflect.get(record, 'errorDetail'));
+  const runtimeCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+  const custodyReason = readRequesterSessionCustodyRefusalCode(runtimeCause?.code);
+  // Legacy targets and clients use errorMessage for these closed Provider codes.
+  const legacyProviderCode = errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
+    ? ProviderErrorCodeV1Schema.safeParse(record && Reflect.get(record, 'errorMessage')).data : undefined;
+  const refusalCode = readSpawnSessionRefusalCode(detail) ?? legacyProviderCode;
+  const phase = 'session.handoff.resume';
+  const carriedCause = record && 'failureCause' in record ? record.failureCause : runtimeCause?.actionCause;
+  const cause = carriedCause ?? (refusalCode ? {
+    phase, errorClass: 'Error', errorCode: refusalCode, httpStatus: null,
+    ...(custodyReason ? { nativeErrorReason: custodyReason } : {}),
+  } : undefined);
+  const failureCause = cause !== undefined
+    ? projectActionFailureCauseV1({ failureCause: cause }, phase)
+    : errorCode === 'target_unavailable' ? projectActionFailureCauseV1(record, phase) : undefined;
+  // Native spawn previews and launch detail may contain machine-private diagnostics.
+  return { ok: false, errorCode, error: legacyProviderCode ?? errorCode, ...(failureCause ? { failureCause } : {}) };
 }
 
 function readWorkspaceFailure(error: unknown, fallback: string): ActionExecuteResult {
@@ -146,7 +171,7 @@ async function waitForTargetCustody(input: Readonly<{
   spawnResult: unknown;
   signal: AbortSignal;
   callMachine: MachineCall;
-}>): Promise<Readonly<{ type: 'success'; sessionId: string } | { type: 'error'; errorCode: string; errorMessage: string }>> {
+}>): Promise<AwaitSpawnedSessionIdResult> {
   return await awaitSpawnedSessionId({
     result: input.spawnResult,
     spawnNonce: input.spawnNonce,
@@ -660,16 +685,9 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           buildMachineResumeRequest(options, resumeSessionId, spawnNonce),
           signal,
         );
-        const record = spawnResult && typeof spawnResult === 'object'
-          ? spawnResult as Readonly<Record<string, unknown>>
-          : null;
-        return record?.type === 'success'
+        return spawnResult && typeof spawnResult === 'object' && Reflect.get(spawnResult, 'type') === 'success'
           ? { ok: true }
-          : {
-              ok: false,
-              errorCode: readNonEmptyString(record?.errorCode) ?? 'session_handoff_resume_failed',
-              error: readNonEmptyString(record?.errorMessage) ?? 'session_handoff_resume_failed',
-            };
+          : projectTargetResumeRefusal(spawnResult, 'session_handoff_resume_failed');
       },
       confirmTarget: async ({ sessionId: expectedSessionId }, signal) => {
         if (!spawnNonce) {
@@ -689,11 +707,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
                 reattachOnReconnect: input.reattachOnReconnect }) });
         return settled.type === 'success' && settled.sessionId === expectedSessionId
           ? { ok: true }
-          : {
-              ok: false,
-              errorCode: settled.type === 'error' ? settled.errorCode : 'session_handoff_target_unconfirmed',
-              error: settled.type === 'error' ? settled.errorMessage : 'session_handoff_target_unconfirmed',
-            };
+          : projectTargetResumeRefusal(settled, 'session_handoff_target_unconfirmed');
       },
       commitTarget: async ({ machineId, ...request }, signal) => await rpc(
         machineId,

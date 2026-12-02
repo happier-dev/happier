@@ -20,6 +20,7 @@ import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -615,11 +616,15 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                     ? t('sessionHandoff.cancelled.title')
                     : t('sessionHandoff.progress.title'));
     const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
-    const providerFailure = operationFailureCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
-        ? presentProviderError(requestFailure?.error ?? operation?.error?.error)
-        : null;
-    const providerFailureMessage = providerFailure?.action ? t(providerFailure.descriptionKey) : null;
     const carriedFailure = requestFailure ?? (operationFailed ? operation?.error : undefined);
+    const cause = carriedFailure?.failureCause;
+    const startupFailureMessage = operationFailureCode
+        ? presentSessionStartupFailureCause(cause?.errorCode ?? operationFailureCode)
+        : null;
+    const legacyProviderFailure = !startupFailureMessage && operationFailureCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
+        ? presentProviderError(carriedFailure?.error)
+        : null;
+    const resumeFailureMessage = startupFailureMessage ?? (legacyProviderFailure?.action ? t(legacyProviderFailure.descriptionKey) : null);
     const refusal = carriedFailure?.details;
     const reviewMachineId = targetMachineId ?? (operation?.domainRef?.kind === 'handoff' ? operation.domainRef.targetMachineId : undefined);
     const review = serverId && reviewMachineId && refusal && 'kind' in refusal && refusal.kind === 'refused'
@@ -641,11 +646,11 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         ?? ((isCompleted || outcomeLabel) && !isFailureState
             ? t('sessionHandoff.progress.completedMessage')
             : isAwaitingRecovery
-            ? [providerFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
+            ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume
                 ? t('externalSessions.operationStatusNeedsResume')
                 : isFailureState
-                    ? providerFailureMessage ?? (operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
+                    ? resumeFailureMessage ?? (operationFailureCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED
                         ? t('sessionHandoff.failure.targetRequiresSandboxPreset')
                         : failurePresentation?.message ?? t('sessionHandoff.failure.message'))
                     : operationCancelled

@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { ActionOperationSnapshotV1Schema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { projectRequesterSessionCustodyLaunchError, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { createActionOperationRunner } from './actionOperationRunner';
+import { createActionOperationStore } from './actionOperationStore';
+import { readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
+import { normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import axios from 'axios';
 // Load the real dynamic Machine API graph during collection, not the test deadline.
 import '@/api/api';
@@ -255,7 +262,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
   });
 
   it.each(['refuses without sending requester custody', 'continuation', 'successful continuation', 'cancelled continuation', 'different custody root',
-    'rotated signer', 'linked_workspace', 'relationship', 'retired_linked_workspace'] as const)(
+    'rotated signer', 'linked_workspace', 'relationship', 'retired_linked_workspace',
+    'resume missing CLI', 'resume requester custody refusal', 'resume refused after nonce acceptance'] as const)(
     'handles a cold requester handoff: %s', async scenario => {
     let phase = 'prepare requester custody and Home boundaries';
     onTestFailed(() => console.error('Cold requester Project handoff fixture failed', { scenario, phase }));
@@ -265,7 +273,19 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
       const targetCustodian = scenario === 'refuses without sending requester custody' ? 'carol' : 'alice';
       const continuationRefused = scenario === 'different custody root' || scenario === 'rotated signer';
-      const continuationUsed = scenario === 'continuation' || scenario === 'successful continuation' || scenario === 'cancelled continuation';
+      const privateDiagnostic = 'Native startup failed at /home/target/private with token=synthetic-secret\n    at native (target.js:1:2)';
+      const custodyReason = 'requester_session_custody_account_mismatch';
+      const deferredRefusal = scenario === 'resume refused after nonce acceptance';
+      const resumeRefusal = scenario === 'resume missing CLI' || deferredRefusal
+        ? projectSpawnValidationFailure('agent_cli_missing', privateDiagnostic)
+        : scenario === 'resume requester custody refusal' ? {
+          ...projectSpawnValidationFailure('requester_session_custody_unavailable', privateDiagnostic),
+          errorDetail: projectRequesterSessionCustodyLaunchError(privateDiagnostic, custodyReason),
+        } : null;
+      const continuationUsed = scenario === 'continuation' || scenario === 'successful continuation'
+        || scenario === 'cancelled continuation' || resumeRefusal !== null;
+      const abortReason = resumeRefusal?.errorCode
+        ?? (scenario === 'cancelled continuation' ? 'action_operation_cancelled' : 'target_transport_reached');
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-original-root', binding: {
         accountId: 'bob', accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob',
         machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
@@ -504,7 +524,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           .toBe('function');
         if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) {
           expect(request.request).toMatchObject({ handoffId: 'handoff-cold',
-            reason: scenario === 'cancelled continuation' ? 'action_operation_cancelled' : 'target_transport_reached' });
+            reason: abortReason });
           return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'aborted', phase: 'finalizing' } };
         }
         if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3) {
@@ -518,7 +538,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
                 controller.abort();
                 request.signal?.throwIfAborted();
               }
-              if (scenario === 'successful continuation') {
+              if (scenario === 'successful continuation' || resumeRefusal) {
                 return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'ready_for_cutover' },
                   remoteSessionId: 'native-session',
                   directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
@@ -529,8 +549,12 @@ describe('createTrackedSessionHandoffCoordinator', () => {
               return { ok: false, errorCode: 'target_transport_reached', error: 'target_transport_reached' };
             } });
         }
-        if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) return { type: 'success', sessionIdStatus: 'pending' };
-        if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) return { status: 'success', sessionId };
+        if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+          return !deferredRefusal && resumeRefusal ? resumeRefusal : { type: 'success', sessionIdStatus: 'pending' };
+        }
+        if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+          return deferredRefusal ? { ...resumeRefusal, status: 'error' } : { status: 'success', sessionId };
+        }
         if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3) {
           expect(request.request).toEqual({ handoffId: 'handoff-cold', mode: 'target' });
           return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'completed', phase: 'finalizing' } };
@@ -553,17 +577,47 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       const settleSource = vi.fn(async () => ({ handoffId: 'handoff-cold', status: {
         ...targetStatus, status: scenario === 'successful continuation' ? 'completed' : 'aborted', phase: 'finalizing',
       } }));
-      const outcome = await runWithServerHttpBaseUrl('https://bob-home.test', () => coordinate({ operationId: root.binding.requestId,
+      const action = getActionSpec('session.handoff');
+      const scope = { accountId: 'bob', machineId: 'source', sessionId };
+      const operationStore = createActionOperationStore();
+      const runner = createActionOperationRunner({ store: operationStore, generateOperationId: () => 'handoff-resume-operation',
+        resolveAction: () => ({ actionId: action.id, title: action.title, operation: action.operation }) });
+      const invokeHandoff = (publishOwnerUpdate: Parameters<typeof coordinate>[0]['publishOwnerUpdate']) =>
+        runWithServerHttpBaseUrl('https://bob-home.test', () => coordinate({ operationId: root.binding.requestId,
         actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target',
           ...(continuationUsed || continuationRefused ? {} : { workspaceAction: scenario === 'relationship'
             ? { kind: 'relationship', relationshipId: 'requester-relationship', flushBeforeCommit: true } : { kind: 'linked_workspace' } }) },
         context: { surface: 'rpc', externalActionExecutionAuthorization: root, requesterSessionBootstrap: requester! }, signal: controller.signal,
         start: async () => ({ ok: true, result: { handoffId: 'handoff-cold', targetPath: '/target', endpointCandidates: [],
           status: { handoffId: 'handoff-cold', sessionId, sourceMachineId: 'source', targetMachineId: 'target',
-            status: 'in_progress', phase: 'preparing', transportStrategy: 'direct_peer', recoveryActions: [] } } }),
-        publishOwnerUpdate: () => undefined, settleSource,
+            status: 'in_progress', phase: 'preparing', transportStrategy: 'direct_peer',
+            recoveryActions: resumeRefusal ? ['restart_on_source'] : [] } } }),
+        publishOwnerUpdate, settleSource,
       }));
-      if (continuationRefused) expect(outcome).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      const outcome = resumeRefusal ? await runner.observe({ actionId: action.id, scope, requestId: root.binding.requestId,
+        response: 'terminal', execute: ({ publishOwnerUpdate }) => invokeHandoff(publishOwnerUpdate) })
+        : await invokeHandoff(() => undefined);
+      if (resumeRefusal) {
+        const terminal = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(operationStore.get(scope, 'handoff-resume-operation'))));
+        const refusal = { ok: false, errorCode: resumeRefusal.errorCode,
+          failureCause: { phase: 'session.handoff.resume', errorCode: resumeRefusal.errorDetail.code,
+            ...(scenario === 'resume requester custody refusal' ? { nativeErrorReason: custodyReason } : {}) } };
+        expect(terminal).toMatchObject({ state: 'failed', progress: { phase: deferredRefusal ? 'confirming_target' : 'resuming_target' },
+          error: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } });
+        const receipt = readActionOperationTerminalResultV1(terminal);
+        expect(receipt).toMatchObject(refusal);
+        expect(outcome).toMatchObject(refusal);
+        if (!receipt) throw new Error('Expected the settled handoff receipt');
+        const normalized = normalizeActionExecuteResult(receipt);
+        if (normalized.ok) throw new Error('Expected a CLI refusal');
+        const cliFailure = projectCliActionFailure(normalized);
+        expect(cliFailure).toMatchObject({ code: resumeRefusal.errorCode, failureCause: refusal.failureCause });
+        const observedFailure = await readFiniteActionOutcome({ actionId: 'action.operations.get',
+          input: { operationId: terminal.operationId, machineId: scope.machineId }, result: { kind: 'found', operation: terminal },
+        }).catch((error: unknown) => projectCliActionFailure(normalizeCliActionThrownError(error).failure));
+        expect(observedFailure).toMatchObject({ code: resumeRefusal.errorCode, failureCause: refusal.failureCause });
+        expect(JSON.stringify({ cliFailure, observedFailure, receipt, outcome, terminal })).not.toMatch(/synthetic-secret|\/home\/target\/private|target\.js:1:2/);
+      } else if (continuationRefused) expect(outcome).toMatchObject({ ok: false, errorCode: 'target_unavailable',
         failureCause: { phase: 'session.handoff.continuation.custody' } });
       else if (scenario === 'successful continuation') expect(outcome).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
       else expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: scenario === 'continuation' ? 'target_transport_reached'
@@ -580,7 +634,10 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET, RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
           RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3,
           ...(scenario === 'successful continuation' ? [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
-            RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3] : [RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3])]
+            RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3] : [
+              ...(resumeRefusal ? [RPC_METHODS.SPAWN_HAPPY_SESSION] : []),
+              ...(deferredRefusal ? [RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE] : []),
+              RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3])]
         : scenario === 'different custody root' ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET]
         : scenario === 'rotated signer' ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
           RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3] : []);
@@ -589,7 +646,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         expect(statusReads).toBe(2);
         if (scenario === 'successful continuation') expect(settleSource).toHaveBeenCalledWith('cleanup', { handoffId: 'handoff-cold' });
         else expect(settleSource).toHaveBeenCalledWith('abort', { handoffId: 'handoff-cold',
-          reason: scenario === 'cancelled continuation' ? 'action_operation_cancelled' : 'target_transport_reached' });
+          reason: abortReason });
       }
       // A rejected root remains unbound, including both abort attempts.
       expect(loadCustody).toHaveBeenCalledTimes(scenario === 'different custody root' ? 3
