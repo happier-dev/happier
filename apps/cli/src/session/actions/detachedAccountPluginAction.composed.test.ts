@@ -19,6 +19,12 @@ import { PLUGIN_MANIFEST as designManifest } from '../../../../../packages/plugi
 import { DESIGN_PANEL_WORKFLOW } from '../../../../../packages/plugins/design/src/workflows/designPanel';
 import { work } from '../../../../../packages/plugins/design/testkit/designMixFixture';
 import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
+import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
@@ -74,20 +80,42 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
     });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const lifetime = new AbortController();
+    let mcp: Awaited<ReturnType<typeof createNativeRunHappierMcpBridge>> | undefined;
     try {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const executor = createCliActionExecutor({ token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
             happyHomeDir, sessionId: 'detached-design-run', mode: 'plain', ctx: null, serverId, serverHttpBaseUrl,
             pluginActionExecutionOwner: 'current_process' });
-        const bridge = createActionToolExecutorBridge({
-            surface: 'agent', resolveRuntimeRunId: () => 'detached-design-run',
-            executor: { execute: (actionId, input, context) => executor.execute(actionId, input, {
-                ...context, serverId, expectedAccountId: accountId, bypassApprovals: true,
-            }) },
+        const runId = 'detached-design-run';
+        const pluginId = 'happier.builtin.agent.codex';
+        const machineId = 'machine-1';
+        const isCurrent = () => !lifetime.signal.aborted;
+        const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: isCurrent,
+            agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true,
+                requester: { serverId, accountId, machineId, installationId: 'fixture-installation' } },
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            async resolveExecutable() { throw new Error('No external Agent process is required'); },
+            async resolvePath() { throw new Error('No filesystem Action is used'); },
         });
-        const invoke = (localId: string, input: unknown) => bridge.executeActionByToolName('action_execute', {
-            actionId: formatQualifiedPluginActionId({ pluginId: designManifest.id, localId }), input,
-        }, undefined);
+        const placement = await admitAgentNativeMcpPlacementForHost(exec, lifetime.signal);
+        if (!placement) throw new Error('Expected native Run MCP placement');
+        const actions = createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: 'codex', qualifiedId: `${pluginId}/agents/codex` },
+                ...createPluginActionCallerMaterializationFixture(pluginId, { machineId }),
+                surface: 'agent', processOwner: { kind: 'run', runId }, occurrenceId: runId,
+                approvalContext: { serverId, expectedAccountId: accountId }, signal: lifetime.signal, isOccurrenceCurrent: isCurrent },
+            actionExecutor: { execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, bypassApprovals: true }) },
+            async invokeContributedAction() { throw new Error('Expected the canonical action.invoke path'); },
+        });
+        mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), exec, actions },
+            machineId, placement, directory: projectRoot, signal: lifetime.signal, readPermission: () => ({ mode: 'default', witness: null }) });
+        const sessionContext = mcp.readContext();
+        const call = (toolName: string, args: unknown) => callSessionMcpTool({ source: 'happier', toolName, args, sessionContext });
+        const qualifiedAction = (localId: string) => formatQualifiedPluginActionId({ pluginId: designManifest.id, localId });
+        await expect(call('action_spec_get', { id: qualifiedAction(DESIGN_ACTION_IDS.create) }))
+            .resolves.toMatchObject({ ok: true, result: { actionSpec: { id: qualifiedAction(DESIGN_ACTION_IDS.create) } } });
+        const invoke = (localId: string, input: unknown) => call('action_execute', { actionId: qualifiedAction(localId), input });
         const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_WORKFLOW, designManifest.id);
         const variants = definition.blocks.find(block => block.id === 'variants');
         const step = variants?.kind === 'loop' ? variants.body[0] : undefined;
@@ -128,6 +156,8 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
         expect(await complete(JSON.stringify(answer))).toMatchObject({ status: 'succeeded', toolResultOutput: answer });
         expect(contractPrompt).toContain(formatQualifiedPluginActionId({ pluginId: designManifest.id, localId: DESIGN_ACTION_IDS.create }));
     } finally {
+        await mcp?.dispose();
+        lifetime.abort();
         restore();
         await app.close();
         resetActiveAccountSettingsSnapshotForTests();
