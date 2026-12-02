@@ -125,7 +125,7 @@ export const targetInputTypes = {
 export const targetInputHints = { fields: [
   { path: paths[0], title: 'Vercel account or Team', widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-account' } },
   { path: paths[1], title: 'Vercel project', widget: 'select', required: true, optionsDraftDependencies: [], inputType: { pluginId, localId: 'provider-project' } },
-  { path: paths[2], title: 'Vercel environment', widget: 'select', required: true, defaultValue: productionEnvironment,
+  { path: paths[2], title: 'Environment', widget: 'select', required: true, defaultValue: productionEnvironment,
     optionsDraftDependencies: ['projectId', 'providerIdentity.providerResourceId', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.gitBranch'],
     inputType: { pluginId, localId: 'provider-environment' } },
 ] } as const;

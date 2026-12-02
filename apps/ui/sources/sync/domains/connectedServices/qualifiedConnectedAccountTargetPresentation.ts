@@ -329,10 +329,13 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       primaryLabelKind: name.primaryLabelKind,
       identityLabel: name.identityLabel,
       // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
-      // the identity hint where a list must tell same-named accounts apart (`identityLabel`).
+      // the identity hint where a list must tell same-named accounts apart (`identityLabel`). Same names keep what tells
+      // them apart on that line, where truncating the name never cuts it: the identity hint, or the number (R7 #10).
       secondaryParts: [
         name.serviceFallback ? null : serviceSecondary(serviceTitle),
         name.email,
+        name.numbered ? t('connectedServicesCollection.accountLabelNumbered', { service: serviceTitle, number: name.numbered.number })
+          : name.inlineLabel && name.identityLabel !== name.email ? name.identityLabel : null,
       ],
     });
   }

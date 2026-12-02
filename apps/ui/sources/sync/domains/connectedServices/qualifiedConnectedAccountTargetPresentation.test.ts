@@ -52,6 +52,26 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     }).primaryLabel).toBe('My nickname');
   });
 
+  it('says what tells two same-named connections apart on its own line, where a cut name never hides it (R7 #10)', () => {
+    const vercel = { pluginId: 'happier.deploy.vercel', localId: 'vercel-account' };
+    const connection = (accountId: string, providerAccountId: string) => ({
+      ref: { service: vercel, accountId }, displayName: "leeroybrun-gmailcom's projects",
+      providerIdentity: { accountId: providerAccountId },
+    });
+    const present = (accounts: ReturnType<typeof connection>[]) => accounts.map(entry => presentQualifiedConnectedAccountTarget({
+      target: { kind: 'account', account: entry.ref }, accounts, groups: [], labelsByKey: {}, serviceTitle: 'Vercel',
+      serviceNamedBySurface: true,
+    }).secondaryLabel);
+    // The same Vercel identity twice: only their number tells them apart.
+    const numbered = present([connection('first', 'team_same'), connection('second', 'team_same')]);
+    expect(numbered).toEqual([t('connectedServicesCollection.accountLabelNumbered', { service: 'Vercel', number: 1 }),
+      t('connectedServicesCollection.accountLabelNumbered', { service: 'Vercel', number: 2 })]);
+    // Two identities: each one's identity hint.
+    const identities = present([connection('first', 'team_one'), connection('second', 'team_two')]);
+    expect(identities[0]).toBeTruthy();
+    expect(identities[0]).not.toBe(identities[1]);
+  });
+
   it('names the recorded vendor-native Team route without claiming direct disclosure', async () => {
     const { presentConnectedAccountPurposeTeamResource } = await import('./qualifiedConnectedAccountTargetPresentation');
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared', teamId: 'team', displayName: null, resourceRevision: 1,
