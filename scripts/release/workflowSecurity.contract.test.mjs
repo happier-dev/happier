@@ -1,4 +1,4 @@
-import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
+import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -86,13 +86,13 @@ function privileged(workflow, job) {
 }
 
 // The full caller-identity and root-admission proof lives in guard_admission.contract.test.mjs.
-const admittedReleaseCaller = "github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)";
-const guardRequiredForCaller = '${{ !(' + admittedReleaseCaller + ') }}';
+const admissionContexts = () => callerAdmissionContexts;
+const guardRequiredForCaller = value => admissionContexts().some(context => value === '${{ !(' + context + ') }}');
 
 function hasActorGuard(job) {
   const steps = job?.steps ?? [];
   const index = steps.findIndex((step) => (
-    step.uses === './.github/actions/release-actor-guard' && (step.if === undefined || step.if === guardRequiredForCaller)
+    step.uses === './.github/actions/release-actor-guard' && (step.if === undefined || guardRequiredForCaller(step.if))
     && step['continue-on-error'] !== true
     && (step.with?.team_slug ?? guardAction.inputs.team_slug.default) === 'release-admins'
   ));
@@ -117,7 +117,7 @@ function guardedByActor(jobs, id, seen = new Set()) {
   // GitHub adds implicit success() unless a status function occurs in `if`.
   if (!/\b(?:always|cancelled|failure|success)\s*\(/.test(String(job.if ?? ''))) return needs(job).some(guarded);
   return everyTruthyPathRequires(job.if, (atom) => {
-    if (atom === admittedReleaseCaller) return true;
+    if (admissionContexts().includes(atom)) return true;
     if (/^success\(\)$/.test(atom)) return needs(job).some(guarded);
     const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*['"]success['"]$/)?.[1];
     return dependency !== undefined && needs(job).includes(dependency) && guarded(dependency);
@@ -323,6 +323,8 @@ async function securityViolations(workflows, rule, options = {}) {
 const workflows = new Map(await Promise.all((await readdir(workflowDirectory))
   .filter((file) => /\.ya?ml$/.test(file))
   .map(async (file) => [file, YAML.parse(await readFile(new URL(file, workflowDirectory), 'utf8'))])));
+
+const callerAdmissionContexts = ['build-tauri.yml', 'build-ui-mobile-local.yml', 'publish-docker.yml', 'publish-server-runtime.yml', 'deploy.yml', 'tests.yml', 'release-npm.yml'].map(file => inheritedCallerAdmission(file, Object.fromEntries(workflows)));
 
 test('publisher action recursion rejects local action paths outside the repository', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'publisher-action-escape-'));

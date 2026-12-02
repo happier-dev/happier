@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import YAML from 'yaml';
 
-import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
+import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
 const load = (path) => YAML.parse(readFileSync(new URL(path, root), 'utf8'));
@@ -13,6 +13,18 @@ const contracts = load('.github/workflows/providers-contracts.yml');
 const dispatch = load('.github/workflows/tests-dispatch.yml');
 const actorAction = './.github/actions/release-actor-guard';
 const dependencies = (job) => job.needs === undefined ? [] : [job.needs].flat();
+const inherited = inheritedCallerAdmission('tests.yml');
+function requiresProviderSelection(expression) {
+  for (const input of ['inputs.select_jobs_explicitly', 'inputs.run_providers']) {
+    assert.ok(everyTruthyPathRequires(expression, (atom) => atom === input), `missing required ${input}`);
+  }
+}
+function requiresActorAdmission(job) {
+  const direct = job.if.replaceAll(inherited, 'false');
+  assert.ok(everyTruthyPathRequires(direct, (atom) => atom === 'false' || atom === "needs.release_actor_guard.result == 'success'"));
+  assert.ok(everyTruthyPathRequires(job.if, (atom) => atom === "needs.trusted_ref_guard.result == 'success'"));
+  requiresProviderSelection(job.if);
+}
 
 function ancestors(workflow, jobId, seen = new Set()) {
   for (const dependency of dependencies(workflow.jobs[jobId])) {
@@ -46,8 +58,8 @@ test('provider environment waits for successful canonical actor admission with m
   const providers = tests.jobs.providers;
   assert.equal(providers.environment, 'providers-ci');
   assert.ok(ancestors(tests, 'providers').includes(guard));
-  assert.equal(providers.if, guard.if);
-  assert.equal(withoutV03GateSkip(guard.if), '${{ inputs.select_jobs_explicitly && inputs.run_providers }}');
+  requiresActorAdmission(providers);
+  requiresProviderSelection(guard.if);
   assert.equal(guard.environment, undefined);
   assert.doesNotMatch(JSON.stringify(guard), /secrets\.(?:OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY)/);
   const checkout = guard.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
@@ -59,7 +71,8 @@ test('provider environment waits for successful canonical actor admission with m
 
 test('canonical actor guard cannot be neutralized by conditions, error handling, or identity overrides', () => {
   const guard = tests.jobs.release_actor_guard;
-  assert.equal(withoutV03GateSkip(guard.if), '${{ inputs.select_jobs_explicitly && inputs.run_providers }}');
+  requiresProviderSelection(guard.if);
+  assert.ok(guard.if.includes(`!(${inherited})`), 'only the admitted caller may skip the guard');
   assert.equal(guard['continue-on-error'], undefined);
   assert.equal(tests.jobs.providers['continue-on-error'], undefined);
   const authorize = guard.steps.find((step) => step.uses === actorAction);
@@ -80,7 +93,7 @@ test('every provider secret consumer requires successful canonical actor admissi
     const environment = typeof job.environment === 'string' ? job.environment : job.environment?.name;
     if (environment !== 'providers-ci' && !/secrets\.(?:OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY)/u.test(JSON.stringify(job))) continue;
     assert.ok(ancestors(tests, id).includes(guard), `${id} must require actor admission`);
-    assert.equal(job.if, guard.if, `${id} must share the actor selection and implicit success condition`);
+    requiresActorAdmission(job);
     assert.equal(job['continue-on-error'], undefined, `${id} must propagate failure`);
   }
 });

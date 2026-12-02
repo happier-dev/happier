@@ -1,3 +1,4 @@
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -183,6 +184,13 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
     ['release_actor_guard', 'run_providers'],
     ['providers', 'run_providers'],
   ]) {
+    if (job === 'providers' || job === 'release_actor_guard') {
+      for (const atom of ['inputs.select_jobs_explicitly', `inputs.${input}`]) {
+        assert.ok(everyTruthyPathRequires(parsed.jobs[job].if, value => value === atom), `${job} must require ${atom}`);
+      }
+      continue;
+    }
+
     assert.equal(
       withoutV03GateSkip(parsed?.jobs?.[job]?.if),
       job === 'self-host-schtasks-e2e'
