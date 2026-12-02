@@ -136,6 +136,11 @@ describe('shared item and group semantics', () => {
       entries: [{ disabled: true }],
       selectedIndex: -1,
     })).toBeNull();
+    // An all-selectable collection passes its count: the same rule without an entry inventory.
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: 2 })).toBe(2);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: -1 })).toBe(0);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: 3 })).toBe(0);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 0 }, selectedIndex: -1 })).toBeNull();
   });
 
   it('encodes sectioned cell identity so no composed virtualizer cell key collides', () => {

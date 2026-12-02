@@ -3702,6 +3702,30 @@ describe('list row lines (title meta, description, status takes the facts line)'
 });
 
 describe('render scope', () => {
+  it('finds the roving tab stop from the memoized keys, building no per-render entry inventory (ui-refinements r5 P2 #2)', async () => {
+    // Every navigation key is selectable, so a render with unchanged keys builds no `{ disabled: false }` per row. The
+    // counter wraps Array.prototype.map (the language built-in, not Collection logic) and counts arrays of roving entries.
+    const view = mount({ presentation: 'table' });
+    const realMap = Array.prototype.map;
+    let inventories = 0;
+    const spy = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], ...args: Parameters<typeof realMap>) {
+      const result = realMap.apply(this, args) as unknown[];
+      const first = result[0];
+      if (this.length > 0 && typeof first === 'object' && first !== null && Object.keys(first).length === 1
+        && (first as { disabled?: unknown }).disabled === false) inventories += 1;
+      return result;
+    });
+    try {
+      view.measure(1440);
+      inventories = 0;
+      await view.update({ items: entries });
+      expect(view.query('row:a')!.tabIndex).toBe(0);
+      expect(inventories).toBe(0);
+    } finally {
+      spy.mockRestore();
+      view.unmount();
+    }
+  });
   it.each([['peek-0', 'peek-1'], ['peek-249', 'peek-499']])('opens and closes table Peeks without rerendering unaffected rows (%s, %s)', (first, second) => {
     // The existing heavy Workflow Library fixture holds 500 rows.
     const items = Array.from({ length: 500 }, (_, index): Entry => ({

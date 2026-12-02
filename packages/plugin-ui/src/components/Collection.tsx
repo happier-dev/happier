@@ -3165,7 +3165,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const navigationSelectedKey = props.detailOpenIntent === 'landing' ? null : openKey;
   const selectedKey = singleChoice === undefined ? navigationSelectedKey : singleChoice.value;
   const tabStopIndex = resolveHappierRovingTabStop({
-    entries: navigationKeys.map(() => ({ disabled: false })),
+    entries: { selectableCount: navigationKeys.length },
     selectedIndex: model.focusKey !== null && navigationKeys.includes(model.focusKey)
       ? navigationKeys.indexOf(model.focusKey) : navigationKeys.indexOf(selectedKey ?? ''),
   });

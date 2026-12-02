@@ -171,7 +171,11 @@ export type HappierRovingEntry = Readonly<{ disabled: boolean }>;
  * first selectable entry so the widget stays reachable with one Tab press.
  */
 export function resolveHappierRovingTabStop(input: Readonly<{
-  entries: readonly HappierRovingEntry[];
+  /**
+   * The entries in order, or, for a collection whose entries are all selectable (a Collection's navigation keys, a
+   * column's mounted rows), just how many there are, so the caller builds no per-render inventory.
+   */
+  entries: readonly HappierRovingEntry[] | Readonly<{ selectableCount: number }>;
   /**
    * The collection's current roving choice, or -1 when it has none.
    *
@@ -182,9 +186,15 @@ export function resolveHappierRovingTabStop(input: Readonly<{
    */
   selectedIndex: number;
 }>): number | null {
-  const selected = input.entries[input.selectedIndex];
+  const entries = input.entries;
+  if ('selectableCount' in entries) {
+    const count = entries.selectableCount;
+    if (input.selectedIndex >= 0 && input.selectedIndex < count) return input.selectedIndex;
+    return count > 0 ? 0 : null;
+  }
+  const selected = entries[input.selectedIndex];
   if (selected !== undefined && !selected.disabled) return input.selectedIndex;
-  const first = input.entries.findIndex((entry) => !entry.disabled);
+  const first = entries.findIndex((entry) => !entry.disabled);
   return first >= 0 ? first : null;
 }
 

@@ -32,7 +32,7 @@ function createMountedRowTraversal(rtl: boolean) {
       if (focused && targets.has(focused)) return;
       focused = null;
       const rows = orderedTargets();
-      const index = resolveHappierRovingTabStop({ entries: rows.map(() => ({ disabled: false })),
+      const index = resolveHappierRovingTabStop({ entries: { selectableCount: rows.length },
         selectedIndex: rows.findIndex(row => targets.get(row) === true) });
       setTabStop(index === null ? null : rows[index]!);
     });
