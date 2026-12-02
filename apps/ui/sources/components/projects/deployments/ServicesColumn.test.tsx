@@ -473,6 +473,73 @@ describe('readServicesColumnSelection', () => {
     expect(servicesColumnNewAppContext(readServicesColumnSelection('/projects/deployments', null))).toBeUndefined();
     expect(servicesColumnNewAppContext(null)).toBeUndefined();
   });
+
+  it('lets the static /deployments/new route win over [projectSourceId] and makes no /v1/projects/sources/new request', async () => {
+    const { servicesColumnNewAppContext } = await import('./ServicesColumn');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+
+    expect(readServicesColumnSelection('/deployments/new', null)).toBeNull();
+    expect(readServicesColumnSelection('/deployments/new?serverId=home&newDefinition=compose', null)).toBeNull();
+    expect(servicesColumnNewAppContext(readServicesColumnSelection('/deployments/new', null))).toBeUndefined();
+    expect(readServicesColumnSelection('/deployments/source-real', null)).toEqual({
+      kind: 'project',
+      projectSourceId: 'source-real',
+    });
+
+    const serverId = await homes.addHome({ name: 'Services New', serverUrl: 'https://services-new.test', accountId: 'alice', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    homes.answer(serverId, 'GET /v1/projects/sources/source-real', {
+      body: {
+        ok: true,
+        canManage: true,
+        source: {
+          id: 'source-real',
+          revision: 1,
+          name: 'Real Project',
+          owner: { kind: 'account', accountId: 'alice' },
+          audience: [],
+          createdByAccountId: 'alice',
+        },
+      },
+    });
+
+    const newController = controllerFor([], null, {}, account.accountLifetime.scope);
+    const newScreen = await renderAccountScreen(
+      <Column
+        controller={newController}
+        lifetime={account.accountLifetime}
+        selection={readServicesColumnSelection('/deployments/new', null)}
+        selectedServerId={serverId}
+        onNavigate={vi.fn()}
+      />,
+    );
+    try {
+      await waitForTestEvent(newScreen.subscribe, () => newScreen.findByTestId('services-column:all'), node => node !== null);
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/projects/sources/new')).toHaveLength(0);
+    } finally {
+      newController.retire();
+      await newScreen.unmount();
+    }
+
+    const realController = controllerFor([], null, {}, account.accountLifetime.scope);
+    const realScreen = await renderAccountScreen(
+      <Column
+        controller={realController}
+        lifetime={account.accountLifetime}
+        selection={readServicesColumnSelection('/deployments/source-real', null)}
+        selectedServerId={serverId}
+        onNavigate={vi.fn()}
+      />,
+    );
+    try {
+      await waitForTestEvent(realScreen.subscribe, () => realScreen.findByTestId('services-column:project:source-real'), node => node !== null);
+      expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/projects/sources/source-real')).toHaveLength(1);
+    } finally {
+      realController.retire();
+      await realScreen.unmount();
+    }
+  });
 });
 
 describe('Services column draws the one Environment row (UI refinements 2026-11-15 08:57Z)', () => {

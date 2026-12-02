@@ -8,6 +8,7 @@ import {
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -66,16 +67,12 @@ export function readServicesColumnSelection(
   pathname: string,
   deploymentEnvironment: string | null,
 ): ServicesColumnSelection {
-  const path = pathname.split(/[?#]/, 1)[0]!.replace(/\/+$/, '');
-  if (path === SERVICES_ROUTE) return { kind: 'all' };
-  const match = /^\/deployments\/([^/]+)$/.exec(path);
+  const match = matchWorkspaceDestinationRoute(pathname);
   if (!match) return null;
-  let projectSourceId: string;
-  try {
-    projectSourceId = decodeURIComponent(match[1]!);
-  } catch {
-    return null;
-  }
+  if (match.routeKey === 'projects/deployments') return { kind: 'all' };
+  if (match.routeKey !== 'deployments/[projectSourceId]') return null;
+  const projectSourceId = match.params.projectSourceId;
+  if (!projectSourceId) return null;
   return deploymentEnvironment
     ? {
         kind: 'environment',

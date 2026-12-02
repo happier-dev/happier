@@ -63,6 +63,12 @@ describe('Expo destination route matching', () => {
             routeKey: 'settings/agents/custom/[backendId]', params: { backendId: 'agent one' },
         });
         expect(matchWorkspaceRoutePatterns(routes, '/settings/agents/custom/a/extra')).toBeNull();
+        expect(matchWorkspaceDestinationRoute('/deployments/new')).toEqual({
+            routeKey: 'deployments/new', params: {},
+        });
+        expect(matchWorkspaceDestinationRoute('/deployments/source-a?serverId=home')).toEqual({
+            routeKey: 'deployments/[projectSourceId]', params: { projectSourceId: 'source-a' },
+        });
     });
     it('preserves required and optional plugin subpaths and malformed-path refusal in a prepared registry', () => {
         const match = createWorkspaceRouteMatcher([
