@@ -8,6 +8,7 @@ import { sessionFolders } from './sessionFolders';
 import { caches } from './caches';
 import { logs } from './logs';
 import type { StorageCategoryContext } from './types';
+import { createStoragePathComparator } from '../storagePath';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -43,18 +44,20 @@ describe('W8-LOCAL-5: storage category discovery cost & bounded-parallel walk co
     const managedRoot = join(activeServerDir, 'session-directories');
     await mkdir(managedRoot, { recursive: true });
 
-    const allocations = [];
+    const allocations: StorageCategoryContext['allocations'][number][] = [];
     const sessions = [];
     for (let i = 0; i < 6; i += 1) {
       const dir = join(managedRoot, `session-dir-${i}`);
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'file.txt'), `data-${i}`);
       allocations.push({
-        allocationId: `${String(i).padStart(64, '0')}`,
+        allocationId: String(i).padStart(64, '0'),
         directory: dir,
+        v: 1,
+        origin: 'creation',
+        sessionCreationTag: `creation-${i}`,
+        operationId: null,
         sessionId: `session-${i}`,
-        inTrash: false,
-        payloadPlacement: 'managed' as const,
       });
       sessions.push({
         sessionId: `session-${i}`,
@@ -73,15 +76,17 @@ describe('W8-LOCAL-5: storage category discovery cost & bounded-parallel walk co
       now: 100_000,
       unusedBefore: 50_000,
       logRetentionDays: 7,
-      bootedAt: 0,
       inUse: { reliable: true, paths: [] },
-      pathComparator: {
-        contains: (parent, child) => child === parent || child.startsWith(`${parent}/`),
-      },
+      pathComparator: createStoragePathComparator(),
       sessions,
       projects: [],
+      projectsAvailable: true,
       worktrees: [],
       allocations,
+      modelPacks: [],
+      recordings: [],
+      temporaryFacts: [],
+      isolationFacts: [],
       discoveryPaths: [managedRoot],
       discoveryIssues: [],
     };
@@ -196,15 +201,17 @@ describe('W8-LOCAL-5: storage category discovery cost & bounded-parallel walk co
       now: Date.now(),
       unusedBefore: 0,
       logRetentionDays: 7,
-      bootedAt: 0,
       inUse: { reliable: true, paths: [] },
-      pathComparator: {
-        contains: (parent, child) => child === parent || child.startsWith(`${parent}/`),
-      },
+      pathComparator: createStoragePathComparator(),
       sessions: [],
       projects: [],
+      projectsAvailable: true,
       worktrees: [],
       allocations: [],
+      modelPacks: [],
+      recordings: [],
+      temporaryFacts: [],
+      isolationFacts: [],
       discoveryIssues: [],
     };
 
