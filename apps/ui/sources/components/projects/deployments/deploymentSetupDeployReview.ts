@@ -1,0 +1,124 @@
+import { z } from 'zod/mini';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import {
+  DeploymentPlatformSourceIntentV1Schema,
+  DeploymentSourceMethodV1Schema,
+  type DeploymentSourceMethodV1,
+} from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { DeploymentTargetRoleCommonInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+
+import { readApprovalIncludedSteps } from '@/components/approvals/ApprovalIncludedSteps';
+
+/** What Setup put on screen before its press: the Environment and link that press made, and the facts it named. */
+export type DeploySetupFacts = Readonly<{
+  environmentId: string;
+  targetLinkId: string;
+  /** The Machine Setup named (Uploads from / Reaches … from, or the Machine card). */
+  machineId: string;
+  /** The delivery Setup chose for a platform, when it has one. */
+  sourceMethod: DeploymentSourceMethodV1 | undefined;
+  /** The branch Setup named ("then deploys main"); null for a definition that carries its own. */
+  ref: string | null;
+}>;
+
+/**
+ * A platform host's carried deploy review (`contributedDeploymentTargetForHost` prepare): the source it deploys, the
+ * delivery, the linked provider identities and the controller. Strict, so a host that starts carrying another fact
+ * is read as new and asks again instead of being answered unseen.
+ */
+const PlatformDeployReviewSchema = z.strictObject({
+  summary: z.optional(z.string()),
+  sourceIntent: DeploymentPlatformSourceIntentV1Schema,
+  sourceMethod: z.optional(DeploymentSourceMethodV1Schema),
+  platform: z.extend(
+    z.pick(DeploymentTargetRoleCommonInputV1Schema, {
+      credentialPrincipal: true,
+      providerIdentity: true,
+      providerEnvironment: true,
+      repositoryAccess: true,
+      preparedNative: true,
+    }),
+    { targetLinkRevision: z.number() },
+  ),
+  controllerMachineId: z.string(),
+});
+
+/**
+ * The deploy approval preview the executor wraps (`approvalPreparation.ts`, deployment branch). Any other key is a fact
+ * this reader cannot say was on Setup, so the review asks.
+ */
+const DEPLOY_PREVIEW_KEYS: ReadonlySet<string> = new Set(['actionId', 'actionArgs', 'summary', 'deploymentReview',
+  'deploymentRolloutSemanticInput', 'hostReviewedChildren', 'teamCredentialSources']);
+
+/**
+ * Deploy an app (R6 D4, ORCH-TOP ruling 12-02): Setup is the review, so the deploy its press dispatches after Create is
+ * answered by that same press when everything its carried review names was on Setup: the Environment and link the
+ * press just made, the Machine Setup named, its delivery and branch, and steps that run only on that Machine. A fact
+ * Setup never showed (a Compose inspection's services and risks, a provider's own notice, a production branch it kept,
+ * missing Git access, a Team member's credential, a step on another Machine) is new, and the review asks inline.
+ */
+export function setupShowedDeployReview(
+  request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
+  shown: DeploySetupFacts,
+): boolean {
+  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return false;
+  const input = readRecord(request.input);
+  if (
+    input.environmentId !== shown.environmentId ||
+    input.targetLinkId !== shown.targetLinkId
+  )
+    return false;
+  const preview = readRecord(request.preview);
+  if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return false;
+  if (
+    Array.isArray(preview.teamCredentialSources) &&
+    preview.teamCredentialSources.length > 0
+  )
+    return false;
+  const steps = readApprovalIncludedSteps(request.preview);
+  if (preview.hostReviewedChildren !== undefined && steps.length === 0)
+    return false;
+  if (
+    steps.some(
+      (step) =>
+        step.machineIds !== null &&
+        step.machineIds.some((id) => id !== shown.machineId),
+    )
+  )
+    return false;
+  if (preview.deploymentReview === undefined) return true;
+  // A Machine's own review (services, risks, storage, ports) comes from inspecting what Create made: always new.
+  if (
+    DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success
+  )
+    return false;
+  const platform = PlatformDeployReviewSchema.safeParse(
+    preview.deploymentReview,
+  );
+  if (!platform.success) return false;
+  const review = platform.data;
+  if (review.controllerMachineId !== shown.machineId) return false;
+  if (
+    shown.sourceMethod !== undefined &&
+    review.sourceMethod !== undefined &&
+    review.sourceMethod !== shown.sourceMethod
+  )
+    return false;
+  if (
+    review.platform.repositoryAccess &&
+    review.platform.repositoryAccess.status !== 'ready'
+  )
+    return false;
+  const native = review.platform.preparedNative;
+  if (native?.reviewNotice) return false;
+  const branch = native?.productionBranchOutcome;
+  if (
+    branch &&
+    (branch.status !== 'set' ||
+      (shown.ref !== null && branch.branch !== shown.ref))
+  )
+    return false;
+  return true;
+}

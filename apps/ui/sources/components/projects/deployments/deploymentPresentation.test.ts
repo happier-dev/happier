@@ -300,3 +300,10 @@ describe('deploy and Action actor labels (lab envOv/fAct; owner ruling 05:14Z: a
             { actorKind: 'workflow', runId: 'run-1' }, viewer)).toBe('A workflow');
     });
 });
+
+it('a catch-all deployment failure says the step it failed at, not the generic remedy (R6 D13)', () => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    expect(deploymentHistoryLead(receipt, { code: 'deployment_failed', phase: 'build' })).toEqual({
+        tone: 'danger', text: t('projects.deployments.failureBuild'),
+    });
+});

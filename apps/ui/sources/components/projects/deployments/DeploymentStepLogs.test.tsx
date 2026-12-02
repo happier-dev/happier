@@ -106,8 +106,11 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
     };
   }
   const facts = projectDeploymentReceiptFactsV1(receipt);
-  // Blank lines stay in the log but never spend one of the band's numbered rows (DR4 D6).
-  const text = ['line one', 'line two', 'line three', '', 'line five', '  '].join('\n');
+  // Blank lines stay in the log but never spend one of the band's numbered rows (DR4 D6), nor do a runtime's stack
+  // frames and version footer after the error they belong to (R6 D13).
+  const text = ['line one', 'line two', 'line three', '', 'line five', '  ',
+    '    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)',
+    '    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)', 'Node.js v24.21.0'].join('\n');
   const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
     ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
       sourceRevision: 'page-1', text, truncated: false, nextCursor: null,
@@ -120,7 +123,7 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
       facts={failed ? facts : { ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
       readLogs={readLogs} lines={3} active />);
     await vi.waitFor(() => expect(screen!.findByTestId('band.log.lines')).not.toBeNull());
-    // The band's gutter numbers say which lines it holds: the newest three written lines, nothing older or blank.
+    // The band's gutter numbers say which lines it holds: the newest three written lines, nothing older, blank or internal.
     const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
       .map(node => node.props.children as string));
     expect([...numbers].sort()).toEqual(['2', '3', '5']);

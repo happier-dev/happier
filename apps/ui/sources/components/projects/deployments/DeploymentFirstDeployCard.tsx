@@ -4,6 +4,7 @@ import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 import {
   DeploymentServingReceipt,
@@ -19,6 +20,7 @@ import {
 import {
   deploymentActorIsViewer,
   deploymentCardRunWords,
+  deploymentRevisionLabel,
 } from './deploymentPresentation';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from './useDeploymentProject';
@@ -38,8 +40,8 @@ const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
 const NO_APPROVAL = () => {};
 const NO_OPEN = () => {};
 
-/** Where the first deploy stands: still going, stopped, or serving at its address. */
-export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'live';
+/** Where the first deploy stands: still going, failed, canceled by the person, or serving at its address. */
+export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'cancelled' | 'live';
 
 /**
  * Deploy an app's hand-off (lab deploy-target-step-1129 dt8/dt10): once Setup's press has created and deployed, the
@@ -54,6 +56,12 @@ type FirstDeployCardProps = Readonly<{
   accountId: string;
   phone: boolean;
   platformTitle: string | null;
+  /**
+   * What Setup named (lab dt10): the app the card is about ("Deploying storefront"), who builds it (the platform, or the
+   * Machine that builds an upload or runs it), the branch it deploys, and the Environment's name for a canceled deploy.
+   */
+  subject: Readonly<{ appName: string | null; builder: Readonly<{ name: string; machine: boolean }> | null;
+    what: string | null; environmentTitle: string }>;
   onOpenEnvironment: () => void;
   onPhase: (phase: DeploymentFirstDeployPhase, liveAddress: string | null) => void;
   /** The running deploy's Stop, as the receipt offers it (lab dt10 "Cancel"); approvals go to the host. */
@@ -105,9 +113,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const latest = history.result.items[0] ?? null;
   const running =
     latest === null || latest.state === 'queued' || latest.state === 'running';
-  // The latest attempt decides the phase: still going, failed, or settled (then the serving receipt names the address).
+  // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
+  // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
   const phase: DeploymentFirstDeployPhase =
-    latest?.state === 'failed' ? 'failed' : running ? 'deploying' : 'live';
+    latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled' : running ? 'deploying' : 'live';
   const liveAddress =
     phase === 'live' && activeReceipt
       ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true)
@@ -134,10 +143,23 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     testID: 'newApp.deploy.live.cancel',
     onPress: cancellation.pressCancel,
   } : null;
+  const { subject } = props;
   const run = ((): DeploymentCardRun | null => {
-    if (phase === 'live' || !controller) return null;
+    if (phase === 'live' || phase === 'cancelled' || !controller) return null;
     const kind = phase === 'failed' ? 'failed' : 'running';
     const words = deploymentCardRunWords(latest, kind, latest?.failure ?? null);
+    // Running, the card is about the app Setup named, and its facts line says who builds which branch at which commit
+    // (lab dt10: "Deploying storefront" / "Cloudflare builds main at 7f3e2b1"); History's revision title is the fallback.
+    const version = latest?.source ? deploymentRevisionLabel(latest.source) : null;
+    const runningWords = kind === 'running' ? {
+      title: subject.appName ? t('newApp.deploy.liveDeploying', { name: subject.appName }) : words.title,
+      lead: subject.builder && subject.what ? t(subject.builder.machine ? 'newApp.deploy.liveMachineDeploys' : 'newApp.deploy.livePlatformBuilds',
+        { builder: subject.builder.name, what: subject.what, version }) : words.lead,
+    } : words;
+    // The history attempt carries its steps once recorded; until then the running receipt's own steps (a Machine build's
+    // Clone and Build) show, so an upload's tracks are never empty while its receipt has them.
+    const runningSteps = runningReceipt?.content?.steps;
+    const steps = latest?.steps?.length ? latest.steps : kind === 'running' && runningSteps?.length ? runningSteps : NO_STEPS;
     const band = (placement: StyleProp<ViewStyle>) =>
       latest ? (
         <DeploymentReceiptLogBand
@@ -155,14 +177,20 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       ) : null;
     return {
       kind,
-      title: words.title,
-      lead: words.lead,
-      steps: latest?.steps ?? NO_STEPS,
+      title: runningWords.title,
+      lead: runningWords.lead,
+      steps,
       startedAtMs: kind === 'running' ? (latest?.startedAtMs ?? null) : null,
       band,
       action: kind === 'running' ? cancel : null,
     };
   })();
+  if (phase === 'cancelled') {
+    // The person's own Cancel: nothing failed and nothing serves; the same stop line as a review declined (R5 E7).
+    return <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"
+      title={t('projects.deployments.deployCanceledTitle')}
+      reason={t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle })} />;
+  }
   return (
     <DeploymentServingReceipt
       receipt={activeReceipt}

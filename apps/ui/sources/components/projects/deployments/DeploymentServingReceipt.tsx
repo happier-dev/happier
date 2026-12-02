@@ -204,7 +204,7 @@ export const DeploymentServingReceipt = React.memo(
   },
 );
 
-/** The deploy's title, then its cause or commit; elapsed time ticks only while it runs and is shown. */
+/** The deploy's title, then its cause or commit. */
 function RunTitle(props: Readonly<{ run: DeploymentCardRun; variant: 'heading' | 'label' }>) {
   const { run } = props;
   const failed = run.kind === 'failed';
@@ -214,37 +214,35 @@ function RunTitle(props: Readonly<{ run: DeploymentCardRun; variant: 'heading' |
         style={failed ? styles.failed : styles.primary} testID="project-deployments.environment.run.title">
         {run.title}
       </Text>
-      {run.lead || (run.kind === 'running' && run.startedAtMs !== null) ? (
-        <Text variant="meta" numberOfLines={2} style={styles.secondary}>
-          {run.lead}
-          {run.kind === 'running' && run.startedAtMs !== null ? (
-            <RunElapsed startedAtMs={run.startedAtMs} separated={run.lead !== null} />
-          ) : null}
-        </Text>
-      ) : null}
+      {run.lead ? <Text variant="meta" numberOfLines={2} style={styles.secondary}>{run.lead}</Text> : null}
     </View>
   );
 }
 
 /** The time the running deploy has taken, in tabular figures so it never shifts as it counts. */
-function RunElapsed(props: Readonly<{ startedAtMs: number; separated: boolean }>) {
+function RunElapsed(props: Readonly<{ startedAtMs: number }>) {
   const seconds = useElapsedTime(props.startedAtMs);
   return (
     <Text variant="meta" style={styles.elapsed} testID="project-deployments.environment.run.elapsed">
-      {`${props.separated ? ' · ' : ''}${formatElapsedDuration(seconds * 1000)}`}
+      {formatElapsedDuration(seconds * 1000)}
     </Text>
   );
 }
 
+const runElapsedFrom = (run: DeploymentCardRun) => run.kind === 'running' ? run.startedAtMs : null;
+
 function hasRunActions(run: DeploymentCardRun) {
-  return run.action !== null || Boolean(run.secondaryAction);
+  return run.action !== null || Boolean(run.secondaryAction) || runElapsedFrom(run) !== null;
 }
 
+/** Elapsed time leads the deploy's actions while it runs (lab siaR3 Q8, dt10: "0:41  Cancel"), then its ways forward. */
 function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
   const { action, secondaryAction } = props.run;
-  if (!action && !secondaryAction) return null;
+  const startedAtMs = runElapsedFrom(props.run);
+  if (!action && !secondaryAction && startedAtMs === null) return null;
   return (
     <View style={styles.runActions}>
+      {startedAtMs !== null ? <RunElapsed startedAtMs={startedAtMs} /> : null}
       {secondaryAction ? (
         <RoundButton testID={secondaryAction.testID} size="small" display="secondary"
           title={secondaryAction.label} onPress={secondaryAction.onPress} />

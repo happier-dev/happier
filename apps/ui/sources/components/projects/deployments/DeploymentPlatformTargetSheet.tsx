@@ -55,6 +55,8 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { findSoleEligibleOption } from '@/components/ui/selectionList/findSoleEligibleOption';
 import { readDeploymentTargetCreateRecoveryV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { useEnvironmentName } from './useEnvironmentName';
+import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -257,6 +259,11 @@ export function DeploymentPlatformTargetEditor(
      * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
      */
     sourceMethod?: DeploymentSourceMethodV1;
+    /**
+     * Deploy an app: the resource is already deployed by another Environment, and the person uses that one. The wizard
+     * keeps them (it hands off to that Environment) instead of the sheet leaving for its page.
+     */
+    onUseExistingEnvironment?: (existing: Readonly<{ environment: DeploymentEnvironmentRefV1; targetLinkId: string }>) => void;
     /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
     platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
     onWaitingForChange?: (waitingFor: string | null) => void;
@@ -1242,6 +1249,16 @@ export function DeploymentPlatformTargetEditor(
                   action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
               </> : null}
               {card ? accountChooser : null}
+              {/* Already deployed by another Environment (R6 D9): the place's stop line under the choice it is about, in
+                  the person's words; choosing another resource above clears it, and Use stays where the person is. */}
+              {duplicate ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
+                onUse={() => {
+                  if (props.onUseExistingEnvironment) {
+                    props.onUseExistingEnvironment({ environment: duplicate.environment, targetLinkId: duplicate.targetLinkId });
+                    return;
+                  }
+                  onClose(); router.push(deploymentEnvironmentRoute(duplicate.environment));
+                }} /> : null}
               {draft && optionRefusal ? (
                 <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
                   size="line" kind="error"
@@ -1297,16 +1314,6 @@ export function DeploymentPlatformTargetEditor(
         {outcomeUnknown ? <SurfaceStateCard testID="project-deployments.platform.outcomeUnknown" size="line" kind="error"
           title={t('projects.deployments.platformLink.outcomeUnknown')}
           reason={t('projects.deployments.platformLink.outcomeUnknownBody')} /> : null}
-        {duplicate ? <ItemGroup header="none">
-          <SurfaceStateCard testID="project-deployments.platform.duplicate" size="line" kind="error"
-            title={t('projects.deployments.platformLink.duplicate')}
-            action={{ label: t('projects.deployments.platformLink.useExisting'), onPress: () => {
-              onClose(); router.push(deploymentEnvironmentRoute(duplicate.environment));
-            } }} />
-          <Item title={t('projects.deployments.platformLink.chooseAnother')} onPress={() => {
-            setLinkSettlement(null); setRequestKey(null); setAccount(null); resetValues(); setCursors({}); resetFrom();
-          }} />
-        </ItemGroup> : null}
         {linkRefused?.code === 'needsGitAccess' ? (
           <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={null} refusal={linkRefused} />
         ) : linkRefused ? (
@@ -1369,3 +1376,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s8,
   },
 }));
+
+/** The resource already belongs to an Environment: named by that Environment, with Use as its one way on (R6 D9). */
+function AlreadyLinkedStop(props: Readonly<{ serverId: string; environmentId: string; onUse: () => void }>) {
+  const { name } = useEnvironmentName(props.serverId, props.environmentId);
+  const environment = name ?? t('projects.deployments.platformLink.anotherEnvironment');
+  return <SurfaceStateCard testID="project-deployments.platform.duplicate" size="line" kind="unavailable"
+    title={t('projects.deployments.platformLink.duplicate', { environment })}
+    reason={t('projects.deployments.platformLink.duplicateBody')}
+    action={{ label: t('projects.deployments.platformLink.useExisting', { environment }), onPress: props.onUse,
+      testID: 'project-deployments.platform.duplicate.use' }} />;
+}

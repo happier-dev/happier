@@ -42,9 +42,11 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   useNamedResource: (params: { name: string }) => string;
   outcomeUnknown: string;
   outcomeUnknownBody: string;
-  duplicate: string;
-  useExisting: string;
-  chooseAnother: string;
+  /** Setup's stop when the chosen resource already belongs to an Environment (R6 D9), named by that Environment. */
+  duplicate: (params: { environment: string }) => string;
+  duplicateBody: string;
+  useExisting: (params: { environment: string }) => string;
+  anotherEnvironment: string;
   accessTitle: string;
   deploysUse: (params: { platform: string }) => string;
   personalAccessDependency: string;
@@ -154,9 +156,10 @@ export const deploymentPlatformLinkTranslations = {
     useNamedResource: ({ name }) => `Use ${name}`,
     outcomeUnknown: "The provider has not confirmed whether creation finished",
     outcomeUnknownBody: "Check the provider before choosing another resource. Happier will not create it again.",
-    duplicate: "This provider scope is already linked",
-    useExisting: "Use existing Environment",
-    chooseAnother: "Choose another scope",
+    duplicate: ({ environment }) => `${environment} already deploys here`,
+    duplicateBody: "Use that Environment, or choose another one above.",
+    useExisting: ({ environment }) => `Use ${environment}`,
+    anotherEnvironment: "Another Environment",
     accessTitle: "Deployment access",
     deploysUse: ({ platform }) => `Deploys use this ${platform} connection`,
     personalAccessDependency: "This personal connection must remain available for deployments to work. Removing it or losing provider access stops future deployments.",

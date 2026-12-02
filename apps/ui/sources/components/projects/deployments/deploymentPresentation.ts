@@ -184,6 +184,10 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
   }
 }
 
+const DEPLOYMENT_FAILED_CODE = 'deployment_failed';
+/** The receipt phases that have their own failure words; any other phase keeps the code's recovery. */
+const PHASE_TITLED = { source: true, build: true, activate: true, observe: true, restore: true, cleanup: true, admission: true } as const;
+
 function deployFailureTitle(phase: DeploymentReceiptFailureV1['phase'] | undefined): string {
   switch (phase) {
     case 'source':
@@ -214,7 +218,9 @@ export function deploymentHistoryLead(
   failure: DeploymentReceiptFailureV1 | null | undefined,
 ): Readonly<{ tone: 'danger' | 'warning' | null; text: string }> | null {
   if (receipt.state === 'failed' && failure) {
-    const remedy = readDeploymentRefusalRecovery(failure.code, failure)?.remedy;
+    // The catch-all code says only that it failed; the step it failed at says more (R6 D13: "The build failed").
+    const remedy = failure.code === DEPLOYMENT_FAILED_CODE && failure.phase in PHASE_TITLED ? undefined
+      : readDeploymentRefusalRecovery(failure.code, failure)?.remedy;
     return { tone: 'danger', text: remedy ?? deploymentFailureTitle(failure, receipt.operation) };
   }
   if (receipt.state === 'outcome_unknown' && failure?.code === 'deployment_activation_not_observed') {

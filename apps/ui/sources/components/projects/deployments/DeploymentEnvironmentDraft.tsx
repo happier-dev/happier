@@ -38,6 +38,8 @@ import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
+import { setupShowedDeployReview } from './deploymentSetupDeployReview';
+import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -82,7 +84,7 @@ import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
-import { findWizardEnvironment, type WizardEnvironmentMatch } from './findWizardEnvironment';
+import { findWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -309,6 +311,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [hostSetupOpen, setHostSetupOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
+    // Deploy an app's "Use <Environment>" (R6 D9): the chosen resource already belongs to that Environment, so Setup's press
+    // deploys it, in this dialog, instead of creating another one. Choosing another resource clears it.
+    const [useExisting, setUseExisting] = React.useState<Readonly<{
+      environmentId: string; projectSourceId: string; targetLinkId: string;
+    }> | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{
       environmentId: string;
       projectSourceId: string;
@@ -496,7 +503,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         })();
     const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
-    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
+    React.useEffect(() => { setPlatformProvider(null); setUseExisting(null); }, [platformTarget?.key, source?.revision]);
     const recommendation = resolvePublishTargetRecommendation({ ...recommendationInput,
       explicitTarget: targetKey !== null && targetKey !== OWN_SERVER_TARGET ? { id: targetKey, targetClass: 'platform' } : undefined });
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
@@ -618,6 +625,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
       }
+      if (useExisting) {
+        await deployExisting(useExisting);
+        return;
+      }
       if (!valid || !actions || !chosen?.installationId || saving || !props.lifetime) return;
       setSaving(true);
       setRefusal(null);
@@ -724,10 +735,14 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (stepped && actions.deploy && runtimeTargetLinkId) {
           dispatchedDeploy = true;
           const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
+          const deployRef = !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null;
+          const setupFacts = { environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, machineId: chosen.id,
+            sourceMethod, ref: deployRef };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
-            environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
-            ref: !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null,
-            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod, confirm: confirmFromPress,
+            environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
+            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
+            // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
+            confirm: (request) => setupShowedDeployReview(request, setupFacts) ? Promise.resolve(true) : confirmFromPress(request),
             onDispatch: () => {
               // The receipt answers admission. Keep Setup available for a checkout decision or pre-admission refusal.
               if (handoffTarget) setHandoff(current => current ?? { ...handoffTarget, progress: null });
@@ -772,6 +787,49 @@ export const DeploymentEnvironmentDraft = React.memo(
         setSaving(false);
       }
     };
+
+    // "Use <Environment>" (R6 D9): that Environment's own Deploy, through the same Deploy Action and checkout preparation as
+    // after Create, handing off to its deploy card here. Its review is answered by the press only for what Setup showed.
+    const deployExisting = async (existing: NonNullable<typeof useExisting>) => {
+      if (!actions?.deploy || !props.lifetime || !chosen || saving) return;
+      setSaving(true);
+      setRefusal(null);
+      const handoffTarget = { environmentId: existing.environmentId, projectSourceId: existing.projectSourceId };
+      try {
+        const environment = await readWizardEnvironmentDeploy(props.lifetime, existing);
+        const setupFacts = { environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, machineId: chosen.id,
+          sourceMethod: undefined, ref: sourceIsRepository ? branch : null };
+        const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
+          environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, ref: environment.ref,
+          controllerMachineId: environment.controllerMachineId, platform: onPlatform, sourceMethod: undefined,
+          confirm: (request) => setupShowedDeployReview(request, setupFacts) ? Promise.resolve(true) : confirmFromPress(request),
+          onDispatch: () => setHandoff(current => current ?? { ...handoffTarget, progress: null }),
+          checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation } });
+        const refusedBeforeReceipt = deployed.kind === 'refused'
+          && !DeploymentExecutionFailureDetailsV1Schema.safeParse(deployed.failure?.details).success;
+        if (deployed.kind === 'approval' || refusedBeforeReceipt) {
+          setHandoff(null);
+          if (deployed.kind === 'approval') onApprovalRequested(deployed.artifactId);
+          else setRefusal(deployed);
+          return;
+        }
+        setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
+      } catch (error) {
+        setHandoff(null);
+        if (isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code)) return;
+        setRefusal(readDeploymentActionError(error));
+      } finally {
+        setSaving(false);
+      }
+    };
+    const chooseExisting = useEventCallback((existing: Readonly<{ environment: DeploymentEnvironmentRefV1; targetLinkId: string }>) => {
+      setUseExisting({ environmentId: existing.environment.environmentId, projectSourceId: existing.environment.projectSourceId,
+        targetLinkId: existing.targetLinkId });
+    });
+    const preparePlatform = useEventCallback((prepared: Parameters<typeof setPlatformProvider>[0]) => {
+      setUseExisting(null);
+      setPlatformProvider(prepared);
+    });
 
     // Turning on a plugin happens in Plugins; a hosted flow steps aside first. A tile that goes there is an action
     // among the choices, never one of them (DESIGN-ACCEPT-2 M1, lab jdF-where).
@@ -892,12 +950,14 @@ export const DeploymentEnvironmentDraft = React.memo(
       : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
       : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
       : onPlatform && platformProvider === null ? platformWaitingFor : null;
+    const deployFailed = handoffPhase?.phase === 'failed';
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);
     });
     const pressStep = useEventCallback(() => {
-      // The deploy card is the step now: Done leaves it running (it keeps going), as closing the dialog does.
-      if (draftStep === 'deploying') { props.onDiscard(); return; }
+      // The deploy card is the step now: Done leaves it running (it keeps going), as closing the dialog does. A failed deploy's
+      // primary is its recovery: the Environment, where its log, its fix and Deploy again are (R6 D13).
+      if (draftStep === 'deploying') { if (deployFailed) openHandoffEnvironment(); else props.onDiscard(); return; }
       if (draftStep !== 'where') { void save(); return; }
       if (!whereReady) return;
       setConfigureVisited(true);
@@ -941,11 +1001,15 @@ export const DeploymentEnvironmentDraft = React.memo(
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
         ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : reviewingDeploy ? t('newApp.deploy.deploy')
             : createOutcomeUnknown || partialEnvironment ? saveAction.title
+            : useExisting ? t('newApp.deploy.deploy')
             : platformSetup?.primary ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
+            : useExisting ? saving
             : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
-        : draftStep === 'deploying' ? { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
+        : draftStep === 'deploying' ? deployFailed ? { title: t('projects.deployments.openEnvironment'), disabled: false, loading: false,
+          testID: 'project-deployments.draft.openEnvironment' }
+          : { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
     const runsOnTitle = onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : null;
@@ -972,11 +1036,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
       // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
-      // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3).
-      secondary: handoffPhase ? { title: t('projects.deployments.openEnvironment'),
+      // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3). Failed, it is the
+      // primary itself (R6 D13), so it is not said twice.
+      secondary: handoffPhase && !deployFailed ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoffPhase, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
@@ -1297,7 +1362,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
               lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
-              initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
+              initialTargetKey={platformTarget.key} onPrepared={preparePlatform}
+              {...(stepped ? { onUseExistingEnvironment: chooseExisting } : {})}
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
@@ -1633,6 +1699,12 @@ export const DeploymentEnvironmentDraft = React.memo(
         value: <FieldValue mark={<PluginMark title={platformTarget.title} pluginId={platformTarget.pluginId} size="glyph" />}
           value={platformProvider.reviewNotice} /> }] : []),
     ];
+    // What the hand-off's card is about (lab dt10): the app, who builds it (the platform; the Machine an upload is built on,
+    // as Details says; the Machine that runs it), and the branch Setup named.
+    const handoffBuilder = chosen && (!onPlatform || codeMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
+      : onPlatform && runsOnTitle ? { name: runsOnTitle, machine: false } : null;
+    const handoffSubject = { appName, builder: handoffBuilder, what: sourceIsRepository ? branch : null,
+      environmentTitle: name.trim() || t('projects.deployments.newEnvironment') };
     const stepResult = stepped && resultLine ? (
       <ItemGroup surface="none" header="none" testID="project-deployments.draft.result">
         <BareSectionContent>
@@ -1825,13 +1897,15 @@ export const DeploymentEnvironmentDraft = React.memo(
             </ItemGroup>
           ) : null}
           {handoff && props.lifetime ? (
-            // The Environment page's own deploy card, on its own sheet as the page draws it.
+            // The Environment page's own deploy card, on its own sheet as the page draws it; a canceled deploy is the
+            // unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside without remounting the card.
             <View style={draftStep === 'deploying' ? null : styles.hiddenStep}>
-              <ItemGroup testID="project-deployments.draft.handoff.card">
+              <ItemGroup testID="project-deployments.draft.handoff.card"
+                {...(handoffPhase?.phase === 'cancelled' ? { surface: 'none' as const, header: 'none' as const } : {})}>
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
-                  platformTitle={onPlatform ? runsOnTitle : null} onOpenEnvironment={openHandoffEnvironment} onPhase={onHandoffPhase}
-                  onApprovalRequested={onApprovalRequested} />
+                  platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
+                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} />
               </ItemGroup>
             </View>
           ) : null}

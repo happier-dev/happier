@@ -59,3 +59,23 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
   if (partial) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
   return null;
 }
+
+/**
+ * Deploy an app's "Use <Environment>" (R6 D9): the Environment that already deploys the chosen resource, read once at the
+ * press for what its own Deploy needs (its controller and, for a repository, the branch it deploys).
+ */
+export async function readWizardEnvironmentDeploy(lifetime: ServerAccountScopeLifetime, environment: Readonly<{
+  projectSourceId: string;
+  environmentId: string;
+}>): Promise<Readonly<{ controllerMachineId: string; ref: string | null; name: string }>> {
+  const transport = createDeploymentReadTransport(lifetime);
+  const detail = await transport.readEnvironment({ ...lifetime.scope, projectSourceId: environment.projectSourceId },
+    environment.environmentId, { signal: new AbortController().signal });
+  if (!detail.ok) {
+    const { code, retryable, ...failure } = detail.failure;
+    throw new HappyError(code, retryable, { code, ...failure });
+  }
+  const { definition, name } = detail.value.content;
+  return { controllerMachineId: detail.value.environment.controllerMachineId,
+    ref: definition.kind === 'repository' ? definition.ref : null, name };
+}

@@ -77,6 +77,8 @@ const HOUR = 3_600_000;
 const SPECIMEN_NOW = Date.now();
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
 const NO_OP = () => {};
+/** What Setup named for the hand-off card specimen (lab dt10: "Deploying storefront", "Cloudflare builds main at …"). */
+const HANDOFF_SUBJECT = { appName: 'storefront', builder: { name: 'Cloudflare', machine: false }, what: 'main', environmentTitle: 'Production' };
 const RAILPACK_BUILD: DeploymentRailpackBuildV1 = {
   service: 'web', platform: 'linux/amd64', root: 'apps/web', framework: 'node', start: 'npm start', port: 3000,
   railpackVersion: '0.44.0', frontend: 'ghcr.io/railwayapp/railpack-frontend:v0.44.0',
@@ -1138,11 +1140,12 @@ export function DeploymentsSpecimen(
     </ListPresentationProvider>;
   }
   if (props.state.startsWith('prepare-railpack')) return <RailpackPrepareSpecimen state={props.state} />;
-  // `?state=handoff&receipt=running|succeeded|failed`: Deploy an app's hand-off card over the same fixture reads.
+  // `?state=handoff&receipt=running|succeeded|failed|cancelled`: Deploy an app's hand-off card over the same fixture reads.
   if (props.state === 'handoff') return <ListPresentationProvider value="page" pageInsets="contained">
     <ItemGroup>
       <DeploymentFirstDeployCardView serverId="home" environmentId="environment-production" accountId={ACCOUNT} phone={false}
-        platformTitle={null} controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP}
+        platformTitle="Cloudflare Workers" subject={HANDOFF_SUBJECT}
+        controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP}
         cancel={actions.cancel} />
     </ItemGroup>
   </ListPresentationProvider>;

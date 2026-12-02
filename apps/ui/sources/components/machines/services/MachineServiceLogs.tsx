@@ -446,15 +446,20 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
 
 /**
  * The band's newest `count` lines that carry text: a blank line spends a numbered row on nothing in a six-line
- * preview (DR4 D6). The whole log, blank lines included, stays one press away.
+ * preview (DR4 D6). A runtime's stack frames and version footer ("    at ModuleJob.run (node:internal/…)", "Node.js
+ * v24") would fill the preview with its internals, so it keeps the error they belong to instead (R6 D13). The whole
+ * log, blank lines and frames included, stays one press away.
  */
 function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number): readonly ForgeCiLogLineV1[] {
   const shown: ForgeCiLogLineV1[] = [];
   for (let index = lines.length - 1; index >= 0 && shown.length < count; index -= 1) {
-    if (lines[index]!.plainText.trim().length > 0) shown.push(lines[index]!);
+    const text = lines[index]!.plainText;
+    if (text.trim().length > 0 && !RUNTIME_INTERNALS.test(text)) shown.push(lines[index]!);
   }
   return shown.reverse();
 }
+/** A stack frame line, or the runtime's own version footer after an uncaught error. */
+const RUNTIME_INTERNALS = /^\s+at\s|^Node\.js v\d/u;
 
 /** The newest line rises 4 px as it fades in (lab siaR3 `r3-log`), on the owner's fast duration and standard curve. */
 function logLineRise() {
