@@ -22,7 +22,7 @@ import { ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSch
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, ExternalActionRequesterInvocationV1Schema,
-    type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+    type ExternalActionRequesterInvocationV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
@@ -49,7 +49,7 @@ import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
@@ -182,6 +182,102 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
         readArtifacts: async artifactIds => (await account.readArtifactContents(artifactIds, { ...(signal ? { signal } : {}) }))
             .map(read => read.status === 'fulfilled' ? read.value : null),
     };
+}
+
+type TelemetryCollectorKeyPinFlight = {
+    promise: Promise<readonly TelemetryCollectorKeyPinV1[]>;
+    controller: AbortController;
+    waiters: number;
+};
+const inFlightTelemetryCollectorKeyPins = new WeakMap<ServerAccountScopeLifetime, Map<string, TelemetryCollectorKeyPinFlight>>();
+
+/** Join concurrent identical collector key-pin reads for the same Account lifetime; no TTL cache. */
+export async function readAccountTelemetryCollectorKeyPins(
+    account: LazyActionAccountContext,
+    environmentIds: readonly string[],
+    signal?: AbortSignal,
+): Promise<TelemetryCollectorKeyPinV1[]> {
+    signal?.throwIfAborted();
+    const ownerLifetime = readServerAccountScopeOwnerLifetime(account.accountLifetime);
+    const canonicalIds = [...new Set(environmentIds)].sort();
+    const key = JSON.stringify(canonicalIds);
+    let flights = inFlightTelemetryCollectorKeyPins.get(ownerLifetime);
+    if (!flights) {
+        flights = new Map();
+        inFlightTelemetryCollectorKeyPins.set(ownerLifetime, flights);
+    }
+    let flight = flights.get(key);
+    if (flight?.controller.signal.aborted) {
+        flights.delete(key);
+        flight = undefined;
+    }
+    if (!flight) {
+        const controller = new AbortController();
+        const sharedPromise = readTelemetryCollectorKeyPinsV1(
+            canonicalIds,
+            createTelemetryCollectorKeyPinPorts(account, controller.signal),
+        ).finally(() => {
+            if (flights?.get(key)?.promise === sharedPromise) {
+                flights.delete(key);
+                if (flights.size === 0) inFlightTelemetryCollectorKeyPins.delete(ownerLifetime);
+            }
+        });
+        flight = { promise: sharedPromise, controller, waiters: 0 };
+        flights.set(key, flight);
+    }
+    flight.waiters += 1;
+    let released = false;
+    const releaseWaiter = () => {
+        if (released) return;
+        released = true;
+        flight!.waiters -= 1;
+        if (flight!.waiters <= 0) {
+            if (flights?.get(key) === flight) {
+                flights.delete(key);
+                if (flights.size === 0) inFlightTelemetryCollectorKeyPins.delete(ownerLifetime);
+            }
+            flight!.controller.abort();
+        }
+    };
+    const awaitFlight = (): Promise<readonly TelemetryCollectorKeyPinV1[]> => {
+        if (!signal) return flight!.promise;
+        return new Promise((resolve, reject) => {
+            const onAbort = () => {
+                releaseWaiter();
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+            flight!.promise.then(
+                (value) => {
+                    signal.removeEventListener('abort', onAbort);
+                    resolve(value);
+                },
+                (error) => {
+                    signal.removeEventListener('abort', onAbort);
+                    reject(error);
+                },
+            );
+        });
+    };
+    try {
+        const pins = await awaitFlight();
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        if (canonicalIds.length === environmentIds.length && canonicalIds.every((id, index) => id === environmentIds[index])) {
+            return [...pins];
+        }
+        const byId = new Map(pins.map((pin) => [pin.environmentId, pin]));
+        return environmentIds.map((id) => byId.get(id)!);
+    } finally {
+        if (!released) {
+            released = true;
+            flight.waiters -= 1;
+        }
+    }
 }
 
 /** Home's exact read; `notFound` is its answer that this Account sees no such Machine. */
@@ -385,8 +481,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 // The sealing owner refuses a Home-delivered key its Environment content does not pin.
                 const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root)
-                    ? await readTelemetryCollectorKeyPinsV1(telemetryRead.telemetryCollector.environmentIds,
-                        createTelemetryCollectorKeyPinPorts(account, params.signal)) : undefined;
+                    ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal) : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: codecMaterial, installationPublicKey, randomBytes: getRandomBytes,

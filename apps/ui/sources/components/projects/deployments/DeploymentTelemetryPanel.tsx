@@ -84,7 +84,7 @@ const ALL_LLM_CALLS: TelemetryAppLlmCallSelection = {};
  * sheet. Set up, it shows what the collector kept for the chosen window: Endpoints, Traces (a row opens its request),
  * Logs and Queries, the selected view follows its collector while open. Settings is in its "…".
  */
-export function DeploymentTelemetryPanel(
+export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryPanel(
   props: Readonly<{
     detail: DeploymentEnvironmentDetailV1;
     lifetime: ServerAccountScopeLifetime | null;
@@ -158,7 +158,7 @@ export function DeploymentTelemetryPanel(
       onOpenSettings={canManage && lifetime ? open : null}
     />
   );
-}
+});
 
 type WindowId = 'hour' | 'day' | 'week';
 const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
@@ -285,7 +285,7 @@ export function useTelemetryCaptureList(
   };
 }
 
-function DeploymentTelemetryTabs(props: Readonly<{
+const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(props: Readonly<{
   detail: DeploymentEnvironmentDetailV1;
   lifetime: ServerAccountScopeLifetime | null;
   collectorId: string;
@@ -316,8 +316,21 @@ function DeploymentTelemetryTabs(props: Readonly<{
       serverIdentityId: environment.serverId, collectorMachineId: collectorId })
     : null, [invoke, lifetime, environment.id, environment.serverId, collectorId]);
   const capabilities = resolveDeploymentTelemetryCapabilitiesV1(detail.content.telemetry);
-  const tabIds: readonly TelemetryTab[] = [...CAPTURE_TAB_IDS, ...(capabilities.appLlmCost ? ['llmCalls' as const] : []),
-    ...(capabilities.metrics ? ['metrics' as const] : [])];
+  const tabIdsKey = [...CAPTURE_TAB_IDS, ...(capabilities.appLlmCost ? ['llmCalls'] : []),
+    ...(capabilities.metrics ? ['metrics'] : [])].join(',');
+  const tabIds = React.useMemo<readonly TelemetryTab[]>(
+    () => tabIdsKey.split(',') as TelemetryTab[],
+    [tabIdsKey],
+  );
+  const tabItems = React.useMemo(
+    () => tabIds.map(id => ({ id, label: TAB_LABELS[id]() })),
+    [tabIds, locale],
+  );
+  const windowTabs = React.useMemo<readonly { id: WindowId; label: string }[]>(() => [
+    { id: 'hour', label: t('deploymentTelemetry.window.hour') },
+    { id: 'day', label: t('deploymentTelemetry.window.day') },
+    { id: 'week', label: t('deploymentTelemetry.window.week') },
+  ], [locale]);
   const [chosenTab, setTab] = React.useState<TelemetryTab>('endpoints');
   // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
   const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
@@ -326,6 +339,13 @@ function DeploymentTelemetryTabs(props: Readonly<{
     reads: TelemetryCaptureReads;
     selection: TelemetryAppLlmCallSelection;
   }> | null>(null);
+  const onSelectTab = React.useCallback((id: TelemetryTab) => { setTab(id); setOpenTrace(null); }, []);
+  const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
+  const onOpenSettingsProp = props.onOpenSettings;
+  const onOpenSettingsMenu = React.useMemo(
+    () => onOpenSettingsProp ? () => onOpenSettingsProp(reads?.status) : null,
+    [onOpenSettingsProp, reads?.status],
+  );
   const collectorStatus = useMachineServiceResource({
     accountLifetime: lifetime,
     reference: active && demandCollectorStatus ? reads?.statusReference() ?? null : null,
@@ -521,10 +541,10 @@ function DeploymentTelemetryTabs(props: Readonly<{
             testIDPrefix="project-deployments.telemetry.tab"
             segmentSizing="content"
             activeTabId={tab}
-            tabs={tabIds.map(id => ({ id, label: TAB_LABELS[id]() }))}
+            tabs={tabItems}
             // Six views outgrow a phone: the trailing ones move behind More, the selected one stays (D44).
             overflow={{ label: t('common.more'), testID: 'project-deployments.telemetry.tab.more' }}
-            onSelectTab={(id) => { setTab(id); setOpenTrace(null); }}
+            onSelectTab={onSelectTab}
           />
         )}
         status={(
@@ -540,13 +560,11 @@ function DeploymentTelemetryTabs(props: Readonly<{
               testIDPrefix="project-deployments.telemetry.window"
               segmentSizing="content"
               activeTabId={windowId}
-              tabs={[{ id: 'hour', label: t('deploymentTelemetry.window.hour') },
-                { id: 'day', label: t('deploymentTelemetry.window.day') },
-                { id: 'week', label: t('deploymentTelemetry.window.week') }]}
-              onSelectTab={(id) => { setWindowId(id); setOpenTrace(null); }}
+              tabs={windowTabs}
+              onSelectTab={onSelectWindow}
             />
-            {props.onOpenSettings || addTelemetry || clear
-              ? <TelemetryMenu onOpenSettings={props.onOpenSettings ? () => props.onOpenSettings?.(reads?.status) : null}
+            {onOpenSettingsMenu || addTelemetry || clear
+              ? <TelemetryMenu onOpenSettings={onOpenSettingsMenu}
                   onAddTelemetry={addTelemetry}
                   openingSetup={openingSetup} onClear={clear} /> : null}
           </View>
@@ -585,7 +603,7 @@ function DeploymentTelemetryTabs(props: Readonly<{
     </View>
     </PageContentColumn>
   );
-}
+});
 
 /**
  * The one "…" of a capture view, on an Environment's Telemetry tab and a checkout's Dev servers page: its rare

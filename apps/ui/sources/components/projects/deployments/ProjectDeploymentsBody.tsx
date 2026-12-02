@@ -339,11 +339,15 @@ const ProjectDeploymentsPage = React.memo(
       allItems.find((item) => item.environment.id === environmentId)?.title ??
       null;
     // A variable reference names its sibling Environment from this page's own list, never a second read.
+    const referenceEnvironmentsKey = items.map(item => `${item.environment.id}\0${item.title}\0${(item.runtimeTargetLink?.machines ?? []).join(',')}`).join('\n');
+    const itemsRef = React.useRef(items);
+    itemsRef.current = items;
     const referenceEnvironments = React.useMemo(
-      () => new Map(items.map(item => [item.environment.id, {
+      () => new Map(itemsRef.current.map(item => [item.environment.id, {
         name: item.title, machineIds: item.runtimeTargetLink?.machines ?? [],
       }])),
-      [items],
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [referenceEnvironmentsKey],
     );
     const environmentTitle = React.useCallback(
       (id: string) => referenceEnvironments.get(id)?.name ?? null,
@@ -435,10 +439,38 @@ const ProjectDeploymentsPage = React.memo(
     // returns to the list.
     const leaveDeleted = React.useCallback(() => {
       const deletedId = selectionRef.current.environmentId;
-      const next = !phone && deletedId ? environmentAfterDelete(items, deletedId, props.sourceId) : null;
+      const next = !phone && deletedId ? environmentAfterDelete(itemsRef.current, deletedId, props.sourceId) : null;
       setSelection(next ? { environmentId: next, deploymentId: null } : NOTHING_SELECTED);
       void refresh();
-    }, [items, phone, props.sourceId, refresh, setSelection]);
+    }, [phone, props.sourceId, refresh, setSelection]);
+    const openHostProject = React.useCallback(() => router.push(projectSourceRoute(props.sourceId)), [props.sourceId, router]);
+    const hostProjectName = sourceRead.source?.source.name ?? null;
+    const hostProject = React.useMemo(
+      () => props.workspaceRef == null && hostProjectName !== null ? { name: hostProjectName, onOpen: openHostProject } : null,
+      [hostProjectName, openHostProject, props.workspaceRef],
+    );
+    const openPromotionReceipt = React.useCallback(
+      (targetEnvironmentId: string, deploymentId: string) => setSelection({ environmentId: targetEnvironmentId, deploymentId }),
+      [setSelection],
+    );
+    const createProduction = React.useMemo(
+      () => canCreate ? (onCreated: (environmentId: string) => void) => startDraft(null, onCreated) : undefined,
+      [canCreate, startDraft],
+    );
+    const openDetailReceipt = React.useCallback(
+      (deploymentId: string) => setSelection({ environmentId, deploymentId }),
+      [environmentId, setSelection],
+    );
+    const openDetailDatabase = React.useCallback(
+      (database: string) => setSelection({ environmentId, deploymentId: null, database }),
+      [environmentId, setSelection],
+    );
+    const detachReview = React.useMemo(
+      () => routeDetachTarget
+        ? { targetLinkId: routeDetachTarget, onOpened: () => router.setParams({ deploymentDetachTarget: undefined }) }
+        : undefined,
+      [routeDetachTarget, router],
+    );
 
     if (!selection.defaults && !environmentId && !retained && status === 'unavailable') {
       const failureCode = readFailure?.code ?? null;
@@ -539,7 +571,6 @@ const ProjectDeploymentsPage = React.memo(
     // An open Environment means the Project has one, so the page stands beside the column from the first paint rather
     // than in a split with an empty rail until its list answers (PAGE-ACCEPT-176 R12-D3: the detail pane's 0.14 shift).
     const besideList = usesServicesColumn && (allItems.length > 0 || environmentId !== null);
-    const openHostProject = () => router.push(projectSourceRoute(props.sourceId));
     const detail =
       selection.defaults ? <ProjectDeploymentDefaultsSettings key={`defaults:${props.serverId}:${props.accountId}:${props.sourceId}`}
         lifetime={props.lifetime} sourceId={props.sourceId} demand={props.demand} environments={triggerEnvironments}
@@ -562,8 +593,8 @@ const ProjectDeploymentsPage = React.memo(
           rollback={props.actions?.rollback ?? null}
           cancel={props.actions?.cancel ?? null}
           promote={props.actions?.promote ?? null}
-          onOpenPromotionReceipt={(environmentId, deploymentId) => setSelection({ environmentId, deploymentId })}
-          onCreateProduction={canCreate ? onCreated => startDraft(null, onCreated) : undefined}
+          onOpenPromotionReceipt={openPromotionReceipt}
+          onCreateProduction={createProduction}
           deploy={props.actions?.deploy ?? null}
           teardown={props.actions?.teardown ?? null}
           readLogs={props.actions?.readLogs ?? null}
@@ -572,7 +603,7 @@ const ProjectDeploymentsPage = React.memo(
           linkPath={buildDeploymentEnvironmentHref({ serverId: props.serverId, projectSourceId: props.sourceId,
             environmentId, deploymentId: selection.deploymentId })}
           review={review}
-          onOpenReceipt={(deploymentId) => setSelection({ environmentId, deploymentId })}
+          onOpenReceipt={openDetailReceipt}
         />
       ) : selection.database ? (
         <DeploymentDatabasePage
@@ -589,7 +620,7 @@ const ProjectDeploymentsPage = React.memo(
           restore={props.actions?.restore ?? null}
           setBindings={props.actions?.setBindings ?? null}
           onBack={back}
-          onOpenReceipt={(deploymentId) => setSelection({ environmentId, deploymentId })}
+          onOpenReceipt={openDetailReceipt}
           onNavigate={(next) => {
             setSelection({ environmentId, deploymentId: null });
             navigateEnvironment(next);
@@ -601,8 +632,7 @@ const ProjectDeploymentsPage = React.memo(
           workspaceRef={props.workspaceRef}
           sourceRead={sourceRead}
           // Outside a Project page the meta line names the Project this route hosts (its Source) and opens it.
-          project={props.workspaceRef == null && sourceRead.source
-            ? { name: sourceRead.source.source.name, onOpen: openHostProject } : null}
+          project={hostProject}
           // One Prepare with an agent per page (QA-DEPLOY #23, lab rdProj-proj): the Environments list's, while it stands.
           preparationInList={!besideList && newWorkEnabled && sourceAvailable && Boolean(props.lifetime)}
           controller={props.controller}
@@ -613,8 +643,8 @@ const ProjectDeploymentsPage = React.memo(
           phone={phone}
           deploy={props.actions?.deploy ?? null}
           promote={props.actions?.promote ?? null}
-          onOpenPromotionReceipt={(environmentId, deploymentId) => setSelection({ environmentId, deploymentId })}
-          onCreateProduction={canCreate ? onCreated => startDraft(null, onCreated) : undefined}
+          onOpenPromotionReceipt={openPromotionReceipt}
+          onCreateProduction={createProduction}
           review={review}
           environmentTitle={environmentTitle}
           referenceEnvironments={referenceEnvironments}
@@ -633,12 +663,9 @@ const ProjectDeploymentsPage = React.memo(
           onDeleted={leaveDeleted}
           destination={destination}
           onNavigate={navigateEnvironment}
-          detachReview={routeDetachTarget ? { targetLinkId: routeDetachTarget,
-            onOpened: () => router.setParams({ deploymentDetachTarget: undefined }) } : undefined}
-          onOpenReceipt={(deploymentId) =>
-            setSelection({ environmentId, deploymentId })
-          }
-          onOpenDatabase={(database) => setSelection({ environmentId, deploymentId: null, database })}
+          detachReview={detachReview}
+          onOpenReceipt={openDetailReceipt}
+          onOpenDatabase={openDetailDatabase}
         />
       ));
     const scale = Math.max(1, fontScale);

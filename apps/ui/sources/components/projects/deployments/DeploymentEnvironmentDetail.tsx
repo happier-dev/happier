@@ -516,6 +516,26 @@ export const DeploymentEnvironmentDetail = React.memo(
       deploymentEnvironment: triggerDeploymentEnvironment,
       sourceAudience: projectSource.audience,
     });
+    const refreshEnvironment = environment.refresh;
+    const onEnvironmentChanged = React.useCallback(() => {
+      void refreshEnvironment();
+    }, [refreshEnvironment]);
+    const servingTelemetryFacts = React.useMemo(() => {
+      if (tab !== 'telemetry' || !detail || activeReceipt?.deployment.id !== activeId) return [];
+      return activeReceipt.content.machineResults.flatMap(member => {
+        const version = detail.memberVersions[member.machineId];
+        return member.currentDeploymentId === activeId && version?.state === 'active' && !version.uncertain
+          && version.installationId === member.installationId && version.deploymentId === activeId
+          ? member.telemetrySampling ?? [] : [];
+      });
+    }, [tab, detail, activeReceipt, activeId]);
+    const appAuthoredSampling = servingTelemetryFacts.some(fact => fact.provenance === 'authored');
+    const appCollectorServicesKey = [...new Set(servingTelemetryFacts
+      .filter(fact => fact.collectorOrigin === 'appOwned').map(fact => fact.service))].join('\0');
+    const appCollectorServices = React.useMemo(
+      () => appCollectorServicesKey === '' ? EMPTY_APP_COLLECTOR_SERVICES : appCollectorServicesKey.split('\0'),
+      [appCollectorServicesKey],
+    );
 
     if (!detail) {
       // Shaped like the page while the Environment read settles (R5); a failed read is one card with Retry.
@@ -586,16 +606,6 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const machineName = (machineId: string) =>
       machineNames[machineId] ?? t('projects.deployments.aMachine');
-    const servingTelemetryFacts = tab === 'telemetry' && activeReceipt?.deployment.id === activeId
-      ? activeReceipt.content.machineResults.flatMap(member => {
-        const version = detail.memberVersions[member.machineId];
-        return member.currentDeploymentId === activeId && version?.state === 'active' && !version.uncertain
-          && version.installationId === member.installationId && version.deploymentId === activeId
-          ? member.telemetrySampling ?? [] : [];
-      }) : [];
-    const appAuthoredSampling = servingTelemetryFacts.some(fact => fact.provenance === 'authored');
-    const appCollectorServices = [...new Set(servingTelemetryFacts
-      .filter(fact => fact.collectorOrigin === 'appOwned').map(fact => fact.service))];
     // What serves is live at its address; a first deploy that serves ends there (P60 §1 step 5): its address
     // leads the page and Open is the one primary until the Environment has deployed again.
     // The active receipt serves by definition; the live-address owner decides which states and Domains count.
@@ -1789,7 +1799,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   member.activation === 'succeeded' && member.currentDeploymentId === activeId
                   && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))
                 : undefined}
-              environmentName={detail.content.name} onApproval={review.request} onChanged={() => { void environment.refresh(); }} />
+              environmentName={detail.content.name} onApproval={review.request} onChanged={onEnvironmentChanged} />
             </React.Suspense>
           ) : tab === 'permissions' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.permissions.loading" />}>
@@ -2118,6 +2128,7 @@ const styles = StyleSheet.create((theme) => ({
 type DeploymentService = Readonly<{ name: string; reference: string | null }>;
 const NO_SERVICES: readonly DeploymentService[] = [];
 const NO_STARTED_SERVICES: readonly string[] = [];
+const EMPTY_APP_COLLECTOR_SERVICES: readonly string[] = Object.freeze([]);
 const LOGS_COMPANION: readonly EnvironmentCompanionId[] = Object.freeze(['logs']);
 const NO_COMPANION: readonly EnvironmentCompanionId[] = Object.freeze([]);
 

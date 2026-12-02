@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/database-protocol';
@@ -43,7 +44,7 @@ function readExceptionFacts(snapshot: PluginUiResourceSnapshot | null) {
 }
 
 /** The latest issue facts follow the selected Account and remain readable when the collector is offline. */
-export function TelemetryExceptionSummary(props: Readonly<{
+export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionSummary(props: Readonly<{
   active: boolean;
   environmentId: string;
   lifetime: ServerAccountScopeLifetime | null;
@@ -52,14 +53,15 @@ export function TelemetryExceptionSummary(props: Readonly<{
   const router = useRouter();
   const { projection, accountLifetime } = useAppShellPluginUiDeclarationSources();
   const serverId = props.lifetime?.scope.serverId;
+  const lifetimeScope = props.lifetime?.scope;
   const declaration = readPluginUiResourceProjection(projection?.resourcesById, RESOURCE);
-  const binding = accountLifetime && serverId && areServerAccountScopesEqual(props.lifetime?.scope, accountLifetime.scope) && declaration
+  const binding = React.useMemo(() => accountLifetime && serverId && areServerAccountScopesEqual(lifetimeScope, accountLifetime.scope) && declaration
     ? resolvePluginContextualResourceBinding({ projection, accountLifetime, machineId: null, serverId,
       requireReadAuthority: true, isCurrent: accountLifetime.isCurrent }, declaration, {
       kind: 'surface', mountInstanceKey: `environment-issues:${props.environmentId}`,
       launchInput: { entity: 'service', serverId, environmentIds: [props.environmentId], includeTrend: false },
     })
-    : null;
+    : null, [accountLifetime, declaration, lifetimeScope, projection, props.environmentId, serverId]);
   const render = (snapshot: PluginUiResourceSnapshot | null, refresh?: () => Promise<void>) => {
     const facts = readExceptionFacts(snapshot);
     const count = facts?.[TELEMETRY_OPEN_ISSUES_FIELD.id]?.value;
@@ -101,7 +103,7 @@ export function TelemetryExceptionSummary(props: Readonly<{
       {(snapshot, controls) => render(snapshot, controls.refresh)}
     </PluginContextualResourceState>
   </PluginContextualResourceStoreProvider> : render(null);
-}
+});
 
 const styles = StyleSheet.create({
   edge: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },

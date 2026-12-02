@@ -59,9 +59,13 @@ function useDeploymentLeaseBinding<L extends DeploymentReadLeaseV1<unknown>>(
     }> | null>(null);
     // Acquire only after commit: abandoned/StrictMode renders own no demand.
     React.useEffect(() => {
-        const lease = acquire?.(currentDemand.current) ?? null;
+        if (!acquire) {
+            setBinding(current => current === null ? null : null);
+            return;
+        }
+        const lease = acquire(currentDemand.current);
         setBinding({ acquire, lease });
-        return () => { lease?.release(); };
+        return () => { lease.release(); };
     }, [acquire]);
     // A changed resource cannot briefly disclose the previous resource's body.
     return binding?.acquire === acquire ? binding.lease : null;
