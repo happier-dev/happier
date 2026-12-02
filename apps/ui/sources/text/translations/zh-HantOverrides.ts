@@ -14660,6 +14660,7 @@ settingsSession: {
       addNameOrPortClashBody: '新增此應用程式前，請查看符合條件的服務。',
             settingsSections: deploymentSettingsTranslations['zh-Hant'],
             platformLink: deploymentPlatformLinkTranslations['zh-Hant'],
+            targetLinkShareDescription: "訪客可以檢視此連結的資料庫與紀錄（包含重新連結或搬移後），但無法編輯。",
             promotion: deploymentPromotionTranslations['zh-Hant'],
             review: {
                 localFolder: "本機資料夾",

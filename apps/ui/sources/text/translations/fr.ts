@@ -19959,6 +19959,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['fr'],
       settingsSections: deploymentSettingsTranslations['fr'],
         platformLink: deploymentPlatformLinkTranslations['fr'],
+        targetLinkShareDescription: "Les invités peuvent consulter la base de données et les reçus de ce lien, y compris après une reconnexion ou un déplacement. Ils ne peuvent pas modifier.",
         promotion: deploymentPromotionTranslations['fr'],
         healthTitle: "Santé",
         healthUp: "Opérationnel",

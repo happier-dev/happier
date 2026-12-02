@@ -20178,6 +20178,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['de'],
       settingsSections: deploymentSettingsTranslations['de'],
             platformLink: deploymentPlatformLinkTranslations['de'],
+            targetLinkShareDescription: "Gäste können die Datenbank und Belege dieses Links lesen, auch nach einer Neuverknüpfung oder einem Umzug. Sie können nichts bearbeiten.",
             promotion: deploymentPromotionTranslations['de'],
             healthTitle: "Zustand",
             healthUp: "In Ordnung",

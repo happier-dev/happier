@@ -20085,6 +20085,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['es'],
       settingsSections: deploymentSettingsTranslations['es'],
         platformLink: deploymentPlatformLinkTranslations['es'],
+        targetLinkShareDescription: "Los invitados pueden leer la base de datos y los comprobantes de este enlace, incluso después de volver a vincularlo o moverlo. No pueden editar.",
         promotion: deploymentPromotionTranslations['es'],
         healthTitle: "Estado",
         healthUp: "Correcto",

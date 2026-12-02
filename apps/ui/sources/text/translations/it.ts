@@ -20087,6 +20087,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['it'],
       settingsSections: deploymentSettingsTranslations['it'],
         platformLink: deploymentPlatformLinkTranslations['it'],
+        targetLinkShareDescription: "Gli ospiti possono leggere il database e le ricevute di questo collegamento, anche dopo un nuovo collegamento o uno spostamento. Non possono modificare.",
         promotion: deploymentPromotionTranslations['it'],
         healthTitle: "Stato",
         healthUp: "Funziona",

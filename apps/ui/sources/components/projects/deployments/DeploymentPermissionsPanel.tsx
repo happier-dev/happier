@@ -353,8 +353,9 @@ function DeploymentTargetLinkSharingRows(props: Readonly<{
   const platformTitle = useDeploymentPlatformTargetTitles(props.lifetime, anyPlugin);
   const environmentName = props.detail.content.name;
   const prefix = 'project-deployments.environment.permissions.targetLinks';
+  const shareDescription = t('projects.deployments.targetLinkShareDescription');
   return (
-    <ItemGroup testID={prefix} title={t('common.share')}>
+    <ItemGroup testID={prefix} title={t('common.share')} description={shareDescription}>
       {props.links.map((row) => {
         const content = row.content ?? openedById.get(row.targetLink.id)?.content;
         const targetPlatform = row.targetLink.source.kind === 'plugin' ? platformTitle(row.targetLink.source) : null;
@@ -377,6 +378,7 @@ function DeploymentTargetLinkSharingRows(props: Readonly<{
                 kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
                 name,
                 kindLabel,
+                description: shareDescription,
                 ...(environmentName && environmentName !== name ? { subtitle: environmentName } : {}),
                 scope: props.scope,
               });

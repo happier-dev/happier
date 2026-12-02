@@ -19910,6 +19910,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['pl'],
       settingsSections: deploymentSettingsTranslations['pl'],
         platformLink: deploymentPlatformLinkTranslations['pl'],
+        targetLinkShareDescription: "Goście mogą odczytywać bazę danych i potwierdzenia tego połączenia, również po ponownym połączeniu lub przeniesieniu. Nie mogą edytować.",
         promotion: deploymentPromotionTranslations['pl'],
         healthTitle: "Stan",
         healthUp: "Działa",

@@ -20191,6 +20191,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['pt'],
       settingsSections: deploymentSettingsTranslations['pt'],
         platformLink: deploymentPlatformLinkTranslations['pt'],
+        targetLinkShareDescription: "Os convidados podem ler a base de dados e os recibos desta ligação, mesmo depois de voltar a ligar ou mover. Não podem editar.",
         promotion: deploymentPromotionTranslations['pt'],
         healthTitle: "Saúde",
         healthUp: "Funcionando",

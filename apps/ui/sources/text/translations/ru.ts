@@ -20039,6 +20039,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['ru'],
       settingsSections: deploymentSettingsTranslations['ru'],
         platformLink: deploymentPlatformLinkTranslations['ru'],
+        targetLinkShareDescription: "Гости могут просматривать базу данных и квитанции этой связи, в том числе после повторной привязки или переноса. Редактировать они не могут.",
         promotion: deploymentPromotionTranslations['ru'],
         healthTitle: "Состояние",
         healthUp: "Работает",

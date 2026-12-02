@@ -19705,6 +19705,7 @@ settingsSession: {
       preparation: deploymentPreparationTranslations['zh-Hans'],
       settingsSections: deploymentSettingsTranslations['zh-Hans'],
         platformLink: deploymentPlatformLinkTranslations['zh-Hans'],
+        targetLinkShareDescription: "访客可以查看此关联的数据库和记录（包括重新关联或迁移后），但无法编辑。",
         promotion: deploymentPromotionTranslations['zh-Hans'],
         healthTitle: "健康状况",
         healthUp: "正常",

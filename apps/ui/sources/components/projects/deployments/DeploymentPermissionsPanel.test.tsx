@@ -400,6 +400,9 @@ describe('Environment → Permissions: target-link Artifact sharing (Q020)', () 
       />,
     );
     try {
+      const shareDescription = t('projects.deployments.targetLinkShareDescription');
+      expect(screen.findByTestId(`${prefix}.targetLinks`)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(shareDescription);
       const shareTestId = `${prefix}.targetLinks.${dataLink.id}.share`;
       expect(screen.findByTestId(shareTestId)).not.toBeNull();
       await screen.pressByTestIdAsync(shareTestId);
@@ -412,6 +415,7 @@ describe('Environment → Permissions: target-link Artifact sharing (Q020)', () 
       expect(modalConfig?.props).toMatchObject({
         artifactId: 'artifact-data-link-42',
         kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+        description: shareDescription,
         scope: { serverId: account.scope.serverId, accountId: account.scope.accountId },
       });
       expect(modalConfig?.props?.artifactId).not.toBe(detail.environment.projectSourceId);
