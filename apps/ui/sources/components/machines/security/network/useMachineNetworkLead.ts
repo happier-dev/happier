@@ -8,45 +8,19 @@ import {
   presentNetworkHeadline, presentNetworkRowFacts, resolveMachineNetworkProviderTitle, type MachineNetworkFacts, type MachineNetworkHeadline, type MachineNetworkProviderTitle, type MachineNetworkRowFacts,
 } from './networkSurface';
 import { useMachineNetworkFacts } from './useMachineNetworkFacts';
-import { useMachineNetworkExposure } from './useMachineNetworkExposure';
-import { useMachineNetworkProviderTitle } from './useMachineNetworkProviderTitle';
 
 const resolveBuiltinProviderTitle: MachineNetworkProviderTitle = (provider) =>
   resolveMachineNetworkProviderTitle(provider, undefined, undefined);
 
-type NetworkHeadlineInput = Readonly<{
+type NetworkRowInput = Readonly<{
   serverId: string; machineId: string; machineName: string; enabled: boolean; needsManage: boolean;
 }>;
-
-/**
- * The admitted facts a Network headline is drawn from. Uses the existing admitted, push-invalidated Domain reader;
- * native inspect stays with the page model. A Use grantee reads none of them.
- */
-function useNetworkHeadlineFacts(input: NetworkHeadlineInput) {
-  const facts = useMachineNetworkFacts({ ...input, enabled: input.enabled && !input.needsManage });
-  const exposure = useMachineNetworkExposure({ ...input, facts, services: null }).facts;
-  const providerTitle = useMachineNetworkProviderTitle({ ...input, enabled: input.enabled && !input.needsManage, facts });
-  const { posture, observation, access } = facts;
-  const headlineFacts = React.useMemo((): MachineNetworkFacts => ({ posture, selections: null, observation, access, exposure }),
-    [posture, observation, access, exposure]);
-  return { facts: headlineFacts, providerTitle };
-}
-
-/**
- * What the Network facts say first, as one headline. Missing exposure operands keep the page's purpose instead of
- * guessing listener ports.
- */
-function useMachineNetworkHeadline(input: NetworkHeadlineInput): MachineNetworkHeadline | null {
-  const { facts, providerTitle } = useNetworkHeadlineFacts(input);
-  return React.useMemo(() => input.needsManage ? null : presentNetworkHeadline(facts, providerTitle),
-    [facts, providerTitle, input.needsManage]);
-}
 
 /**
  * The Security tab's Network row: passive pushed fields only while `page == null`.
  * Never demands deployment inventory, domains, or daemon projection catalogs until the Network page opens.
  */
-export function useMachineNetworkRowFacts(input: NetworkHeadlineInput): MachineNetworkRowFacts | null {
+export function useMachineNetworkRowFacts(input: NetworkRowInput): MachineNetworkRowFacts | null {
   const facts = useMachineNetworkFacts({ ...input, enabled: input.enabled && !input.needsManage });
   const { posture, observation, access } = facts;
   const rowFacts = React.useMemo(
@@ -69,12 +43,6 @@ export function deriveMachineNetworkLead(input: Readonly<{
   if (input.needsManage) return null;
   const headline = presentNetworkHeadline(input.facts, input.providerTitle);
   return headline ? describeNetworkHeadline(headline, input.machineName) : null;
-}
-
-/** The Network page's lead statement (lab `mc-acsay`). */
-export function useMachineNetworkLead(input: NetworkHeadlineInput): MachinePageLead | null {
-  const headline = useMachineNetworkHeadline(input);
-  return React.useMemo(() => headline ? describeNetworkHeadline(headline, input.machineName) : null, [headline, input.machineName]);
 }
 
 /**
