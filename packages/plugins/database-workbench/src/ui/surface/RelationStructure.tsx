@@ -27,6 +27,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { createDatabaseMigrationHandoffControl } from '../../insights/migration.js';
 import { useStructure, useWorkbenchInstance } from '../hooks.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 
 type StructureColumn = ReturnType<typeof useStructure>['columns'][number];
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -151,6 +152,8 @@ export function RelationStructure(
   const { mountId } = useSurfaceContext();
   const navigate = useExecutePluginAction(databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
   const structure = useStructure(props.relation);
+  const recovery = useWorkbenchReadRecovery(useWorkbenchInstance().target(structure.targetKey).target,
+    workbenchReadRefusalCode(structure.error), structure.refresh);
   const keyed = React.useMemo(() => new Set(structure.primaryKey), [structure.primaryKey]);
   const references = React.useMemo(() => new Map(
     structure.foreignKeys.flatMap((key) =>
@@ -164,7 +167,7 @@ export function RelationStructure(
     return <LoadingState layout="line" rows={6} />;
   if (structure.status === 'unsupported') {
     return (
-      <ErrorState
+      recovery.render({ size: 'pane' }) ?? <ErrorState
         kind="unavailable"
         title={translate(
           'plugins.database.structure.failed',

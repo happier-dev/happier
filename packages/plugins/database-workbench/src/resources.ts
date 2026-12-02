@@ -1,4 +1,4 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -117,10 +117,15 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                             catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
                         }
                         const replacement = session;
-                        // While the database stays unreachable the typed refusal stands; the next demand opens again.
-                        const fresh = await replacement.catch(() => {
+                        // Keep the ended session available for another reopen, but surface this attempt's owner refusal.
+                        const fresh = await replacement.catch(error => {
                             if (session === replacement) session = held;
-                            return undefined;
+                            if (!isPluginError(error)) return undefined;
+                            if (!cleanupFailureCode) throw error;
+                            throw new PluginError({ ...error.data, diagnostics: [
+                                ...(error.data.diagnostics ?? []),
+                                { code: cleanupFailureCode, severity: 'warning', message: 'Database connection cleanup failed' },
+                            ] });
                         });
                         if (fresh && !disposed) result = await fresh.connection.execute(operation, invocation.signal);
                     }

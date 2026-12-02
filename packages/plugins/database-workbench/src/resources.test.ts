@@ -14,6 +14,7 @@ import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
 import { openManualDatabaseConnection } from './connection.js';
 import { createManualDatabaseTargets } from './manualTargets.js';
 import { createDatabaseConnectionResourceRuntime } from './resources.js';
+import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -202,16 +203,15 @@ describe('database connection Resource', () => {
             // A revoked Saved Secret refuses the reopen; no statement runs on any session.
             await sessions[0]!.close();
             secretRevoked = true;
-            expect(await producer.invoke!(read, { signal: controller.signal }))
-                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+            expect.soft(await Promise.resolve(producer.invoke!(read, { signal: controller.signal })).catch(error => error))
+                .toMatchObject({ code: 'saved_secret_unavailable' });
             expect(sessions).toHaveLength(1);
             // Removing the stored target refuses at the owner before the Saved Secret is read again.
             secretRevoked = false;
             const readsBeforeForget = secretReads.length;
-            const [key] = [...rows.keys()];
-            rows.delete(key!);
-            expect(await producer.invoke!(read, { signal: controller.signal }))
-                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+            await owner.forget({ target });
+            expect.soft(await Promise.resolve(producer.invoke!(read, { signal: controller.signal })).catch(error => error))
+                .toMatchObject({ code: 'database_target_unavailable' });
             expect({ sessions: sessions.length, secretReads: secretReads.length }).toEqual({ sessions: 1, secretReads: readsBeforeForget });
             // Restored, the next demand reopens for the same requester and Saved Secret port.
             await owner.connect({ scope: { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
@@ -224,6 +224,65 @@ describe('database connection Resource', () => {
                 expect((identity as { secrets: unknown }).secrets).toBe(secrets);
             }
         } finally { controller.abort(); await producer.dispose(); }
+    });
+
+    it('passes through the stopped service refusal when reopening an ended worktree session', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-reopen-service-')); directories.push(directory);
+        const path = join(directory, 'selected.sqlite');
+        const db = openSqliteDatabaseSync(path);
+        db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('running');"); db.close();
+        const workspace = { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: directory };
+        const serviceTarget: DatabaseWorktreeTargetV1 = {
+            kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project', workspace,
+            source: { kind: 'service', serviceId: 'sqlite-app', variable: 'DATABASE_URL' },
+        };
+        const requesterAccount = { accountId: serviceTarget.accountId };
+        const chosenMachine = { machineId: workspace.machineId, installationId: serviceTarget.installationId };
+        const owner = createWorktreeDatabaseTargets();
+        const launch = () => owner.launch.prepare({
+            workspace: { ...workspace, id: workspace.workspaceId, projectKey: serviceTarget.projectKey },
+            project: { serverId: workspace.serverId, projectId: serviceTarget.projectKey },
+            requester: { ...requesterAccount, installationId: chosenMachine.installationId },
+            serviceId: 'sqlite-app', physicalRootIdentity: directory,
+            executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
+            async readEnvironment() {
+                return { projectedEnvironment: { DATABASE_URL: pathToFileURL(path).href }, provenance: {} };
+            },
+        });
+        const running = await launch();
+        if (running.kind !== 'unchanged') throw new Error('Expected the service launch to retain its database');
+        const sessions: Pick<Awaited<ReturnType<typeof openManualDatabaseConnection>>, 'close'>[] = [];
+        const runtime = createDatabaseConnectionResourceRuntime({
+            async resolve(context) {
+                const resolved = await owner.resolve({ identity: context, storage: context.daemonStorage,
+                    input: context.input, access: 'read', requester: resolveDatabaseRequesterKindV1(context),
+                    signal: context.signal });
+                sessions.push(resolved.connection);
+                return resolved;
+            },
+        });
+        const controller = new AbortController();
+        const producer = await runtime.createProducer!({
+            signal: controller.signal, context: { kind: 'surface', mountInstanceKey: 'service',
+                launchInput: { operation: 'describe', target: serviceTarget } },
+            requesterAccount, secrets: { readSavedSecret: unavailable }, chosenMachine, agentCaller: false, authority: 'present_user',
+            daemonStorage: { async get() { return null; }, set: unavailable, delete: unavailable, list: unavailable },
+            readAction: unavailable, observeAction: unavailable,
+        });
+        const read = { operation: 'statement.run', target: serviceTarget, mode: 'read',
+            statement: { sql: 'SELECT label FROM selected', parameters: [] } };
+        try {
+            expect(await producer.invoke!(read, { signal: controller.signal })).toMatchObject({ result: { ok: true } });
+            await sessions[0]!.close();
+            await running.release?.();
+            await expect(producer.invoke!(read, { signal: controller.signal }))
+                .rejects.toMatchObject({ code: 'database_service_stopped', message: expect.stringContaining('Start it') });
+            const restarted = await launch();
+            if (restarted.kind !== 'unchanged') throw new Error('Expected the restarted service to retain its database');
+            try {
+                expect(await producer.invoke!(read, { signal: controller.signal })).toMatchObject({ result: { ok: true } });
+            } finally { await restarted.release?.(); }
+        } finally { await running.release?.(); controller.abort(); await producer.dispose(); }
     });
 
     it('resolves and acquires once, holds real SQLite reads, and publishes only the changed target', async () => {

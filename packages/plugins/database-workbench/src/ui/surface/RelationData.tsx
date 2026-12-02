@@ -56,6 +56,7 @@ import { RowFilters } from './RowFilters.js';
 import { RowsExport } from './RowsExport.js';
 import { formatCount } from './sizes.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 
 type PageColumn = ReturnType<typeof useRelationPage>['columns'][number];
 type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
@@ -533,6 +534,7 @@ export function RelationData(
   const instance = useWorkbenchInstance();
   const location = useWorkbenchLocation();
   const page = useRelationPage(location);
+  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusalCode(page.error), page.refresh);
   const [openKey, setOpenKey] = React.useState<string | null>(null);
   const [selectedCell, setSelectedCell] = React.useState<CollectionTableCell | null>(null);
   const [editCell, setEditCell] = React.useState<CollectionTableCell | null>(null);
@@ -640,7 +642,7 @@ export function RelationData(
     return (
       <Stack gap="medium">
         <RelationHeader targetKey={location.targetKey} />
-        <ErrorState
+        {recovery.render({ size: 'pane' }) ?? <ErrorState
         kind="unavailable"
         title={translate(
           'plugins.database.rows.failed',
@@ -649,7 +651,7 @@ export function RelationData(
         details={page.error instanceof Error ? page.error.message : undefined}
         onRetry={page.refresh}
         retryLabel={translate('plugins.database.retry', 'Try again')}
-        />
+        />}
       </Stack>
     );
   }
@@ -764,6 +766,7 @@ export function RelationData(
           targetKey={location.targetKey}
           filters={
             <Stack gap="xsmall">
+              {page.status === 'stale' ? recovery.render({ size: 'pane' }) : null}
               {mountId ? <RowFilters
                 columns={page.columns}
                 conditions={location.conditions}

@@ -67,7 +67,7 @@ import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
-import { encodeWorkbenchRootSubPath } from './subPath.js';
+import { encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 
 /**
@@ -594,16 +594,30 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('says a deep-linked service database is stopped, offers its Start, and opens once the service runs (D2)', async () => {
-    const target = { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const;
+  it.each([
+    ['open', 'stopped'], ['console', 'stopped'], ['data', 'stopped'], ['refresh', 'stopped'],
+    ['refresh', 'removed'], ['refresh', 'revoked'],
+  ] as const)('offers the recovery control on %s for a %s database (D2)', async (stage, failure) => {
+    const target = failure === 'stopped'
+      ? { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const
+      : { ...scope, kind: 'manual', savedSecretId: 'billing-secret' } as const;
     const connected = { ...descriptor, target };
     const resources = connectionResourceHandlers(connected);
-    let running = false;
+    let running = stage !== 'open';
+    let readsAvailable = stage === 'refresh';
     let serviceChanged: (() => void) | undefined;
+    const refusal = failure === 'stopped'
+      ? new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' })
+      : new PluginError({ code: failure === 'removed' ? 'database_target_unavailable' : 'saved_secret_unavailable' });
     const watchResource = vi.fn(async () => {
-      if (!running) throw new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' });
+      if (!running) throw refusal;
       return await resources.watchResource();
     });
+    const daemon = daemonAnswers([connected]);
+    const consoleRun = vi.fn(async () => readsAvailable
+      ? { ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }
+      : { ok: false as const, errorCode: refusal.code, error: refusal.message });
+    const control = createPluginUiActionControlTestHost(consoleRun);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'stopped-service', mountNonce: 'stopped-service' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -614,30 +628,64 @@ describe('Database workbench surfaces', () => {
           databaseWorkbench: {
             activityResource: () => { throw new Error('Unexpected Activity demand'); },
             lastLook: () => { throw new Error('Unexpected Activity counters'); },
-            useWorktreeTargetChanges: (_scope, onChanged) => { serviceChanged = onChanged; },
+            useWorktreeTargetChanges: (selected, onChanged) => { if (selected) serviceChanged = onChanged; },
             renderWorktreeServiceStart: input => {
               expect(input).toEqual(target);
-              return <Button title="Start" onPress={() => { running = true; }} />;
+              return <Button title="Start" onPress={() => { running = true; readsAvailable = true; }} />;
             },
           } }}>
         {renderPage(context)}
       </PluginUiHostPresentationScope>,
       // A worktree target's address carries no display facts (`encodeWorkbenchPageSubPath`).
-      subPath: encodeWorkbenchRootSubPath(target),
+      subPath: stage === 'open' ? encodeWorkbenchRootSubPath(target) : encodeWorkbenchSubPath(
+        stage === 'console' ? { mode: 'console' } : { mode: 'data', relation: invoices }, target),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...resources, watchResource, executeAction: daemonAnswers([connected]) },
+      handlers: {
+        ...resources, watchResource, actionControl: control.handler,
+        deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+          ? { sql: 'SELECT id FROM invoices', history: [] } : null }),
+        async executeAction(call) {
+          if (!readsAvailable && call.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) throw refusal;
+          return daemon(call);
+        },
+      },
     });
     try {
-      await fixture.findByRole('button', { name: 'Start' });
-      expect(await fixture.getByText('The dev server for this database is stopped')).toBeTruthy();
-      expect(document.body.textContent).not.toContain('database_service_stopped');
+      if (stage === 'refresh') {
+        await settle(20);
+        expect(await fixture.getByText('48212')).toBeTruthy();
+        readsAvailable = false;
+        await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      }
+      if (stage === 'console') {
+        await settle(20);
+        await act(async () => control.press('Run'));
+        expect(consoleRun).toHaveBeenCalledTimes(1);
+      }
+      const recovery = failure === 'stopped' ? 'Start' : 'Try again';
+      const title = failure === 'stopped' ? 'The dev server for this database is stopped'
+        : failure === 'removed' ? 'The database isn’t answering' : 'The Saved Secret for this database is unavailable';
+      const button = await fixture.findByRole('button', { name: recovery });
+      expect(await fixture.getByText(title)).toBeTruthy();
+      expect(document.body.textContent).not.toContain(refusal.code);
       expect(document.body.textContent).not.toContain('Something went wrong');
-      await fixture.press(await fixture.findByRole('button', { name: 'Start' }));
+      if (failure !== 'stopped') readsAvailable = true;
+      await fixture.press(button);
       // The service's membership change reopens the page; nothing is retried before it runs.
       await act(async () => { serviceChanged?.(); });
-      await fixture.findByRole('button', { name: 'invoices' });
+      if (stage === 'open') await fixture.findByRole('button', { name: 'invoices' });
+      else if (stage === 'console') {
+        expect(await fixture.queryByRole('button', { name: recovery })).toBeUndefined();
+        expect(consoleRun).toHaveBeenCalledTimes(1);
+        await act(async () => control.press('Run'));
+        expect(await fixture.getByText('Done')).toBeTruthy();
+      } else {
+        await settle(20);
+        expect(await fixture.getByText('48212')).toBeTruthy();
+        expect(await fixture.queryByRole('button', { name: recovery })).toBeUndefined();
+      }
     } finally { await fixture.dispose(); }
   });
 

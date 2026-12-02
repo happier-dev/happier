@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -13,7 +12,6 @@ import {
   defineUiSurface,
   useHappierPageChrome,
   usePluginTranslation,
-  SurfaceState,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
@@ -31,10 +29,9 @@ import { RelationHeader } from './RelationHeader.js';
 import { RelationStructure } from './RelationStructure.js';
 import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
-import { ReadAccessSetup } from './ReadAccessSetup.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { DatabaseForget } from './DatabaseConnection.js';
-import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
 import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
 import { replaceWorkbenchPageLocation } from './hostClient.js';
@@ -154,22 +151,9 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
-  const host = useHostDatabaseWorkbench();
-  const t = usePluginTranslation();
-  const stopped = linked.status === 'unavailable' && isPluginError(linked.error) && linked.error.code === 'database_service_stopped';
-  // While its dev server is stopped the page reopens by itself once the service runs again, however it was started.
-  const stoppedRef = React.useRef(stopped);
-  stoppedRef.current = stopped;
-  const retry = linked.status === 'unavailable' ? linked.retry : null;
-  const retryRef = React.useRef(retry);
-  retryRef.current = retry;
-  const reopenWhenRunning = React.useCallback(() => { if (stoppedRef.current) retryRef.current?.(); }, []);
-  const serviceScope = React.useMemo(() => {
-    if (target.kind !== 'worktree' || target.source.kind !== 'service') return null;
-    const { source: _source, ...scope } = target;
-    return scope;
-  }, [target]);
-  host?.useWorktreeTargetChanges?.(serviceScope, reopenWhenRunning);
+  const failure = linked.status === 'unavailable' ? linked : null;
+  const recovery = useWorkbenchReadRecovery(target, workbenchReadRefusalCode(failure?.error),
+    () => failure?.retry(), linked.status !== 'ready');
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
     // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
@@ -177,38 +161,9 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
     // no page address for the rail to open.
     const beside = (state: UnreachedState) => filePreview ? state(false)
       : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
-    if (stopped && target.kind === 'worktree' && target.source.kind === 'service') {
-      // The database lives only while its dev server runs: say so once, and offer that service's own Start. A
-      // worktree target's address carries no display name, so the state names the dev server by its role.
-      const source = target.source;
-      return beside(() => <SurfaceState kind="unavailable" icon="database" size="page"
-        title={t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
-        description={t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
-        body={host?.renderWorktreeServiceStart
-          ? <Stack align="center">{host.renderWorktreeServiceStart({ ...target, source })}</Stack>
-          : undefined} />);
-    }
-    if (isPluginError(linked.error) && linked.error.code === 'database_target_unavailable') {
-      // A short title names the state; the description says the next step (lab dbFind/offline).
-      return beside(railNamesIt => <SurfaceState kind="unavailable" icon="database" size="page"
-        title={t('plugins.database.targetUnavailable.title', 'The database isn’t answering')}
-        description={t('plugins.database.targetUnavailable.body', 'Check that it’s running and reachable, then try again.')}
-        // Beside the rail, the rail names the database; alone (a phone, a file preview), the state does.
-        note={railNamesIt ? undefined : display?.label}
-        action={{ label: t('plugins.database.retry', 'Try again'), onPress: linked.retry }} />);
-    }
-    if (isPluginError(linked.error) && linked.error.code === 'read_role_setup_required') {
-      if (target.kind === 'managed_deployment') {
-        return <ReadAccessSetup target={target} display={display} onConfigured={linked.retry} />;
-      }
-      if (target.kind === 'deployment_service') {
-        const setup = renderWorkbenchWriteSetup(host, target, linked.error.code, linked.retry);
-        if (setup != null) return <SurfaceState kind="unavailable" icon="database" size="page"
-          title={t('plugins.database.readSetup.title', 'Set up read-only access')}
-          note={display?.label || target.database} body={<Stack align="center">{setup}</Stack>} />;
-      }
-    }
-    return beside(() => <CatalogueReadFailure error={linked.error} refresh={linked.retry} />);
+    if (recovery.fullPage) return recovery.render({ display });
+    return beside(railNamesIt => recovery.render({ display, railNamesIt })
+      ?? <CatalogueReadFailure error={linked.error} refresh={linked.retry} />);
   }
   // Reading through the Account relay without a held connection changes nothing the person can act on, so the page
   // says nothing about it.

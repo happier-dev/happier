@@ -34,6 +34,7 @@ import { ExplainResult } from './ExplainResult.js';
 import { isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
@@ -280,6 +281,9 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
   const error = sql.error;
   const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
   const descriptor = instance.target(props.targetKey);
+  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
+    if (error) sql.dismissError(error);
+  });
   const access = useDatabaseAccess(props.targetKey, false);
   const machineLabel = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey)?.machineLabel ?? null;
   const writeUnavailableReason = access.canWrite ? undefined
@@ -380,7 +384,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
             tone="secondary"
             value={translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
           />
-        ) : writeSetup ?? (sql.error ? (
+        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error ? (
           <ErrorState
             layout="line"
             kind="error"
