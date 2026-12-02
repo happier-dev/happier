@@ -22,6 +22,7 @@ import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOpti
 
 import {
   readSessionListFilterStatusLabel,
+  uniqueSessionListFilterProjects,
   type SessionListFilterEditorLabels,
   type SessionListFilterProjectOption,
   type SessionListFilterHomeOption,
@@ -148,7 +149,7 @@ export function buildSessionListConditionBindings(
     projects: {
       label: label('projects'),
       icon: 'board',
-      valueOptions: input.projects.map((project) => ({
+      valueOptions: uniqueSessionListFilterProjects(input.projects).map((project) => ({
         value: { serverId: project.serverId, projectKey: project.projectKey },
         label: project.label,
         disabled: project.disabled,

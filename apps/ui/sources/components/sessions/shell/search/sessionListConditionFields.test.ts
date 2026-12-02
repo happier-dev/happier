@@ -27,7 +27,7 @@ const writers = () => ({
   setIncludeInactive: vi.fn(),
   resetFilters: vi.fn(),
 });
-const choices = () =>
+const choices = (projects: Parameters<typeof buildSessionListConditionBindings>[0]['projects'] = []) =>
   buildSessionListConditionBindings({
     editorLabels: buildSessionListFilterEditorLabels(),
     copy: buildSessionListConditionLabels(),
@@ -43,7 +43,7 @@ const choices = () =>
       { serverId: 'home-b', label: 'Home B' },
     ],
     tags: [],
-    projects: [],
+    projects,
     agents: [{ agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), label: 'Codex' }],
     sections: [{ serverId: 'home-a', sectionId: 'section-a', label: 'Release' }],
     audiences: [],
@@ -53,6 +53,16 @@ const choices = () =>
   });
 
 describe('Sessions binding of the shared condition editor', () => {
+  it('offers one Project choice per qualified key and keeps identically keyed Projects from different Homes', () => {
+    const project = { serverId: 'home-a', projectKey: 'tools', label: 'Tools' };
+    const { bindings } = choices([project, { ...project }, { ...project, serverId: 'home-b', label: 'Home B Tools' }]);
+    const model = buildSessionListConditionModel(base, true, bindings);
+    expect(model.availableFields.find(field => field.id === 'projects')?.valueOptions).toEqual([
+      { value: { serverId: 'home-a', projectKey: 'tools' }, label: 'Tools' },
+      { value: { serverId: 'home-b', projectKey: 'tools' }, label: 'Home B Tools' },
+    ]);
+  });
+
   it('offers Tag is not and round-trips its qualified selection through the stored filter', () => {
     const bindings = choices().bindings;
     const field = buildSessionListConditionModel(base, true, bindings).availableFields.find(value => value.id === 'tagIds')!;

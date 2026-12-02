@@ -139,7 +139,7 @@ export function buildCollectionWhoseField(label: string, valueOptions: readonly 
 const ID_PREFIX = 'collection-filter:';
 type MenuId =
   | readonly ['field', string]
-  | readonly ['value', string, string, string | null];
+  | readonly ['value' | 'search-value', string, string, string | null];
 const encodeId = (id: MenuId) => ID_PREFIX + JSON.stringify(id);
 function decodeId(id: string): MenuId | null {
   if (!id.startsWith(ID_PREFIX)) return null;
@@ -147,8 +147,9 @@ function decodeId(id: string): MenuId | null {
     const parsed: unknown = JSON.parse(id.slice(ID_PREFIX.length));
     if (!Array.isArray(parsed)) return null;
     if (parsed[0] === 'field' && typeof parsed[1] === 'string') return ['field', parsed[1]];
-    if (parsed[0] === 'value' && typeof parsed[1] === 'string' && typeof parsed[2] === 'string'
-      && (parsed[3] === null || typeof parsed[3] === 'string')) return ['value', parsed[1], parsed[2], parsed[3]];
+    const [kind, field, value, rowId] = parsed;
+    if ((kind === 'value' || kind === 'search-value') && typeof field === 'string' && typeof value === 'string'
+      && (rowId === null || typeof rowId === 'string')) return [kind, field, value, rowId];
   } catch { /* not ours */ }
   return null;
 }
@@ -210,16 +211,23 @@ function pickerInput(source: CollectionConditionSource, field: CollectionConditi
 export function buildCollectionConditionValueItems(
   source: CollectionConditionSource,
   field: CollectionConditionField,
-  options: Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string> }> = {},
+  options: Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string>; searchResult?: boolean }> = {},
 ): readonly CollectionConditionMenuItem[] {
   const rowId = options.rowId ?? null;
   const row = liveRow(rowFor(source.model, field.id, rowId));
   const checked = (option: CollectionConditionValueOption) => row !== null && isCollectionConditionOptionPicked(row.values, option);
   const pinned = options.checkedAtOpen;
   const first = (option: CollectionConditionValueOption) => pinned === undefined ? checked(option) : pinned.has(valueKey(option.value));
-  const ordered = [...field.valueOptions.filter(first), ...field.valueOptions.filter((option) => !first(option))];
+  const seen = new Set<string>();
+  const unique = field.valueOptions.filter((option) => {
+    const key = valueKey(option.value);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const ordered = [...unique.filter(first), ...unique.filter((option) => !first(option))];
   const items: CollectionConditionMenuItem[] = ordered.map((option) => ({
-    id: encodeId(['value', field.id, valueKey(option.value), rowId]),
+    id: encodeId([options.searchResult === true ? 'search-value' : 'value', field.id, valueKey(option.value), rowId]),
     label: optionLabel(option),
     kind: 'checkbox' as const,
     checked: checked(option),
@@ -314,9 +322,9 @@ export function buildCollectionConditionMenu(
   })).filter((group) => group.items.length > 0);
   const needle = input.query.trim().toLocaleLowerCase();
   if (needle === '') return { items, groups };
-  // A query reaches into the values too: each match is checked in place, named with its property.
+  // A search result and its submenu row can coexist in the same menu tree. Each has its own id and the same edit.
   const values = fields.filter((field) => !isOneChoice(field, source)).flatMap((field) =>
-    buildCollectionConditionValueItems(source, field).filter((item) => item.kind === 'checkbox'
+    buildCollectionConditionValueItems(source, field, { searchResult: true }).filter((item) => item.kind === 'checkbox'
       && item.label.toLocaleLowerCase().includes(needle)).map((item) => ({ ...item, subtitle: field.label })));
   return { items: [...items, ...values], groups };
 }

@@ -321,9 +321,10 @@ function SectionToolbar(props: CollectionToolbarProps): ReactElement {
         style={[compactHeadRowStyle, { position: 'relative', gap, minHeight: sectionControls.sizePx },
           searchBelow && search?.shown && { paddingBottom: sectionControls.sizePx + spacing.small }]}>
         {props.sectionSwitch}
-        <View style={searchBelow
+        {/* Collection gives the search slot a horizontal flex basis at both widths. */}
+        <View style={[compactHeadRowStyle, searchBelow
           ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: sectionControls.sizePx }
-          : { flexShrink: 1, minWidth: 0, marginHorizontal: spacing.xsmall }}>
+          : { flexShrink: 1, marginHorizontal: spacing.xsmall }]}>
           <HappierCompactSearchFieldContext.Provider value>
             {props.slots?.search}
           </HappierCompactSearchFieldContext.Provider>

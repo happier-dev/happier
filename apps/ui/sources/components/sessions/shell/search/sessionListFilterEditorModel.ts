@@ -87,8 +87,15 @@ export function buildSessionListFilterProjectOptionId(project: QualifiedProjectK
     return `project:${JSON.stringify([project.serverId.trim(), project.projectKey.trim()])}`;
 }
 
-function projectKey(project: QualifiedProjectKeyV1): string {
-    return buildSessionListFilterProjectOptionId(project);
+/** Keep the first presentation of each qualified Project in the Sessions filter choices. */
+export function uniqueSessionListFilterProjects(projects: readonly SessionListFilterProjectOption[]): SessionListFilterProjectOption[] {
+    const seen = new Set<string>();
+    return projects.filter((project) => {
+        const id = buildSessionListFilterProjectOptionId(project);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+    });
 }
 
 /** Project describes Sessions; Runs have their own canonical work Status. */
@@ -221,7 +228,7 @@ function selectedIds(
     const excluding = (filters.projects?.include.length ?? 0) === 0 && (filters.projects?.exclude.length ?? 0) > 0;
     if (filters.projects) selected.add(excluding ? 'project-mode:exclude' : 'project-mode:include');
     for (const project of excluding ? filters.projects!.exclude : filters.projects?.include ?? []) {
-        selected.add(projectKey(project));
+        selected.add(buildSessionListFilterProjectOptionId(project));
     }
     return selected;
 }
@@ -313,12 +320,12 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
     const excludingProjects = (input.filters.projects?.include.length ?? 0) === 0
         && (input.filters.projects?.exclude.length ?? 0) > 0;
     const chosenProjects = excludingProjects ? input.filters.projects!.exclude : input.filters.projects?.include ?? [];
-    const listedProjects = (input.projects ?? []).filter((project) => homeSet.has(project.serverId));
-    const listedProjectIds = new Set(listedProjects.map(projectKey));
+    const listedProjects = uniqueSessionListFilterProjects((input.projects ?? []).filter((project) => homeSet.has(project.serverId)));
+    const listedProjectIds = new Set(listedProjects.map(buildSessionListFilterProjectOptionId));
     const projectOptions: SelectionListOption[] = [
-        ...listedProjects.map((project) => ({ id: projectKey(project), label: project.label, disabled: project.disabled })),
-        ...chosenProjects.filter((project) => !listedProjectIds.has(projectKey(project)))
-            .map((project) => ({ id: projectKey(project), label: project.projectKey })),
+        ...listedProjects.map((project) => ({ id: buildSessionListFilterProjectOptionId(project), label: project.label, disabled: project.disabled })),
+        ...chosenProjects.filter((project) => !listedProjectIds.has(buildSessionListFilterProjectOptionId(project)))
+            .map((project) => ({ id: buildSessionListFilterProjectOptionId(project), label: project.projectKey })),
     ];
     const showOptionsAvailable = showOptions.some((option) => option.disabled !== true);
     const archivedOptions: SelectionListOption[] = input.archivedLabel
@@ -552,9 +559,9 @@ export function reduceSessionListFilterEditorSelection(
         if (!parts || parts.length !== 2 || !parts[0] || !parts[1]) return filters;
         const project = { serverId: parts[0], projectKey: parts[1] };
         const excluding = (filters.projects?.include.length ?? 0) === 0 && (filters.projects?.exclude.length ?? 0) > 0;
-        const key = projectKey(project);
-        const toggle = (list: readonly QualifiedProjectKeyV1[]) => list.some((candidate) => projectKey(candidate) === key)
-            ? list.filter((candidate) => projectKey(candidate) !== key)
+        const key = buildSessionListFilterProjectOptionId(project);
+        const toggle = (list: readonly QualifiedProjectKeyV1[]) => list.some((candidate) => buildSessionListFilterProjectOptionId(candidate) === key)
+            ? list.filter((candidate) => buildSessionListFilterProjectOptionId(candidate) !== key)
             : [...list, project];
         const include = excluding ? filters.projects?.include ?? [] : toggle(filters.projects?.include ?? []);
         const exclude = excluding ? toggle(filters.projects?.exclude ?? []) : filters.projects?.exclude ?? [];

@@ -472,6 +472,96 @@ function WideLensList({ lensWidth }: { lensWidth: number }) {
     </CoreCollectionScope>;
 }
 
+it('keeps the Sessions Add filter menu open after typing t with colliding Projects', async () => {
+    const { buildCollectionConditionEditorLabels, CollectionFilterMenu } = await import('@happier-dev/plugin-ui/components');
+    const { buildSessionListConditionBindings, buildSessionListConditionModel } =
+        await import('@/components/sessions/shell/search/sessionListConditionFields');
+    const { buildSessionListConditionLabels, buildSessionListFilterEditorLabels } = await import('@/components/sessions/shell/search/SessionListFilterControl');
+    const { createSessionListViewFilterDefaults } = await import('@/components/sessions/shell/search/sessionListViewFilters');
+    const editorLabels = buildSessionListFilterEditorLabels();
+    const labels = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+    const project = { serverId: 'home-a', projectKey: 'tools', label: 'Tools' };
+    const { bindings } = buildSessionListConditionBindings({ editorLabels, copy: buildSessionListConditionLabels(),
+        homes: [{ serverId: 'home-a', label: 'Home A' }, { serverId: 'home-b', label: 'Home B' }],
+        scopesAvailable: { my_work: true, assigned_to_me: true, following: true, involving_me: true, all_accessible: true },
+        tags: [], audiences: [], attentionAvailable: true, inactiveVisibilityAvailable: true, sourceAvailable: true,
+        projects: [project, { ...project }, { ...project, serverId: 'home-b', label: 'Tools on Home B' }],
+    });
+    const model = buildSessionListConditionModel(createSessionListViewFilterDefaults({ homeServerIds: ['home-a', 'home-b'] }), true, bindings);
+    const onChange = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<CoreCollectionScope>
+            <CollectionFilterMenu filter={{ model, labels, onChange }} trigger="add" open testID="sessions-add-filter" />
+        </CoreCollectionScope>));
+        const input = document.querySelector<HTMLInputElement>(`input[placeholder="${labels.add}"]`)!;
+        expect(input).not.toBeNull();
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 't');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const projects = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')]
+            .filter(row => row.textContent?.includes('Tools'));
+        expect(projects).toHaveLength(2);
+        await act(async () => projects.find(row => !row.textContent?.includes('Home B'))!.click());
+        expect(onChange).toHaveBeenCalledWith({ type: 'add', condition: { fieldId: 'projects', operator: 'is',
+            values: [{ serverId: 'home-a', projectKey: 'tools' }] } });
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it.each(['Tasks', 'PRs & Issues'] as const)('keeps the %s search and controls on one rail at 1440 and the table header close beneath', async (title) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const noop = () => {};
+    function TriageTable() {
+        const model = useHappierCollection({ items, keyOf, openKey: null, onOpenChange: noop });
+        return <Collection model={model} anatomy={{ ...anatomy, age: () => '6d' }} accessibilityLabel={title} title={title}
+            presentation="table" detail="none" minListWidth={300} minDetailWidth={300}
+            preferredListRatio={0.5} testID="triage-geometry"
+            search={{ label: `Search ${title}`, testID: 'triage-geometry-search' }}
+            header={slots => <CollectionToolbar slots={slots} statusPlacement="footer" testID="triage-geometry-toolbar"
+                sectionSwitch={<Select label="Page" presentation="segmented" onChange={noop} value={title}
+                    options={[{ value: 'Tasks', label: 'Tasks', testID: 'triage-geometry-tab' }, { value: 'PRs & Issues', label: 'PRs & Issues' }]} />}
+                refine={{ label: 'Filter entries', sheet: { header: 'none', render: () => null } }}
+                views={{ label: 'View', value: 'list', onChange: noop,
+                    options: [{ value: 'list', label: 'List', icon: 'list' }, { value: 'board', label: 'Board', icon: 'board' }] }}
+                primary={{ label: 'New task', testID: 'triage-geometry-add', onPress: noop }} />} />;
+    }
+    try {
+        await act(async () => root.render(<View style={{ width: 1344, height: 860, marginTop: 40 }}>
+            <CoreCollectionScope><FToolbarChrome><TriageTable /></FToolbarChrome></CoreCollectionScope>
+        </View>));
+        host.querySelector('[aria-label="View"]')!.setAttribute('data-testid', 'triage-geometry-view');
+        host.querySelector('[aria-label="Filter entries"]')!.setAttribute('data-testid', 'triage-geometry-filter');
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 900 },
+            texts: ['Name', fOriginName], settle: replay => act(replay) });
+        const search = layout.rect('triage-geometry-search.field');
+        const tab = layout.rect('triage-geometry-tab');
+        const filter = layout.rect('triage-geometry-filter');
+        const view = layout.rect('triage-geometry-view');
+        const origin = layout.textRects(fOriginName)[0]!;
+        const add = layout.rect('triage-geometry-add');
+        const center = (rect: typeof search) => rect.top + rect.height / 2;
+        expect.soft(search.height).toBe(28);
+        for (const [left, right] of [[tab, search], [search, filter], [filter, view], [view, origin], [origin, add]]) {
+            expect.soft(left!.right).toBeLessThanOrEqual(right!.left);
+            expect.soft(Math.abs(center(left!) - center(right!))).toBeLessThanOrEqual(1);
+        }
+        const header = layout.textRects('Name')[0]!;
+        expect.soft(header.top).toBeGreaterThan(layout.rect('triage-geometry-toolbar').bottom);
+        expect.soft(header.top).toBeLessThanOrEqual(135);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('keeps the section switch, View and create on one rail row', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

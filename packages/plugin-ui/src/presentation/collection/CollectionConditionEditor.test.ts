@@ -144,6 +144,27 @@ function pick(source: CollectionConditionSource, id: string) {
 }
 
 describe('the filter menu (polish lab filters:menu)', () => {
+  it('uses distinct menu ids for a Project in search and its submenu while applying the same condition', () => {
+    const project = { serverId: 'home-a', projectKey: 'tools' };
+    const { source } = list(sessionWorkFilterFields, normalizeSessionListFilterV1({}), {
+      fields: { projects: { label: 'Projects', valueOptions: [
+        { value: project, label: 'Tools' },
+        { value: { ...project }, label: 'Tools' },
+        { value: { ...project, serverId: 'home-b' }, label: 'Tools on Home B' },
+      ] } },
+    });
+    const initial = buildCollectionConditionMenu(source(), { query: '' });
+    const options = row(initial.items, 'Projects').submenu!.items;
+    const results = buildCollectionConditionMenu(source(), { query: 't' }).items
+      .filter(item => item.subtitle === 'Projects');
+    expect(results.map(item => item.label)).toEqual(['Tools', 'Tools on Home B']);
+    expect(options.map(item => item.label)).toEqual(['Tools', 'Tools on Home B']);
+    expect(new Set([...options, ...results].map(item => item.id)).size).toBe(4);
+    const edit = resolveCollectionConditionMenuSelection(source(), results[0]!.id);
+    expect(edit).toMatchObject({ type: 'add', condition: { fieldId: 'projects', values: [project] } });
+    expect(resolveCollectionConditionMenuSelection(source(), options[0]!.id)).toEqual(edit);
+  });
+
   it("adds a condition from a property's values, checks it at once, and lists the property with its declared glyph", () => {
     const stage = stageList();
     const property = row(
