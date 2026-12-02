@@ -193,6 +193,22 @@
         1920
       ],
       "scene": "Home with Billing app vitals, request time and a key flow card"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAgent-handoff-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Billing Workbench statement finding with 12 calls and Ask for investigation"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAgent-transcript-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Brokered Codex answer from the Workbench handoff, comparing two read-only observations of the Billing statement"
     }
   ]
 }

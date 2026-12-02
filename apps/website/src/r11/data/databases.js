@@ -635,8 +635,8 @@ export default {
           icon: 'agent',
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
           title: 'Investigate from the finding',
-          text: 'Click Ask for investigation to hand Claude Code, Codex or Antigravity an editable brief with the query shape, trace and numbers attached, with your data removed. The coding Session opens automatically so the agent can repair the code or draft a migration behind your approval.',
-          pic: { ...AGENT_HANDOFF, crop: [1260, 40, 1620, 1400], alt: 'Handing a deterministic query performance brief with baseline stats to a coding agent.' },
+          text: 'Click Ask for investigation to open an editable coding Session brief. The brief includes the selected finding and its baseline counts and timing, so the agent can check the same evidence.',
+          pic: { ...AGENT_HANDOFF, crop: [1220, 1130, 1540, 550], alt: 'Database Insights shows a statement with 12 calls and offers Ask for investigation and Create workflow from finding.' },
         },
         {
           id: 'review',
