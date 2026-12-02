@@ -8,9 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
@@ -18,8 +16,8 @@ import type { ProjectDesignSystemAttachmentV1, ProjectSourceV1 } from '@happier-
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1, DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
-import { readProjectDesignSystem } from '../../artifacts/projectDesignPrompt.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { listDesignArtifacts, readDesignSystemDocument, type DesignArtifactBinary } from '../designArtifactReads.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignRegistryBrowser, type DesignRegistryBrowserProps } from './DesignRegistryBrowser.js';
@@ -40,7 +38,8 @@ export type ProjectDesignView =
 
 export type ProjectDesignPageProps = Readonly<{
     executeAction: ExecuteDesignAction;
-    readArtifactBinary?: HostedWebArtifactBinaryClient['read'];
+    /** The hosted page's Artifact byte carrier, for a system saved as a Design package. */
+    binary?: DesignArtifactBinary;
     signal: AbortSignal;
     serverId: string;
     projectKey: string;
@@ -101,7 +100,7 @@ export function refineOutcome(result: unknown): string {
 }
 
 export function ProjectDesignPage(props: ProjectDesignPageProps) {
-    const { executeAction, readArtifactBinary, signal, serverId, projectKey, projectName, phone } = props;
+    const { executeAction, binary, signal, serverId, projectKey, projectName, phone } = props;
     const options = useMemo(() => ({ signal }), [signal]);
     const [view, setView] = useState<ProjectDesignView>(props.initialView ?? { kind: 'tab' });
     const [source, setSource] = useState<ProjectSourceV1 | undefined>(props.source);
@@ -119,7 +118,9 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
     const loadWorks = useCallback(async (append: boolean) => {
         setWorksState('loading');
         try {
-            const result = await executeAction(DESIGN_ACTION_IDS.list, { projectKey, ...(append && cursor.current ? { cursor: cursor.current } : {}) }, options) as {
+            // The host's Artifact listing settles on its own; the `work/list` Action waits for a Machine receiver (R2 M-N7).
+            const result = await listDesignArtifacts(executeAction, DESIGN_WORK_ARTIFACT_KIND_V1,
+                { projectKey, ...(append && cursor.current ? { cursor: cursor.current } : {}) }, options) as {
                 items?: { artifactId: string; header: { title?: unknown }; updatedAt?: number }[]; nextCursor?: string | null };
             const rows = (result.items ?? []).flatMap(item => typeof item.header?.title === 'string'
                 ? [{ id: item.artifactId, title: item.header.title, detail: ['Canvas', dateLabel(item.updatedAt)].filter(Boolean).join(' · ') }] : []);
@@ -156,24 +157,14 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
         const attachment = current?.attachments?.find(entry => entry.purpose === 'design_system');
         if (!current || !attachment) { setSystem({ state: 'none' }); return; }
         try {
-            const result = await executeAction('artifact.get', {
-                artifactId: attachment.ref.artifactId, projectSourceId: current.id,
-                revision: { bodyVersion: attachment.revision.bodyVersion },
-            }, options) as {
-                artifact?: { header?: { title?: unknown }; body?: unknown; revision?: unknown; updatedAt?: number } | null };
-            const artifact = result.artifact;
-            if (!artifact) throw new Error('The design system could not be opened.');
-            const bytes = typeof artifact.body !== 'string' && artifact.body != null && readArtifactBinary
-                ? await readArtifactBinary({ artifactId: attachment.ref.artifactId,
-                    revision: ArtifactRevisionV1Schema.parse(artifact.revision) }, options)
-                : undefined;
-            const parsed = readProjectDesignSystem(artifact.body, bytes);
-            if (!parsed) throw new Error('The design system could not be opened.');
-            presentSavedSystem(current, attachment, typeof artifact.header?.title === 'string' ? artifact.header.title : 'Design system', parsed, artifact.updatedAt);
+            const { title, system: parsed, updatedAt } = await readDesignSystemDocument(executeAction, binary, attachment.ref.artifactId, {
+                projectSourceId: current.id, revision: { bodyVersion: attachment.revision.bodyVersion },
+            }, options);
+            presentSavedSystem(current, attachment, title, parsed, updatedAt);
         } catch (error) {
             setSystem({ state: 'failed', message: errorMessage(error, 'The design system could not be opened.') });
         }
-    }, [executeAction, options, presentSavedSystem, readArtifactBinary]);
+    }, [binary, executeAction, options, presentSavedSystem]);
 
     useEffect(() => {
         void executeAction(DESIGN_ACTION_IDS.settings, {}, options).then(result => {

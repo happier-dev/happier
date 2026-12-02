@@ -24,5 +24,7 @@ export const designPlacements = [
             artifactId: { type: 'string', minLength: 1 }, panelRunId: { type: 'string', minLength: 1 },
         } }, sessionInputPath: 'session' },
     { id: DESIGN_HOME_ID, title: 'Design', icon: 'edit',
-        container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER, placement: { kind: 'rail' } },
+        container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER, placement: { kind: 'rail' },
+        // Studio and a frozen preview draw their own Back pill and tool bar: a phone shows them edge to edge.
+        phoneImmersiveSubPaths: ['work/{workId}'] },
 ] satisfies PluginUiViewV2Input[];

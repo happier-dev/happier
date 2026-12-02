@@ -1,18 +1,16 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { presentActionFailure, readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { decodeDesignWorkContent } from '../actions/designActions.js';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
-import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID } from './designPage.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
@@ -45,7 +43,9 @@ export async function mountDesignPage(context: RenderContext) {
     if (!accountScope) throw new Error('Sign in to a Home to use Design.');
     const { serverId, accountId } = accountScope;
     const options = { signal };
-    const placement: Record<string, JsonValue> = project ? { projectKey: project.projectKey } : {};
+    // The host's resolved colour scheme at launch is the one appearance fact Design starts from; `html.dark` is a
+    // side effect of the theme stylesheet and is absent when the host themes the frame another way.
+    const colorScheme = context.surface.colorScheme === 'dark' ? 'dark' : 'light';
     const source = project?.source;
     const projectSource: Record<string, string> = source?.serverId === serverId ? { projectSourceId: source.source.id } : {};
 
@@ -106,6 +106,7 @@ export async function mountDesignPage(context: RenderContext) {
         }, watchOptions);
     const baseEditor = {
         executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId,
+        ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: (message: string) => {
             if (signal.aborted) return;
             if (message && !readableDesignMessage(message)) {
@@ -174,20 +175,11 @@ export async function mountDesignPage(context: RenderContext) {
 
     async function readWorkContent(artifactId: string, requested: ArtifactRevisionV1 | undefined, readOptions: typeof options,
         breakpoints: ReturnType<typeof breakpointReads>) {
-        const result = await executeAction('artifact.get', {
-            artifactId, ...projectSource, ...(requested ? { revision: requested } : {}),
-        }, readOptions);
-        readOptions.signal.throwIfAborted();
-        const artifact = ArtifactDocumentV1Schema.parse(isRecord(result) ? result.artifact : undefined);
-        if (artifact.artifactId !== artifactId) throw new Error('This Design work could not be opened.');
-        if (isRecord(artifact.body) && artifact.body.mime !== DESIGN_PACKAGE_MIME_V1) {
-            void binary?.releaseRead({ artifactId, revision: artifact.revision }).catch(() => undefined);
-        }
-        const bytes = isRecord(artifact.body) && artifact.body.mime === DESIGN_PACKAGE_MIME_V1
-            ? await binary?.read({ artifactId, revision: artifact.revision }, readOptions) : undefined;
-        readOptions.signal.throwIfAborted();
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
-        const decoded = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
+        const decoded = await readDesignWorkDocument(executeAction, binary, artifactId, {
+            ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true,
+        }, readOptions);
+        const { artifact } = decoded;
         if (artifact.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) return { ...decoded, breakpointProjection: undefined };
         const breakpointProjection = await readOpenedDesignBreakpoints(decoded, breakpoints);
         return { ...decoded, breakpointProjection };
@@ -234,8 +226,9 @@ export async function mountDesignPage(context: RenderContext) {
         selected.before(page);
         const unmount = mountDesignHome({
             element: page, executeAction, signal, serverId, systemId,
+            ...(binary ? { binary } : {}),
             phone: window.innerWidth < 600,
-            mode: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+            mode: colorScheme,
             onOpenWork: id => open(id, { followLocation: true }),
             replaceLocation: replaceHomeLocation,
         });
@@ -489,8 +482,8 @@ export async function mountDesignPage(context: RenderContext) {
         more.disabled = true;
         retry.hidden = true;
         try {
-            const result = await hostApi.executeAction(DESIGN_ACTION_IDS.list, {
-                ...placement, ...(append && cursor ? { cursor } : {}),
+            const result = await listDesignArtifacts(executeAction, DESIGN_WORK_ARTIFACT_KIND_V1, {
+                ...(project ? { projectKey: project.projectKey } : {}), ...(append && cursor ? { cursor } : {}),
             }, options);
             if (!isRecord(result) || !Array.isArray(result.items)) throw new Error('Design work could not be listed.');
             if (!append) list.replaceChildren();
@@ -542,7 +535,7 @@ export async function mountDesignPage(context: RenderContext) {
         mountProjectDesignPage({
             element: page,
             executeAction: (actionId, input, actionOptions) => hostApi.executeAction(actionId, input, actionOptions),
-            readArtifactBinary: binary?.read,
+            ...(binary ? { binary } : {}),
             signal, serverId, projectKey: target.projectKey,
             projectName: target.source?.source.name ?? target.repository?.repository.split('/').at(-1) ?? 'This Project',
             ...(source?.serverId === serverId ? { source: source.source } : {}),
@@ -551,7 +544,7 @@ export async function mountDesignPage(context: RenderContext) {
                 machineId: target.checkout.machineId, rootPath: target.checkout.rootPath,
             } } : {}),
             phone: window.innerWidth < 600,
-            mode: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+            mode: colorScheme,
             onOpenWork: artifactId => { page.hidden = true; void open(artifactId, { followLocation: true }).catch(unavailable); },
         });
     } else if (project) {

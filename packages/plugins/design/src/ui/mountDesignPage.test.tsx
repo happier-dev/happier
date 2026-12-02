@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -14,6 +14,8 @@ import { designActions } from '../actions/designActions.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { blendDesignSystem } from '../sources/blendDesignSystem.js';
+import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 
@@ -300,7 +302,7 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
     const work = createPricingWork();
     let firstRequest: AbortSignal | undefined;
     const executeAction = vi.fn(async (id: string, input: { artifactId?: string }, options: { signal: AbortSignal }) => {
-        if (id === DESIGN_ACTION_IDS.list) return { items: ['First', 'Second'].map(artifactId => ({ artifactId, header: { title: artifactId } })) };
+        if (id === 'artifact.list') return { items: ['First', 'Second'].map(artifactId => ({ artifactId, header: { title: artifactId } })) };
         if (id === 'artifact.get' && input.artifactId === 'First') {
             firstRequest = options.signal;
             return new Promise((_resolve, reject) => {
@@ -319,7 +321,7 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
             accountScope: { serverId: 'home', accountId: 'owner' } },
         signal: lifetime.signal, hostApi: { executeAction },
     });
-    expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.list]);
+    expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['artifact.list']);
     const [first, second] = root.querySelectorAll<HTMLButtonElement>('#works button');
     await act(async () => first!.click());
     expect(firstRequest?.aborted).toBe(false);
@@ -327,7 +329,7 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
     expect(firstRequest?.aborted).toBe(true);
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(executeAction.mock.calls.map(([id]) => id)).toEqual([
-        DESIGN_ACTION_IDS.list, 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.commentsList,
+        'artifact.list', 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.commentsList,
     ]);
     expect(root.querySelector('#status')?.textContent).toBe('');
 });
@@ -380,4 +382,92 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
     expect(diagnostics()).toEqual(['unsupported gradient · node-4']);
     await act(async () => lifetime.abort());
     expect(diagnostics()).toEqual([]);
+});
+
+it('M-3 opens the Project Design tab and its Soul preview in the host colour scheme, with no html.dark class', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = document.createElement('main');
+    root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(root);
+    const lifetime = new AbortController();
+    onTestFinished(async () => {
+        await act(async () => lifetime.abort());
+        root.remove();
+        vi.unstubAllGlobals();
+    });
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    const evidence = extractDesignEvidence({ source: 'registry', locator: 'catalog/northstar', revision: 'a'.repeat(40),
+        tokensCss: ':root{--paper:#F6F7EE;--ink:#1E2B25}.dark{--paper:#172820;--ink:#F6F7EE}', designMarkdown: '# Northstar' });
+    const system = blendDesignSystem({ evidence: [evidence] }).system;
+    const source = { id: 'source', revision: 3, name: 'Landing', audience: [], createdByAccountId: 'owner', attachments: [{
+        purpose: 'design_system', ref: { kind: 'design_system', serverId: 'home', artifactId: 'system' },
+        revision: { kind: 'pinned', bodyVersion: 1 } }] };
+    const executeAction = vi.fn(async (id: string) => {
+        if (id === 'artifact.list') return { items: [] };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
+        if (id === 'artifact.get') return { artifact: { artifactId: 'system', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar Soul' },
+            body: JSON.stringify(system), ownerAccountId: 'owner', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 1 } } };
+        throw new Error(id);
+    });
+    await act(() => mountDesignPageFixture({
+        surface: { mount: { kind: 'page' }, colorScheme: 'dark', accountScope: { serverId: 'home', accountId: 'owner' },
+            target: { kind: 'project', projectKey: 'project', source: { serverId: 'home', source } } },
+        signal: lifetime.signal, hostApi: { executeAction },
+    }));
+    const samples = [...root.querySelectorAll<HTMLElement>('.dss-dsc .xs-app, .dss-dsc .xs-strip')];
+    expect(samples.map(sample => sample.style.getPropertyValue('--x-bg').toLowerCase())).toEqual(['#172820', '#172820']);
+    const preview = [...root.querySelectorAll('button')].find(item => item.textContent?.includes('Open preview'))!;
+    await act(async () => preview.click());
+    expect([...root.querySelectorAll('[role="tab"][aria-selected="true"]')].map(tab => tab.textContent)).toContain('Dark');
+});
+
+it('forwards the hosted Artifact binary carrier to the Studio editor for PNG image insertion', async () => {
+    const { root, context, artifact, discussions } = studioFixture(1440);
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+        createObjectURL: () => 'blob:design-test-image',
+        revokeObjectURL: () => {},
+    }));
+    const request = vi.fn(async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+        if (operation.operation === 'artifact.blob.stage') {
+            return { kind: 'data', value: operation.arguments[0].uploadHandle };
+        }
+        if (operation.operation === 'artifact.blob.release') {
+            return { kind: 'data', value: null };
+        }
+        throw new Error(`unexpected binary op: ${operation.operation}`);
+    });
+    const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'artifact.update') {
+            return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 } };
+        }
+        if (id === DESIGN_ACTION_IDS.edit) {
+            return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 3 }, frameRevision: 2, rebased: false, createdIds: ['img-1'], inverse: [] };
+        }
+        throw new Error(`unexpected action: ${id} (${JSON.stringify(input)})`);
+    });
+    await act(() => mountDesignPageFixture({
+        ...context,
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request }),
+        },
+        hostApi: { executeAction },
+    }));
+    const imageInput = root.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+    expect(imageInput).toBeTruthy();
+    const file = new File([png], 'hero.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => png.buffer });
+    Object.defineProperty(imageInput, 'files', { value: [file], configurable: true });
+    await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(request.mock.calls.some(([op]) => op.operation === 'artifact.blob.stage')).toBe(true);
+    expect(executeAction).toHaveBeenCalledWith('artifact.update', expect.objectContaining({
+        artifactId: 'work',
+        uploadHandle: expect.any(String),
+    }), expect.anything());
+    expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.anything(), expect.anything());
 });

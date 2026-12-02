@@ -2,30 +2,36 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
-import { DesignWorkV1Schema, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
+import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import { listDesignArtifacts, readDesignSystemDocument, readDesignWorkDocument, type DesignArtifactBinary } from '../designArtifactReads.js';
+import { DesignForm } from '../DesignForm.js';
 import { DesignFramePreview } from '../designPanelCard.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignMenu } from '../editor/DesignMenu.js';
+import { listDesignProjects } from '../editor/DesignWorkTitle.js';
 import { frameIdsUnder } from '../editor/designWorkProjection.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import { errorMessage, readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenCover } from './designSystemSpecimens.js';
 import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
-import { designMarkdownSections, savedDesignSystemOutcome, specimenPalette } from './designSystemsModel.js';
+import { designMarkdownSections, readWebsiteUrl, savedDesignSystemOutcome, specimenPalette } from './designSystemsModel.js';
+import { refineOutcome } from './ProjectDesignPage.js';
 
 type HomeProps = Readonly<{
     executeAction: ExecuteDesignAction;
     signal: AbortSignal;
+    /** The hosted page's Artifact byte carrier, for Works and systems saved as Design packages. */
+    binary?: DesignArtifactBinary;
     serverId: string;
     phone: boolean;
+    /** The host's colour scheme at launch (`surface.colorScheme`). */
     mode: 'light' | 'dark';
     systemId?: string;
     onOpenWork(id: string): Promise<void>;
@@ -36,7 +42,7 @@ type CatalogRow = Readonly<{ id: string; title: string; project?: string; team: 
 type CatalogKind = 'work' | 'system';
 type CatalogFilter = 'all' | 'team' | 'project' | 'system';
 
-function useCatalog({ executeAction, signal }: Pick<HomeProps, 'executeAction' | 'signal'>, action: string, title: string) {
+function useCatalog({ executeAction, signal }: Pick<HomeProps, 'executeAction' | 'signal'>, kind: string, title: string) {
     const [rows, setRows] = useState<readonly CatalogRow[]>([]);
     const [cursor, setCursor] = useState<string>();
     const [pending, setPending] = useState(true);
@@ -46,7 +52,7 @@ function useCatalog({ executeAction, signal }: Pick<HomeProps, 'executeAction' |
         setPending(true);
         setError(undefined);
         try {
-            const result = await executeAction(action, after ? { cursor: after } : {}, { signal });
+            const result = await listDesignArtifacts(executeAction, kind, after ? { cursor: after } : {}, { signal });
             if (signal.aborted) return;
             if (!isRecord(result) || !Array.isArray(result.items)) throw new Error(`${title} could not be listed.`);
             const items = result.items.flatMap((item: unknown): CatalogRow[] =>
@@ -70,22 +76,19 @@ function useCatalog({ executeAction, signal }: Pick<HomeProps, 'executeAction' |
     return { rows, cursor, pending, error, load };
 }
 
-async function readSystem({ executeAction, signal }: Pick<HomeProps, 'executeAction' | 'signal'>, artifactId: string) {
-    const result = await executeAction('artifact.get', { artifactId }, { signal });
-    const artifact = ArtifactDocumentV1Schema.parse(isRecord(result) ? result.artifact : undefined);
-    if (artifact.artifactId !== artifactId || artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1 || typeof artifact.body !== 'string') {
-        throw new Error('The design system could not be opened.');
-    }
-    const { title } = artifact.header;
-    return { title: typeof title === 'string' ? title : 'Design system', system: DesignSystemV1Schema.parse(JSON.parse(artifact.body)) };
+function readSystem({ executeAction, binary, signal }: Pick<HomeProps, 'executeAction' | 'binary' | 'signal'>, artifactId: string) {
+    return readDesignSystemDocument(executeAction, binary, artifactId, {}, { signal });
 }
 
 type CatalogCover =
     | { kind: 'work'; work: DesignWorkV1; frameIds: readonly string[] }
     | { kind: 'system'; system: DesignSystemV1; tokenCount: number };
 
-function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible, opening, onOpen }: Pick<HomeProps, 'executeAction' | 'signal' | 'serverId' | 'mode'> & {
-    row: CatalogRow; kind: CatalogKind; visible: boolean; opening: boolean; onOpen(id: string): void;
+/** A linked Work names its Project as the host's Project list does; it never prints the Project's key. */
+const LINKED_PROJECT = 'Linked to a Project';
+
+function CatalogCard({ row, kind, executeAction, binary, signal, mode, projectLabel, visible, opening, onOpen }: Pick<HomeProps, 'executeAction' | 'binary' | 'signal' | 'mode'> & {
+    row: CatalogRow; kind: CatalogKind; projectLabel?: string; visible: boolean; opening: boolean; onOpen(id: string): void;
 }) {
     const coverRef = useRef<HTMLSpanElement>(null);
     const [cover, setCover] = useState<CatalogCover>();
@@ -99,12 +102,12 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
         const loadCover = async () => {
             try {
                 if (kind === 'system') {
-                    const { system } = await readSystem({ executeAction, signal: readSignal }, row.id);
+                    const { system } = await readSystem({ executeAction, binary, signal: readSignal }, row.id);
                     const tokenCount = new Set(system.tokenModes.flatMap(mode => Object.keys(mode.tokens))).size;
                     if (!readSignal.aborted) setCover({ kind, system, tokenCount });
                 } else {
-                    const result = await executeAction(DESIGN_ACTION_IDS.read, { ref: { serverId, artifactId: row.id } }, { signal: readSignal });
-                    const work = DesignWorkV1Schema.parse(isRecord(result) ? result.work : undefined);
+                    // The stored Work, as the Studio opens it: the host's Artifact read settles without a Machine receiver.
+                    const { work } = await readDesignWorkDocument(executeAction, binary, row.id, { includeAssets: false }, { signal: readSignal });
                     const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
                     if (!readSignal.aborted) setCover({ kind, work, frameIds });
                 }
@@ -121,7 +124,7 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
         if (observer) observer.observe(element);
         else void loadCover();
         return () => { observer?.disconnect(); request.abort(); };
-    }, [executeAction, kind, row.id, serverId, signal]);
+    }, [binary, executeAction, kind, row.id, signal]);
     const count = cover?.kind === 'work' ? cover.frameIds.length : cover?.tokenCount;
     const unit = kind === 'work' ? 'frame' : 'token';
     const frameId = cover?.kind === 'work' ? cover.frameIds[0] : undefined;
@@ -135,8 +138,9 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
         </span>
         <b>{row.title}</b>
         <span id={metaId} className="dss-home-meta">
-            {row.project ? <span>{row.project}</span> : kind === 'work' ? <span>Not linked to a Project</span> : null}
+            {row.project ? <span>{projectLabel ?? LINKED_PROJECT}</span> : kind === 'work' ? <span>Not linked to a Project</span> : null}
             {count !== undefined ? <span>{count} {unit}{count === 1 ? '' : 's'}</span> : null}
+            {cover?.kind === 'system' && cover.system.designMarkdown.trim() ? <span>from DESIGN.md</span> : null}
             {row.team ? <span>Shared with Team</span> : null}
             {unavailable ? <span>Preview unavailable</span> : null}
         </span>
@@ -145,8 +149,9 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
 
 type CatalogEmpty = Readonly<{ icon: 'frame' | 'palette'; title: string; line: string; action: ReactNode }>;
 
-function CatalogSection({ catalog, kind, title, empty, props, rows, matches, shown, searching, opening, onOpen }: {
+function CatalogSection({ catalog, kind, title, empty, props, projectLabels, rows, matches, shown, searching, opening, onOpen }: {
     catalog: ReturnType<typeof useCatalog>; kind: CatalogKind; title: string; empty: CatalogEmpty; props: HomeProps;
+    projectLabels?: ReadonlyMap<string, string>;
     rows: readonly CatalogRow[]; matches: ReadonlySet<CatalogRow>; shown: boolean; searching: boolean; opening: boolean; onOpen(id: string): void;
 }) {
     const loading = catalog.pending && !rows.length;
@@ -157,7 +162,7 @@ function CatalogSection({ catalog, kind, title, empty, props, rows, matches, sho
         </div> : null}
         <div className="dss-home-grid">
             {rows.map(row => <CatalogCard key={row.id} {...props} row={row} kind={kind}
-                visible={shown && matches.has(row)} opening={opening} onOpen={onOpen} />)}
+                projectLabel={row.project ? projectLabels?.get(row.project) : undefined} visible={shown && matches.has(row)} opening={opening} onOpen={onOpen} />)}
         </div>
         {catalog.error ? <div className="dss-home-banner" role="alert"><DesignIcon name="warn" /><span>{catalog.error}</span>
             <button type="button" className="dce-btn secondary" onClick={() => void catalog.load(catalog.cursor)}>Try again</button>
@@ -200,6 +205,64 @@ function useNewDesign({ executeAction, signal }: Pick<HomeProps, 'executeAction'
 }
 
 const UNTITLED_DESIGN = 'Untitled design';
+
+/**
+ * The host's Project list names linked Works (the Studio title's owner, `listDesignProjects`). It is read once, and
+ * only when a listed Work is linked to a Project; an unnamed Project stays "Linked to a Project".
+ */
+function useProjectLabels({ executeAction, serverId, signal }: Pick<HomeProps, 'executeAction' | 'serverId' | 'signal'>, wanted: boolean) {
+    const [labels, setLabels] = useState<ReadonlyMap<string, string>>();
+    const requested = useRef(false);
+    useEffect(() => {
+        if (!wanted || requested.current) return;
+        requested.current = true;
+        void listDesignProjects(executeAction, serverId, signal).then(
+            ({ projects }) => { if (!signal.aborted) setLabels(new Map(projects.map(project => [project.projectKey, project.label]))); },
+            () => { if (!signal.aborted) setLabels(new Map()); });
+    }, [executeAction, serverId, signal, wanted]);
+    return labels;
+}
+
+/** Design Lab library-empty "Or start from": each starter is one press into an existing owner. */
+function HomeStarters({ phone, busy, onImport, onBlank, onRedesign }: {
+    phone: boolean; busy: boolean; onImport(): void; onBlank(): void; onRedesign(url: URL): Promise<string>;
+}) {
+    const [asking, setAsking] = useState(false);
+    const [draft, setDraft] = useState('');
+    const [outcome, setOutcome] = useState<string>();
+    const [sending, setSending] = useState(false);
+    const url = readWebsiteUrl(draft);
+    const send = () => {
+        if (!url || sending) return;
+        setSending(true);
+        setOutcome(undefined);
+        void onRedesign(url).then(setOutcome, reason => setOutcome(errorMessage(reason, 'The request could not be sent.')))
+            .finally(() => setSending(false));
+    };
+    return <section className="dss-home-starts" aria-label="Or start from">
+        {phone ? null : <h2>Or start from</h2>}
+        <div className="row">
+            <button type="button" className="dss-home-start" disabled={busy} onClick={onImport}>
+                <span className="g" aria-hidden="true"><DesignIcon name="markdown" /></span>
+                <span className="x"><b>From a Project’s DESIGN.md</b><span>Bring in its tokens, type and voice</span></span>
+            </button>
+            <button type="button" className="dss-home-start" disabled={busy} aria-expanded={asking} onClick={() => setAsking(true)}>
+                <span className="g" aria-hidden="true"><DesignIcon name="globe" /></span>
+                <span className="x"><b>Redesign a live page</b><span>Paste a URL; your agent rebuilds it as frames</span></span>
+            </button>
+            <button type="button" className="dss-home-start" disabled={busy} onClick={onBlank}>
+                <span className="g" aria-hidden="true"><DesignIcon name="frame" /></span>
+                <span className="x"><b>Blank canvas</b><span>Desktop and phone frames, ready to sketch</span></span>
+            </button>
+        </div>
+        {asking ? <DesignForm className="dss-home-url" onSubmit={send}>
+            <label className="dce-f"><input type="text" inputMode="url" autoComplete="url" aria-label="Page URL" placeholder="example.com/pricing" autoFocus value={draft}
+                onChange={event => setDraft(event.target.value)} /></label>
+            <button type="submit" className="dce-btn primary" disabled={!url || sending}>{sending ? 'Sending…' : 'Redesign'}</button>
+        </DesignForm> : null}
+        {outcome ? <p className="dss-home-none" role="status">{outcome}</p> : null}
+    </section>;
+}
 const SORTS = [['recent', 'Recently edited'], ['name', 'Name']] as const;
 
 /** The first-run invitation (Design Lab library-empty): the agent's hand sketching between two frames. */
@@ -229,13 +292,15 @@ function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
     const [sort, setSort] = useState<'recent' | 'name'>('recent');
     const [view, setView] = useState<'grid' | 'list'>('grid');
     const file = useRef<HTMLInputElement>(null);
-    const works = useCatalog(props, DESIGN_ACTION_IDS.list, 'Design works');
-    const systems = useCatalog(props, DESIGN_ACTION_IDS.systemList, 'Design systems');
+    const works = useCatalog(props, DESIGN_WORK_ARTIFACT_KIND_V1, 'Design works');
+    const systems = useCatalog(props, DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Design systems');
+    const projectLabels = useProjectLabels(props, works.rows.some(row => row.project));
     const newDesign = useNewDesign(props, onOpenWork);
     const busy = opening || newDesign.creating;
     const search = query.trim().toLowerCase();
     const searchRows = (rows: readonly CatalogRow[]) => search
-        ? rows.filter(row => row.title.toLowerCase().includes(search) || row.project?.toLowerCase().includes(search)) : rows;
+        ? rows.filter(row => row.title.toLowerCase().includes(search)
+            || (row.project && projectLabels?.get(row.project)?.toLowerCase().includes(search))) : rows;
     const workResults = searchRows(works.rows);
     const systemResults = searchRows(systems.rows);
     const matching = (rows: readonly CatalogRow[], kind: CatalogKind, scope: CatalogFilter) => rows.filter(row =>
@@ -253,6 +318,18 @@ function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
     const importButton = (className: string) => <button type="button" className={`dce-btn ${className}`} disabled={busy} onClick={() => file.current?.click()}>
         <DesignIcon name="markdown" />Import DESIGN.md
     </button>;
+    const { phone } = props;
+    // Phone (Design Lab library-all-390): the title row keeps only "…" (Import); the floating + creates a Work.
+    const phoneActions = <DesignMenu label="More actions" triggerClassName="dce-ib dss-home-more" align="end" trigger={<DesignIcon name="more" />}>
+        {close => <button type="button" role="menuitem" className="dce-mi2" disabled={busy} onClick={() => { close(); file.current?.click(); }}>
+            <DesignIcon name="markdown" /><span className="t">Import DESIGN.md</span>
+        </button>}
+    </DesignMenu>;
+    const redesign = async (url: URL) => refineOutcome(await props.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+        v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
+        input: { text: `Redesign ${url.href} as frames in a new Design work.` },
+        idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
+    }, { signal: props.signal }));
     return <div className={`dss-col dss-home ${view}`}>
         <header className="dss-sh1">
             <div className="t">
@@ -264,13 +341,16 @@ function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
                 event.currentTarget.value = '';
                 if (selected) onImport(selected);
             }} />
-            {firstRun ? null : <div className="dss-home-actions">{importButton('secondary')}{newButton('primary')}</div>}
+            {firstRun ? null : phone ? phoneActions : <div className="dss-home-actions">{importButton('secondary')}{newButton('primary')}</div>}
         </header>
         {newDesign.problem ? <div className="dss-home-banner" role={newDesign.problem.retry ? 'alert' : 'status'}>
             <DesignIcon name={newDesign.problem.retry ? 'warn' : 'clip'} /><span>{newDesign.problem.message}</span>
             {newDesign.problem.retry ? <button type="button" className="dce-btn secondary" disabled={busy} onClick={() => void newDesign.create()}>Retry</button> : null}
         </div> : null}
-        {firstRun ? <HomeInvitation actions={<>{newButton('primary')}{importButton('ghost')}</>} /> : <>
+        {firstRun ? <>
+            <HomeInvitation actions={<>{newButton('primary')}{importButton('ghost')}</>} />
+            <HomeStarters phone={phone} busy={busy} onImport={() => file.current?.click()} onBlank={() => void newDesign.create()} onRedesign={redesign} />
+        </> : <>
             <div className="dss-home-toolbar">
                 <label className="dss-home-search"><DesignIcon name="search" />
                     <input type="search" aria-label="Search designs" placeholder="Search designs" value={query} onChange={event => setQuery(event.target.value)} />
@@ -295,12 +375,16 @@ function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
                     </button>)}
                 </div>
             </div>
-            <CatalogSection catalog={works} props={props} kind="work" title="Works" rows={ordered(works)} searching={!!search}
+            <CatalogSection catalog={works} props={props} projectLabels={projectLabels} kind="work" title="Works" rows={ordered(works)} searching={!!search}
                 empty={{ icon: 'frame', title: 'No designs yet', line: 'Start a canvas and sketch screens with your agents.', action: newButton('secondary') }}
                 matches={new Set(matching(workResults, 'work', filter))} shown={filter !== 'system'} opening={busy} onOpen={id => void onOpenWork(id)} />
             <CatalogSection catalog={systems} props={props} kind="system" title="Design systems" rows={ordered(systems)} searching={!!search}
                 empty={{ icon: 'palette', title: 'No design systems yet', line: 'Import a DESIGN.md to bring your tokens and voice along.', action: importButton('secondary') }}
                 matches={new Set(matching(systemResults, 'system', filter))} shown opening={busy} onOpen={onOpenSystem} />
+            {phone ? <button type="button" className="dss-home-fab" aria-label="New design" aria-busy={newDesign.creating} disabled={busy}
+                onClick={() => void newDesign.create()}>
+                {newDesign.creating ? <i className="dce-spin" aria-hidden="true" /> : <DesignIcon name="plus" />}
+            </button> : null}
         </>}
     </div>;
 }

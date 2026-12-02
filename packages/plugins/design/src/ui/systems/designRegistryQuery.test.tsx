@@ -64,6 +64,13 @@ async function mount(executeAction: ExecuteDesignAction, source?: ProjectSourceV
     };
 }
 
+/** The attached system as the host's `artifact.get` returns it. */
+function savedSystemDocument() {
+    const artifactId = savedSource.attachments![0]!.ref.artifactId;
+    return { artifact: { artifactId, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Saved system' }, body: JSON.stringify(savedSystem),
+        ownerAccountId: 'account', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } } };
+}
+
 const click = (button: HTMLButtonElement | undefined) => act(async () => {
     expect(button).toBeDefined();
     button!.click();
@@ -76,9 +83,9 @@ describe('Design registry demand', () => {
         let created = false;
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
-            if (id === 'artifact.get') return { artifact: { header: { title: 'Saved system' }, body: JSON.stringify(savedSystem) } };
+            if (id === 'artifact.get') return savedSystemDocument();
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'artifact.list') return { items: [], nextCursor: null };
             if (id === 'registries.sources.list') return { sources: created ? [...sources, added] : sources };
             if (id === 'registries.items.list') return { pages: created ? [page('added', ['New Design System'], null)] : [] };
             operations.push([id, input]);
@@ -108,7 +115,7 @@ describe('Design registry demand', () => {
         let sourceReads = 0;
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'artifact.list') return { items: [], nextCursor: null };
             if (id === 'registries.sources.list') { sourceReads += 1; return { sources }; }
             if (id !== 'registries.items.list') throw new Error(id);
             calls.push(input);
@@ -144,9 +151,9 @@ describe('Design registry demand', () => {
         const fresh = Promise.withResolvers<unknown>();
         const executeAction: ExecuteDesignAction = async (id, input, { signal }) => {
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
-            if (id === 'artifact.get') return { artifact: { header: { title: 'Saved system' }, body: JSON.stringify(savedSystem) } };
+            if (id === 'artifact.get') return savedSystemDocument();
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'artifact.list') return { items: [], nextCursor: null };
             if (id === 'registries.sources.list') { sourceReads += 1; return { sources }; }
             if (id !== 'registries.items.list') throw new Error(id);
             lists.push({ input, signal });

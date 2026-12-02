@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { projectDesignPromptText } from '../../artifacts/projectDesignPrompt.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
@@ -49,9 +50,17 @@ async function mount(props: Partial<ProjectDesignPageProps> & Pick<ProjectDesign
     return { container, chips, button, unmount: () => act(async () => root.unmount()) };
 }
 
+/** The host's Artifact listing (Design reads its catalogs there, never through the Machine-placed `work/list`). */
+const LIST = 'artifact.list';
 const base = {
-    [DESIGN_ACTION_IDS.list]: () => ({ items: [], nextCursor: null }),
+    [LIST]: () => ({ items: [], nextCursor: null }),
 };
+
+/** A design system document as the host's `artifact.get` returns it. */
+function systemDocument(title: string, body: string) {
+    return { artifact: { artifactId: 'system', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title }, body,
+        ownerAccountId: 'account-1', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } } };
+}
 
 describe('Project Design tab', () => {
     it('M-3 paints the attached Soul thumbnail and strip with the host dark appearance', async () => {
@@ -66,7 +75,7 @@ describe('Project Design tab', () => {
             ...base,
             [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }),
             'projects.sources.read': () => ({ ok: true, source, canManage: true }),
-            'artifact.get': () => ({ artifact: { header: { title: 'Meridian' }, body: JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system) } }),
+            'artifact.get': () => systemDocument('Meridian', JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system)),
         });
         const page = await mount({ executeAction, source, mode: 'dark', phone: true });
         try {
@@ -93,7 +102,7 @@ describe('Project Design tab', () => {
             'projects.sources.read': () => ({ ok: true, source, canManage: true }),
             'artifact.get': input => {
                 const bodyVersion = (input as { revision?: { bodyVersion: number } }).revision?.bodyVersion ?? 2;
-                return { artifact: { header: { title: 'Design system' }, body: revisions.get(bodyVersion) } };
+                return systemDocument('Design system', revisions.get(bodyVersion)!);
             },
         });
         const page = await mount({ executeAction, source });
@@ -123,7 +132,7 @@ describe('Project Design tab', () => {
             'projects.sources.read': () => ({ ok: true, source, canManage: true }),
             'artifact.get': () => {
                 if (failed) throw new Error('Artifact unavailable');
-                return { artifact: { header: { title: 'Meridian' }, body: JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system) } };
+                return systemDocument('Meridian', JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system));
             },
         });
         const page = await mount({ executeAction, source, registrySeed: { sources: [], items: [] } });
@@ -148,7 +157,7 @@ describe('Project Design tab', () => {
         });
         const page = await mount({ executeAction, source: SOURCE });
         expect(page.chips()).toEqual(['Desktop 1440 px', 'Tablet 768 px']);
-        expect(calls.map(call => call.actionId)).toEqual([DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.list, 'projects.sources.read']);
+        expect(calls.map(call => call.actionId)).toEqual([DESIGN_ACTION_IDS.settings, LIST, 'projects.sources.read']);
         await act(async () => page.button('Always include my personal breakpoints').click());
         expect(calls.filter(call => call.actionId === DESIGN_ACTION_IDS.updateSettings)).toEqual([
             { actionId: DESIGN_ACTION_IDS.updateSettings, input: { alwaysIncludePersonalBreakpoints: true } },
@@ -161,7 +170,7 @@ describe('Project Design tab', () => {
         const account = transport({ ...base, [DESIGN_ACTION_IDS.settings]: () => ({ preferences: { breakpoints: [1280, 390] } }) });
         const withAccount = await mount({ executeAction: account.executeAction });
         expect(withAccount.chips()).toEqual(['Desktop 1280 px', 'Phone 390 px']);
-        expect(account.calls.map(call => call.actionId)).toEqual([DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.list]);
+        expect(account.calls.map(call => call.actionId)).toEqual([DESIGN_ACTION_IDS.settings, LIST]);
         await withAccount.unmount();
         const none = transport({ ...base, [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }) });
         const withDefault = await mount({ executeAction: none.executeAction });
@@ -206,7 +215,7 @@ describe('Project Design tab', () => {
             [DESIGN_ACTION_IDS.blend]: input => blendDesignSystem(input as never),
             'artifact.create': () => ({ artifactId: 'system', revision: { headerVersion: 1, bodyVersion: 1 } }),
             [DESIGN_ACTION_IDS.attach]: () => { source = current; return { sourceId: current.id, revision: current.revision, source: current }; },
-            'artifact.get': () => ({ artifact: { header: { title: 'happier-web design system' }, body: JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system) } }),
+            'artifact.get': () => systemDocument('happier-web design system', JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system)),
         });
         const page = await mount({ executeAction, source: SOURCE, initialView: { kind: 'registry' }, registrySeed: {
             sources: [{ sourceId: 'catalog', title: 'Community catalog', total: 1 }],
@@ -229,12 +238,29 @@ describe('Project Design tab', () => {
         const reopened = await mount({ executeAction, source: current });
         try {
             expect(reopened.button('Open preview')).toBeDefined();
-            const coldActions = [DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.list, 'projects.sources.read', 'artifact.get'];
+            const coldActions = [DESIGN_ACTION_IDS.settings, LIST, 'projects.sources.read', 'artifact.get'];
             expect(calls.slice(beforeReopen).map(call => call.actionId)).toEqual(coldActions);
             await act(async () => reopened.button('Open preview').click());
             expect(reopened.container.querySelector('.dss-pv')).not.toBeNull();
             expect(calls.slice(beforeReopen).map(call => call.actionId)).toEqual(coldActions);
         } finally { await reopened.unmount(); }
+    });
+
+    it('M-N7 settles linked works from the host Artifact listing while the Machine-placed work/list never answers', async () => {
+        const { calls, executeAction } = transport({
+            [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }),
+            [DESIGN_ACTION_IDS.list]: () => new Promise(() => undefined),
+            [LIST]: () => ({ items: [{ artifactId: 'landing', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Landing Redesign' }, updatedAt: Date.now() }],
+                nextCursor: null }),
+            'projects.sources.read': () => ({ ok: true, source: { ...SOURCE, revision: 4 }, canManage: true }),
+        });
+        const page = await mount({ executeAction, source: SOURCE });
+        try {
+            expect(page.container.textContent).not.toContain('Loading design works…');
+            expect(page.button('Landing Redesign')).toBeDefined();
+            expect(calls.find(call => call.actionId === LIST)?.input).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, projectKey: 'happier-web' });
+            expect(calls.some(call => call.actionId === DESIGN_ACTION_IDS.list)).toBe(false);
+        } finally { await page.unmount(); }
     });
 
     it('says what the Session handoff did with a refine request, passing a failure’s own message through', () => {

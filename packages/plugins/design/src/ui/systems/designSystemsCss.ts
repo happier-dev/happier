@@ -273,8 +273,8 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 .dss-home-card:hover .dss-home-cover{box-shadow:inset 0 0 0 1px var(--dce-sel)}
 .dss-home-cover .dpc-preview{min-height:100%}
 .dss-home-card > b{padding-top:4px;font-size:var(--dce-body-size);line-height:var(--dce-body-line);overflow-wrap:anywhere}
-.dss-home-meta{display:flex;flex-wrap:wrap;gap:0 6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);overflow-wrap:anywhere}
-.dss-home-meta span + span::before{content:'·';margin-right:6px;color:var(--dce-text3)}
+.dss-home-meta{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dss-home-meta span + span::before{content:'·';margin:0 6px;color:var(--dce-text3)}
 .dss-home.list .dss-home-grid{grid-template-columns:1fr;gap:12px}
 .dss-home.list .dss-home-card{display:grid;grid-template-columns:72px minmax(0,1fr);align-content:center;column-gap:12px}
 .dss-home.list .dss-home-card[hidden]{display:none}
@@ -285,7 +285,9 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
   .dss-home-toolbar{flex-wrap:wrap;row-gap:10px}
   .dss-home-search{order:-2;flex:1 1 auto;width:auto}
   .dss-home-toolbar .sp{display:none}
-  .dss-home-filters{order:1;flex:1 1 100%;flex-wrap:nowrap;overflow:auto;scrollbar-width:none;margin:0 -2px;padding:0 2px}
+  .dss-home-filters{order:1;flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -2px;padding:0 24px 0 2px;
+    mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent);-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent)}
+  .dss-home-filters::-webkit-scrollbar{display:none}
 }
 @container design-library (width < 560px){
   .dss-home .dss-home-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}
@@ -303,7 +305,7 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 .dss-dsc .pic .bd{height:100%;min-height:218px;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 9%,transparent),0 2px 8px rgba(0,0,0,.06);position:relative}
 .dss-dsc .pic .bd > .xs-app{position:absolute;left:0;top:0;width:690px;height:490px;zoom:.45}
 .dss-dsc > .bd{padding:16px 20px 12px;display:flex;flex-direction:column;gap:10px;min-width:0}
-.dss-dsc .xs-strip{background:var(--dce-float);color:var(--dce-text)}
+.dss-dsc .xs-strip{background:var(--dce-float);color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dss-dsc .xs-strip .fc em{color:var(--dce-text2)}
 .dss-dsc .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dss-dsc .l1 > b{font-size:var(--dss-heading-size);line-height:var(--dss-heading-line);font-weight:var(--dce-semi)}
@@ -699,6 +701,33 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 .dss.ph .dss-store{padding:0 16px 120px}
 .dss.ph .dss-sh1{padding-top:12px;flex-direction:column;gap:8px}
 .dss.ph .dss-sh1 h1{font-size:var(--dss-display-size);line-height:var(--dss-display-line);letter-spacing:var(--dss-display-track)}
+/* phone library (Design Lab library-all-390): title row with "…", Import inside it; the floating + creates a Work */
+.dss.ph .dss-home .dss-sh1{flex-direction:row;align-items:flex-start;gap:12px}
+.dss.ph .dss-home .dss-sh1 > *{min-width:0}
+.dss-home-more{width:36px;height:36px;margin-top:2px}
+.dss-home-more svg{width:18px;height:18px}
+.dss-home-fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:20;width:52px;height:52px;border-radius:26px;display:grid;place-items:center;
+  background:var(--dce-text);color:var(--dce-base);box-shadow:0 6px 20px rgba(0,0,0,.18),0 1px 3px rgba(0,0,0,.12)}
+.dss-home-fab svg{width:22px;height:22px}
+.dss-home-fab:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
+.dss-home-fab:disabled{opacity:.6}
+/* "Or start from" (Design Lab library-empty): three one-press starters under the invitation */
+.dss-home-starts{max-width:880px;margin:8px auto 0;display:flex;flex-direction:column;gap:12px}
+.dss-home-starts h2{margin:0;text-align:center;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-medium);color:var(--dce-text3)}
+.dss-home-starts .row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.dss-home-start{display:flex;align-items:flex-start;gap:12px;padding:14px;border-radius:12px;text-align:left;color:var(--dce-text);background:var(--dss-paper);box-shadow:inset 0 0 0 1px var(--dce-border)}
+.dss-home-start:hover{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 18%,transparent)}
+.dss-home-start:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
+.dss-home-start .g{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--dce-text2);background:color-mix(in srgb,var(--dce-text) 5%,transparent)}
+.dss-home-start .g svg{width:16px;height:16px}
+.dss-home-start .x{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dss-home-start b{font-size:var(--dce-body-size);line-height:var(--dce-body-line);font-weight:var(--dce-semi)}
+.dss-home-start .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dss-home-url{display:flex;gap:8px}
+.dss-home-url .dce-f{flex:1;min-width:0}
+.dss.ph .dss-home-starts{margin-top:24px}
+.dss.ph .dss-home-starts .row{grid-template-columns:1fr;gap:8px}
+.dss.ph .dss-home-start{min-height:56px;align-items:center}
 .dss.ph .dss-rgrid{grid-template-columns:1fr 1fr;gap:16px 12px}
 .dss.ph .dss-rc .cv{border-radius:10px}
 .dss.ph .xs-cover{padding:10px 11px;gap:4px}
