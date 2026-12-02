@@ -154,6 +154,19 @@ function guardedByActor(jobs, id, seen = new Set()) {
   });
 }
 
+// A reusable-only workflow can consume admission already required by every caller.
+// Direct entry points cannot inherit admission merely because another workflow calls them.
+function inheritedActorAdmission(workflows, file, seen = new Set()) {
+  if (seen.has(file)) return false;
+  const workflow = workflows.get(file);
+  if (!workflow || Object.keys(events(workflow)).some(event => event !== 'workflow_call')) return false;
+  const callers = [...workflows].flatMap(([caller, value]) => Object.entries(value.jobs ?? {})
+    .filter(([, job]) => job.uses === `./.github/workflows/${file}`)
+    .map(([id]) => ({ caller, id, jobs: value.jobs })));
+  return callers.length > 0 && callers.every(({ caller, id, jobs }) => guardedByActor(jobs, id)
+    || inheritedActorAdmission(workflows, caller, new Set([...seen, file])));
+}
+
 function trustedCheckouts(job) {
   return (job.steps ?? []).filter((step) => actionName(step.uses) === 'actions/checkout').every((step) => (
     step.with?.ref === '${{ job.workflow_sha }}' && step.with?.repository === '${{ job.workflow_repository }}'
@@ -329,7 +342,7 @@ async function securityViolations(workflows, rule, options = {}) {
       // An external workflow is opaque here and cannot inherit that exemption.
       const inspectedCallee = typeof job.uses === 'string' && job.uses.startsWith('./.github/workflows/');
       if (rule === 'actor-admission' && exposed && !allowed && !candidateReadToken && !publicReadJob(workflow, job)
-        && !inspectedCallee && !guardedByActor(jobs, id)) {
+        && !inspectedCallee && !guardedByActor(jobs, id) && !inheritedActorAdmission(workflows, file)) {
         violations.push(`${label}: credential-bearing job has no required actor guard`);
       }
     }

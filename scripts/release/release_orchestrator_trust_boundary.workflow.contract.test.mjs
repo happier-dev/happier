@@ -71,7 +71,7 @@ function runReleaseInputValidation(env) {
 }
 
 test('release actor guard loads its local action from trusted workflow control', async () => {
-  for (const name of ['release.yml', 'release-channel.yml']) {
+  for (const name of ['release.yml']) {
     const workflow = await loadReleaseWorkflow(name);
     const job = workflow.jobs.release_actor_guard;
     const checkouts = checkoutSteps(job);

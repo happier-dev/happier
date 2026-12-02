@@ -211,30 +211,9 @@ jobs:
             exit 1
           fi
 
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard]
-    permissions:
-      contents: read
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Authorize release actor
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
   snapshot_release_issues:
     name: Snapshot issues eligible for this channel release
-    needs: [release_actor_guard, release_preflight]
+    needs: [trusted_ref_guard, release_preflight]
     if: ${{ inputs.combined_preview_production != true }}
     continue-on-error: true
     timeout-minutes: 30
@@ -293,8 +272,8 @@ jobs:
 
   resolve_resume:
     name: Resolve verified prior release candidates
-    needs: [release_actor_guard, release_preflight]
-    if: ${{ needs.release_actor_guard.result == 'success' && needs.release_preflight.result == 'success' }}
+    needs: [trusted_ref_guard, release_preflight]
+    if: ${{ needs.trusted_ref_guard.result == 'success' && needs.release_preflight.result == 'success' }}
     uses: ./.github/workflows/resolve-release-resume.yml
     with:
       origin_run_id: ${{ inputs.resume_run_id }}
@@ -305,8 +284,8 @@ jobs:
 
   resolve_validation_profile:
     name: Resolve bounded release validation profile
-    needs: [release_actor_guard]
-    if: ${{ needs.release_actor_guard.result == 'success' }}
+    needs: [trusted_ref_guard]
+    if: ${{ needs.trusted_ref_guard.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -424,8 +403,8 @@ jobs:
 
   plan:
     name: Release Plan (inputs + changes + bump/publish decisions)
-    needs: [release_actor_guard, resolve_resume, resolve_validation_profile, release_preflight]
-    if: ${{ always() && needs.release_actor_guard.result == 'success' && needs.resolve_resume.result == 'success' && needs.resolve_validation_profile.result == 'success' && needs.release_preflight.result == 'success' }}
+    needs: [trusted_ref_guard, resolve_resume, resolve_validation_profile, release_preflight]
+    if: ${{ always() && needs.trusted_ref_guard.result == 'success' && needs.resolve_resume.result == 'success' && needs.resolve_validation_profile.result == 'success' && needs.release_preflight.result == 'success' }}
     permissions:
       contents: read
     timeout-minutes: 30

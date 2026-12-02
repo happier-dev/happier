@@ -63,7 +63,7 @@ test('release workflow verifies immutable candidates before promoting preview or
   );
   assert.match(
     raw,
-    /plan:[\s\S]*?needs:\s*\[release_actor_guard, resolve_resume, resolve_validation_profile, release_preflight\][\s\S]*?needs\.resolve_resume\.result == 'success'[\s\S]*?needs\.resolve_validation_profile\.result == 'success'[\s\S]*?needs\.release_preflight\.result == 'success'/,
+    /plan:[\s\S]*?needs:\s*\[trusted_ref_guard, resolve_resume, resolve_validation_profile, release_preflight\][\s\S]*?needs\.resolve_resume\.result == 'success'[\s\S]*?needs\.resolve_validation_profile\.result == 'success'[\s\S]*?needs\.release_preflight\.result == 'success'/,
     'release.yml should compute channel publication decisions after request validation and resume resolution',
   );
   assert.match(
@@ -84,7 +84,7 @@ test('issue-stage bookkeeping is best effort and never gates product publication
   const snapshot = workflow.jobs.snapshot_release_issues;
   const advance = workflow.jobs.advance_release_issues;
 
-  assert.deepEqual(snapshot.needs, ['release_actor_guard', 'release_preflight']);
+  assert.deepEqual(snapshot.needs, ['trusted_ref_guard', 'release_preflight']);
   const snapshotStep = snapshot.steps.find((step) => step.id === 'snapshot');
   assert.equal(snapshotStep.env.CANDIDATE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
   const dispatchAdmission = workflow.jobs.release_preflight.steps.find((step) => step.id === 'dispatch');
