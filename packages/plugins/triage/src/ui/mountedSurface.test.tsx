@@ -1561,6 +1561,32 @@ describe('the mounted PRs & Issues surface', () => {
             .some(row => row.sourceInstanceId === INSTANCE_A)).toBe(false);
     });
 
+    it('reads the configured-source Collection once on open and once per pushed revision', async () => {
+        const harness = createHarness({ quietFirstPage: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-source-query-count', {}, { directAccountData: true });
+        await settleWindow('view', shell);
+        const queries = () => harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id);
+        const configuredSource = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope)
+            .configuredSources.find(source => source.sourceInstanceId === INSTANCE_A);
+        const source = configuredSource();
+        expect(source).toBeDefined();
+        expect(queries()).toBe(1);
+
+        const original = await harness.collections.sourceInstances.get(source!.configurationRowId);
+        expect(original).not.toBeNull();
+        await harness.collections.sourceInstances.put(
+            toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 3, 'acme/updated')),
+            { expectedRevision: original!.revision },
+        );
+        await act(async () => {
+            const selection = { kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id };
+            for (const listener of harness.kvObservers.get(JSON.stringify(selection)) ?? []) listener();
+        });
+        await settleWindow('view', shell);
+        expect(configuredSource()?.configurationRevision).toBe(original!.revision + 1);
+        expect(queries()).toBe(2);
+    });
+
     it('opens Tasks with one row-producing list pass, without an initial default-lens pass', async () => {
         const harness = createHarness({ tasks: true });
         const shell = await mountSurface(renderShellSurface, harness, 'triage-tasks', {}, { tasksDestination: true });

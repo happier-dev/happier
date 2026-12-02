@@ -184,7 +184,7 @@ import {
   type TriageSurfaceActionV1,
   type TriageSurfaceStateV1,
 } from '../state/surface.js';
-import { hasConfiguredSourceRosterChanged } from '../window/mountedWindow.js';
+import { hasConfiguredSourceRosterChanged, subscribeToTriageConfiguredSources } from '../window/mountedWindow.js';
 import { useTriageRefreshEligibilityNowV1 } from '../window/refreshEligibilityClock.js';
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
@@ -524,7 +524,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * configuration between two settled writes.
    */
   const configuredActions = useTriageActions();
-  const configuredSources = useTriageConfiguredSources();
+  const subscribeToConfiguredSourceReads = React.useCallback(
+    (listener: Parameters<typeof subscribeToTriageConfiguredSources>[2]) =>
+      subscribeToTriageConfiguredSources(hostApi, sharedScope, listener),
+    [hostApi, sharedScope],
+  );
+  const configuredSources = useTriageConfiguredSources(subscribeToConfiguredSourceReads);
   // The editor opens only from its launch, so Configure actions, an entry's Edit action…, the standalone detail and
   // core pages all reach this one editor the same way: by opening this page with it (`openTriageActionEditorV1`).
   const [editingActions, setEditingActions] = React.useState<false | Readonly<{ actionId?: string }>>(false);
@@ -2622,11 +2627,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     window.readiness,
     window.readOwner,
   );
-  // When a retained warm window returns to active view without a blind provider rescan,
-  // reconcile the window if durable source-instance configuration changed while inactive
-  // (when watchAccountData was unregistered). Unchanged source configuration stays silent.
+  // Reconcile pushed source rows and the initial Account read when a retained
+  // window returns after its observation was unregistered.
   React.useEffect(() => {
-    if (!listViewDemandActive
+    if (!surfaceActivity.active
       || !configuredSources.loaded
       || configuredSources.unavailableReason !== null
       || window.snapshot.window === undefined
@@ -2649,7 +2653,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       void window.refresh('view');
     }
   }, [
-    listViewDemandActive,
+    surfaceActivity.active,
     configuredSources.loaded,
     configuredSources.sources,
     configuredSources.unavailableReason,

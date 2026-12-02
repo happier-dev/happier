@@ -1,6 +1,9 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
 import type { AccountDataSourceRecordV1 } from '../../corpus/configuration/accountDataSources.js';
-import { readActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
+import {
+  projectActiveConfiguredSourceRows,
+  readStoredActiveConfiguredSourceRows,
+} from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
@@ -58,6 +61,8 @@ export type TriageListWindowLeaseV1 = Readonly<{ release(): void }>;
 
 type AccountDataObserver = Pick<PluginUiDataClient, 'watchAccountData'>
   & Partial<Pick<PluginUiDataClient, 'collection'>>;
+
+type ConfiguredSourcesReadListener = (read: ReturnType<typeof readStoredActiveConfiguredSourceRows>) => void;
 
 export type TriageDurableSourceRosterEntryV1 = Readonly<{
   sourceInstanceId: string;
@@ -131,6 +136,7 @@ type SharedMountedWindow = Readonly<{
   setClientAccountDataSources?(host: TriageListWindowHostV1, accountDataSources: readonly AccountDataSourceRecordV1[]): void;
   readState?(): TriageMountedWindowReadState;
   subscribeReadiness?(listener: () => void): () => void;
+  subscribeConfiguredSources?(listener: ConfiguredSourcesReadListener): () => void;
 }>;
 
 export type TriageMountedWindowReadState = Readonly<{
@@ -214,6 +220,7 @@ export function acquireTriageListWindow(
           data: AccountDataObserver | null; scope: PluginUiEphemeralSharedScope;
           accountDataSources: readonly AccountDataSourceRecordV1[] }>();
         const readinessListeners = new Set<() => void>();
+        const configuredSourceListeners = new Set<ConfiguredSourcesReadListener>();
         let activeReadiness: TriageListClientReadinessV1 | null = null;
         let readState = UNMOUNTED_READ_STATE;
         const publishReadiness = () => {
@@ -282,23 +289,30 @@ export function acquireTriageListWindow(
             if (selection.kind === 'collection') {
               const snapshot = store.getSnapshot();
               if (
-                snapshot.window !== undefined
-                && snapshot.configuredSourcesReady === true
+                (configuredSourceListeners.size > 0
+                  || (snapshot.window !== undefined && snapshot.configuredSourcesReady === true))
                 && typeof next.collection === 'function'
               ) {
-                const currentAccountDataSources = [...clients.values()].find(
-                  client => client.accountDataSources.length > 0,
-                )?.accountDataSources ?? [];
-                void readActiveConfiguredSourceRows(
+                const read = readStoredActiveConfiguredSourceRows(
                   next.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
-                  { signal: controller.signal, accountDataSources: currentAccountDataSources },
-                ).then(result => {
+                  { signal: controller.signal },
+                );
+                // The shell uses the same rows for its source controls and roster
+                // reconciliation. Without a shell, reconcile the retained window here.
+                const listeners = [...configuredSourceListeners];
+                for (const listener of listeners) listener(read);
+                void read.then(records => {
                   if (controller.signal.aborted) return;
+                  if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
                   const latest = store.getSnapshot();
                   if (latest.window === undefined || latest.configuredSourcesReady !== true) {
                     void store.refresh('view');
                     return;
                   }
+                  const accountDataSources = [...clients.values()].find(
+                    client => client.accountDataSources.length > 0,
+                  )?.accountDataSources ?? [];
+                  const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
                   const durableEntries: TriageDurableSourceRosterEntryV1[] = result.records.map(record => ({
                     sourceInstanceId: record.value.configured.instance.sourceInstanceId,
                     configurationRowId: record.rowId,
@@ -347,7 +361,12 @@ export function acquireTriageListWindow(
           }, { signal: controller.signal }).then(watch => {
             if (controller.signal.aborted) watch.dispose();
             else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
-          }).catch(() => {
+          }).catch((error: unknown) => {
+            if (controller.signal.aborted) return;
+            if (selection.kind === 'collection' && configuredSourceListeners.size > 0) {
+              const failedRead = Promise.reject(error);
+              for (const listener of configuredSourceListeners) listener(failedRead);
+            }
             // Retired/unavailable Data cannot admit a live observation; the
             // incumbent read path remains available for explicit recovery.
           });
@@ -364,6 +383,10 @@ export function acquireTriageListWindow(
           subscribeReadiness(listener) {
             readinessListeners.add(listener);
             return () => { readinessListeners.delete(listener); };
+          },
+          subscribeConfiguredSources(listener) {
+            configuredSourceListeners.add(listener);
+            return () => { configuredSourceListeners.delete(listener); };
           },
           setClientReadiness(client, next) {
             const current = clients.get(client);
@@ -417,6 +440,7 @@ export function acquireTriageListWindow(
             clients.clear();
             observeChanges();
             readinessListeners.clear();
+            configuredSourceListeners.clear();
             store.dispose();
           },
         });
@@ -456,6 +480,15 @@ export function acquireTriageListWindow(
       mounted.sharedLease.release();
     },
   });
+}
+
+/** Share the mounted window's pushed configured-source read with its shell. */
+export function subscribeToTriageConfiguredSources(
+  host: TriageListWindowHostV1,
+  scope: PluginUiEphemeralSharedScope | null,
+  listener: ConfiguredSourcesReadListener,
+): (() => void) | undefined {
+  return mountedFor(host, scope)?.shared.subscribeConfiguredSources?.(listener);
 }
 
 /** Observe the shared window through this artifact's lease. */

@@ -3,7 +3,10 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 
-import { readActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
+import {
+  projectActiveConfiguredSourceRows,
+  readStoredActiveConfiguredSourceRows,
+} from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { removeConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
 import { useTriageDurableAccount, type TriageDurableAccountV1 } from '../durable/accountDurableState.js';
 import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
@@ -50,6 +53,10 @@ type ConfiguredSourceRead = Readonly<{
   unavailableReason: string | null;
 }>;
 
+type SubscribeToConfiguredSourceReads = (
+  listener: (read: ReturnType<typeof readStoredActiveConfiguredSourceRows>) => void,
+) => (() => void) | undefined;
+
 /**
  * Triage's configured source rows over the mounted Account Collection.
  *
@@ -59,7 +66,9 @@ type ConfiguredSourceRead = Readonly<{
  * Failed reads retain the last accepted rows and failed writes publish no
  * speculative change or replay intent.
  */
-export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
+export function useTriageConfiguredSources(
+  subscribeToReads?: SubscribeToConfiguredSourceReads,
+): TriageMountedConfiguredSourcesV1 {
   const host = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
   const surface = useSurfaceContext();
@@ -92,7 +101,10 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
     }));
   }, [durable.collections]);
 
-  const read = useCallback(async (signal: AbortSignal): Promise<boolean> => {
+  const read = useCallback(async (
+    signal: AbortSignal,
+    observedRead?: ReturnType<typeof readStoredActiveConfiguredSourceRows>,
+  ): Promise<boolean> => {
     generation.current += 1;
     const current = generation.current;
     if (durable.collections === null) {
@@ -100,11 +112,11 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
       return false;
     }
     try {
-      const result = await readActiveConfiguredSourceRows(
-        durable.collections.sourceInstances,
-        { signal, accountDataSources },
-      );
+      const records = await (observedRead ?? readStoredActiveConfiguredSourceRows(
+        durable.collections.sourceInstances, { signal },
+      ));
       if (signal.aborted || generation.current !== current) return false;
+      const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
       const sources = Object.freeze(result.records.map((record) => Object.freeze({
         sourceInstanceId: record.value.configured.instance.sourceInstanceId,
         configurationRowId: record.rowId,
@@ -135,8 +147,11 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
     if (!active) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
+    const unsubscribe = dataClient && subscribeToReads?.(observedRead => {
+      void readConfiguredSources(controller.signal, observedRead);
+    });
     void readConfiguredSources(controller.signal);
-    if (dataClient) {
+    if (dataClient && !unsubscribe) {
       void dataClient.watchAccountData({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
         () => { void readConfiguredSources(controller.signal); }, { signal: controller.signal }).then(opened => {
           if (controller.signal.aborted) { opened.dispose(); return; }
@@ -146,8 +161,8 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
           await reportWatchFailure(error);
         });
     }
-    return () => { controller.abort(); watch?.dispose(); };
-  }, [active, dataClient, durable.collections, accountDataSourcesKey]);
+    return () => { controller.abort(); unsubscribe?.(); watch?.dispose(); };
+  }, [active, dataClient, durable.collections, accountDataSourcesKey, subscribeToReads]);
 
   const remove = useCallback(async (sourceInstanceId: string): Promise<boolean> => {
     if (!loaded || durable.collections === null || busySourceInstanceId !== null || unavailableReason !== null) {

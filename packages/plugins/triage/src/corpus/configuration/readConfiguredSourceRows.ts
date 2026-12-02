@@ -94,18 +94,11 @@ export async function readActiveConfiguredSourceRowPage(
     });
 }
 
-/** Reads every active configured source through the same cursor owner. */
-export async function readActiveConfiguredSourceRows(
+/** Reads the stored roster once, before applying surface-specific source declarations. */
+export async function readStoredActiveConfiguredSourceRows(
     sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>,
     options?: AccountDataSourceReadOptionsV1,
-): Promise<Readonly<{
-    rows: readonly CorpusSourceInstanceRowV1[];
-    /** Stored revisions, or the immutable built-in configuration's revision. */
-    records: readonly CorpusRowV1<CorpusSourceInstanceRowV1>[];
-    status: 'complete';
-    /** Setup-free declarations have no stored connection to remove. */
-    automaticSourceInstanceIds: readonly string[];
-}>> {
+): Promise<readonly CorpusRowV1<CorpusSourceInstanceRowV1>[]> {
     const records: CorpusRowV1<CorpusSourceInstanceRowV1>[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
@@ -122,12 +115,27 @@ export async function readActiveConfiguredSourceRows(
         cursor = advanceConfiguredSourceCollectionCursor(seenCursors, page.nextCursor);
     } while (cursor !== undefined);
 
+    return records;
+}
+
+export function projectActiveConfiguredSourceRows(
+    records: readonly CorpusRowV1<CorpusSourceInstanceRowV1>[],
+    options?: AccountDataSourceReadOptionsV1,
+) {
     const automatic = projectAccountDataSourceCatalogV1(options?.accountDataSources ?? [], [INTERNAL_TASK_SOURCE_RECORD_V1]);
     const catalog = projectAccountDataSourceCatalogV1(records, automatic);
     return Object.freeze({
         rows: Object.freeze(catalog.map((record) => record.value)),
         records: catalog,
-        status: 'complete',
+        status: 'complete' as const,
         automaticSourceInstanceIds: automatic.map(record => record.value.configured.instance.sourceInstanceId),
     });
+}
+
+/** Reads every active configured source through the same cursor owner. */
+export async function readActiveConfiguredSourceRows(
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>,
+    options?: AccountDataSourceReadOptionsV1,
+) {
+    return projectActiveConfiguredSourceRows(await readStoredActiveConfiguredSourceRows(sourceInstances, options), options);
 }
