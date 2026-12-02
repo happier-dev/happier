@@ -558,6 +558,11 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             { key: 'Mod-y', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('redo'); return true; } },
             { key: 'Alt-F5', run: () => { runCommand('nextChange'); return true; } },
             { key: 'Alt-Shift-F5', run: () => { runCommand('prevChange'); return true; } },
+            // The web editor's pattern: Tab indents while editing, Escape releases the editor, and the next Tab moves on to the
+            // next control. A read-only editor keeps Tab for the focus order.
+            { key: 'Tab', run: editor => !editor.state.readOnly && !editor.composing && indentMore(editor) },
+            { key: 'Shift-Tab', run: editor => !editor.state.readOnly && !editor.composing && indentLess(editor) },
+            { key: 'Escape', run: editor => { editor.contentDOM.blur(); return true; } },
             ...defaultKeymap,
             ...closeBracketsKeymap,
           ]),
