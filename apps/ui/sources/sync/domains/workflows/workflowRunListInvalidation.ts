@@ -65,6 +65,10 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
     const unsubscribe = subscribeHomeAccountChange((event) => {
         if (!params.lifetime.isCurrent()) return;
         if (!areServerProfileIdentifiersEquivalent(event.serverId, params.lifetime.scope.serverId)) return;
+        // A focused Home's Artifact socket push precedes its classified changes page,
+        // which carries exact artifactKinds and covers demanded/discovered sources once.
+        if (event.source === 'socket' && event.changesCatchUp === true
+            && event.changeKinds?.length === 1 && event.changeKinds[0] === 'artifact') return;
         // Grant changes publish the source Artifact, and membership changes publish
         // Teams; neither needs to mutate the Run or advance its revision.
         const teamsChanged = event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true;

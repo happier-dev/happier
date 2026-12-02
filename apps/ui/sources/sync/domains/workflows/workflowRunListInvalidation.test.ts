@@ -169,4 +169,86 @@ describe('subscribeVisibleWorkflowRunListInvalidation', () => {
         expect(invalidate).toHaveBeenCalledTimes(1);
         unsubscribe();
     });
+
+    it('waits for the classified feed page on focused Artifact socket pushes so deployment Artifacts issue 0 invalidations while real workflow/grant/run changes still issue 1', () => {
+        const invalidate = vi.fn();
+        const unsubscribe = subscribeVisibleWorkflowRunListInvalidation({
+            lifetime: buildLifetime(),
+            discoverSourceArtifacts: true,
+            sourceArtifactIds: () => ['wf-def-demanded'],
+            isVisibleWindowLoaded: () => true,
+            invalidate,
+        });
+        try {
+            // 15 focused-Home deployment Artifact socket pushes + classified feed pages -> 0 invalidations.
+            for (let i = 0; i < 15; i += 1) {
+                const artifactId = `cmx5e1305048kyxmc8ownh${String(i).padStart(2, '0')}`;
+                publishHomeAccountChange('server-a', [artifactId], {
+                    source: 'socket',
+                    changesCatchUp: true,
+                    changeKinds: ['artifact'],
+                });
+                publishHomeAccountChange('server-a', [artifactId], {
+                    feedPageConsumed: true,
+                    changeKinds: ['artifact'],
+                    artifactKinds: [i % 2 === 0 ? 'v1:other:deployment-receipt.v1' : 'v1:other:deployment-environment.v1'],
+                });
+            }
+            expect(invalidate).toHaveBeenCalledTimes(0);
+
+            // Real workflow-definition Artifact (socket push + classified feed page) -> 1 invalidation (not 2).
+            publishHomeAccountChange('server-a', ['wf-def-1'], {
+                source: 'socket',
+                changesCatchUp: true,
+                changeKinds: ['artifact'],
+            });
+            publishHomeAccountChange('server-a', ['wf-def-1'], {
+                feedPageConsumed: true,
+                changeKinds: ['artifact'],
+                artifactKinds: ['v1:other:workflow-definition.v1'],
+            });
+            expect(invalidate).toHaveBeenCalledTimes(1);
+            expect(invalidate).toHaveBeenLastCalledWith({ summaryCurrent: false, sourceArtifactIds: ['wf-def-1'] });
+
+            // Newly granted/unknown-kind Artifact on classified feed page -> 1 invalidation.
+            publishHomeAccountChange('server-a', ['wf-def-shared'], {
+                feedPageConsumed: true,
+                changeKinds: ['artifact'],
+            });
+            expect(invalidate).toHaveBeenCalledTimes(2);
+            expect(invalidate).toHaveBeenLastCalledWith({ summaryCurrent: false, sourceArtifactIds: ['wf-def-shared'] });
+
+            // Demanded source grant/update on focused Home (socket push + feed page) -> 1 invalidation (not 2).
+            publishHomeAccountChange('server-a', ['wf-def-demanded'], {
+                source: 'socket',
+                changesCatchUp: true,
+                changeKinds: ['artifact'],
+            });
+            publishHomeAccountChange('server-a', ['wf-def-demanded'], {
+                feedPageConsumed: true,
+                changeKinds: ['artifact'],
+                artifactKinds: ['v1:other:workflow-definition.v1'],
+            });
+            expect(invalidate).toHaveBeenCalledTimes(3);
+            expect(invalidate).toHaveBeenLastCalledWith({ summaryCurrent: false, sourceArtifactIds: ['wf-def-demanded'] });
+
+            // Real workflow Run change -> 1 invalidation.
+            publishHomeAccountChange('server-a', ['workflow-run:run-1'], {
+                feedPageConsumed: true,
+                changeKinds: ['account'],
+            });
+            expect(invalidate).toHaveBeenCalledTimes(4);
+            expect(invalidate).toHaveBeenLastCalledWith({ summaryCurrent: false, runIds: ['run-1'] });
+
+            // Non-catch-up socket Artifact push (no changesCatchUp) still invalidates conservatively.
+            publishHomeAccountChange('server-a', ['wf-def-secondary'], {
+                source: 'socket',
+                changeKinds: ['artifact'],
+            });
+            expect(invalidate).toHaveBeenCalledTimes(5);
+            expect(invalidate).toHaveBeenLastCalledWith({ summaryCurrent: false, sourceArtifactIds: ['wf-def-secondary'] });
+        } finally {
+            unsubscribe();
+        }
+    });
 });
