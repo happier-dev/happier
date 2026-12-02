@@ -338,6 +338,45 @@ describe('apiSocket.request server-scoped credentials', () => {
         await expect(b.json()).resolves.toEqual({ ok: true });
     });
 
+    it('isolates overlapping GETs by bearer when randomUUID is unavailable', async () => {
+        vi.stubGlobal('crypto', {});
+        const time = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const weakRandom = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const firstReadIssued = createDeferred<void>();
+        const releaseReads = createDeferred<void>();
+        const readBearers: Array<string | null> = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (!String(input).endsWith('/v1/ping')) return new Response('ok');
+            const bearer = new Headers(init?.headers).get('Authorization');
+            readBearers.push(bearer);
+            firstReadIssued.resolve();
+            await releaseReads.promise;
+            return Response.json({ bearer });
+        }));
+        tokenStorageMock.getCredentialsForServerUrl
+            .mockResolvedValueOnce({ token: 'isolation-a', secret: 's' })
+            .mockResolvedValue({ token: 'isolation-b', secret: 's' });
+        const { apiSocket } = await import('./apiSocket');
+        Reflect.set(apiSocket, 'config', { endpoint: 'https://stack.example.test', token: 'unused' });
+
+        try {
+            const reads = Promise.all(Array.from({ length: 3 }, () => apiSocket.request('/v1/ping')));
+            await Promise.race([firstReadIssued.promise, reads]);
+            releaseReads.resolve();
+            const responses = await reads;
+            await expect(Promise.all(responses.map(response => response.json()))).resolves.toEqual([
+                { bearer: 'Bearer isolation-a' },
+                { bearer: 'Bearer isolation-b' },
+                { bearer: 'Bearer isolation-b' },
+            ]);
+            expect(readBearers).toEqual(['Bearer isolation-a', 'Bearer isolation-b']);
+        } finally {
+            releaseReads.resolve();
+            time.mockRestore();
+            weakRandom.mockRestore();
+        }
+    });
+
     it('reads current state for no-store requests while an older GET is outstanding', async () => {
         let release!: () => void;
         const gate = new Promise<void>((resolve) => { release = resolve; });
