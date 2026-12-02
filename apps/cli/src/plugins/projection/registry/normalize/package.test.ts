@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import { PluginCompatibilityDiagnosticSchema } from '@/plugins/validation/diagnostics/types';
 import { PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginProjectedActionInputHintsV2Schema } from '@happier-dev/protocol';
@@ -104,7 +104,10 @@ it('keeps conditional mutations visible in the static Action effect catalog', as
     read: { ...common, readOnly: true }, effect: { ...common, readOnly: false }, undeclared: common,
   } });
   const registry = buildPluginContributionRegistry({ loadedPlugins: [loaded(plugin.manifest.id, plugin.manifest.contributes)] });
-  const effects = Object.fromEntries(registry.actions.map(action => [action.identity.localId, action.definition.sideEffectClass]));
+  const effects = Object.fromEntries(registry.actions.map(action => {
+    assert(action.identity, 'Projected plugin action must retain its identity');
+    return [action.identity.localId, action.definition.sideEffectClass];
+  }));
   expect(effects).toEqual({ conditional: 'external', read: 'read', effect: 'external', undeclared: undefined });
 });
 
