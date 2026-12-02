@@ -27,7 +27,21 @@ export async function readCodexToolRestrictionEvidence(params: Readonly<{
     signal?: AbortSignal;
 }>): Promise<Pick<DisposableCodexAppServerClient['launchFeatures'], 'toolRestrictionSupportedModelIds' | 'toolRestrictionAccountId'>> {
     assertCodexToolRestrictionRuntimeSupported(params.client.launchFeatures.nativeVersion);
-    const effective = await params.client.request('config/read', { includeLayers: false, ...(params.cwd ? { cwd: params.cwd } : {}) });
+    const [effectiveResult, authResult, debugModelsResult] = await Promise.allSettled([
+        params.client.request('config/read', { includeLayers: false, ...(params.cwd ? { cwd: params.cwd } : {}) }),
+        // The declared native home and launch environment select the same Account
+        // used by the native model probe; no default-user catalog can supply proof.
+        readCodexAuthTokensFromNativeHome(params.nativeHome),
+        params.exec.run({
+            executable: params.executable,
+            args: ['debug', 'models', ...(params.configOverrides ?? []).flatMap(override => ['-c', override])],
+            cwd: { root: 'workspace', relativePath: '' },
+            env: params.env,
+            timeoutMs: params.timeoutMs,
+        }, params.signal ? { signal: params.signal } : undefined),
+    ]);
+    if (effectiveResult.status === 'rejected') throw effectiveResult.reason;
+    const effective = effectiveResult.value;
     const config = effective && typeof effective === 'object' ? (effective as { config?: unknown }).config : null;
     const features = config && typeof config === 'object' ? (config as { features?: unknown }).features : null;
     const codeMode = features && typeof features === 'object' ? (features as { code_mode?: unknown }).code_mode : null;
@@ -43,18 +57,12 @@ export async function readCodexToolRestrictionEvidence(params: Readonly<{
     ))) {
         throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime', message: 'Codex has enabled MCP servers outside the host-selected recipe.' });
     }
-    // The declared native home and launch environment select the same Account
-    // used by the native model probe; no default-user catalog can supply proof.
-    const auth = await readCodexAuthTokensFromNativeHome(params.nativeHome);
+    if (authResult.status === 'rejected') throw authResult.reason;
+    const auth = authResult.value;
     const fileAuth = config && typeof config === 'object'
         && (config as { cli_auth_credentials_store?: unknown }).cli_auth_credentials_store === 'file';
-    const result = await params.exec.run({
-        executable: params.executable,
-        args: ['debug', 'models', ...(params.configOverrides ?? []).flatMap(override => ['-c', override])],
-        cwd: { root: 'workspace', relativePath: '' },
-        env: params.env,
-        timeoutMs: params.timeoutMs,
-    }, params.signal ? { signal: params.signal } : undefined);
+    if (debugModelsResult.status === 'rejected') throw debugModelsResult.reason;
+    const result = debugModelsResult.value;
     let models: unknown;
     if (codexProcessExitedSuccessfully(result) && result.stdoutTruncated === false && result.stderrTruncated === false) {
         try { models = (JSON.parse(new TextDecoder().decode(result.stdout)) as { models?: unknown }).models; } catch { /* Malformed evidence is unsupported. */ }

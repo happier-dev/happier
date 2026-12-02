@@ -15,7 +15,7 @@ import type {
     PluginProtocolClientSpec,
 } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import { createCodexNativeAppServerClient } from './client';
+import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient } from './client';
 import { openCodexNativeAppServerSession } from './native';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory } from './client.test-support';
@@ -338,7 +338,9 @@ describe('createCodexAppServerClient', () => {
         });
         const context = { signal: new AbortController().signal, services: { exec: capture.exec,
             logger: { debug() {}, warn() {} }, sessions: { current: null } },
-            session: { id: 'fork-mcp', services: {} } } as unknown as AgentSessionRuntimeContext;
+            session: { id: 'fork-mcp', services: {} },
+            workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
+        } as unknown as AgentSessionRuntimeContext;
         const runs = vi.mocked(capture.exec.run);
         // A stdio-only native fixture needs no Unix socket service.
         runs.mockImplementation(async request => processResult(request.args.includes('--version') ? 'codex-cli 0.130.0' : ''));
@@ -1422,5 +1424,104 @@ describe('createCodexAppServerClient', () => {
             params: {},
             timeoutMs: 60_000,
         });
+    });
+
+    it('reuses stat-keyed version and realtime feature probes across opens for an unchanged local executable and re-probes when the binary changes', async () => {
+        const codexBin = join(osBoundary.home, 'codex-cached-bin');
+        await writeFile(codexBin, 'codex-v1');
+        let versionRuns = 0;
+        let featureRuns = 0;
+        const makeExec = () => {
+            const capture = createCapturingExec();
+            vi.spyOn(capture.exec.systemTools, 'resolve').mockResolvedValue({
+                executable: { kind: 'systemTool', id: 'codex-cli' },
+                executablePath: codexBin,
+            });
+            vi.spyOn(capture.exec, 'run').mockImplementation(async (request) => {
+                if (request.args.includes('--version')) {
+                    versionRuns += 1;
+                    return processResult('codex-cli 0.162.1\n');
+                }
+                if (request.args[0] === 'features' && request.args[1] === 'list') {
+                    featureRuns += 1;
+                    return processResult('realtime_conversation under development false\n');
+                }
+                return processResult('');
+            });
+            return capture;
+        };
+
+        const first = makeExec();
+        const prep1 = createCodexAppServerLaunchPreparation(first.exec);
+        await expect(prep1.readVersion('native', {})).resolves.toBe('codex-cli 0.162.1\n');
+        const c1 = await createCodexNativeAppServerClient({ exec: first.exec, processEnv: {}, launchPreparation: prep1 });
+        await c1.dispose();
+
+        const second = makeExec();
+        const prep2 = createCodexAppServerLaunchPreparation(second.exec);
+        await expect(prep2.readVersion('native', {})).resolves.toBe('codex-cli 0.162.1\n');
+        const c2 = await createCodexNativeAppServerClient({ exec: second.exec, processEnv: {}, launchPreparation: prep2 });
+        await c2.dispose();
+
+        expect({ versionRuns, featureRuns }).toEqual({ versionRuns: 1, featureRuns: 1 });
+
+        // Real-change control: modifying the executable invalidates the stat key and re-probes.
+        await writeFile(codexBin, 'codex-v2-updated-binary');
+        const third = makeExec();
+        const prep3 = createCodexAppServerLaunchPreparation(third.exec);
+        await expect(prep3.readVersion('native', {})).resolves.toBe('codex-cli 0.162.1\n');
+        const c3 = await createCodexNativeAppServerClient({ exec: third.exec, processEnv: {}, launchPreparation: prep3 });
+        await c3.dispose();
+
+        expect({ versionRuns, featureRuns }).toEqual({ versionRuns: 2, featureRuns: 2 });
+    });
+
+    it('overlaps config/read and codex debug models during tool-restriction verification', async () => {
+        let releaseConfigRead!: () => void;
+        const configReadGate = new Promise<void>((resolve) => { releaseConfigRead = resolve; });
+        let debugModelsStarted = false;
+        const capture = createCapturingExec({
+            async request(method) {
+                if (method === 'initialize') {
+                    return { userAgent: 'codex-cli/0.162.1' };
+                }
+                if (method === 'config/read') {
+                    await configReadGate;
+                    return {
+                        config: {
+                            features: { code_mode: { excluded_tool_namespaces: ['functions'] } },
+                            mcp_servers: {},
+                        },
+                    };
+                }
+                return { ok: true };
+            },
+        });
+        vi.spyOn(capture.exec, 'run').mockImplementation(async (request) => {
+            if (request.args.includes('--version')) return processResult('codex-cli 0.162.1\n');
+            if (request.args[0] === 'features' && request.args[1] === 'list') {
+                return processResult('realtime_conversation under development false\n');
+            }
+            if (request.args[0] === 'debug' && request.args[1] === 'models') {
+                debugModelsStarted = true;
+                return processResult(JSON.stringify({ models: [{ slug: 'gpt-5.4', tool_mode: 'code_mode_only' }] }));
+            }
+            return processResult('');
+        });
+
+        const pending = createCodexNativeAppServerClient({
+            exec: capture.exec,
+            processEnv: {},
+            toolRestrictionRequired: true,
+            configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] }).processOverrides,
+        });
+        try {
+            await vi.waitFor(() => expect(debugModelsStarted).toBe(true));
+        } finally {
+            releaseConfigRead();
+        }
+        const client = await pending;
+        expect(client.launchFeatures.toolRestrictionSupportedModelIds).toEqual(['gpt-5.4']);
+        await client.dispose();
     });
 });

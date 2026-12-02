@@ -130,7 +130,7 @@ export async function runConnectedServiceRefreshTick(input: Readonly<{
     }
   }
 
-  for (const profile of qualified.values()) {
+  await Promise.all([...qualified.values()].map(async (profile) => {
     try {
       const work = input.prepareScheduledQualifiedHealth(profile, now, signal);
       if (work.due && qualifiedRuntime) {
@@ -144,7 +144,7 @@ export async function runConnectedServiceRefreshTick(input: Readonly<{
       signal?.throwIfAborted();
       errors.push(error);
     }
-  }
+  }));
 
   if (errors.length > 0) {
     throw new AggregateError(errors, 'Connected services refresh tick failed');

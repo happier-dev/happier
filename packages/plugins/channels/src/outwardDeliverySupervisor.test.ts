@@ -4042,6 +4042,59 @@ describe('Channels outward-delivery supervisor', () => {
     expect(state.rows.get(BINDING_DELETE_CONNECTION_ID)?.deleted).not.toBe(true);
   });
 
+  it('uses targeted connection prefixes instead of a whole-inventory connection scan when 2+ connections are missing in delete finalization', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const connA = { ...bindingDeleteConnectionRow(), id: 'conn-missing-a', 'connection-id': 'conn-missing-a' };
+    const connB = { ...bindingDeleteConnectionRow(), id: 'conn-missing-b', 'connection-id': 'conn-missing-b' };
+    await state.put(connA, { expectedRevision: 'absent' });
+    await state.put(connB, { expectedRevision: 'absent' });
+    for (let i = 0; i < 5; i++) {
+      await state.put({
+        ...bindingDeleteConnectionRow(),
+        id: `conn-unrelated-${i}`,
+        'connection-id': `conn-unrelated-${i}`,
+      }, { expectedRevision: 'absent' });
+    }
+    const baseBinding = finalizingBindingDeleteRow();
+    await state.put({
+      ...baseBinding,
+      id: 'binding-finalizing-a',
+      'binding-id': 'binding-finalizing-a',
+      'connection-id': 'conn-missing-a',
+      payload: { ...baseBinding.payload, connectionId: 'conn-missing-a' },
+    }, { expectedRevision: 'absent' });
+    await state.put({
+      ...baseBinding,
+      id: 'binding-finalizing-b',
+      'binding-id': 'binding-finalizing-b',
+      'connection-id': 'conn-missing-b',
+      payload: { ...baseBinding.payload, connectionId: 'conn-missing-b' },
+    }, { expectedRevision: 'absent' });
+
+    const queries: Array<{ index?: string; prefix?: unknown; prefixes?: unknown }> = [];
+    const origQuery = state.query.bind(state);
+    vi.spyOn(state, 'query').mockImplementation(async (params, options) => {
+      queries.push({ index: params.index, prefix: params.prefix, prefixes: params.prefixes });
+      return await origQuery(params, options);
+    });
+
+    const context = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(context as never);
+
+    expect(state.rows.get('binding-finalizing-a')?.deleted).toBe(true);
+    expect(state.rows.get('binding-finalizing-b')?.deleted).toBe(true);
+    // Must not issue a whole-inventory `by-kind` connection scan (`prefix: ['connection']`).
+    expect(queries.some(q => q.index === 'by-kind' && Array.isArray(q.prefix) && q.prefix.length === 1 && q.prefix[0] === 'connection')).toBe(false);
+    expect(queries.some(q => q.index === 'by-kind' && Array.isArray(q.prefixes) && q.prefixes.length === 2)).toBe(true);
+  });
+
   it('settles safe custody before tombstoning finalizing connection state and its exact reservation', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();

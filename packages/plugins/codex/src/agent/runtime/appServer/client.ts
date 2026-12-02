@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { PluginError, type JsonValue, type LoggerService } from '@happier-dev/plugin-sdk';
 import type { ActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
@@ -210,28 +211,61 @@ function advertisesRealtimeConversation(result: PluginProcessResult): boolean {
         .some((line) => line.trimStart().startsWith(`${CODEX_REALTIME_CONVERSATION_FEATURE} `));
 }
 
+type CodexBinaryProbeCacheEntry<T> = Readonly<{ binary: string; value: T }>;
+const codexVersionProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<string>>();
+const codexVersionProbeInFlight = new Map<string, Promise<string>>();
+const codexRealtimeProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<boolean>>();
+const codexRealtimeProbeInFlight = new Map<string, Promise<boolean>>();
+
+async function statLocalCodexBinary(executablePath: string | undefined): Promise<string | null> {
+    if (!executablePath) return null;
+    return await stat(executablePath)
+        .then(file => `${file.size}:${file.mtimeMs}:${file.ino}`)
+        .catch(() => null);
+}
+
 export async function probeCodexRealtimeConversationFeature(params: Readonly<{
     exec: ExecService;
     executable: ManagedExecutableRef;
+    executablePath?: string;
     env: CodexAppServerEnv;
     signal?: AbortSignal;
 }>): Promise<boolean> {
-    try {
-        const request = {
-            executable: params.executable,
-            args: ['features', 'list'],
-            cwd: { root: 'workspace', relativePath: '' },
-            env: buildCodexAppServerEnv(params.env),
-            timeoutMs: readCodexAppServerRpcTimeoutMs(params.env),
-        } as const;
-        const result = params.signal
-            ? await params.exec.run(request, { signal: params.signal })
-            : await params.exec.run(request);
-        return advertisesRealtimeConversation(result);
-    } catch (error) {
-        if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
-        return false;
+    const binary = await statLocalCodexBinary(params.executablePath);
+    if (binary !== null && params.executablePath) {
+        const held = codexRealtimeProbeByExecutablePath.get(params.executablePath);
+        if (held?.binary === binary) return held.value;
+        const inFlight = codexRealtimeProbeInFlight.get(params.executablePath);
+        if (inFlight) return await inFlight;
     }
+    const runProbe = async (): Promise<boolean> => {
+        try {
+            const request = {
+                executable: params.executable,
+                args: ['features', 'list'],
+                cwd: { root: 'workspace', relativePath: '' },
+                env: buildCodexAppServerEnv(params.env),
+                timeoutMs: readCodexAppServerRpcTimeoutMs(params.env),
+            } as const;
+            const result = params.signal
+                ? await params.exec.run(request, { signal: params.signal })
+                : await params.exec.run(request);
+            const advertised = advertisesRealtimeConversation(result);
+            if (binary !== null && params.executablePath && codexProcessExitedSuccessfully(result) && !result.stdoutTruncated && !result.stderrTruncated) {
+                codexRealtimeProbeByExecutablePath.set(params.executablePath, { binary, value: advertised });
+            }
+            return advertised;
+        } catch (error) {
+            if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
+            return false;
+        }
+    };
+    if (binary !== null && params.executablePath) {
+        const pending = runProbe().finally(() => { codexRealtimeProbeInFlight.delete(params.executablePath!); });
+        codexRealtimeProbeInFlight.set(params.executablePath, pending);
+        return await pending;
+    }
+    return await runProbe();
 }
 
 function createCircularSafeJsonClone(value: unknown): unknown {
@@ -429,20 +463,46 @@ export function createCodexAppServerLaunchPreparation(exec: ExecService, signal?
         async readVersion(kind: 'shared' | 'native', env: CodexAppServerEnv): Promise<string> {
             signal?.throwIfAborted();
             if (versionOutput !== undefined) return versionOutput;
-            const { executable } = tool ?? await resolve(kind);
+            const resolved = tool ?? await resolve(kind);
+            const { executable, executablePath } = resolved;
+            const binary = await statLocalCodexBinary(executablePath);
+            if (binary !== null) {
+                const held = codexVersionProbeByExecutablePath.get(executablePath);
+                if (held?.binary === binary) {
+                    versionOutput = held.value;
+                    return held.value;
+                }
+                const inFlight = codexVersionProbeInFlight.get(executablePath);
+                if (inFlight) {
+                    const output = await inFlight;
+                    if (parseCodexCliStableVersion(output)) versionOutput = output;
+                    return output;
+                }
+            }
             const sharedControl = kind === 'shared';
-            const result = await exec.run({
-                executable,
-                args: ['--version'],
-                cwd: { root: 'workspace', relativePath: '' },
-                env: buildCodexAppServerEnv(env),
-                ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
-                timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
-            }, signal ? { signal } : undefined);
-            if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
-            const output = new TextDecoder().decode(result.stdout);
-            if (parseCodexCliStableVersion(output)) versionOutput = output;
-            return output;
+            const runProbe = async (): Promise<string> => {
+                const result = await exec.run({
+                    executable,
+                    args: ['--version'],
+                    cwd: { root: 'workspace', relativePath: '' },
+                    env: buildCodexAppServerEnv(env),
+                    ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
+                    timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
+                }, signal ? { signal } : undefined);
+                if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
+                const output = new TextDecoder().decode(result.stdout);
+                if (parseCodexCliStableVersion(output)) {
+                    versionOutput = output;
+                    if (binary !== null) codexVersionProbeByExecutablePath.set(executablePath, { binary, value: output });
+                }
+                return output;
+            };
+            if (binary !== null) {
+                const pending = runProbe().finally(() => { codexVersionProbeInFlight.delete(executablePath); });
+                codexVersionProbeInFlight.set(executablePath, pending);
+                return await pending;
+            }
+            return await runProbe();
         },
     };
 }
@@ -489,6 +549,7 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
     const readRealtimeConversation = () => realtimeConversation ??= probeCodexRealtimeConversationFeature({
         exec: params.exec,
         executable: resolvedSystemTool.executable,
+        executablePath: resolvedSystemTool.executablePath,
         env,
         ...(params.signal ? { signal: params.signal } : {}),
     });

@@ -100,4 +100,42 @@ describe('PR fixing-round preparation', () => {
         await expect(prepareSessionPullRequestWatchRound(input, input.context)).resolves.toEqual({ kind: 'held', reason: 'branch' });
         expect(input.execute.mock.calls.some(([id]) => id === 'scm.remote.pull')).toBe(false);
     });
+
+    it('overlaps PR head read and working-tree status snapshot before and after pull', async () => {
+        const input = fixture();
+        const gates: Array<() => void> = [];
+        let prCalls = 0;
+        let snapshotCalls = 0;
+        input.execute.mockImplementation(async (id: string) => {
+            if (id === 'session.status.get') return { session: { id: 'session-1' }, acceptedWorkspace: {
+                checkout: { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-1', rootPath: '/accepted/repo' },
+            } };
+            if (id === 'scm.pullRequest.get') {
+                prCalls += 1;
+                await new Promise<void>(resolve => { gates.push(resolve); });
+                return { success: true, pullRequest: input.pullRequest };
+            }
+            if (id === 'scm.status.snapshot') {
+                snapshotCalls += 1;
+                return { success: true, snapshot: input.snapshot };
+            }
+            if (id === 'scm.remote.pull') return { success: true };
+            throw new Error(`Unexpected Action ${id}`);
+        });
+
+        const pending = prepareSessionPullRequestWatchRound(input, input.context);
+        try {
+            // Before pull: snapshot must start while first PR read is still pending.
+            await vi.waitFor(() => expect(prCalls).toBe(1));
+            await vi.waitFor(() => expect(snapshotCalls).toBe(1));
+            gates[0]!();
+            // After pull: second snapshot must start while second PR read is still pending.
+            await vi.waitFor(() => expect(prCalls).toBe(2));
+            await vi.waitFor(() => expect(snapshotCalls).toBe(2));
+            gates[1]!();
+            await expect(pending).resolves.toEqual({ kind: 'ready' });
+        } finally {
+            for (const release of gates) release();
+        }
+    });
 });

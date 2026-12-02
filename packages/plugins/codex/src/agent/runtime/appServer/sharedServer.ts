@@ -326,6 +326,7 @@ async function probeCodexSharedControl(input: Readonly<{
       input.probeRealtime({
         exec: input.exec,
         executable: tool.executable,
+        executablePath: tool.executablePath,
         env: input.processEnv,
         ...(input.signal ? { signal: input.signal } : {}),
       }),

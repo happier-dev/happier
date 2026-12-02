@@ -1069,6 +1069,9 @@ export async function openCodexNativeAppServerSession(
     }), 'client_start');
   }
   const codeModePreference = appServerTransport === 'daemonProxy' ? {} : await readCodeModePreference(context, request.configuration);
+  const launchPreparation = appServerTransport === 'daemonProxy'
+    ? undefined
+    : createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
   if (request.kind === 'fork') {
     const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: request.promptProfile });
@@ -1077,6 +1080,7 @@ export async function openCodexNativeAppServerSession(
       logger: context.services.logger,
       nativeLaunch: context.session.services.nativeLaunch,
       cwd: request.cwd,
+      launchPreparation,
       onStartupWaiting: waiting => context.session.services.publishWorkStatus?.(waiting ? 'waiting_for_startup_lock' : null),
       processEnv,
       signal: context.signal,
@@ -1107,9 +1111,6 @@ export async function openCodexNativeAppServerSession(
     }
   }
 
-  const launchPreparation = appServerTransport === 'daemonProxy'
-    ? undefined
-    : createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   const sharedAppServer = appServerTransport === 'daemonProxy'
     ? null
     : await createCodexSharedAppServer({

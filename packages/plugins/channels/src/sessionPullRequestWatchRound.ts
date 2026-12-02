@@ -49,11 +49,13 @@ export async function prepareSessionPullRequestWatchRound(input: Readonly<{
     const workspace = SessionAcceptedWorkspaceV1Schema.safeParse(status.acceptedWorkspace);
     if (!workspace.success) return { kind: 'held', reason: 'workspace' };
     const target = { sessionId: update.sessionId, cwd: workspace.data.checkout.rootPath };
-    const admitted = await readCurrentSessionPullRequestWatchHead({ update, cwd: target.cwd, provider: input.provider }, context);
+    const [admitted, before] = await Promise.all([
+        readCurrentSessionPullRequestWatchHead({ update, cwd: target.cwd, provider: input.provider }, context),
+        context.services.actions.execute('scm.status.snapshot', target, { signal: context.signal }),
+    ]);
     if (admitted.kind === 'held') return admitted;
     const repository = normalizeScmHostingRepositoryIdentity(admitted.head.repository);
     if (!repository) return { kind: 'held', reason: 'remote' };
-    const before = await context.services.actions.execute('scm.status.snapshot', target, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(before)) return { kind: 'held', reason: 'approval' };
     const parsed = before.success ? ScmWorkingSnapshotSchema.safeParse(before.snapshot) : undefined;
     if (!parsed?.success || !parsed.data.repo.isRepo || parsed.data.repo.rootPath !== target.cwd) return { kind: 'held', reason: 'workspace' };
@@ -78,10 +80,12 @@ export async function prepareSessionPullRequestWatchRound(input: Readonly<{
     }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(pull)) return { kind: 'held', reason: 'approval' };
     if (!pull.success) return { kind: 'held', reason: 'pull' };
-    const after = await context.services.actions.execute('scm.status.snapshot', target, { signal: context.signal });
+    const [after, refreshed] = await Promise.all([
+        context.services.actions.execute('scm.status.snapshot', target, { signal: context.signal }),
+        readCurrentSessionPullRequestWatchHead({ update, cwd: target.cwd, provider: input.provider }, context),
+    ]);
     if (isPluginActionApprovalRequestCreated(after)) return { kind: 'held', reason: 'approval' };
     const current = after.success ? ScmWorkingSnapshotSchema.safeParse(after.snapshot) : undefined;
-    const refreshed = await readCurrentSessionPullRequestWatchHead({ update, cwd: target.cwd, provider: input.provider }, context);
     if (refreshed.kind === 'held') return refreshed;
     if (!current?.success || current.data.repo.rootPath !== target.cwd || current.data.branch.detached
         || !sameScmHostingRepositoryIdentity(repository, normalizeScmHostingRepositoryIdentity(refreshed.head.repository))

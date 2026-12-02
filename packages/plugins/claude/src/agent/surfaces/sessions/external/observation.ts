@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 
 import {
     deriveExternalSessionActivity,
@@ -13,7 +13,7 @@ import type {
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import {
     isSafeClaudeJsonlPathSegment,
-    resolveClaudeJsonlSessionFile,
+    lookupClaudeJsonlSessionFileWithStats,
 } from './files.js';
 import {
     validateClaudeExternalSessionSource,
@@ -32,6 +32,7 @@ type ClaudeObservationIdentity = Readonly<{
 }>;
 type AuthorizedClaudeObservationIdentity = ClaudeObservationIdentity & Readonly<{
     filePath: string;
+    stats: Stats;
 }>;
 type ExternalAgentObservationLeafFact =
     AgentExternalSessionObservationLinkEvidenceBatchV1['items'][number]['facts'][number];
@@ -104,16 +105,17 @@ async function resolveAuthorizedIdentity(params: Readonly<{
     env: NodeJS.ProcessEnv;
     signal: AbortSignal;
 }>): Promise<AuthorizedClaudeObservationIdentity | null> {
-    const resolved = await resolveClaudeJsonlSessionFile({
+    const resolved = await lookupClaudeJsonlSessionFileWithStats({
         source: params.identity.source,
         env: params.env,
         remoteSessionId: params.identity.remoteSessionId,
         signal: params.signal,
     });
-    if (!resolved || resolved.projectId !== params.identity.projectId) return null;
+    if ('code' in resolved || resolved.projectId !== params.identity.projectId) return null;
     return {
         ...params.identity,
         filePath: resolved.filePath,
+        stats: resolved.stats,
     };
 }
 
@@ -225,8 +227,7 @@ export function createClaudeExternalSessionObservationContribution(params: Reado
                 };
             }
             const observedAtMs = now();
-            const outcomes = [];
-            for (const link of request.links) {
+            const outcomes = await Promise.all(request.links.map(async (link) => {
                 request.signal.throwIfAborted();
                 try {
                     const resolved = await resolveAuthorizedIdentity({
@@ -235,38 +236,34 @@ export function createClaudeExternalSessionObservationContribution(params: Reado
                         signal: request.signal,
                     });
                     if (!resolved) {
-                        outcomes.push({
+                        return {
                             linkKey: link.linkKey,
                             facts: [retrievalFailedFact(observedAtMs)],
-                        });
-                        continue;
+                        };
                     }
                     const descriptor = describeResolvedIdentity(resolved);
                     if (
                         descriptor.resourceKey !== request.resourceKey
                         || descriptor.linkKey !== link.linkKey
                     ) {
-                        outcomes.push({
+                        return {
                             linkKey: link.linkKey,
                             facts: [retrievalFailedFact(observedAtMs)],
-                        });
-                        continue;
+                        };
                     }
-                    const file = await stat(resolved.filePath);
-                    request.signal.throwIfAborted();
+                    const file = resolved.stats;
                     if (!file.isFile()) {
-                        outcomes.push({
+                        return {
                             linkKey: link.linkKey,
                             facts: [retrievalFailedFact(observedAtMs)],
-                        });
-                        continue;
+                        };
                     }
                     const activity = deriveExternalSessionActivity({
                         updatedAtMs: file.mtimeMs,
                         nowMs: observedAtMs,
                         env: readEnv(),
                     });
-                    outcomes.push({
+                    return {
                         linkKey: link.linkKey,
                         facts: activity === 'active_recently'
                             ? [{
@@ -284,15 +281,16 @@ export function createClaudeExternalSessionObservationContribution(params: Reado
                                     emptyTurnPhase: 'unsupported' as const,
                                 }]
                                 : [retrievalFailedFact(observedAtMs)],
-                    });
+                    };
                 } catch (error) {
                     if (request.signal.aborted) throw error;
-                    outcomes.push({
+                    return {
                         linkKey: link.linkKey,
                         facts: [retrievalFailedFact(observedAtMs)],
-                    });
+                    };
                 }
-            }
+            }));
+            request.signal.throwIfAborted();
             return {
                 purpose: 'observation_evidence',
                 outcomes,

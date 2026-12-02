@@ -67,4 +67,51 @@ describe('connected-service refresh tick idle cost', () => {
     const { reads, wakes } = await idleFor(5 * 60_000, null);
     expect({ reads, wakes }).toEqual({ reads: 2, wakes: 1 });
   });
+
+  it('runs due qualified health probes concurrently instead of sequentially', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const started: string[] = [];
+    const settled: string[] = [];
+    const profiles = [
+      { ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'acc-1' } },
+      { ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'acc-2' } },
+    ];
+    const invokeWithReceipt = vi.fn(async ({ account }: { account: { accountId: string } }) => {
+      started.push(account.accountId);
+      if (account.accountId === 'acc-1') await firstGate;
+      return { ok: true };
+    });
+    const input = {
+      now: () => 1_000_000,
+      refreshWindowMs: REFRESH_WINDOW_MS,
+      healthProbeIntervalMs: 30_000,
+      runtimeRegistry: { listRefreshTargets: () => [] },
+      qualifiedConnectedAccountRuntime: {
+        resolvePeerClass: () => 'advertised_v4',
+        listScheduledAccounts: async () => profiles,
+        establishedRuntimeOwner: { invokeWithReceipt },
+      } as unknown as QualifiedConnectedAccountRefreshRuntime,
+      credentialHealthReprobeState: new Map<string, CredentialHealthReprobeState>(),
+      scheduledHealthProbeAtByKey: new Map<string, ScheduledHealthProbe>(),
+      resolveBoundProfiles: () => [],
+      resolveOperationTransport: () => ({ kind: 'v4' }) as never,
+      isOperationAvailable: () => true,
+      maybeRefreshBinding: vi.fn(),
+      prepareScheduledQualifiedHealth: (profile: { ref: { accountId: string } }) => ({
+        due: true,
+        settle: async () => { settled.push(profile.ref.accountId); },
+        nextDeadline: () => undefined,
+      }),
+    };
+
+    const pending = runConnectedServiceRefreshTick(input as never);
+    try {
+      await vi.waitFor(() => expect(started).toEqual(['acc-1', 'acc-2']));
+    } finally {
+      releaseFirst();
+    }
+    await pending;
+    expect(settled.sort()).toEqual(['acc-1', 'acc-2']);
+  });
 });

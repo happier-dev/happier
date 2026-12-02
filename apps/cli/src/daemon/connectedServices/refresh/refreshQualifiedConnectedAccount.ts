@@ -127,6 +127,10 @@ function createStagedCredentialStore(): Readonly<{
   });
 }
 
+const QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA = createStoredReadSchema(
+  QualifiedConnectedAccountCredentialSnapshotV4Schema,
+);
+
 export async function refreshQualifiedConnectedAccount(input: Readonly<{
   account: QualifiedConnectedAccountRef;
   token: string;
@@ -153,10 +157,9 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
         : 'connected_account_legacy_operation_unsupported',
     );
   }
-  const expectedCredential =
-    createStoredReadSchema(QualifiedConnectedAccountCredentialSnapshotV4Schema).parse(
-      input.expectedCredential,
-    );
+  const expectedCredential = QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA.parse(
+    input.expectedCredential,
+  );
   if (!sameQualifiedConnectedAccountRef(input.account, expectedCredential.ref)) {
     throw new Error(
       'Qualified Connected Account refresh snapshot does not match the exact account',

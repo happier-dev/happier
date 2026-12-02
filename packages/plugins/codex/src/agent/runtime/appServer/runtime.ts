@@ -723,6 +723,11 @@ function isExecLaunchRefusal(error: unknown): error is PluginError {
   return isPluginError(error) && error.execLaunch === 'notStarted' && error.data.execLaunch === 'notStarted';
 }
 
+function readCodexAppServerUsageLimitQuotaScope(value: unknown) {
+  return value === 'account' || value === 'workspace' || value === 'organization' || value === 'model' || value === 'provider'
+    ? value : 'unknown';
+}
+
 function buildCodexAppServerTurnFailureIssue(
   error: Error,
   activeTurn?: PendingTurn,
@@ -755,7 +760,8 @@ function buildCodexAppServerTurnFailureIssue(
       v: 1,
       resetAtMs: typeof limitClassification.resetsAtMs === 'number' ? limitClassification.resetsAtMs : null,
       retryAfterMs: typeof limitClassification.retryAfterMs === 'number' ? limitClassification.retryAfterMs : null,
-      quotaScope: 'account',
+      // The classification's own evidenced scope; absent evidence is unknown, never assumed account.
+      quotaScope: readCodexAppServerUsageLimitQuotaScope(limitClassification.quotaScope),
       recoverability: 'wait',
       ...(limitCategory.success ? { limitCategory: limitCategory.data } : {}),
     } } : {}),
@@ -2622,7 +2628,8 @@ export function createCodexAppServerRuntime(
         collaborationModeSelectionCache.clear();
         clientHasExternalAuthTokens = false;
         attachClientHandlers(createdClient);
-        if (currentSkills && params.appServerTransport !== 'daemonProxy') {
+        const deliverSkills = async (): Promise<void> => {
+          if (!currentSkills || params.appServerTransport === 'daemonProxy') return;
           try {
             await createdClient.request('skills/extraRoots/set', { extraRoots: [currentSkills.skillsRoot] });
             skillsDelivered = true;
@@ -2630,30 +2637,33 @@ export function createCodexAppServerRuntime(
             skillsDelivered = false;
             params.host.logger.warn('Codex session-private skills were not delivered', buildCodexAppServerSafeErrorIdentity(error));
           }
-        }
+        };
         const authStartedAt = Date.now();
         try {
-          if (activeChatGptAuthTokensRefreshSelection && params.host.refreshRuntimeAuth) {
-            const authTokens = await readHostOwnedAuthTokens();
-            if (authTokens.accessToken && authTokens.accountId) {
-              if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(createdClient, authTokens.accountId);
-              const result = await applyCodexExternalAuthTokens({
-                client: createdClient,
-                accessToken: authTokens.accessToken,
-                accountId: authTokens.accountId,
+          const [, authTokens] = await Promise.all([
+            deliverSkills(),
+            activeChatGptAuthTokensRefreshSelection && params.host.refreshRuntimeAuth
+              ? readHostOwnedAuthTokens()
+              : Promise.resolve(null),
+          ]);
+          if (authTokens && authTokens.accessToken && authTokens.accountId) {
+            if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(createdClient, authTokens.accountId);
+            const result = await applyCodexExternalAuthTokens({
+              client: createdClient,
+              accessToken: authTokens.accessToken,
+              accountId: authTokens.accountId,
+            });
+            if (!result.applied) {
+              throw Object.assign(new Error('Codex refresh-free Connected Account authentication failed.'), {
+                code: 'codex_refresh_free_auth_unsupported',
+                reason: result.reason,
               });
-              if (!result.applied) {
-                throw Object.assign(new Error('Codex refresh-free Connected Account authentication failed.'), {
-                  code: 'codex_refresh_free_auth_unsupported',
-                  reason: result.reason,
-                });
-              }
-              recordAppliedChatGptAccessTokens(authTokens.accessToken, authTokens.accountId);
-              latestConnectedServiceRuntimeIdentity = resolveCodexInitialConnectedServiceRuntimeIdentity(
-                processEnv, authTokens,
-              );
-              clientHasExternalAuthTokens = true;
             }
+            recordAppliedChatGptAccessTokens(authTokens.accessToken, authTokens.accountId);
+            latestConnectedServiceRuntimeIdentity = resolveCodexInitialConnectedServiceRuntimeIdentity(
+              processEnv, authTokens,
+            );
+            clientHasExternalAuthTokens = true;
           }
           params.host.logger.debug('Codex startup phase', { phase: 'connected_auth_apply', elapsedMs: Date.now() - authStartedAt });
         } catch (error) {

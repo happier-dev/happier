@@ -3692,25 +3692,25 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         }
       }
     } else if (missingConnectionIds.size >= 2 && !allConnectionsLoaded) {
-      let allConnCursor: string | undefined;
+      const candidates = [...missingConnectionIds];
       let loadFailed = false;
-      do {
+      for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
         if (context.signal.aborted) return false;
-        let allConnPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
+        const batch = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+        let batchPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
         try {
-          allConnPage = await collection.query({
+          batchPage = await collection.query({
             index: CHANNEL_STATE_INDEX_ID.byKind,
-            prefix: [CHANNEL_STATE_RECORD_KIND.connection],
+            prefixes: batch.map(connId => [CHANNEL_STATE_RECORD_KIND.connection, connId]),
             order: 'asc',
             limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-            ...(allConnCursor === undefined ? {} : { cursor: allConnCursor }),
           }, { signal: context.signal });
         } catch (error) {
           recordFinalizationFailure(error);
           loadFailed = true;
           break;
         }
-        for (const stored of allConnPage.rows) {
+        for (const stored of batchPage.rows) {
           if (context.signal.aborted) return false;
           const row = asChannelStateRow(stored);
           if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
@@ -3725,10 +3725,8 @@ export async function finalizeConversationConnectionDeletesForInvocation(
             recordFinalizationFailure(error);
           }
         }
-        allConnCursor = allConnPage.nextCursor;
-      } while (allConnCursor !== undefined);
+      }
       if (!loadFailed) {
-        allConnectionsLoaded = true;
         for (const connId of missingConnectionIds) {
           if (!placementByConnectionId.has(connId)) placementByConnectionId.set(connId, false);
         }

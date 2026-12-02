@@ -188,33 +188,37 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
       };
       return await reopen(request.signal);
     }
-    const purposeBindings = await resolveManagedProviderPurposeBindingSnapshot({
-      implementationIdentity: request.application.implementationIdentity,
-      connectedAccounts: [{
-        purpose: family.purpose,
-        title: family.title,
-        service: family.service,
-        required: family.required,
-        materializationKinds: family.materializationKinds,
-      }],
-      purposeBindingIntents: {
-        v: 1,
-        bindings: [{
-          purpose,
-          target: exactTarget,
-        }],
-      },
-      resolveBindingIntent: async ({ purpose: exactPurpose }) => ({
-        purpose: exactPurpose,
-        target: exactTarget,
-      }),
-      signal: request.signal,
-    }).catch(() => null);
-    if (!purposeBindings) return { unavailable: 'purpose_binding_unavailable' };
-
     const readCatalog = input.readModelProjection;
-    const catalog = readCatalog ? await observeMaterializationPhase('binding_read', () => readConnectedAccountBrokerModelCatalog({ request, purpose,
-      projectModels: readCatalog, signal: request.signal })) : undefined;
+    const [purposeBindings, catalog] = await Promise.all([
+      resolveManagedProviderPurposeBindingSnapshot({
+        implementationIdentity: request.application.implementationIdentity,
+        connectedAccounts: [{
+          purpose: family.purpose,
+          title: family.title,
+          service: family.service,
+          required: family.required,
+          materializationKinds: family.materializationKinds,
+        }],
+        purposeBindingIntents: {
+          v: 1,
+          bindings: [{
+            purpose,
+            target: exactTarget,
+          }],
+        },
+        resolveBindingIntent: async ({ purpose: exactPurpose }) => ({
+          purpose: exactPurpose,
+          target: exactTarget,
+        }),
+        signal: request.signal,
+      }).catch(() => null),
+      readCatalog
+        ? observeMaterializationPhase('binding_read', () => readConnectedAccountBrokerModelCatalog({
+            request, purpose, projectModels: readCatalog, signal: request.signal,
+          }))
+        : Promise.resolve(undefined),
+    ]);
+    if (!purposeBindings) return { unavailable: 'purpose_binding_unavailable' };
     if (catalog === null) return { unavailable: 'projection_not_current' };
 
     const reopen = async (signal: AbortSignal): Promise<TeamCredentialBrokerOpenedSource
