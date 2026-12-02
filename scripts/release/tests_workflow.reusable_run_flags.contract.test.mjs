@@ -4,7 +4,6 @@ import test from 'node:test';
 
 import YAML from 'yaml';
 
-import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -85,7 +84,7 @@ function evaluateWorkflowExpression(expression, context) {
   return Function(`return (${body});`)();
 }
 
-test('push runs keep their complete verdict; only superseded pull request runs stop', async () => {
+test('busy-branch pushes supersede source CI while main and release calls finish', async () => {
   const parsed = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   assert.equal(
     parsed?.concurrency?.group,
@@ -95,25 +94,10 @@ test('push runs keep their complete verdict; only superseded pull request runs s
   );
   const cancels = (event_name, ref_name) => evaluateWorkflowExpression(parsed.concurrency['cancel-in-progress'], { event_name, ref_name });
 
-  // Every exact-SHA push verdict consumer names its branch: nightly through
-  // --source-branch, release source validation through the dispatch's sourceRef.
-  const nightly = await readWorkflow('.github/workflows/nightly-dev.yml');
-  const releaseBranches = [
-    { environment: 'preview', confirm: 'release dev to preview' },
-    { environment: 'production', confirm: 'release preview to main' },
-  ].map((intent) => validateReleaseDispatch({ ...intent, dryRun: true, releaseNotesId: 'contract-test' }).sourceRef);
-  const consumed = new Set([
-    ...[...nightly.matchAll(/--source-branch (\w[\w.-]*)/gu)].map((match) => match[1]),
-    ...releaseBranches,
-  ]);
-  assert.deepEqual([...consumed].sort(), ['dev', 'preview', 'v0.3']);
-  for (const branch of consumed) {
-    assert.equal(cancels('push', branch), false, `a later ${branch} push must not discard the consumed exact-SHA verdict`);
+  for (const branch of parsed.on.push.branches) {
+    assert.equal(cancels('push', branch), branch === 'dev' || branch === 'v0.3');
   }
-  for (const branch of parsed.on.push.branches.filter((branch) => !consumed.has(branch))) {
-    assert.equal(cancels('push', branch), false, `${branch} push runs keep their complete verdict`);
-  }
-  assert.equal(cancels('push', 'v0.3'), false, 'v0.3 pushes arrive faster than a run lasts; cancelling would leave no completed verdict');
+  assert.equal(cancels('workflow_call', 'v0.3'), false);
   assert.equal(cancels('pull_request', '42/merge'), true);
   assert.equal(cancels('workflow_dispatch', 'v0.3'), false, 'a focused manual dispatch is never cancelled by the push policy');
 });
@@ -276,5 +260,17 @@ test('native Windows service tests run on ordinary source CI while installer cer
   for (const step of job.steps.filter((step) => ['Prepare release validation workspaces', 'Run unified installer smoke'].includes(step.name))) {
     assert.match(step.if, /github\.base_ref == 'v0\.3'/);
     assert.match(step.if, /inputs\.select_jobs_explicitly/);
+  }
+});
+
+
+test('performance push CI preserves main and release workflows preserve in-progress work', async () => {
+  const performance = YAML.parse(await readWorkflow('.github/workflows/performance.yml'));
+  for (const branch of ['dev', 'v0.3', 'main']) {
+    assert.equal(evaluateWorkflowExpression(performance.concurrency['cancel-in-progress'], { event_name: 'push', ref_name: branch }), branch !== 'main');
+  }
+  for (const name of ['release.yml', 'release-channel.yml']) {
+    const release = YAML.parse(await readWorkflow(`.github/workflows/${name}`));
+    assert.equal(release.concurrency['cancel-in-progress'], false);
   }
 });
