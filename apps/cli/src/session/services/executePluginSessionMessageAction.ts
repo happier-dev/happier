@@ -4,7 +4,8 @@ import { PluginSessionInputRequestV1Schema, SessionInputAdmissionResultV1Schema,
 import type { ActionCaller, ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
 
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type SessionMessageActionExecutor = (
   actionId: 'session.message.send',
@@ -100,7 +101,8 @@ export async function executePluginSessionMessageAction(params: Readonly<{
         signal: params.signal,
       },
     );
-  } catch {
+  } catch (error) {
+    if (isPluginError(error) && !isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
     return {
       status: 'outcomeUnknown',
       localId,
@@ -108,8 +110,15 @@ export async function executePluginSessionMessageAction(params: Readonly<{
     };
   }
   if (!result.ok) {
-    if (result.errorCode === 'machine_admission_transport_unavailable') {
-      throw new PluginError({ code: result.errorCode, message: result.error, retryable: true });
+    if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+      throw new PluginError({
+        code: result.errorCode,
+        message: result.error,
+        ...(result.errorCode === 'machine_admission_transport_unavailable' ? { retryable: true } : {}),
+        ...(result.requestId === undefined ? {} : { details: { requestId: result.requestId } }),
+        ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
+        ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
+      });
     }
     return {
       status: 'outcomeUnknown',

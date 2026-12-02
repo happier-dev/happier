@@ -17,6 +17,7 @@ import {
 } from '@happier-dev/protocol';
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { executePluginSessionMessageAction } from './executePluginSessionMessageAction';
@@ -421,25 +422,23 @@ describe('executePluginSessionMessageAction', () => {
     );
   });
 
-  it('does not relabel a noncanonical Action failure as an admission rejection', async () => {
-    const execute = vi.fn(async () => ({
-      ok: false as const,
-      errorCode: 'invalid_parameters',
-      error: 'invalid_parameters',
-    }));
+  it.each([
+    { errorCode: 'invalid_parameters', throws: false },
+    { errorCode: 'not_authenticated', throws: false },
+    { errorCode: 'signing_key_missing', throws: false },
+    { errorCode: 'not_authenticated', throws: true },
+  ])('preserves the typed Action refusal $errorCode (throws: $throws)', async ({ errorCode, throws }) => {
+    const requestId = 'request-42';
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error' as const, errorCode, httpStatus: null };
+    const execute = async () => {
+      if (throws) throw new PluginError({ code: errorCode, details: { requestId }, failureCause });
+      return { ok: false as const, errorCode, error: errorCode, requestId, failureCause };
+    };
     const materialization = {
       pluginId: 'acme.channels',
       machineId: 'machine-1',
       materializationId: 'materialization-current',
     } as const;
-    const localId = derivePluginSessionInputLocalIdV1({
-      caller: {
-        pluginId: 'acme.channels',
-        contributionLocalId: 'inbound',
-      },
-      sessionId: 'session-1',
-      idempotencyKey: 'message-42',
-    });
 
     await expect(executePluginSessionMessageAction({
       execute,
@@ -455,10 +454,12 @@ describe('executePluginSessionMessageAction', () => {
         idempotencyKey: 'message-42',
       },
       signal: new AbortController().signal,
-    })).resolves.toEqual({
-      status: 'outcomeUnknown',
-      localId,
-      code: 'session_input_action_execution_failed',
+    })).rejects.toMatchObject({
+      name: 'PluginError',
+      code: errorCode,
+      retryable: false,
+      details: { requestId: 'request-42' },
+      data: { failureCause },
     });
   });
 

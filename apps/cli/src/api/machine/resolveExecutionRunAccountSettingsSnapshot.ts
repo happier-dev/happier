@@ -136,9 +136,10 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             refreshAccountSettings: signal => bootstrap.refreshAccountSettings(undefined, signal),
             isCurrent: async signal => !disposed && input.isOwnerCurrent() && await bootstrap.isCurrent(signal),
         });
-        // A requester reaching this Machine executor without its Machine admission
-        // never falls back to the installed Account's settings and catalogs.
-        if (requester && input.readHostAgentExecutionContext && !ingress?.machineAdmission) {
+        // Only a same-Account retained root can use the installed Account's reader
+        // without raw Machine admission.
+        if (requester && input.readHostAgentExecutionContext && !ingress?.machineAdmission
+            && requester.authorization.binding.accountId !== requester.authorization.binding.custodianAccountId) {
             return async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
         }
         // Preserve existing non-MCP readers, but do not invent an Agent source
