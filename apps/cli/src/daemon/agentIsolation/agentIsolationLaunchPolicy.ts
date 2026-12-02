@@ -643,7 +643,13 @@ export function createMemberProjectAccess(input: Readonly<{
     };
 }
 
-/** Called only by the shared Exec tuple finalizer, after executable admission. */
+/** Host-only requester admission carried through Exec preparation. An absent
+ * identity records an anonymous launch. Final placement still applies Workspace and Agent policy. */
+export type HostRequesterLaunchAdmission = Readonly<{
+    identity: HostRequesterExecutionIdentity | undefined;
+}>;
+
+/** Admit the final paths and native material. Exec supplies its earlier requester admission. */
 export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     context?: HostAgentIsolationLaunchContext;
     cwd?: string;
@@ -658,21 +664,28 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     signal?: AbortSignal;
     requesterIdentity?: HostRequesterExecutionIdentity;
     personBreakGlass?: boolean;
-}>): Promise<Readonly<{ snapshot: HostAgentIsolationLaunchSnapshot; cwd: string;
+}>, requesterAdmission?: HostRequesterLaunchAdmission): Promise<Readonly<{ snapshot: HostAgentIsolationLaunchSnapshot; cwd: string;
     onNativeLaunchFailure?: HostAgentIsolationLaunchContext['onNativeLaunchFailure'] }> | undefined> {
-    const identity = await resolveHostRequesterExecutionIdentityForLaunch(input);
+    input.signal?.throwIfAborted();
+    const identity = requesterAdmission ? requesterAdmission.identity : await resolveHostRequesterExecutionIdentityForLaunch(input);
     if (input.personBreakGlass) {
-        assertHostRequesterExecutionAdmissionForHost({ identity, personBreakGlass: true, agentLaunchKind: input.agentLaunchKind });
+        if (!requesterAdmission) {
+            assertHostRequesterExecutionAdmissionForHost({ identity, personBreakGlass: true, agentLaunchKind: input.agentLaunchKind });
+        }
         return undefined;
     }
-    await input.context?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: input.signal });
+    // A daemon-owned Provider with no Workspace or Agent intent uses the
+    // daemon's placement without reading or qualifying Agent readiness.
+    const rootFreeHostLaunch = !identity && input.hostNativeLaunch !== undefined
+        && input.cwd === undefined && input.requestedCwd === undefined
+        && !input.agentNativeLaunch && input.agentLaunchKind === undefined;
+    if (rootFreeHostLaunch && input.hostNativeLaunch === 'managedProvider') return undefined;
+    if (!requesterAdmission?.identity) {
+        await input.context?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: input.signal });
+    }
     let snapshot = input.context?.read();
-    assertHostRequesterExecutionAdmissionForHost({ identity, agentLaunchKind: input.agentLaunchKind });
-    if (!snapshot?.enabled) return undefined;
-    // Machine-native work without a Workspace must not derive a root from the
-    // daemon's cwd. An explicit cwd and Agent/Project intent still require proof.
-    if (!identity && input.hostNativeLaunch && input.cwd === undefined && input.requestedCwd === undefined
-        && !input.agentNativeLaunch && input.agentLaunchKind === undefined) return undefined;
+    if (!requesterAdmission) assertHostRequesterExecutionAdmissionForHost({ identity, agentLaunchKind: input.agentLaunchKind });
+    if (!snapshot?.enabled || rootFreeHostLaunch) return undefined;
     const admittedSnapshot = snapshot;
     const { code, launchKind, refuse } = createHostLaunchRefusal({ ...input, requesterIdentity: identity }, admittedSnapshot.status);
     let onNativeLaunchFailure = input.context?.onNativeLaunchFailure;

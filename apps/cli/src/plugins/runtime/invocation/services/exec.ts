@@ -56,7 +56,7 @@ import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type Lin
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
-import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity, type HostRequesterLaunchAdmission } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -1033,25 +1033,27 @@ export async function produceProjectLaunchEnvironmentForHost(input: HostProjectE
     return native.env;
 }
 
-/** The same requester decision precedes both native preparation and tuple
- * production. Resolved identity is carried forward, not resolved twice. */
-async function resolveExecRequesterIdentity(input: Readonly<{
+/** Admit the requester before native preparation can execute effects. */
+async function admitExecRequester(input: Readonly<{
     agentIsolation?: HostAgentIsolationLaunchContext;
     requesterIdentity?: HostRequesterExecutionIdentity;
     executionKind?: HostPluginExecExecutionKind;
     agentLaunchKind?: HostAgentIsolationLaunchKind;
     signal: AbortSignal;
-}>): Promise<HostRequesterExecutionIdentity | undefined> {
+}>): Promise<HostRequesterLaunchAdmission> {
     const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: input.agentIsolation,
         requesterIdentity: input.requesterIdentity, signal: input.signal });
-    if (input.executionKind !== 'person_break_glass')
+    const personBreakGlass = input.executionKind === 'person_break_glass';
+    // Native qualification needs a requester here. Anonymous work is classified
+    // against the final paths, which can include a Project adapter's cwd.
+    if (identity && !personBreakGlass) {
         await input.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: input.signal });
-    if (identity || input.executionKind === 'person_break_glass') {
-        assertHostRequesterExecutionAdmissionForHost({ identity, personBreakGlass: input.executionKind === 'person_break_glass',
-            agentLaunchKind: input.agentLaunchKind,
-            snapshot: input.executionKind === 'person_break_glass' ? undefined : input.agentIsolation?.read() });
     }
-    return identity;
+    if (identity || personBreakGlass) {
+        assertHostRequesterExecutionAdmissionForHost({ identity, personBreakGlass, agentLaunchKind: input.agentLaunchKind,
+            snapshot: personBreakGlass ? undefined : input.agentIsolation?.read() });
+    }
+    return { identity };
 }
 
 /** The one final tuple producer, after the caller's executable/effect admission. */
@@ -1069,7 +1071,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     resolveNativeExecutable?: (executable: ManagedExecutableRef, signal: AbortSignal) => Promise<ResolvedPluginExecutable>;
     /** Issued by the trusted terminal or native lifecycle invocation owner. */
     executionKind?: HostPluginExecExecutionKind;
-    requesterIdentity?: HostRequesterExecutionIdentity;
+    requesterAdmission: HostRequesterLaunchAdmission;
     hostNativeLaunch?: Parameters<typeof admitAgentIsolationLaunchForHost>[0]['hostNativeLaunch'];
     signal: AbortSignal;
     assertCurrent(): void;
@@ -1101,8 +1103,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     };
     try {
         assertCurrent();
-        const requesterIdentity = await resolveExecRequesterIdentity(input);
-        assertCurrent();
+        const { identity: requesterIdentity } = input.requesterAdmission;
         if (input.projectLaunch?.status === 'refused') {
             fail(input.projectLaunch.code, 'Project launch preparation was not admitted');
         }
@@ -1142,13 +1143,14 @@ async function finalizeHostExecLaunch(input: Readonly<{
             }
             assertCurrent();
         }
-        const isolated = await admitAgentIsolationLaunchForHost({ context: input.agentIsolation, cwd,
-            requesterIdentity, personBreakGlass: input.executionKind === 'person_break_glass',
+        const isolated = await admitAgentIsolationLaunchForHost({
+            context: input.agentIsolation, cwd, personBreakGlass: input.executionKind === 'person_break_glass',
             hostNativeLaunch: input.hostNativeLaunch,
             sessionMcpContext: input.sessionMcpContext, mcpLaunchMaterial: input.mcpLaunchMaterial, signal: input.signal,
             requestedCwd: input.requestedCwd ?? input.launch.cwd,
             agentNativeLaunch: input.agentNativeLaunch,
-            agentLaunchKind: input.agentLaunchKind ?? (input.projectLaunch?.status === 'ready' ? 'workspaceExec' : undefined) });
+            agentLaunchKind: input.agentLaunchKind ?? (input.projectLaunch?.status === 'ready' ? 'workspaceExec' : undefined),
+        }, input.requesterAdmission);
         assertCurrent();
         let workspaceCwd = input.launch.cwd;
         if (!isolated && input.resolveDaemonCwd) {
@@ -1252,16 +1254,16 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     };
     let projectLaunch = input.projectLaunch;
     let nativeExecutableOwner = input.nativeExecutableOwner;
-    let requesterIdentity = input.requesterIdentity;
+    let requesterAdmission: HostRequesterLaunchAdmission;
     let gitIdentity: NonNullable<Awaited<ReturnType<HostAgentNativeLaunchPreparation>>>['gitIdentity'];
     try {
         assertCurrent();
         validateExecLaunchInput(input.launch);
-        requesterIdentity = await resolveExecRequesterIdentity(input);
+        requesterAdmission = await admitExecRequester(input);
         assertCurrent();
         if (!projectLaunch && input.prepareAgentNativeLaunch) {
             const prepared = await input.prepareAgentNativeLaunch(input.signal, input.launch.cwd, input.launch.env,
-                createMemberProjectAccess({ context: input.agentIsolation, requesterIdentity,
+                createMemberProjectAccess({ context: input.agentIsolation, requesterIdentity: requesterAdmission.identity,
                     personBreakGlass: input.executionKind === 'person_break_glass', agentNativeLaunch: input.agentNativeLaunch,
                     agentLaunchKind: input.agentLaunchKind, sessionMcpContext: input.sessionMcpContext,
                     mcpLaunchMaterial: input.mcpLaunchMaterial }));
@@ -1277,7 +1279,7 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     const executableOwner = nativeExecutableOwner;
     return await finalizeHostExecLaunch({
         ...input,
-        requesterIdentity,
+        requesterAdmission,
         projectLaunch,
         gitIdentity,
         ...(executableOwner ? {
@@ -1869,9 +1871,12 @@ export function createStablePluginExecService(params: Readonly<{
         const nativeOperation = nativeIsolation?.operation;
         hostAgentIsolation = nativeOperation ?? nativeIsolation?.admission ?? hostAgentIsolation;
         const agentNativeLaunch = nativeLaunch !== undefined && !nativeOperation;
-        const requesterIdentity = await resolveExecRequesterIdentity({ agentIsolation: hostAgentIsolation ?? params.agentIsolation,
+        const isolationContext = hostAgentIsolation ?? params.agentIsolation;
+        const signal = options?.signal ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal]) : lifetime?.signal ?? params.signal;
+        const requesterAdmission = await admitExecRequester({ agentIsolation: isolationContext,
             requesterIdentity: nativeIsolation?.admission?.requesterIdentity ?? params.requesterIdentity, executionKind: params.executionKind,
-            signal: options?.signal ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal]) : lifetime?.signal ?? params.signal });
+            agentLaunchKind: params.agentLaunchKind, signal });
+        const { identity: requesterIdentity } = requesterAdmission;
         assertCurrent();
         if (agentNativeLaunch && !params.authorizeLaunch && !params.prepareAgentNativeLaunch && !prepareAgentNativeLaunch) {
             fail('plugin_exec_native_launch_unavailable', 'Native Agent launch preparation is unavailable');
@@ -1917,9 +1922,9 @@ export function createStablePluginExecService(params: Readonly<{
                     mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : {}),
                 agentLaunchKind: params.agentLaunchKind,
                 executionKind: params.executionKind,
-                requesterIdentity,
+                requesterAdmission,
                 hostNativeLaunch,
-                signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
+                signal,
                 assertCurrent }) : authorizedLaunch;
         }
         const environmentValidation = validateEnvVarRecordStrict(request.env);
@@ -2005,8 +2010,6 @@ export function createStablePluginExecService(params: Readonly<{
             ...(resolved.env ?? {}),
             ...(request.env ?? {}),
         };
-        const signal = options?.signal ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal]) : lifetime?.signal ?? params.signal;
-        const isolationContext = hostAgentIsolation ?? params.agentIsolation;
         const readNativeMaterial = () => nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
             mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : undefined;
         let gitIdentity: NonNullable<Awaited<ReturnType<HostAgentNativeLaunchPreparation>>>['gitIdentity'];
@@ -2044,7 +2047,7 @@ export function createStablePluginExecService(params: Readonly<{
             ...readNativeMaterial(),
             agentLaunchKind: params.agentLaunchKind,
             executionKind: params.executionKind,
-            requesterIdentity,
+            requesterAdmission,
             hostNativeLaunch,
             ...(nativeExecutableOwner ? { resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(nativeExecutableOwner, executable, signal) } : {}),

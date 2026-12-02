@@ -211,17 +211,19 @@ it.skipIf(process.platform !== 'linux')('consumes an already verified requester 
 
 it.skipIf(process.platform !== 'linux')('resolves requester custody once through the production Exec tuple finalizer', async () => {
     await withTempDir('member-exec-admission-', async cwd => {
-        let requesterReads = 0;
+        const resolveRequesterIdentity = vi.fn(async () => requester);
+        const held = snapshot(cwd);
+        let status: HostAgentIsolationLaunchSnapshot['status'] = { kind: 'unavailable', code: 'launch_probe_failed' };
+        const qualifyNativeReadiness = vi.fn(async () => { status = held.status; });
         const launch = await authorizeResolvedProjectExecLaunchForHost({
             launch: { command: '/bin/echo', args: ['ready'], cwd, env: {} },
-            agentIsolation: { read: () => snapshot(cwd), async resolveRequesterIdentity() {
-                requesterReads++; return requester;
-            }, async prepareLaunch() { return { read: () => snapshot(cwd) }; } },
+            agentIsolation: { read: () => ({ ...held, status }), resolveRequesterIdentity, qualifyNativeReadiness,
+                async prepareLaunch() { return { read: () => held }; } },
             signal: new AbortController().signal, assertCurrent() {},
         });
         try {
             expect(launch).toMatchObject({ command: 'sudo' });
-            expect(requesterReads).toBe(1);
+            expect([resolveRequesterIdentity.mock.calls.length, qualifyNativeReadiness.mock.calls.length]).toEqual([1, 1]);
         } finally { await launch.release(); }
     });
 });

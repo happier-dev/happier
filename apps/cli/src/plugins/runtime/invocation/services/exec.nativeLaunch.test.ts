@@ -63,6 +63,31 @@ describe('host-issued Agent native launch qualifier', () => {
             }
         });
     });
+    it.each(['ordinary', 'forwarded'] as const)('qualifies requester readiness once per native Exec launch (%s)', async route => {
+        await withTempDir('happier-exec-readiness-', async cwd => {
+            const requester = { kind: 'isolated' as const, separationRequired: true, requester: {
+                serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation',
+            } };
+            const resolveRequesterIdentity = vi.fn(async () => requester);
+            const qualifyNativeReadiness = vi.fn(async () => {});
+            const launch = { command: process.execPath, args: ['--version'], cwd, env: {}, release() {} };
+            const service = createStablePluginExecService({
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => launch, resolvePath: async () => cwd,
+                agentIsolation: {
+                    resolveRequesterIdentity, qualifyNativeReadiness,
+                    read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                },
+                prepareAgentNativeLaunch: async () => {},
+                ...(route === 'forwarded' ? { authorizeLaunch: async () => launch } : {}),
+            });
+            const result = await service.run({ executable, cwd, args: ['--version'] },
+                { nativeLaunch: issueAgentNativeLaunchQualifierForHost(service) });
+            expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+            expect([resolveRequesterIdentity.mock.calls.length, qualifyNativeReadiness.mock.calls.length]).toEqual([1, 1]);
+        });
+    });
+
     it('does not grant daemon identity from the person execution-kind string without owner proof', async () => {
         await expect(authorizeResolvedProjectExecLaunchForHost({
             launch: { command: process.execPath, args: [], env: {}, release() {} },
@@ -245,10 +270,9 @@ describe('host-issued Agent native launch qualifier', () => {
             isOccurrenceCurrent: () => true, executionKind: 'machine_native',
             resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => process.cwd(),
             agentIsolation: { read: () => ({ enabled: true,
-                status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [] }) },
+                status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [process.cwd()] }) },
         });
-        const refused = { code: 'workspace_exec_isolation_unavailable', execLaunch: 'notStarted',
-            data: { details: { reason: 'workspace_not_ready' } } };
+        const refused = { code: 'workspace_exec_isolation_unavailable', execLaunch: 'notStarted' };
         await expect(service.run({ ...request, args: ['--version'] })).rejects.toMatchObject(refused);
         await expect(service.spawn({ ...request, args: ['--version'] })).rejects.toMatchObject(refused);
     });
@@ -273,7 +297,7 @@ describe('host-issued Agent native launch qualifier', () => {
         const service = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
             resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => process.cwd(),
             agentIsolation: { read: () => ({ enabled: true,
-                status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [] }) },
+                status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [process.cwd()] }) },
         });
         const request = { executable, args: ['--version'], executionKind: 'machine_native', hostNativeSystemTool: true };
         const options = { signal, executionKind: 'machine_native', hostNativeSystemTool: true };

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
@@ -27,13 +27,17 @@ describe('production Agent isolation composition', () => {
             });
             let enabled = false;
             let workspaceRoots: readonly string[] = [];
+            const qualifyNativeReadiness = vi.fn(async () => {});
             const owners = createProductionPluginInvocationServiceOwners({
                 loggerSink: { write() {} }, managedServices,
                 exec: {
-                    agentIsolation: { read: () => ({
-                        enabled, memberProvisioning: 'linuxUsersV1', workspaceRoots,
-                        status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
-                    }) },
+                    agentIsolation: {
+                        qualifyNativeReadiness,
+                        read: () => ({
+                            enabled, memberProvisioning: 'linuxUsersV1', workspaceRoots,
+                            status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                        }),
+                    },
                     resolveExecutable: async () => ({ command: process.execPath }),
                     resolvePath: async () => memberRoot,
                 },
@@ -81,21 +85,34 @@ describe('production Agent isolation composition', () => {
                     expect(await response.json()).toEqual({ uid: process.getuid?.(), cwd: process.cwd() });
                 } finally { await service.dispose(); }
             };
+            const readinessCalls: number[] = [];
+            const recordReadiness = () => {
+                readinessCalls.push(qualifyNativeReadiness.mock.calls.length);
+                qualifyNativeReadiness.mockClear();
+            };
             try {
                 await expectHostGateway(createInvocation('control'));
+                recordReadiness();
                 enabled = true;
                 const gateway = createInvocation('host');
                 await expect(gateway.supervise(withCwd(otherMemberRoot))).rejects.toMatchObject(refuses('workspace_exec_isolation_unavailable'));
+                recordReadiness();
                 const requesterGateway = createInvocation('member', { kind: 'isolated', separationRequired: true,
                     requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' },
                 });
                 await expect(requesterGateway.supervise(spec)).rejects.toMatchObject({
                     code: 'agent_isolation_unavailable', data: { execLaunch: 'notStarted' },
                 });
+                recordReadiness();
 
                 await expectHostGateway(gateway);
+                recordReadiness();
                 workspaceRoots = [memberRoot];
                 await expect(gateway.supervise(withCwd(otherMemberRoot))).rejects.toMatchObject(refuses('workspace_exec_isolation_unavailable'));
+                recordReadiness();
+                // Disabled and enabled root-free host launches surround the two workspace
+                // refusals and the requester-qualified launch, each of which needs admission.
+                expect(readinessCalls).toEqual([0, 1, 1, 0, 1]);
             } finally {
                 controller.abort();
                 await managedServices.dispose();
