@@ -34,6 +34,8 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
+import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type AccountPluginActionRuntimeRequest = Readonly<{
   host: Pick<Parameters<typeof createCliActionExecutorHarness>[0], 'credentials'
@@ -44,7 +46,8 @@ type AccountPluginActionRuntimeRequest = Readonly<{
       & Pick<AccountExecutionRuntimeInput, 'executeTeamCredentialBrokerAction'> & CliActionExactHomeTarget;
   actionId: string;
   input: unknown;
-  context?: ActionExecutorContext;
+  context?: RpcActionExecutorContext;
+  detachedAgent?: true;
   accountRuntime?: RetainedAccountExecutionRuntime;
   inheritedInvocation?: NonNullable<Parameters<typeof createCommittedContributedActionInvoker>[0]>['inheritedInvocation'];
 }>;
@@ -133,11 +136,19 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     if (axios.isAxiosError(error) && (!error.response || error.response.status === 404 || error.response.status === 501)) return null;
     throw error;
   };
-  const authorization = params.context?.externalActionExecutionAuthorization;
+  const detachedContext = params.detachedAgent ? params.context : undefined;
+  const authorization = params.context?.externalActionExecutionAuthorization ?? detachedContext?.callerInputAuthorization;
   const requesterOperation = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
   const authorityChanged = { matched: true as const,
     result: { ok: false as const, errorCode: 'authorityChanged', error: 'authorityChanged' } };
   const admittedBinding = authorization?.binding;
+  if (detachedContext) {
+    const accountId = readAccountIdFromToken((requesterOperation?.credentials ?? hostCredentials).token);
+    const home = detachedContext.serverIdentityId ?? detachedContext.serverId;
+    if ((home && home !== params.host.serverIdentityId && home !== serverId)
+      || (detachedContext.expectedAccountId && detachedContext.expectedAccountId !== accountId)
+      || (!requesterOperation && !await canUseLocalRuntimeAccount(detachedContext, accountId, serverId))) return authorityChanged;
+  }
   if (requesterOperation && admittedBinding) {
     const hostAccountId = readAccountIdFromToken(hostCredentials.token);
     // The Account executor can be bound to the requester or to the installed

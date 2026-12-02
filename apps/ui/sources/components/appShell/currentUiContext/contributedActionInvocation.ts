@@ -202,7 +202,6 @@ export async function executeCapturedScopeContributedAction(
             });
         }
     }
-    if (!resolved && !capturedClientDeclaration && !machineId) return refused('contributed_action_unavailable');
     if (resolved && invokeMounted) return invokeMounted();
     const followsAccountPublication = resolved?.action.execution.target === 'client'
         && !isPluginSurfaceClientActionOccurrencePinned({ hostAction,
@@ -218,7 +217,8 @@ export async function executeCapturedScopeContributedAction(
     // or borrow the addressed Machine's declaration when the Account has none.
     const daemonMachineId = resolved
         ? resolved.kind === 'machine' && resolved.action.execution.target === 'daemon' ? resolved.origin.machineId : undefined
-        : capturedClientDeclaration ? undefined : machineId;
+        : capturedClientDeclaration ? undefined
+            : machineId ?? request.context.executionRunTargetMachineId ?? request.context.defaultSessionMachineId;
     const sessionId = request.context.defaultSessionId ?? request.messageActionReference?.sessionId;
     const outcome = await dispatchPluginSurfaceAction({
         action: request.action, input: parsedInput.data,

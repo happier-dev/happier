@@ -2,10 +2,15 @@ import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 
-installProviderSettingsRpcBoundary(createProviderSettingsHarness({ machines: [] }));
+const rpc = createProviderSettingsHarness({ machines: [] });
+installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
@@ -18,6 +23,65 @@ const { CurrentUiContextBridge } = await import('@/components/appShell/currentUi
 const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
+
+it.each(['mounted', 'captured'] as const)('executes a cold Account Action from the %s web front door', async mode => {
+    await account.restore({ machines: [], currentAccount: true, serverIdentityId: 'srv_cold_account_action' });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected Account lifetime');
+    const execution = { artifactId: 'account-runtime', exportName: 'activate' };
+    const authored = definePlugin({ id: 'example.cold-account-action', version: '1.0.0', actions: {
+        start: { title: 'Start', surfaces: ['ui'], readOnly: true,
+            execution: { target: 'account', account: execution },
+            inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+            run: async () => { throw new Error('The browser should dispatch to the Account Machine'); },
+        },
+    } });
+    const machineId = 'cold-account-machine';
+    const action = { pluginId: authored.manifest.id, localId: 'start' };
+    const effects: unknown[] = [];
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const boundary = await answerExternalActionAccountForHome(account.home, lifetime.scope.serverId, {
+        actionId: 'action.invoke', machineId, tokenEpoch: 0,
+        execute(input, context) {
+            effects.push({ input, target: context.target });
+            return { accountId: lifetime.scope.accountId };
+        },
+    });
+    const installed = await installPortableAccountPluginReleaseForTest({
+        manifest: authored.manifest, accountLifetime: lifetime, publishProjection: false,
+        activate: api => authored.activateAccount(api, execution),
+    });
+    const declaration = Object.values(installed.projection.actionsById)[0]!;
+    const machineAction = PluginProjectedActionV2Schema.parse(Object.fromEntries(Object.entries(declaration)
+        .filter(([key]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, key))));
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: {
+        v: 2, generation: 1, installedPackagesById: installed.projection.installedPackagesById,
+        actionsById: { [buildQualifiedPluginContributionKey(action)]: machineAction },
+    } }));
+    const { registerCurrentUiContextActionPort } = await import('./currentUiContextActionRuntime');
+    const { createCurrentUiContextVoiceToolPort } = await import('./currentUiContextVoiceToolPort');
+    const unregister = mode === 'mounted' ? registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
+        createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readNavigationBinding: () => null })) : undefined;
+    try {
+        await account.publishMachines(lifetime.scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(), access: boundary.machine.access,
+            installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+        await expect(execute('action.invoke', { action, input: {} }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: machineId,
+            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            ...(mode === 'captured' ? { interactivePresentation: 'unavailable' } : {}),
+        })).resolves.toMatchObject({ ok: true, result: { accountId: lifetime.scope.accountId } });
+        expect(effects).toEqual([{ input: expect.objectContaining({ action, input: {} }),
+            target: { kind: 'machine', machineId } }]);
+    } finally {
+        rpc.state.interceptors.delete(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+        unregister?.();
+        await installed.dispose();
+    }
+});
 
 it.each([
     { mode: 'invoke', unavailable: 'refused' },

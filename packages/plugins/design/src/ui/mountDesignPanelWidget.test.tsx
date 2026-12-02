@@ -3,12 +3,13 @@ import { act } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
-import { DESIGN_DETAILS_ID } from './designPage.js';
+import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
 
 const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
@@ -19,7 +20,15 @@ vi.mock('@happier-dev/plugin-sdk/ui/client', async (importOriginal) => ({
 
 const runId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab';
 const session = { serverId: 'home', sessionId: 'design-session' };
-const launchInput = designPanelPublication(runId, session).input;
+const panelPlacement = designPlacements.find(placement => placement.id === DESIGN_PANEL_CARD_ID);
+if (panelPlacement?.container !== 'widget') throw new Error('Expected the Design Panel widget placement');
+const { inputs, inputSchema } = panelPlacement;
+const resolvedWidget = resolveConfiguredWidgetInputs({
+    instance: designPanelPublication(runId, session).source.instance,
+    descriptor: { inputs, inputSchema }, providedContext: {}, viewerValues: {},
+});
+if (resolvedWidget.status !== 'ready') throw new Error('Expected configured Design Panel launch input');
+const launchInput = resolvedWidget.input;
 const workflowRef = formatWorkflowDefinitionRefV1({
     kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id },
 });

@@ -491,6 +491,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
     const id = formatQualifiedPluginActionId(reference);
     return params.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id)?.executionPlacement === 'machine';
   };
+  const isDetachedAgentAction = (context?: ActionExecutorContext) =>
+    context?.surface === 'agent' && context.runtimeRunId !== undefined;
   const executeInCurrentProcess: NonNullable<Parameters<typeof createDaemonPluginActionExecutor>[0]['executeInCurrentProcess']> =
     async (actionId, input, context) => {
       const readsExactLocalContract = actionId === 'action.spec.get'
@@ -498,7 +500,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
         && context?.authority === 'account_automation'
         && context.externalActionTarget?.kind === 'machine'
         && context.externalActionTarget.machineId === context.executionRunTargetMachineId;
-      if (readsExactLocalContract || (context?.surface === 'plugin' && context.actionCaller?.kind === 'plugin')) {
+      if (readsExactLocalContract || isDetachedAgentAction(context)
+        || (context?.surface === 'plugin' && context.actionCaller?.kind === 'plugin')) {
         const reference = readPluginActionExecutionReference(actionId, input);
         if (reference && hasBoundMachineAction(reference)) {
           return { matched: true, result: await base.execute(actionId as ActionId, input, context) };
@@ -507,16 +510,19 @@ export function createCliActionHost(params: CliActionExecutorParams):
       const { executeAccountPluginAction } = await import('./executeAccountPluginAction');
       return await executeAccountPluginAction({ host: params, deps: harness.deps,
         resolveContext: harness.resolveContext,
+        ...(isDetachedAgentAction(context) ? { detachedAgent: true as const } : {}),
         actionId, input, ...(context ? { context } : {}) });
     };
-  // Options inherit the consuming Action's placement, even when a receiving
-  // daemon's own catalog intentionally excludes Account Actions.
-  const usesPluginPlacement = (actionId: string, input: unknown) => params.pluginActionExecutionOwner !== 'current_process'
+  // Detached tools and options inherit the addressed Action's placement,
+  // including when the bound Machine catalog contains no Account Actions.
+  const usesPluginPlacement = (actionId: string, input: unknown, context?: ActionExecutorContext) =>
+    params.pluginActionExecutionOwner !== 'current_process'
     || params.accountPluginActions === true
-    || (actionId === 'action.options.resolve' && readPluginActionExecutionReference(actionId, input) !== null);
+    || ((isDetachedAgentAction(context) || actionId === 'action.options.resolve')
+      && readPluginActionExecutionReference(actionId, input) !== null);
   const pluginExecutor = params.pluginActionExecutionOwner === 'current_process'
     ? createPluginActionExecutor({ base, executeInCurrentProcess: async (actionId, input, context) =>
-      usesPluginPlacement(actionId, input) ? executeInCurrentProcess(actionId, input, context)
+      usesPluginPlacement(actionId, input, context) ? executeInCurrentProcess(actionId, input, context)
         // This bound registry owns caller and placement admission. Returning
         // unmatched would classify its nested plugin call as unbound transport.
         : { matched: true as const, result: await base.execute(actionId as ActionId, input, context) } })
@@ -758,7 +764,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // Account route is selected here for other qualified Workflow calls.
       const workflowAction = params.pluginActionExecutionOwner === 'current_process' && params.accountPluginActions
         && resolvedContext.actionCaller?.kind === 'workflowRun' ? readPluginActionExecutionReference(actionId, input) : null;
-      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input)
+      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input, resolvedContext)
         && !(workflowAction && hasBoundMachineAction(workflowAction))) {
         // Preparation must not bypass the placement owner or run an effect.
         // The same admitted invocation settles once when its caller runs it.

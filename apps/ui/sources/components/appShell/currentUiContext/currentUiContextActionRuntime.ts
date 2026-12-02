@@ -201,7 +201,7 @@ export async function executeCurrentUiContextContributedAction(
         if (!port?.invokeAction || request.context.interactivePresentation === 'unavailable') {
             return executeCapturedScopeContributedAction(request, hostAction, accountLifetime);
         }
-        if (request.context.externalActionTarget?.kind === 'machine' && request.clientId === undefined
+        if (request.clientId === undefined
             && request.context.actionCaller?.kind !== 'plugin' && !request.context.resourceActionInvocation) {
             return executeCapturedScopeContributedAction(request, hostAction, accountLifetime, invokeMounted);
         }

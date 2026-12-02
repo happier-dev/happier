@@ -1,5 +1,6 @@
 import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
 import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/contributions/workflowDeclarationV1';
+import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import { document, input, literal, result } from '@happier-dev/protocol/workflows/builtins/definitionParts';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
@@ -9,10 +10,14 @@ import { DesignPanelCandidateSchema, DesignPanelCritiqueSchema, designPanelJsonS
 export function designPanelPublication(runId: string, session: { serverId: string; sessionId: string }) {
     return {
         runId,
-        input: { panelRunId: runId, session: { serverId: session.serverId, sessionId: session.sessionId } },
-        source: { kind: 'widget', instance: { v: 1, id: runId, bindings: {},
+        source: { kind: 'widget' as const, instance: {
+            v: 1, id: runId,
             definition: { kind: 'installed', surface: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_CARD_ID } },
-        } },
+            bindings: {
+                session: { kind: 'value', value: { serverId: session.serverId, sessionId: session.sessionId } },
+                panelRunId: { kind: 'value', value: runId },
+            },
+        } satisfies WidgetInstanceV1 },
     };
 }
 
@@ -43,11 +48,11 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     itemId: input('publication', ['runId']),
                     expectedItemRevision: literal(null),
                     destination: literal('both'),
-                    placement: literal({}),
+                    placement: literal({ tabId: DESIGN_PLUGIN_ID, tabTitle: 'Design' }),
                     item: { kind: 'object', fields: {
                         v: literal(1), title: literal('Design panel'), frame: literal('card'),
                         height: literal({ mode: 'auto', fallback: 'regular' }),
-                        source: input('publication', ['source']), input: input('publication', ['input']),
+                        source: input('publication', ['source']),
                     } },
                 },
             },
@@ -59,7 +64,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     document: document('Use the pinned Design Work, design system, evidence and brief to create one independent variant. Save it as a new authorized Design Artifact. Return only that exact Artifact revision and its frame IDs. Keep the original Design Work unchanged.'),
                     input: [input('brief'), input('target'), input('system'), input('evidence')],
                     execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
-                        conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
+                        conversation: { kind: 'fresh' }, permissionMode: 'default' },
                     result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelCandidateSchema) },
                 }],
             },

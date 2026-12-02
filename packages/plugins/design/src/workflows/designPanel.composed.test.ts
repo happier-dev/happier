@@ -1,13 +1,15 @@
 import { expect, it } from 'vitest';
-import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
-import { createWidgetActionInputResolverV1 } from '@happier-dev/protocol/widgets/widgetActionInputResolverV1';
-import { SessionBoardItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
+import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
+import { createSessionBoardFailureV1, SessionBoardItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
+import { applySessionBoardItemPlacementV1, resolveSessionBoardItemPlacementDestinationV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
+import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -16,6 +18,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../../apps/cli/src/daemon/workflows/workflowCoordinator.testkit';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createCliWidgetInputActionDepsV1 } from '../../../../../apps/cli/src/session/actions/widgetInputActionDeps';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { createDesignMixFixture, parentMessageRef, pinned, work } from '../../testkit/designMixFixture.js';
@@ -23,7 +26,7 @@ import { designPanelStartAction } from '../actions/designPanelActions.js';
 import { designPanelResultActions } from '../actions/designPanelResultActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { designPlacements, DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
-import { DESIGN_PANEL_WORKFLOW } from './designPanel.js';
+import { designPanelPublication, DESIGN_PANEL_WORKFLOW } from './designPanel.js';
 import { DesignPanelSummarySchema } from './designPanelResults.js';
 
 it.each([
@@ -52,10 +55,13 @@ it.each([
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const panelPlacement = designPlacements.find(placement => placement.id === DESIGN_PANEL_CARD_ID);
     if (panelPlacement?.container !== 'widget') throw new Error('Expected the Design Panel widget placement');
+    const { inputs, inputSchema, sizeDeclaration, sessionInputPath } = panelPlacement;
+    const descriptor = { inputs, inputSchema, sizeDeclaration, sessionInputPath };
     const declarations = manifest.contributes.actions.filter(action => Object.hasOwn(designPanelResultActions, action.id))
         .map(action => projectDaemonContributedActionDefinition(manifest, action));
     const listDeclarations = () => declarations;
-    const executor = createActionExecutor({
+    const existingTabs = judge === 'absent' ? [] : [{ id: 'notes', title: 'Notes', items: [{ itemId: 'original', width: 'full' as const }] }];
+    const deps: ActionExecutorDeps = {
         listContributedActionDefinitions: listDeclarations,
         readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDeclarations),
         async invokeContributedAction({ action, input, context, signal }) {
@@ -84,24 +90,53 @@ it.each([
             return { ok: true, result: await handler.run(StrictJsonValueSchema.parse(input), port) };
         },
         widgetAccountScope: () => ({ serverId: 'home', accountId: 'requester' }),
-        widgetInputs: createWidgetActionInputResolverV1({
-            readDescriptor: async () => ({
-                sizeDeclaration: panelPlacement.sizeDeclaration,
-                inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
-            }),
-            readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
-            validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
+        ...createCliWidgetInputActionDepsV1({
+            getDeps: () => deps, serverId: session.serverId, accountId,
+            readCandidates: async (_signal, owner) => owner?.sessionId === originSessionId ? [{
+                surface: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_CARD_ID }, availability: 'available',
+                ...descriptor,
+            }] : [],
+            validateSession: async address => address.serverId === session.serverId && address.sessionId === session.sessionId,
         }),
-        sessionBoardAction: async ({ input }) => {
+        sessionBoardAction: async ({ actionId, input }) => {
+            if (actionId === SESSION_BOARD_ACTION_IDS_V1[0]) return {
+                v: 1, serverId: session.serverId, sessionId: originSessionId,
+                capabilities: { readTranscript: true, editSessionRecords: true },
+                layout: existingTabs.length ? { revision, document: { v: 1, tabs: existingTabs } } : null,
+                items: [], incomplete: false, page: { hasNext: false, cursor: null },
+            };
             const request = SessionBoardItemUpsertInputV1Schema.parse(input);
+            const placement = { itemId: request.itemId, placement: request.placement ?? {} };
+            const placed = applySessionBoardItemPlacementV1({ v: 1, tabs: existingTabs }, placement);
+            if (!placed.ok) return createSessionBoardFailureV1(placed.error);
+            expect(placed.layout.tabs.slice(0, existingTabs.length)).toEqual(existingTabs);
+            const destination = resolveSessionBoardItemPlacementDestinationV1(placed.layout, placement);
+            if (!destination) throw new Error('Expected the published Board placement');
+            if (!('item' in request) || request.item.source.kind !== 'widget') throw new Error('Expected a Widget');
+            expect(resolveConfiguredWidgetInputs({ instance: request.item.source.instance, descriptor,
+                providedContext: {}, viewerValues: {} })).toMatchObject({ status: 'ready', input: { session, panelRunId: runId } });
             requests.push(request);
             return { v: 1, serverId: 'home', sessionId: originSessionId,
                 result: { operation: 'upsert_item', itemId: request.itemId, outcome: 'created',
                     itemRevision: revision, layoutRevision: revision },
-                destination: { tabId: 'overview', width: 'full' }, itemDestination: request.destination,
+                destination, itemDestination: request.destination,
                 preview: { title: 'Design panel', sourceKind: 'widget' } };
         },
-    });
+    };
+    const executor = createActionExecutor(deps);
+    if (judge === 'absent') {
+        const { source } = designPanelPublication(runId, session);
+        const boardInput = { sessionId: originSessionId, itemId: runId, expectedItemRevision: null, destination: 'both', placement: {},
+            item: { v: 1, title: 'Design panel', frame: 'card', height: { mode: 'auto', fallback: 'regular' }, source } };
+        const boardContext = { surface: 'agent', serverId: session.serverId, defaultSessionId: originSessionId,
+            expectedAccountId: accountId, bypassApprovals: true } as const;
+        await expect(executor.execute(SESSION_BOARD_ACTION_IDS_V1[1], { ...boardInput, item: { ...boardInput.item,
+            input: { session, panelRunId: runId }, source: { ...source, instance: { ...source.instance, bindings: {} } },
+        } }, boardContext)).resolves.toMatchObject({ ok: false, errorCode: 'widget_inputs_invalid',
+            details: { fields: [{ path: 'input', reasonCode: 'widget_type_unavailable' }] } });
+        await expect(executor.execute(SESSION_BOARD_ACTION_IDS_V1[1], boardInput, boardContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'session_board_invalid' });
+    }
     const firstEngine = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
     const secondEngine = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const launches: unknown[] = [];
@@ -114,6 +149,7 @@ it.each([
         async executeStep(params) {
             await params.beforeInputAdmission();
             if (params.step.id === 'critique') {
+                expect(params.execution.permissionMode).toBe('read-only');
                 critiques.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
                 if (judge === 'failed') return { kind: 'failed', code: 'provider_unavailable' };
                 return { kind: 'completed', resultEncoding: 'typed', result: {
@@ -123,6 +159,7 @@ it.each([
                 } };
             }
             expect(requests).toHaveLength(1);
+            expect(params.execution.permissionMode).toBe('default');
             launches.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
             if (launches.length === 2) bothStarted();
             await parallel;
@@ -181,8 +218,8 @@ it.each([
         ...(judge === 'absent' ? {} : { judgeEngine: { agentTarget: secondEngine } }),
     };
     const outcome = await designPanelStartAction.run(request, context);
-    expect(outcome, JSON.stringify({ outcome, failures: store.list().filter(row => row.lifecycle === 'failed')
-        .map(({ blockId, reason, reasonMessage }) => ({ blockId, reason, reasonMessage })) }))
+    expect(outcome, JSON.stringify({ outcome, steps: store.list()
+        .map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })) }))
         .toMatchObject({ state: 'succeeded' });
     expect(launches).toEqual(expect.arrayContaining([
         { target: firstEngine, placement: 'detached_run' }, { target: secondEngine, placement: 'detached_run' },
@@ -229,9 +266,6 @@ it.each([
     }
     expect(requests).toEqual([expect.objectContaining({
         sessionId: originSessionId, itemId: runId, destination: 'both',
-        item: expect.objectContaining({ height: { mode: 'fixed', size: 'tall' }, input: { panelRunId: runId, session: { serverId: 'home', sessionId: originSessionId } }, source: { kind: 'widget', instance: {
-            v: 1, id: runId, definition: { kind: 'installed', surface: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_CARD_ID } },
-            bindings: {},
-        } } }),
+        item: expect.objectContaining({ height: { mode: 'fixed', size: 'tall' } }),
     })]);
 }, 60_000);

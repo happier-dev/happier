@@ -14,7 +14,10 @@ export const designPlacements = [
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
     { id: DESIGN_PANEL_CARD_ID, title: 'Design', container: 'widget', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, sizeDeclaration: { sizes: ['medium', 'wide', 'large'], defaultSize: 'large' },
-        inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' }] },
+        inputs: { fields: [
+            { path: 'session', title: 'Session', widget: 'json', required: true, inputType: { hostType: 'session' } },
+            { path: 'panelRunId', title: 'Panel run', widget: 'text' },
+        ] },
         inputSchema: { type: 'object', additionalProperties: false, required: ['session'], properties: {
             session: { type: 'object', additionalProperties: false, required: ['serverId', 'sessionId'],
                 properties: { serverId: { type: 'string', minLength: 1 }, sessionId: { type: 'string', minLength: 1 } } },
