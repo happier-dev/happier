@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/protocol/home/governance';
 import type {
     DeploymentEnvironmentGetResultV1,
-    DeploymentEnvironmentListResultV1,
+    DeploymentEnvironmentHeaderV1,
     DeploymentTargetLinkHeaderV1,
     DeploymentTargetUnlinkInputV1,
     DeploymentTargetUnlinkResultV1,
@@ -53,14 +53,14 @@ export function selectDeploymentTargetObserveActionIdV1(
     if (target.role === 'runtime') {
         return target.actions.observe.kind === 'plugin' ? target.actions.observe.actionId : null;
     }
-    const projectsObserve = target.actions.projects?.observe;
+    const projectsObserve = target.dataV1?.projects?.observe;
     return projectsObserve?.kind === 'plugin' ? projectsObserve.actionId : null;
 }
 
 export type DetachAbsentAccountErasureTargetsPortsV1 = Readonly<{
     assertCurrent(): void;
     readEnvironment(environmentId: string): Promise<DeploymentEnvironmentGetResultV1 | ActionExecuteFailure>;
-    listEnvironments?(): Promise<DeploymentEnvironmentListResultV1 | ActionExecuteFailure>;
+    listEnvironments?(): Promise<Readonly<{ ok: true; items: readonly DeploymentEnvironmentHeaderV1[] }> | ActionExecuteFailure>;
     readTargetLinkContent(contentArtifactId: string): Promise<DeploymentArtifactDocumentV1 | null>;
     readObserveActionId(source: PluginTargetLinkSource, targetKind: string, role: 'runtime' | 'data'): Promise<string | null>;
     observeProviderResource(args: Readonly<{
@@ -101,8 +101,8 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
         try {
             ports.assertCurrent();
             const listed = await ports.listEnvironments();
-            if ('ok' in listed && listed.ok && 'environments' in listed) {
-                for (const env of listed.environments) {
+            if ('ok' in listed && listed.ok && 'items' in listed) {
+                for (const env of listed.items) {
                     if (env.deletedAtMs === undefined) addEnvironmentId(env.id);
                 }
             }

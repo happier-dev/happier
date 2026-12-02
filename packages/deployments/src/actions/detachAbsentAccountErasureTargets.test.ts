@@ -118,7 +118,7 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
 
         const ports: DetachAbsentAccountErasureTargetsPortsV1 = {
             assertCurrent: vi.fn(),
-            listEnvironments: vi.fn(async () => ({ ok: true as const, environments: [env1, env2] })),
+            listEnvironments: vi.fn(async () => ({ ok: true as const, items: [env1, env2] })),
             readEnvironment: vi.fn(async id => ({
                 ok: true as const,
                 environment: id === 'env-1' ? env1 : env2,
