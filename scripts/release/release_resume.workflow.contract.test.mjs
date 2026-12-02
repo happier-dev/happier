@@ -230,7 +230,8 @@ test('full release resume binds the prior run to the same operation and authoriz
     ['publish_ui_web', 'ui_web_version'],
   ]) {
     assert.ok(needs(parsed.jobs[jobName]).includes('resolve_resume'));
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output} }}`);
+    const candidateFallback = jobName === 'publish_ui_web' ? ' || needs.plan.outputs.reuse_ui_web_version' : '';
+    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output}${candidateFallback} }}`);
   }
   assert.equal(parsed.jobs.publish_npm.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
   assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');

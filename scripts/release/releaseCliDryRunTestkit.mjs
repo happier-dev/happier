@@ -9,6 +9,7 @@ function writeExecutable(filePath, content) {
 }
 
 export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
+  const uiWebVersion = options.uiWebVersion ?? '0.2.1';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-release-cli-dry-run-'));
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -56,12 +57,10 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
         'fi',
       ] : []),
       'if [ "${1:-}" = "ls-remote" ]; then',
-      ...(options.uiWebVersion ? [
-        '  if [ "${3:-}" = ' + JSON.stringify(`refs/tags/ui-web-v${options.uiWebVersion}*`) + ' ]; then',
-        ...(options.uiWebTagSha ? [`    printf "%s\\t%s\\n" ${JSON.stringify(options.uiWebTagSha)} ${JSON.stringify(`refs/tags/ui-web-v${options.uiWebVersion}`)}`] : []),
-        '    exit 0',
-        '  fi',
-      ] : []),
+      '  if [ "${3:-}" = ' + JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}*`) + ' ]; then',
+      ...(options.uiWebTagSha ? [`    printf "%s\\t%s\\n" ${JSON.stringify(options.uiWebTagSha)} ${JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}`)}`] : []),
+      '    exit 0',
+      '  fi',
       '  if [ "$#" = 3 ] && [[ "${3:-}" = "refs/heads/dev" || "${3:-}" = "refs/heads/v0.3" ]]; then',
       '    printf "%s\\t%s\\n" "2222222222222222222222222222222222222222" "$3"',
       '    exit 0',
@@ -101,13 +100,11 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
       '  done',
       '  exit 0',
       'fi',
-      ...(options.uiWebVersion ? [
-        'if [ "${1:-}" = "cat-file" ] && [ "${2:-}" = "-e" ]; then exit 0; fi',
-        'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:apps/ui/package.json ]]; then',
-        `  printf '%s\\n' ${JSON.stringify(JSON.stringify({version: options.uiWebVersion}))}`,
-        '  exit 0',
-        'fi',
-      ] : []),
+      'if [ "${1:-}" = "cat-file" ] && [ "${2:-}" = "-e" ]; then exit 0; fi',
+      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:apps/ui/package.json ]]; then',
+      `  printf '%s\\n' ${JSON.stringify(JSON.stringify({version: uiWebVersion}))}`,
+      '  exit 0',
+      'fi',
       'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--abbrev-ref" ] && [ "${3:-}" = "HEAD" ]; then',
       '  printf "dev\\n"',
       '  exit 0',
