@@ -173,6 +173,7 @@ jobs:
       source_contracts_production: ${{ steps.existing_ci.outputs.source_contracts_production }}
       binary_smoke_preview: ${{ steps.existing_ci.outputs.binary_smoke_preview }}
       binary_smoke_production: ${{ steps.existing_ci.outputs.binary_smoke_production }}
+      self_host_schtasks: ${{ steps.existing_ci.outputs.self_host_schtasks }}
     steps:
       - name: Checkout trusted source-validation control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -317,7 +318,7 @@ jobs:
       run_release_assets_docker: false
       run_self_host_systemd: true
       run_self_host_launchd: true
-      run_self_host_schtasks: true
+      run_self_host_schtasks: ${{ needs.ci.outputs.self_host_schtasks != 'success' }}
       run_self_host_daemon: true
 
   trust_roots:
