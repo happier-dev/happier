@@ -160,24 +160,30 @@ export function SpecimenType({ palette, faces }: { palette: SpecimenPalette; fac
 
 /** Each surface and ink step with its contrast against the background, measured from the tokens. */
 export function SpecimenLadder({ palette }: { palette: SpecimenPalette }) {
-    const steps = [['bg', 'Background'], ['panel', 'Sidebar'], ['line', 'Border'], ['ink3', 'Subtle'], ['ink2', 'Muted'], ['ink', 'Foreground']] as const;
-    const primary = contrastLabel(palette.acc, palette.bg);
-    const onPrimary = contrastLabel(palette.accInk, palette.acc);
+    const steps = [['bg', 'Background'], ['panel', 'Sidebar'], ['raised', 'Card'], ['line', 'Border'], ['ink3', 'Subtle'], ['ink2', 'Muted'], ['ink', 'Foreground']] as const;
+    const { declared } = palette;
+    const contrast = (foreground?: string, background?: string) =>
+        foreground && background ? contrastLabel(foreground, background) : undefined;
+    const primary = contrast(declared.acc, declared.bg);
+    const onPrimary = contrast(declared.accInk, declared.acc);
+    const accentCaption = (ratio: string | undefined, foreground?: string, background?: string) =>
+        ratio ?? (foreground && background ? 'Contrast unavailable' : 'Not set');
     return (
         <div className="dsx xs-lad" style={specimenStyle(palette)}>
-            {steps.map(([role, name], index) => {
-                const ratio = index === 0 ? undefined : contrastLabel(palette[role], palette.bg);
+            {steps.map(([role, name]) => {
+                const ratio = role === 'bg' ? undefined : contrast(declared[role], declared.bg);
+                const caption = ratio?.replace(' : 1', '').replace(/ · (?:Fails|AA large)$/u, '') ?? declared[role] ?? 'Not set';
                 return (
                     <div key={role} className="st" style={{ background: palette[role], color: readableInk(palette[role]) }}>
-                        <span>{name}</span><em>{ratio ? ratio.split(' · ').map((part, i) => i === 0 ? part.replace(' : 1', '') : part).filter(part => part !== 'Fails' && part !== 'AA large').join(' · ') : '—'}</em>
+                        <span>{name}</span><em>{caption}</em>
                     </div>
                 );
             })}
             <div className="ac">
                 <span className="swc">Aa</span>
                 <span className="tx">
-                    <b>Primary on background</b><em>{primary ?? '—'}</em>
-                    <b>Text on primary</b><em>{onPrimary ?? '—'}</em>
+                    <b>Primary on background</b><em>{accentCaption(primary, declared.acc, declared.bg)}</em>
+                    <b>Text on primary</b><em>{accentCaption(onPrimary, declared.accInk, declared.acc)}</em>
                 </span>
             </div>
         </div>

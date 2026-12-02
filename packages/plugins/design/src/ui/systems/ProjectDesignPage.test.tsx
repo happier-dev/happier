@@ -54,6 +54,27 @@ const base = {
 };
 
 describe('Project Design tab', () => {
+    it('M-3 paints the attached Soul thumbnail and strip with the host dark appearance', async () => {
+        const source: ProjectSourceV1 = { ...SOURCE, attachments: [{
+            purpose: 'design_system', ref: { kind: 'design_system', serverId: 'server-1', artifactId: 'system' },
+            revision: { kind: 'published', bodyVersion: 1 },
+        }] };
+        const evidence = extractDesignEvidence({ source: 'registry', locator: 'catalog/meridian',
+            revision: 'a'.repeat(40),
+            tokensCss: ':root{--paper:#FAF9F6;--ink:#222222}.dark{--paper:#222222;--ink:#FAF9F6}', designMarkdown: '# Meridian' });
+        const { executeAction } = transport({
+            ...base,
+            [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }),
+            'projects.sources.read': () => ({ ok: true, source, canManage: true }),
+            'artifact.get': () => ({ artifact: { header: { title: 'Meridian' }, body: JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system) } }),
+        });
+        const page = await mount({ executeAction, source, mode: 'dark', phone: true });
+        try {
+            const samples = [...page.container.querySelectorAll<HTMLElement>('.xs-app, .xs-strip')];
+            expect(samples.map(sample => sample.style.getPropertyValue('--x-bg'))).toEqual(['#222222', '#222222']);
+        } finally { await page.unmount(); }
+    });
+
     it('previews the published attachment even after the Design System head advances', async () => {
         const source: ProjectSourceV1 = { ...SOURCE, attachments: [{
             purpose: 'design_system', ref: { kind: 'design_system', serverId: 'server-1', artifactId: 'system' },

@@ -13,7 +13,7 @@ import { DesignIcon } from '../editor/designIcons.js';
 import { SourceMark } from './ProjectDesignTab.js';
 import { errorMessage, readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
-import { blendPlanRows, designMarkdownSections, specimenPalette, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
+import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
 
 export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
@@ -88,7 +88,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const blended = references.length > 1;
     const faces = (palette.face === 'inherit' ? 'Product face' : palette.face.split(',')[0]!.replace(/["']/gu, ''));
     const sections = designMarkdownSections(result.designMarkdown);
-    const modeTokens = (result.system.tokenModes.find(item => item.kind === mode) ?? result.system.tokenModes[0])?.tokens ?? {};
+    const modeTokens = specimenTokens(result.system.tokenModes, mode);
 
     const applyChoices = async (choices: Partial<Record<DesignAspectV1, string>>, previous: DesignBlendOutcome['result']) => {
         setBusy(true);
@@ -160,6 +160,13 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </section>
     ) : null;
 
+    const specimenGrid = (
+        <section className="dss-brow" aria-label="System specimens">
+            <div className="dss-board"><div className="bl"><b>Components</b></div><div className="bd"><SpecimenKit palette={palette} /></div></div>
+            <div className="dss-board"><div className="bl"><b>Type</b></div><div className="bd"><SpecimenType palette={palette} faces={faces} /></div></div>
+            <div className="dss-board"><div className="bl"><b>Colour and contrast</b></div><div className="bd"><SpecimenLadder palette={palette} /></div></div>
+        </section>
+    );
     const panelBody = tab === 'tokens' ? (
         <div className="dss-tok">
             {Object.entries(modeTokens).filter(([, value]) => /^#|^rgb|^hsl|^oklch/iu.test(value)).map(([name, value]) => (
@@ -184,20 +191,20 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             {props.onRefine ? <RefineComposer onRefine={props.onRefine} /> : null}
         </>
     ) : (
-        <div className="dss-cvs" style={{ display: 'flex', padding: 0, background: 'none' }}>
+        <div className="dss-phspec">
             <div className="dss-board"><div className="bd" style={{ height: 300 }}><SpecimenPhone palette={palette} /></div></div>
-            <div className="dss-board"><div className="bl"><b>Components</b></div><div className="bd"><SpecimenKit palette={palette} /></div></div>
+            {specimenGrid}
         </div>
     );
 
     return (
         <div className="dss-pv">
-            <div className="dss-pvbar">
+            <header className="dss-pvbar">
                 <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button>
-                {phone ? <span className="sp" /> : <span className="dss-wt">{props.title}</span>}
+                <h1 className="dss-wt">{props.title}</h1>
                 {phone ? null : badge}
                 {history.length && !phone ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
-                {phone ? null : <span className="sp" />}
+                <span className="sp" />
                 <div className="dce-seg" role="tablist" aria-label="Specimen mode">
                     {(['light', 'dark'] as const).map(value => (
                         <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
@@ -207,10 +214,10 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 </div>
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
-            </div>
-            {phone ? <div className="dss-phhd"><h1>{props.title}</h1>{badge}</div> : null}
+            </header>
+            {phone ? <div className="dss-phhd">{badge}</div> : null}
             <div className="dss-pvb">
-                <div className="dss-cvs">
+                {!phone ? <div className="dss-cvs">
                     <div className={`dss-board app${target === 'phone' ? ' phone-target' : ''}`}>
                         <div className="bl">
                             <span>Previewing on</span>
@@ -227,12 +234,8 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                                 : <SpecimenApp palette={palette} projectName={props.projectName ?? 'Sessions'} />}
                         </div>
                     </div>
-                    <div className="dss-brow">
-                        <div className="dss-board"><div className="bl"><b>Components</b></div><div className="bd"><SpecimenKit palette={palette} /></div></div>
-                        <div className="dss-board"><div className="bl"><b>Type</b></div><div className="bd"><SpecimenType palette={palette} faces={faces} /></div></div>
-                        <div className="dss-board"><div className="bl"><b>Colour and contrast</b></div><div className="bd"><SpecimenLadder palette={palette} /></div></div>
-                    </div>
-                </div>
+                    {specimenGrid}
+                </div> : null}
                 <aside className="dss-pnl">
                     <div className="dce-seg" role="tablist" aria-label="Inspector">
                         {tabs.map(value => (

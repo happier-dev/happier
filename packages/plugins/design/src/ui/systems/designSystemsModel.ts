@@ -285,34 +285,58 @@ export function swapBlendChoice(choices: Partial<Record<DesignAspectV1, string>>
 
 /* ───────── a design system's tokens as the specimen palette ───────── */
 
-export type SpecimenPalette = Readonly<Record<'bg' | 'panel' | 'raised' | 'ink' | 'ink2' | 'ink3' | 'line' | 'acc' | 'accInk' | 'ok' | 'warn' | 'bad' | 'radius' | 'face', string>>;
+const SPECIMEN_COLOUR_ROLES = {
+    bg: ['background', 'surface', 'color-background', 'color-canvas', 'paper', 'color-paper'],
+    panel: ['sidebar', 'panel', 'color-panel', 'muted'],
+    raised: ['card', 'raised', 'color-card'],
+    ink: ['foreground', 'text', 'color-foreground', 'color-ink', 'ink'],
+    ink2: ['muted-foreground', 'text-secondary', 'color-muted', 'quiet', 'color-quiet'],
+    ink3: ['subtle-foreground', 'text-tertiary', 'subtle', 'color-subtle'],
+    line: ['border', 'line', 'color-border'],
+    acc: ['primary', 'accent', 'color-primary', 'color-accent'],
+    accInk: ['primary-foreground', 'on-primary', 'color-on-primary'],
+    ok: ['success', 'color-success'],
+    warn: ['warning', 'color-warning'],
+    bad: ['destructive', 'danger', 'color-danger'],
+} as const;
+type SpecimenColourRole = keyof typeof SPECIMEN_COLOUR_ROLES;
+export type SpecimenPalette = Readonly<Record<SpecimenColourRole | 'radius' | 'face', string> & {
+    declared: Readonly<Partial<Record<SpecimenColourRole, string>>>;
+}>;
+
+export function specimenTokens(modes: readonly DesignTokenModeV1[], modeKind: 'light' | 'dark') {
+    const mode = modes.find(item => item.kind === modeKind) ?? modes.find(item => item.kind === 'light') ?? modes[0];
+    return mode?.tokens ?? {};
+}
 
 /**
  * The specimen paints only with the system's tokens: each role reads the first token the system declares for it,
  * and a role it does not declare is derived from the ones it does (never from Happier's own roles).
  */
 export function specimenPalette(modes: readonly DesignTokenModeV1[], modeKind: 'light' | 'dark'): SpecimenPalette {
-    const mode = modes.find(item => item.kind === modeKind) ?? modes.find(item => item.kind === 'light') ?? modes[0];
-    const tokens = mode?.tokens ?? {};
-    const read = (...keys: string[]) => keys.map(key => tokens[key]).find(value => value !== undefined);
+    const tokens = specimenTokens(modes, modeKind);
+    const read = (...keys: string[]) => keys.map(key => tokens[`--sc-${key}`] ?? tokens[`--${key}`]).find(value => value !== undefined);
+    const declared: SpecimenPalette['declared'] = Object.fromEntries(
+        Object.entries(SPECIMEN_COLOUR_ROLES).map(([role, aliases]) => [role, read(...aliases)]),
+    );
     const sampled = Object.keys(tokens).filter(key => key.startsWith('--sc-sampled-color-')).sort().map(key => tokens[key]!);
-    const bg = read('--sc-background', '--sc-surface', '--sc-color-background', '--sc-color-canvas') ?? sampled[0] ?? (modeKind === 'dark' ? '#141414' : '#FFFFFF');
-    const ink = read('--sc-foreground', '--sc-text', '--sc-color-foreground', '--sc-color-ink') ?? sampled[1] ?? (modeKind === 'dark' ? '#F2F2F2' : '#1C1C1C');
-    const acc = read('--sc-primary', '--sc-accent', '--sc-color-primary', '--sc-color-accent') ?? sampled[2] ?? ink;
+    const bg = declared.bg ?? sampled[0] ?? (modeKind === 'dark' ? '#141414' : '#FFFFFF');
+    const ink = declared.ink ?? sampled[1] ?? (modeKind === 'dark' ? '#F2F2F2' : '#1C1C1C');
+    const acc = declared.acc ?? sampled[2] ?? ink;
     const mix = (color: string, amount: number) => `color-mix(in srgb, ${color} ${amount}%, ${bg})`;
     return {
-        bg, ink, acc,
-        panel: read('--sc-sidebar', '--sc-muted', '--sc-panel', '--sc-color-panel') ?? mix(ink, 4),
-        raised: read('--sc-card', '--sc-raised', '--sc-color-card') ?? bg,
-        ink2: read('--sc-muted-foreground', '--sc-text-secondary', '--sc-color-muted') ?? mix(ink, 62),
-        ink3: read('--sc-subtle-foreground', '--sc-text-tertiary') ?? mix(ink, 40),
-        line: read('--sc-border', '--sc-line', '--sc-color-border') ?? mix(ink, 12),
-        accInk: read('--sc-primary-foreground', '--sc-on-primary', '--sc-color-on-primary') ?? bg,
-        ok: read('--sc-success', '--sc-color-success') ?? mix(acc, 70),
-        warn: read('--sc-warning', '--sc-color-warning') ?? mix(acc, 70),
-        bad: read('--sc-destructive', '--sc-danger', '--sc-color-danger') ?? mix(acc, 70),
-        radius: read('--sc-radius', '--sc-radius-md', '--sc-radius-lg') ?? '6px',
-        face: read('--sc-font-body', '--sc-font-family-sans', '--sc-font-family') ?? 'inherit',
+        declared, bg, ink, acc,
+        panel: declared.panel ?? mix(ink, 4),
+        raised: declared.raised ?? bg,
+        ink2: declared.ink2 ?? mix(ink, 62),
+        ink3: declared.ink3 ?? mix(ink, 40),
+        line: declared.line ?? mix(ink, 12),
+        accInk: declared.accInk ?? bg,
+        ok: declared.ok ?? mix(acc, 70),
+        warn: declared.warn ?? mix(acc, 70),
+        bad: declared.bad ?? mix(acc, 70),
+        radius: read('radius', 'radius-md', 'radius-lg') ?? '6px',
+        face: read('font-body', 'font-family-sans', 'font-family') ?? 'inherit',
     };
 }
 
