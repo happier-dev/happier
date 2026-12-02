@@ -10,10 +10,11 @@ import { writeFile, mkdir, readFile, lstat, chmod } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { delimiter, join } from 'node:path';
 import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
-import { nativeCaddyImage, nativeCaddyProfile } from '@happier-dev/cli-common/machineSetup';
+import { nativeCaddyImage, nativeCaddyProfile, nativeCaddyTelemetryNetwork } from '@happier-dev/cli-common/machineSetup';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, verifyNativeCaddyRemovalProofV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
+import { DeploymentDomainDiscoverChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -31,6 +32,8 @@ import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { withSocketTempDir } from '@/testkit/fs/tempDir';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
+import { createRelayDockerFixture } from './privateServiceContainerBridge.testkit';
+import { createCollectorDomainBridges } from '../../telemetry/collectorDomainBridge';
 import { caddyPublicHttpServerId, materializeCaddyDomainRouteV1 } from './caddyRouteMaterialization';
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './ownServerDomainNative';
 import { readTelemetryCollectorDomainForHost } from './domainRouteSelection';
@@ -87,6 +90,79 @@ vi.mock('node:fs/promises', async importOriginal => {
 });
 
 afterEach(() => { connectorFs.directory = ''; vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+it.skipIf(process.platform !== 'linux').each([false, true])('projects the collector bridge for Domain discovery (retained default bridge: %s)', async retainedBridge => withSocketTempDir(async directory => {
+    const socketPath = join(directory, 'admin.sock');
+    const configPath = join(directory, 'initial.json');
+    const config = { admin: { listen: 'unix//run/domain-native/admin.sock|0660' },
+        apps: { http: { servers: { private: { listen: [':8080'], automatic_https: { disable: true } },
+            public: { listen: [':443'], tls_connection_policies: [{}] } } } } };
+    await writeFile(configPath, JSON.stringify(config));
+    const admin = createServer((_request, response) => response.end(JSON.stringify(config)));
+    await new Promise<void>((resolve, reject) => { admin.once('error', reject); admin.listen(socketPath, resolve); });
+    const relay = createRelayDockerFixture('telemetry-network-id', nativeCaddyTelemetryNetwork);
+    const bridges = createCollectorDomainBridges({ machineId: 'receiver', readEndpoint: () => 'http://127.0.0.1:5001' });
+    bridges.publish(new AbortController().signal);
+    try {
+        const bin = join(directory, 'bin');
+        await createOwnServerDockerBoundary(bin, { nativeCaddy: {
+            Id: 'c'.repeat(64), Name: '/observed-caddy', State: { Running: true },
+            Config: { Image: nativeCaddyImage, Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' },
+                Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'] },
+            HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [
+                { Type: 'bind', Source: directory, Target: '/run/domain-native' },
+                { Type: 'bind', Source: configPath, Target: '/etc/caddy/happier.json' },
+            ] }, NetworkSettings: { Ports: { '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] },
+                Networks: { ...(retainedBridge ? { bridge: {}, 'unrelated-app': {} } : {}),
+                [nativeCaddyTelemetryNetwork]: {} } },
+        } });
+        vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.telemetryMachineId = 'receiver';
+        const { targetLink } = environment.targetLinks[0]!;
+        const content = { hostname: 'collector.example.test', target: { kind: 'telemetry' } };
+        const job = DeploymentDomainDiscoverChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover', actionId: 'deployments.domains.add',
+            machineId: 'receiver', installationId: 'receiver-installation', input: {
+                serverId: environment.environment.serverId, environmentId: environment.environment.id, domainId: 'collector-domain',
+                targetLinkId: targetLink.id, expectedRevision: environment.environment.revision,
+                expectedTargetLinkRevision: targetLink.revision, requestKey: 'add',
+                telemetryMachineId: 'receiver', contentArtifactId: 'domain-content',
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+        const fixture = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain', job,
+            profileId: environment.environment.serverId, rootInput: job.input });
+        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
+        try {
+            vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+                if (new URL(url).pathname.endsWith('/encryption-mode')) return { status: 200, data: { mode: 'plain' } };
+                return { status: 200, data: { machine: { id: 'receiver', installationId: 'receiver-installation',
+                    kind: 'persistent', revokedAt: null, replacedByMachineId: null, seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+                    storageMode: 'plain', metadata: null, metadataVersion: 0, daemonStateVersion: 1, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    daemonState: encodePlainMachineStoredContent({ status: 'running', reachability: { revision: 1,
+                        management: { daemon: 'ready', providers: [], publicSsh: 'closed' }, privateNetworks: [], ingress: [] } }),
+                } } };
+            });
+            const native = createOwnServerDomainNative({ credentials: fixture.bob, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+                machineId: 'receiver', serverId: environment.environment.serverId,
+                acquirePluginRuntimeRegistryLease: async () => ({ ...mounted.lease, registry: { ...mounted.lease.registry,
+                    acquireTelemetryCollectorDomainEndpoint: ({ networkId }) => bridges.acquire({
+                        docker: relay.docker, engine: { kind: 'native', id: relay.docker.engineId }, networkId,
+                    }),
+                } }),
+                async readEnvironment() { return environment; },
+                async readReceipt() { return null; },
+                async open() { return { artifactId: 'domain-content', header: { kind: 'deployment-domain.v1', title: 'Collector' },
+                    body: JSON.stringify(content), revision: { headerVersion: 1, bodyVersion: 1 } }; },
+            });
+            expect(await native(job, {})).toMatchObject({
+                telemetryBridge: { host: expect.stringMatching(/^happier-relay-/u), port: 8080, networkId: 'telemetry-network-id' },
+            });
+        } finally { await mounted.dispose(); }
+    } finally {
+        await bridges.close();
+        await new Promise<void>(resolve => admin.close(() => resolve()));
+    }
+}));
 
 it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, desktop: true },

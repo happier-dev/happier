@@ -665,7 +665,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 observer = observerResult.value;
             }
             return readTelemetryCollectorDomainForHost({ serverId: host.serverId, environmentId: request.environmentId,
-                targetLinkId: request.targetLinkId, collectorMachineId: collector.machineId,
+                targetLinkId: request.targetLinkId, collectorMachineId: collector.machineId, observerMachineId: host.machineId,
                 observerNetworks: observer?.daemonState?.reachability?.privateNetworks ?? [], signal: request.context.signal,
                 open: id => open(id, request.context),
                 ...(request.context.externalActionExecutionAuthorization ? {}

@@ -108,7 +108,7 @@ function physicalOwnerSourceRequester() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
+it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused', 'moved to a local Domain'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
     const receiver = createServer((_request, response) => response.end('collector'));
     context.onTestFinished(() => new Promise<void>(resolve => receiver.close(() => resolve())));
     receiver.listen(0, '127.0.0.1');
@@ -147,11 +147,13 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
         async acquirePluginRuntimeRegistryLease() { return mounted.lease; },
         async readEnvironmentSecretLaunchAdmission() { return { grants: [], async assertCurrent() {} }; },
     });
+    const moved = bridgeState === 'moved to a local Domain';
     const acquired = await runtime.acquire({ ...request, executionRole: 'runtime' }, {
         deployment: receipt.deployment,
-        environment: { ...environment, environment: { ...environment.environment, telemetryMachineId: 'machine' },
+        environment: { ...environment, environment: { ...environment.environment, telemetryMachineId: moved ? 'collector-child' : 'machine' },
             content: { ...environment.content, definition } },
         content: { ...receipt.content, sourceIntent: definition },
+        ...(moved ? { readTelemetryCollectorDomain: async () => ({ kind: 'ready' as const, endpoint: receiverEndpoint, viaHost: true as const }) } : {}),
     });
     try {
         const fixture = createRelayDockerFixture('consumer');
@@ -176,6 +178,11 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
         expect(route.hostname).toMatch(/^happier-relay-/u);
         expect(route.port).toBe('8080');
         expect(await readRelayHttpBody(fixture.socketPath(route.hostname))).toBe('collector');
+        if (moved) {
+            const config = await readFile(join(fixture.directory(route.hostname), 'haproxy.cfg'), 'utf8');
+            expect(config).toContain(`http-request set-header Host ${new URL(receiverEndpoint).host}`);
+            return;
+        }
         if (bridgeState === 'removed before activation') {
             expect(fixture.removeRelay(route.hostname)).toBe(true);
             await acquired.prepareReferenceContainerNetwork!(network);

@@ -254,6 +254,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 let referenceContainerNetwork: Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['prepareReferenceContainerNetwork']>>[0] | undefined;
                 const referenceBridges = new Map<ServiceExportMachineForward, {
                     routeKey: string;
+                    preserveHttpOrigin?: true;
                     bridge?: ReturnType<typeof acquirePrivateServiceContainerBridge>;
                     local?: Extract<import('./privateServiceReference').PrivateServiceExportAdmissionForHost, { kind: 'local' }>;
                     address?: Awaited<ReturnType<typeof resolvePrivateServiceLocalContainerAddress>>;
@@ -273,7 +274,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     if (!network?.networkId) return forward;
                     const existing = retained.bridge;
                     retained.bridge ??= acquirePrivateServiceContainerBridge({ ...network,
-                        networkId: network.networkId, forward, route: { key: retained.routeKey }, signal: hostSignal });
+                        networkId: network.networkId, forward, route: { key: retained.routeKey },
+                        preserveHttpOrigin: retained.preserveHttpOrigin, signal: hostSignal });
                     try {
                         const bridge = await retained.bridge;
                         if (!existing || !ensureTelemetryRunning || forward !== telemetryForward) return bridge;
@@ -332,6 +334,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     }) ?? refuse('reference_unavailable');
                 })();
                 const collectorMachineId = environment.environment.telemetryMachineId;
+                let collectorDomain: ReturnType<NonNullable<typeof snapshot.readTelemetryCollectorDomain>> | undefined;
                 const deferredTelemetryCollectorMachineId = materialization.kind === 'review' && collectorMachineId
                     && collectorMachineId !== host.machineId && environment.content.bindings.some(binding =>
                         binding.purpose === 'variable' && binding.source.kind === 'deploymentFact' && binding.source.fact === 'telemetryEndpoint')
@@ -346,21 +349,24 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 // Compose review needs a value for interpolation. The private route
                                 // itself can only be read by launch with an accepted Receipt.
                                 if (deferredTelemetryCollectorMachineId) return 'http://collector-at-launch.invalid';
+                                let readEndpoint = retainedLease.registry.readTelemetryCollectorEndpoint;
+                                let preserveHttpOrigin: true | undefined;
                                 if (collectorMachineId !== host.machineId) {
                                     if (!collectorMachineId || !snapshot.readTelemetryCollectorDomain || !snapshot.deployment)
                                         return refuse('collector_unreachable', { reason: 'collector_route_unavailable' });
-                                    const route = await snapshot.readTelemetryCollectorDomain({ environmentId: environment.environment.id,
+                                    const route = await (collectorDomain ??= snapshot.readTelemetryCollectorDomain({ environmentId: environment.environment.id,
                                         targetLinkId: request.input.targetLinkId ?? environment.environment.runtimeTargetLinkId!,
                                         collectorMachineId, deployment: snapshot.deployment,
-                                        context: request.context });
+                                        context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
                                         ? refuse(route.reason, undefined, {
                                             phase: DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1,
                                             errorClass: 'Error', errorCode: route.reason, httpStatus: null })
                                         : refuse('collector_unreachable', { reason: route.reason });
-                                    return route.endpoint;
+                                    if (!route.viaHost) return route.endpoint;
+                                    readEndpoint = () => route.endpoint;
+                                    preserveHttpOrigin = true;
                                 }
-                                const readEndpoint = retainedLease.registry.readTelemetryCollectorEndpoint;
                                 const endpoint = readEndpoint?.();
                                 if (!endpoint) return refuse('collector_unreachable', {
                                     reason: 'receiver_unavailable', nextActions: ['enable_telemetry_role'],
@@ -369,7 +375,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                     const target = createOwnServerTelemetryRelayForward(() => readEndpoint?.());
                                     const forward: ServiceExportMachineForward = { get host() { return target.host; },
                                         get port() { return target.port; }, observedPath: 'direct', close: () => releaseBridge(forward) };
-                                    referenceBridges.set(forward, { routeKey: ownServerTelemetryRelayKey(environmentInstanceId, materializationId) });
+                                    referenceBridges.set(forward, { preserveHttpOrigin,
+                                        routeKey: ownServerTelemetryRelayKey(environmentInstanceId, materializationId, preserveHttpOrigin ? 'domain' : undefined) });
                                     telemetryForward = referenceForwards.adopt(forward);
                                 }
                                 const address = await materializeBridge(telemetryForward);
@@ -671,10 +678,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         prepareDomainCaddy(request) {
             const telemetry = request.domain.target.kind === 'telemetry';
             const replicaNetworks = [...new Set(request.replicas.flatMap(replica => [...replica.networkNames]))];
-            // The collector relay is reached by alias, which Docker's default bridge cannot carry.
-            const aliasNetworks = request.retainedCaddy?.networkNames.filter(name => name !== 'bridge') ?? [];
-            const routedNetworks = replicaNetworks.length ? replicaNetworks : telemetry
-                ? aliasNetworks.length ? aliasNetworks : [nativeCaddyTelemetryNetwork] : [];
+            // A standalone collector's relay belongs on the owned alias-capable network.
+            const routedNetworks = replicaNetworks.length ? replicaNetworks : telemetry ? [nativeCaddyTelemetryNetwork] : [];
             if (!telemetry && !request.replicas.length) return { status: 'unavailable', reason: 'required_fact_unavailable',
                 details: { requiredFact: 'deployed_replicas' } };
             if (!routedNetworks.length) return { status: 'unavailable', reason: 'required_fact_unavailable',

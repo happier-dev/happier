@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { BlockList, connect, createServer, isIPv4, type Socket } from 'node:net';
+import { BlockList, connect, createServer, isIP, isIPv4, type Socket } from 'node:net';
 import { platform } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -78,6 +78,7 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     engine: NativeDockerEngineFacts;
     networkId: string;
     forward: Readonly<{ host: string; port: number }>;
+    preserveHttpOrigin?: true;
     route: Readonly<{ key: string }> | Readonly<{ restoredHost: string }>;
     signal?: AbortSignal;
 }>): Promise<PrivateServiceContainerBridge> {
@@ -136,6 +137,14 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     const host = 'restoredHost' in input.route ? input.route.restoredHost
         : resolvePrivateServiceContainerRelayHost({ uid, engineId: input.engine.id, networkId: network.Id, key: input.route.key });
     if (!relayName.test(host)) throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+    let httpAuthority: string | undefined;
+    if (input.preserveHttpOrigin) {
+        const { host: originHost, port } = input.forward;
+        const family = isIP(originHost);
+        if (!family || !Number.isInteger(port) || port < 1 || port > 65535)
+            throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+        httpAuthority = `${family === 6 ? `[${originHost}]` : originHost}:${port}`;
+    }
 
     // List by both name and ownership label. Docker refuses a conflicting name
     // held by a foreign container. Cleanup always targets the observed immutable ID.
@@ -207,12 +216,13 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     try {
         directory = await mkdtemp(join(relaySocketRoot, `${host}-`));
         const config = [
-            'defaults', '    mode tcp', '    retries 0',
+            'defaults', httpAuthority ? '    mode http' : '    mode tcp', '    retries 0',
             'listen forward', `    bind 0.0.0.0:${relayPort}`,
             `    acl consumer_subnet src ${subnet}`,
             // Docker can masquerade traffic from another bridge as this gateway.
             `    acl bridge_gateway src ${gateway}`,
             '    tcp-request connection reject unless consumer_subnet !bridge_gateway',
+            ...(httpAuthority ? [`    http-request set-header Host ${httpAuthority}`] : []),
             `    server forward unix@${mountTarget}/${socketFile}`, '',
         ].join('\n');
         await writeFile(join(directory, 'haproxy.cfg'), config, { mode: 0o600 });

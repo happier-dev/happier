@@ -235,6 +235,7 @@ async function createDomainContentReader(input: DomainInventoryInput, references
 }
 
 export type TelemetryCollectorDomainEndpoint = PublicTelemetryCollectorDomainResultV1 & Readonly<{
+    viaHost?: true;
     failure?: DeploymentActionFailureV1;
 }>;
 
@@ -258,6 +259,7 @@ export function readTelemetryCollectorPlacementForHost(machine: Pick<Machine, 'i
 type PrivateCollectorDomainInput = DomainInventoryInput & Readonly<{
     kind?: 'privateOrigin';
     collectorMachineId: string;
+    observerMachineId?: string;
     observerNetworks: readonly MachinePrivateNetworkObservationV1[];
     deployment: Readonly<{ id: string; actionOperationId: string }>;
     sendChild(job: DeploymentDomainChildRpcV1): Promise<unknown>;
@@ -309,7 +311,9 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
             const selected = selectPrivateCaddyOriginNetwork({ observerNetworks: input.observerNetworks,
                 members: [{ machineId: topology.machineId, state: 'active', caddy: topology.caddy }] });
             if (selected.status !== 'ready') return { kind: 'unavailable', reason: selected.reason };
-            return { kind: 'ready', endpoint: new URL(`http://${selected.origins[0].endpoints[0]}`).origin };
+            const endpoint = new URL(`http://${selected.origins[0].endpoints[0]}`).origin;
+            return topology.machineId === input.observerMachineId ? { kind: 'ready', endpoint, viaHost: true }
+                : { kind: 'ready', endpoint };
         }
     }
     return { kind: 'unavailable', reason: 'collector_route_unavailable' };

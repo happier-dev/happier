@@ -4,10 +4,11 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import {
     observeNativeCaddyContainer, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
+    nativeCaddyTelemetryNetwork,
     type MachineSetupNativeCommand, type MachineSetupNativeCommandResult,
 } from '@happier-dev/cli-common/machineSetup';
 import {
-    DeploymentDomainMachineTopologyV1Schema, deploymentDomainObservationProofPayloadV1,
+    DeploymentDomainMachineTopologyV1Schema, deploymentDomainObservationProofPayloadV1, type DeploymentDomainMachineTopologyV1,
     DeploymentDomainFailureDetailsV1Schema, DeploymentDomainCaddyFailureV1Schema,
     deploymentDomainFailureFactsV1, type DeploymentDomainFailureStepV1, type DeploymentDomainFailureDetailsV1,
     type DeploymentDomainObservationBodyV1,
@@ -343,6 +344,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             let caddy = await observeCaddy(collectorPlacement ? savedBinding : undefined);
             let settledPrivateBinding: ReturnType<typeof MachineCaddyPrivateBindingV1Schema.parse> | undefined;
             const retainedCaddy = caddy.status === 'ready' ? caddy : undefined;
+            const standaloneTelemetry = telemetry && !telemetryApp;
             // Only an admitted Domain add prepares or reconciles infrastructure. Verify,
             // removal and deployment observations retain their read-only paths.
             const membershipReplay = 'membershipDeploymentId' in job.input && job.input.membershipDeploymentId !== undefined;
@@ -351,6 +353,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     || caddy.status === 'needs_setup' || caddy.status === 'stopped'
                     || caddy.status === 'unavailable' && caddy.reason === 'required_fact_unavailable'
                     || retainedCaddy && ((!telemetry && retainedCaddy.containerOrigins?.length === 0)
+                        || standaloneTelemetry && !retainedCaddy.networkNames.includes(nativeCaddyTelemetryNetwork)
                         || replicas.some(replica => replica.networkNames.some(name => !retainedCaddy.networkNames.includes(name)))
                         || (!environmentContent.ingress
                             || environmentContent.ingress.kind === 'edgeCaddy' && environmentContent.ingress.edgeMachineId === host.machineId)
@@ -399,12 +402,14 @@ export function createOwnServerDomainNative(host: Readonly<{
                 caddy.status === 'unavailable' ? caddy.details : undefined);
             if (job.kind === 'domain' && caddy.status === 'ready' && !caddy.servers.some(server => server.serverId === job.capture.placement.nativeServer
                 && (job.capture.listener === 'public' ? server.tls : !server.tls && server.automaticHttpsDisabled))) return refuse('target_mismatch');
-            let telemetryBridge: { host: string; port: number; networkId: string } | undefined;
-            if (!privatePlacementRefusal && !reviewing && telemetry && !telemetryApp && member && !withoutWorkload && caddy.status === 'ready') {
-                const networkId = caddy.networkNames[0];
+            let telemetryBridge: DeploymentDomainMachineTopologyV1['telemetryBridge'];
+            if (!privatePlacementRefusal && !reviewing && standaloneTelemetry && member && !withoutWorkload && caddy.status === 'ready') {
                 const acquireEndpoint = lease?.registry.acquireTelemetryCollectorDomainEndpoint;
-                if (!networkId || !acquireEndpoint) return serviceUnavailable(job, 'route_upstreams');
-                telemetryBridge = await acquireEndpoint({ docker, engine: { id: docker.engineId, kind: docker.engineKind ?? 'unknown' }, networkId });
+                if (!caddy.networkNames.includes(nativeCaddyTelemetryNetwork) || !acquireEndpoint) return serviceUnavailable(job, 'route_upstreams');
+                const { host, port, networkId } = await acquireEndpoint({
+                    docker, engine: { id: docker.engineId, kind: docker.engineKind ?? 'unknown' }, networkId: nativeCaddyTelemetryNetwork,
+                });
+                telemetryBridge = { host, port, networkId };
             }
             // A named Tunnel Add applies connector setup on each active member
             // even when its existing Caddy needs no changes.

@@ -58,6 +58,10 @@ it('resolves only the selected collector Domain over its actual shared privateOr
         expectedDomainRevision: 1, capture: header().placements![0],
         observeTopology: { environmentId: 'environment', deploymentId: 'accepted-deploy', actionOperationId: 'accepted-operation' },
     });
+    const sameHost = { ...input, observerMachineId: 'collector' };
+    expect(await readTelemetryCollectorDomainForHost(sameHost)).toEqual({
+        kind: 'ready', endpoint: 'http://100.70.0.2:8080', viaHost: true,
+    });
     sendChild.mockClear();
     target = { service: 'web', containerPort: 80 };
     expect(await readTelemetryCollectorDomainForHost(input)).toMatchObject({ kind: 'unavailable', reason: 'collector_route_unavailable' });

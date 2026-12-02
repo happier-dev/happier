@@ -30,7 +30,7 @@ it('names the missing deployed routing fact before native Caddy setup', () => {
         .toMatchObject({ status: 'unavailable', reason: 'required_fact_unavailable', details: { requiredFact: 'replica_networks' } });
     expect(runtime.prepareDomainCaddy!({ ...request, domain: { hostname: 'collector.example.test', target: { kind: 'telemetry' } } }))
         .toMatchObject({ status: 'ready', input: { routedNetworks: [machineSetup.nativeCaddyTelemetryNetwork] } });
-    const retainedCaddy = { status: 'ready', containerName: 'happier-caddy', adminSocketPath: '/run/caddy/admin.sock', networkNames: ['bridge'], servers: [] };
+    const retainedCaddy = { status: 'ready', containerName: 'happier-caddy', adminSocketPath: '/run/caddy/admin.sock', networkNames: ['bridge', 'unrelated-app'], servers: [] };
     expect(runtime.prepareDomainCaddy!({ ...request, retainedCaddy,
         domain: { hostname: 'collector.example.test', target: { kind: 'telemetry' } } } as Parameters<NonNullable<typeof runtime.prepareDomainCaddy>>[0]))
         .toMatchObject({ status: 'ready', input: { routedNetworks: [machineSetup.nativeCaddyTelemetryNetwork] } });
