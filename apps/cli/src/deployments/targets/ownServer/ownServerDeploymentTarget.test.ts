@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
+import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -337,7 +338,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
@@ -1469,6 +1470,47 @@ describe('own-server target at the Action host boundary', () => {
                             vi.mocked(axios.request).mock.calls.length]).toEqual(beforeHomeRequests);
                         return result;
                     };
+                    if (scenario === 'public_backup_inventory_concurrency') {
+                        const enteredFile = join(root, 'inventory-entered');
+                        const releaseFile = join(root, 'inventory-release');
+                        await boundary.setSnapshotsHold({ enteredFile, releaseFile });
+                        let inventorySettled: unknown;
+                        const inventoryPromise = executor.execute('deployments.backups.inventory',
+                            buildDeploymentBackupActionInputV1('deployments.backups.inventory', targetInput),
+                            { ...actionContext, actionRequestId: 'inventory-in-flight' })
+                            .then(result => { inventorySettled = { resolved: result }; return result; },
+                                error => { inventorySettled = { rejected: String(error) }; throw error; });
+                        try {
+                            await vi.waitFor(async () => {
+                                if (inventorySettled) return;
+                                await readFile(enteredFile, 'utf8');
+                            }, { timeout: 30_000, interval: 25 });
+                            if (inventorySettled) {
+                                const events = await readFile(boundary.eventsFile, 'utf8').catch(() => '');
+                                throw new Error(`inventory settled before snapshots hold: ${JSON.stringify(inventorySettled)} events=${events}`);
+                            }
+                            let allNativeEntered = false;
+                            const allNativePromise = machineNativeEffectAdmission.run({
+                                operation: { operationId: 'all-native-during-inventory', kind: 'machine.setup' },
+                                keys: [],
+                                allNative: true,
+                            }, async () => { allNativeEntered = true; return 'admitted'; });
+                            const concurrentRun = await executor.execute('deployments.backups.run',
+                                buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
+                                { ...actionContext, actionRequestId: 'backup-while-inventory-in-flight' });
+                            expect(concurrentRun, JSON.stringify(concurrentRun)).toMatchObject({ ok: true, result: { kind: 'verified' } });
+                            expect(allNativeEntered, 'allNative setup/reboot must still serialize behind in-flight inventory').toBe(false);
+                            await writeFile(releaseFile, 'release');
+                            const inventoryResult = await inventoryPromise;
+                            expect(inventoryResult, JSON.stringify(inventoryResult)).toMatchObject({ ok: true, result: { kind: 'inventory' } });
+                            expect(await allNativePromise).toBe('admitted');
+                            expect(allNativeEntered).toBe(true);
+                        } finally {
+                            await writeFile(releaseFile, 'release').catch(() => {});
+                            await inventoryPromise.catch(() => {});
+                        }
+                        return;
+                    }
                     if (scenario === 'public_backup_recorded_health') {
                         expect(await readRecordedHealth()).toEqual({ status: 'actionNeeded', reason: 'no_verified_backup_yet',
                             backups: { history: { entries: [] } } });

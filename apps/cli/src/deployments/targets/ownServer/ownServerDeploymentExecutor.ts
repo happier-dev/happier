@@ -632,8 +632,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             if (input.context) return await run(input.context);
             const operationId = input.operationId ?? input.request.context.operationAcceptance?.operationId;
             if (!operationId) refuse('operation_unavailable');
+            // Read-only repository inventory never mutates the Compose project; leaving
+            // project keys empty lets a user-triggered backup/deploy run concurrently
+            // while allNative machine setup/reboot still serializes against inventory.
+            const keys = input.operationKind === 'deployments.backups.inventory' ? [] : render.keys;
             return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationKind ?? 'deployments.backups.restore',
-                signal: input.snapshot.signal }, keys: render.keys, settleNative: project.settleNative }, run);
+                signal: input.snapshot.signal }, keys, settleNative: project.settleNative }, run);
         } finally {
             try { await copySecrets?.release?.(); }
             finally {

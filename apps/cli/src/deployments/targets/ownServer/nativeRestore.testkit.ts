@@ -320,6 +320,16 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (filename === 'destination-probe') state.probePayload = Buffer.concat(probeChunks).toString('base64');
             save(); event({kind:filename === 'destination-probe' ? 'probeBytes' : 'safetyBytes',bytes}); finish();
         });
+    } else if (argv.includes('snapshots') && state.holdSnapshotsEnteredFile && state.holdSnapshotsReleaseFile
+        && !fs.existsSync(state.holdSnapshotsEnteredFile)) {
+        fs.writeFileSync(state.holdSnapshotsEnteredFile, 'entered');
+        if (fs.existsSync(state.holdSnapshotsReleaseFile)) finish();
+        else {
+            const watcher = fs.watch(path.dirname(state.holdSnapshotsReleaseFile), () => {
+                if (fs.existsSync(state.holdSnapshotsReleaseFile)) { watcher.close(); finish(); }
+            });
+            if (fs.existsSync(state.holdSnapshotsReleaseFile)) { watcher.close(); finish(); }
+        }
     } else finish();
     }
 } else if (args[0] === 'exec' && args[1] === '-i' && args.slice(3).join(' ') === 'sh -s') {
@@ -445,6 +455,12 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         async setRepositoryCheckExitCode(exitCode: number) {
             const state = JSON.parse(await readFile(stateFile, 'utf8'));
             state.repositoryCheckExitCode = exitCode;
+            await writeRestoreState(state);
+        },
+        async setSnapshotsHold(hold: Readonly<{ enteredFile: string; releaseFile: string }> | null) {
+            const state = JSON.parse(await readFile(stateFile, 'utf8'));
+            state.holdSnapshotsEnteredFile = hold?.enteredFile;
+            state.holdSnapshotsReleaseFile = hold?.releaseFile;
             await writeRestoreState(state);
         },
     };

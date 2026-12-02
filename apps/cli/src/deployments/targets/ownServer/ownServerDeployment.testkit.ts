@@ -895,7 +895,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const emit = () => {
         const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
         write(current.containers.filter(row => args.includes(row.Id)).map(row => ({ ...row,
-            ...(row.State.Status === 'exited' && row.Config.Env.some(value => value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT='))
+            ...(row.State.Status === 'exited' && row.Config?.Env?.some(value => value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT='))
                 ? { NetworkSettings: { ...row.NetworkSettings, Networks: Object.fromEntries(
                     Object.keys(row.NetworkSettings.Networks).map(name => [name, { NetworkID: '' }])) } } : {}),
             State: { ...row.State, Health: !row.State.Health || current.health[row.Config.Labels['com.docker.compose.service']] === 'not_reported' ? undefined : { Status: Object.values(current.images).find(image => image.nativeId === row.Image)
