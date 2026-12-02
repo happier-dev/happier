@@ -3383,7 +3383,7 @@ function useInstalledProviderNames(): readonly string[] {
 
 function ConversationsEmptyPage(props: Readonly<{
   connections: readonly ChannelsConnection[];
-  providerActionsUnavailableReason?: string;
+  providerActionsUnavailable?: React.ReactNode;
   onConnectBot: () => void;
   onLink: () => void;
   t: Translate;
@@ -3391,9 +3391,6 @@ function ConversationsEmptyPage(props: Readonly<{
   const { t } = props;
   const providerNames = useInstalledProviderNames();
   const bots = props.connections.filter((connection) => connection.deletionState === 'none');
-  const unavailablePrimary = props.providerActionsUnavailableReason === undefined
-    ? undefined
-    : <Text tone="secondary" value={props.providerActionsUnavailableReason} />;
   if (bots.length === 0) {
     return (
       <EmptyState
@@ -3409,7 +3406,7 @@ function ConversationsEmptyPage(props: Readonly<{
           'plugins.channels.page.noBotsLinkDescription',
           'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
         )}
-        action={unavailablePrimary ?? (
+        action={props.providerActionsUnavailable ?? (
           <Button
             testID="channels-page-connect-bot"
             variant="primary"
@@ -3431,7 +3428,7 @@ function ConversationsEmptyPage(props: Readonly<{
             bot: connectionLabel(bots[0]!),
           })
           : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
-        action={unavailablePrimary ?? (
+        action={props.providerActionsUnavailable ?? (
           <Button
             testID="channels-page-link"
             variant="primary"
@@ -8639,7 +8636,7 @@ type BindingsContentProps = Readonly<{
   connections: readonly ChannelsConnection[];
   connectionsState: 'loading' | 'error' | 'ready';
   /** The Account-local branch supplies its settled reason in place of the empty page's primary. */
-  providerActionsUnavailableReason?: string;
+  providerActionsUnavailable?: React.ReactNode;
   /** Present when this mount can run the connection test (the daemon serves it). */
   connectionTest?: Readonly<{ resource: ResourcePresentation; onRefresh: () => void }>;
   bindingCreateContent?: React.ReactElement;
@@ -8863,7 +8860,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationsEmptyPage
           connections={props.connections}
-          providerActionsUnavailableReason={props.providerActionsUnavailableReason}
+          providerActionsUnavailable={props.providerActionsUnavailable}
           onConnectBot={() => navigation.openSettings()}
           onLink={navigation.openLink}
           t={props.t}
@@ -9703,7 +9700,7 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
 function AccountLocalChannelsPageSurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
-  machineUnavailableReason?: string;
+  resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const navigation = useChannelsPageNavigation();
@@ -9757,17 +9754,22 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       onRefresh={refreshPage}
       operation={operation}
       location={location}
-      providerActionsUnavailableReason={props.machineUnavailableReason ?? t(
-        'plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine',
-      )}
+      providerActionsUnavailable={
+        <ErrorState
+          layout="line"
+          kind="unavailable"
+          description={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+          resourceError={props.resourceError}
+        />
+      }
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
       bindingCreateContent={(
         <ErrorState
           testID="channels-link-unavailable"
           kind="unavailable"
-          title={t('plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine')}
-          description={props.machineUnavailableReason}
+          title={t('plugins.channels.column.link', 'Link a conversation')}
+          resourceError={props.resourceError}
           action={<Button variant="secondary" title={t('plugins.channels.page.showAll', 'Show all conversations')} onPress={navigation.openRoot} />}
         />
       )}
@@ -9822,7 +9824,7 @@ function useSettingsExpandedConnection(subPath: string | undefined): readonly [
 function AccountLocalBindingsSurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
-  machineUnavailableReason?: string;
+  resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
   const ingressAttention = useIngressAttentionRows(props.signal);
   const t = usePluginTranslation();
@@ -9899,8 +9901,9 @@ function AccountLocalBindingsSurface(props: Readonly<{
           <ErrorState
             testID="channels-provider-setup-unavailable"
             kind="unavailable"
-            title={t('plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine')}
-            description={props.machineUnavailableReason}
+            title={t('plugins.channels.page.connectBot', 'Connect a bot')}
+            description={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+            resourceError={props.resourceError}
           />
         </Stack>
       </ScrollArea>
@@ -15056,7 +15059,7 @@ function ChannelsAccountSettingsSurface(props: Readonly<{
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
   if (isHostMethodCurrentlyUnavailable(resource.error)) {
-    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} machineUnavailableReason={resource.error?.message} />;
+    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} resourceError={resource.error} />;
   }
   return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} subPath={props.subPath} />;
 }
@@ -15081,7 +15084,7 @@ function ChannelsPageAvailabilitySurface(props: Readonly<{
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
   return isHostMethodCurrentlyUnavailable(resource.error)
-    ? <AccountLocalChannelsPageSurface signal={props.signal} subPath={props.subPath} machineUnavailableReason={resource.error?.message} />
+    ? <AccountLocalChannelsPageSurface signal={props.signal} subPath={props.subPath} resourceError={resource.error} />
     : <DaemonChannelsPageSurface signal={props.signal} subPath={props.subPath} targetPluginId={props.targetPluginId} />;
 }
 

@@ -46,6 +46,7 @@ export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfaceP
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
     retry?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
+    readResourceRecovery?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['readMachineResourceRecovery'];
 }> | null>(null);
 
 /**

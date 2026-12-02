@@ -7,7 +7,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useClaimableSurfaceNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -38,16 +38,17 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
         setAttempt((current) => current + 1);
     }, []);
     const router = useRouter();
+    const addMachineAction = useAddMachineAction(router);
     // Primitive selections keep each snapshot stable by value while the stores change.
     const sentence = storage(() => source?.()?.sentence ?? null, MACHINE_NOTICE_INPUTS);
     const addMachine = storage(() => source?.()?.addMachine === true, MACHINE_NOTICE_INPUTS);
     const managePluginId = storage(() => source?.()?.managePluginId ?? null, MACHINE_NOTICE_INPUTS);
     const suppressedAdd = addMachine && surroundingAddRecovery && props.missingMachineReason === undefined;
     const action = React.useMemo(() => suppressedAdd ? null : addMachine
-        ? { label: t('settings.addMachine'), onPress: () => { runGuardedNavigation(() => router.push(MACHINES_ADD_ROUTE as never)); } }
+        ? addMachineAction
         : managePluginId
             ? { label: t('settingsPlugins.managePlugin'), onPress: () => { runGuardedNavigation(() => router.push(buildPluginDetailRoute('settings', managePluginId) as never)); } }
-            : undefined, [suppressedAdd, addMachine, managePluginId, router]);
+            : undefined, [suppressedAdd, addMachine, addMachineAction, managePluginId, router]);
     const needsMachineTitle = t('widgetGlances.needsMachineTitle');
     const replacement = React.useMemo(() => addMachine && sentence !== null ? (
         <SurfaceStateCard

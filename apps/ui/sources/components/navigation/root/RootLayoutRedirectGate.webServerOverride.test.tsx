@@ -277,7 +277,9 @@ describe('supplied Home admission before shell mount', () => {
     });
 
     it('keeps the shell held after failure until the user dismisses the supplied intent', async () => {
+        runtimeFetch.mockRejectedValue(new TypeError('Failed to fetch'));
         const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
         let dismiss!: () => void;
         const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
         const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
@@ -285,7 +287,11 @@ describe('supplied Home admission before shell mount', () => {
         const { screen, replaceRelativeUrl } = await mountFor('https://failed-first-load.example.test', mounted);
         try {
             expect(mounted).not.toHaveBeenCalled();
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(
+                t('welcome.homeUnreachableTitle', { home: 'https://failed-first-load.example.test' }),
+                expect.not.stringContaining('Failed to fetch'),
+                expect.objectContaining({ confirmText: t('common.retry'), cancelText: t('addFlows.addHome') }),
+            ));
             expect(mounted).not.toHaveBeenCalled();
             expect(replaceRelativeUrl).not.toHaveBeenCalled();
             await act(async () => { dismiss(); });

@@ -46,6 +46,10 @@ export async function confirmCanonicalHomeUrl(addressChange?: HomeAddressChangeC
     ));
 }
 
+export function describeUnreachableHome(home: string) {
+    return { title: t('welcome.homeUnreachableTitle', { home }), retryLabel: t('common.retry') };
+}
+
 export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): string | null {
     switch (result.kind) {
         case 'connected':
@@ -58,7 +62,7 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'identity_mismatch':
             return t('errors.homeIdentityMismatch', { home: result.home });
         case 'unreachable':
-            return result.cause?.errorMessage ?? t('homesJourneys.homeUnreachable');
+            return t('homesJourneys.homeUnreachable');
         default:
             return t('errors.operationFailed');
     }

@@ -96,6 +96,8 @@ export type PluginUiResourceError = Readonly<Pick<PluginErrorData, 'details' | '
   requestId?: string;
   /** Preserve the producer's retry decision when a host joins this read. */
   retryable?: boolean;
+  /** A settled mount prerequisite prevented the Resource from being dispatched. */
+  readinessCause?: 'machine_not_ready' | 'requester_not_ready';
   /**
    * Host-provided machine-readable detail for a generic public error code.
    * For example, the mounted `unavailable` envelope distinguishes an

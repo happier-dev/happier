@@ -16,7 +16,7 @@ import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurface
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import { PluginPageIdentityHeaderProvider } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginPickerProvider, PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PageNavigationContextActionsProvider } from '@/components/ui/layout/NavigationHeaderActions';
@@ -88,21 +88,24 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     });
     const phoneTitleChrome = useNavigationTitleChromeShowsTitle();
     const executionChip = React.useMemo(() => needsMachineExecution ? <PluginMachineExecutionOriginSelectorView
-        selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
+        pluginId={props.pluginId} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
         groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null,
-    [needsMachineExecution, pageExecution.selection, phoneTitleChrome]);
+    [needsMachineExecution, pageExecution.selection, phoneTitleChrome, props.pluginId]);
     // The page's name before its destination resolves is still its plugin's, never another page's.
     const identityTitle = destination?.title
         ?? (props.pluginId ? appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName : undefined)
         ?? null;
     const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined, headerTitle: identityTitle ?? t('pluginSurfaces.appPage.title'),
         headerRight: () => executionChip }), [identityTitle, executionChip]);
-    const renderPage = (body: React.ReactNode) => <PageNavigationContextActionsProvider actions={executionChip}>
-        {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
-            pluginId={props.pluginId} accountScope={appShell.accountLifetime?.scope ?? null}
-            enabled={isFocused && (needsMachineExecution || !destination && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers))} /> : null}
-        <Stack.Screen options={headerOptions} />{body}
-    </PageNavigationContextActionsProvider>;
+    const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
+        key={props.pluginId} pluginId={props.pluginId ?? ''} visible={isFocused}>
+        <PageNavigationContextActionsProvider actions={executionChip}>
+            {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
+                pluginId={props.pluginId} accountScope={appShell.accountLifetime?.scope ?? null}
+                enabled={isFocused && (needsMachineExecution || !destination && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers))} /> : null}
+            <Stack.Screen options={headerOptions} />{body}
+        </PageNavigationContextActionsProvider>
+    </PluginMachineExecutionOriginPickerProvider>;
     // A page that has loaded nothing keeps its identity above its state, in the page column, so the
     // Settings Back sits on its header instead of floating over the state (`PluginSurfaceFallback`).
     const renderFallbackPage = (fallback: React.ReactNode) => renderPage(props.pluginId && identityTitle

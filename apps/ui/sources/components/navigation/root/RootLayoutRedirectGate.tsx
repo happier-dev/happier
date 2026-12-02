@@ -21,8 +21,9 @@ import {
 import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
 import { areServerProfileIdentifiersEquivalent, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
-import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
+import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, describeUnreachableHome, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -36,6 +37,9 @@ import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/Signe
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 
 class HomeConnectRequiresDraft extends Error {}
+class HomeConnectRefusal extends Error {
+    constructor(readonly result: ConnectHomeAtAddressResult) { super(); }
+}
 
 const PROTECTED_DESTINATION_PARAM = 'onboardingDestination';
 
@@ -271,7 +275,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                                 });
                                 if (connected.kind === 'connected') return connected.profile;
                                 if (connected.kind === 'declined') throw new HomeConnectRequiresDraft();
-                                throw new Error(homeConnectFailureMessage(connected) ?? t('common.error'));
+                                throw new HomeConnectRefusal(connected);
                             })();
                             const switched = await setActiveServerAndSwitch({
                                 serverId: profile.id,
@@ -302,12 +306,16 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                         await dismissOverride();
                         return;
                     }
+                    const refusal = error instanceof HomeConnectRefusal ? error.result : undefined;
+                    const unreachable = refusal?.kind === 'unreachable'
+                        ? describeUnreachableHome(toServerUrlDisplay(overrideAction.serverUrl))
+                        : undefined;
                     const shouldRetry = await Modal.confirm(
-                        t('common.error'),
-                        error instanceof Error ? error.message : t('common.error'),
+                        unreachable?.title ?? t('common.error'),
+                        unreachable ? '' : (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
                         {
-                            cancelText: t('common.cancel'),
-                            confirmText: t('common.retry'),
+                            cancelText: unreachable ? t('addFlows.addHome') : t('common.cancel'),
+                            confirmText: unreachable?.retryLabel ?? t('common.retry'),
                         },
                     );
                     if (cancelled) return;

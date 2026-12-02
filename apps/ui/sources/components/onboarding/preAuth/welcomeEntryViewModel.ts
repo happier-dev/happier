@@ -4,6 +4,7 @@ import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { describeUnreachableHome } from '@/components/homes/add/homeConnectPresentation';
 import type { RelayRetentionDisclosureModel } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import type { OrganizationPolicyManagedDisplay } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
@@ -220,13 +221,14 @@ export function projectWelcomeEntryViewModel(
     } else if (status === 'unavailable' || status === 'incompatible') {
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
+        const homeName = options.homeName ?? input.homeAddress ?? home;
+        const unreachable = describeUnreachableHome(homeName);
         // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.
         if (!input.place) {
             homeBlocked = {
-                title: refusal?.title ?? t(incompatible ? 'welcome.homeIncompatibleTitle' : 'welcome.homeUnreachableTitle',
-                    { home: options.homeName ?? input.homeAddress ?? home }),
+                title: refusal?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
                 reason: refusal ? refusal.reason : incompatible ? t('welcome.homeIncompatibleReason') : undefined,
-                retry: refusal ? undefined : { label: t('common.retry'), busy: input.retrying === true },
+                retry: refusal ? undefined : { label: unreachable.retryLabel, busy: input.retrying === true },
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
                 // Every other way in keeps the order it had as a door, now under the Home.

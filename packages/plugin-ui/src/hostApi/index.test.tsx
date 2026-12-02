@@ -255,9 +255,9 @@ describe('plugin host API hooks', () => {
     );
     let tree!: renderer.ReactTestRenderer;
     await act(async () => { tree = createRenderer(render(true, false, false)); });
-    expect(answer).toEqual({ pending: false, ready: false, revision: 0 });
+    expect(answer).toEqual({ pending: false, ready: false, cause: 'requester_not_ready', revision: 0 });
     await act(async () => { tree.update(render(false, true, false)); });
-    expect(answer).toEqual({ pending: false, ready: false, revision: 0 });
+    expect(answer).toEqual({ pending: false, ready: false, cause: 'requester_not_ready', revision: 0 });
     await act(async () => { tree.update(render(true, false, true)); });
     expect(answer).toEqual({ pending: false, ready: true, revision: 1 });
     await act(async () => { tree.update(render(false, true, true)); });
@@ -294,7 +294,7 @@ describe('plugin host API hooks', () => {
     let tree!: renderer.ReactTestRenderer;
     await act(async () => { tree = createRenderer(render(false)); });
     expect(host.api.readResource).not.toHaveBeenCalled();
-    expect(result.resource).toMatchObject({ pending: 'idle', error: { code: 'unavailable' } });
+    expect(result.resource).toMatchObject({ pending: 'idle', error: { code: 'unavailable', readinessCause: 'requester_not_ready' } });
     expect(projected.value).toEqual(result.resource);
     await act(async () => { await result.refresh(); await projected.refresh(); });
     expect(host.api.readResource).not.toHaveBeenCalled();
@@ -338,7 +338,7 @@ describe('plugin host API hooks', () => {
 
     await act(async () => { tree.update(render(false, false)); });
     expect(result.resource).toMatchObject({ pending: 'idle', error: {
-      code: 'unavailable', diagnostics: ['host_api_method_unavailable:readResource'],
+      code: 'unavailable', readinessCause: 'machine_not_ready', diagnostics: ['host_api_method_unavailable:readResource'],
     } });
     expect(projected.value).toMatchObject({ pending: 'idle', freshness: 'unknown', error: { code: 'unavailable' } });
     expect(projected.value.error).toEqual(result.resource.error);

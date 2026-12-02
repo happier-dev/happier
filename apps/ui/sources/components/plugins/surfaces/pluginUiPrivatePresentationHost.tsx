@@ -279,6 +279,7 @@ export type PluginUiAutomationPresentationScope = Readonly<{
 }>;
 
 export type PluginUiPrivatePresentationHostOptions = Readonly<{
+    readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
     /** Borrow the physical mount's identity; an empty selection cannot capture the focused Account. */
     automations?: PluginUiAutomationPresentationScope;
     typography?: ReturnType<typeof readPluginUiHostTypography>;
@@ -737,6 +738,7 @@ const PLUGIN_UI_PANE_HEADER_SCROLL = Object.freeze({
 
 export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
+        readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
         renderActionForm?: PluginUiPresentationHost['renderActionForm'];
@@ -913,6 +915,7 @@ export function createPluginUiPrivatePresentationHost(
     const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
+        ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(automations ? {
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,

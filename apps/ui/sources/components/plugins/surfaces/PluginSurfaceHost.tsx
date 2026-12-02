@@ -48,6 +48,7 @@ import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import {
@@ -1295,6 +1296,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const hostStateSize = useSurfaceStateCardSize();
     // A widget card never owns its page's primary: its plugin states offer their way forward quiet, like the host's.
     const hostQuietStateActions = useSurfaceStateQuietActions();
+    const readMachineResourceRecovery = React.useContext(PluginSurfaceMachineRecoveryContext)?.readResourceRecovery;
     const destinationRowRenderer = usePluginDestinationRowRenderer();
     const findRegistrationHost = useFindSurfaceRegistrationHost();
     const mediaStage = usePluginUiMediaStage();
@@ -1363,6 +1365,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 pageChrome: hostPageChrome,
                 ...(hostStateSize === undefined ? {} : { stateSize: hostStateSize }),
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
+                ...(readMachineResourceRecovery ? { readMachineResourceRecovery } : {}),
                 ...(detailsPaneBinding === null ? {} : { detailsPane: detailsPaneBinding }),
                 ...(paneHeaderBinding === null ? {} : { paneHeader: paneHeaderBinding }),
             },
@@ -1376,6 +1379,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             props.entityDragBinding,
             hostStateSize,
             hostQuietStateActions,
+            readMachineResourceRecovery,
             detailsPaneBinding,
             paneHeaderBinding,
             hostPalette,
@@ -2116,6 +2120,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         surfaceTarget: surfaceScope.declared && surfaceScope.targetKind === 'project' ? projectContext?.target : undefined,
     });
     const openMachinePicker = usePluginMachineExecutionOriginPickerOpener(mountedPluginId);
+    const addMachineAction = useAddMachineAction(router);
     // Unverified or offline, the recovery is the same: retry, or choose another Machine (lab: nothing is a dead end).
     const selectionOffline = isPluginSurfaceSelectionOffline(pluginExecution.selection);
     const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
@@ -3225,6 +3230,21 @@ function PluginSurfaceHostMount(props: Readonly<(
         facts: controllerFacts,
         ...(effectiveControllerBinding ? { binding: effectiveControllerBinding } : {}),
     });
+    const describeUnreachableMachine = controller.describeUnreachableMachine;
+    const sourceCause = needsMachineExecution
+        ? resolvePluginSurfaceSourceCause(pluginExecution.selection.state, pluginExecution.selection.loading) : null;
+    const resourceMachineRecovery = React.useMemo(() => ({
+        ...machineRecovery,
+        readResourceRecovery() {
+            const notice = describeUnreachableMachine?.();
+            if (!notice) return undefined;
+            const action = notice.addMachine ? addMachineAction
+                : openMachinePicker && sourceCause === 'required'
+                    ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
+                    : machineRecovery?.retry;
+            return { description: notice.sentence, action };
+        },
+    }), [addMachineAction, describeUnreachableMachine, machineRecovery, openMachinePicker, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
         if (!machineId || !accountLifetime?.isCurrent()) return;
         // The incumbent reverse RPC socket belongs to the applied Home. A
@@ -4438,9 +4458,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         {/* A page's own Machine chip already says it is connecting, and the page's states say what waits on it; a
             notice floating over the page would cover its footer and Load more. */}
         {machineConnectionPending && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
-        <PluginSurfaceSourceCauseContext.Provider value={needsMachineExecution
-            ? resolvePluginSurfaceSourceCause(pluginExecution.selection.state, pluginExecution.selection.loading) : null}>
-        <PluginSurfaceMachineRecoveryContext.Provider value={machineRecovery}>
+        <PluginSurfaceSourceCauseContext.Provider value={sourceCause}>
+        <PluginSurfaceMachineRecoveryContext.Provider value={resourceMachineRecovery}>
             {/* Always mounted: an upload starting after first paint must not remount the surface. */}
             <PluginArtifactHostingStatusProvider isCurrent={controller.isCurrent}
                 completion={accountHosting?.owner === controller ? accountHosting.completion : null}>

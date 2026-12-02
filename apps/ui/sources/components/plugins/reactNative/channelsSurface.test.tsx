@@ -1407,6 +1407,32 @@ describe('Channels settings surface (real source, mounted)', () => {
     };
   }
 
+  it.each(['app page', 'settings'] as const)('offers host Machine recovery from the Channels %s', async (entry) => {
+    const adapter = createRealMountChannelsHostApi({
+      isDaemonReachable: () => false,
+      readResource: vi.fn(),
+    });
+    const openMachineSetup = vi.fn();
+    const { presentationHost } = createChannelsBrandPresentationHost({});
+    const hostPresentation = { ...(presentationHost as object),
+      readMachineResourceRecovery: () => ({
+        description: 'Add a machine to continue.',
+        action: { label: 'Add a machine', onPress: openMachineSetup, testID: 'host-add-machine' },
+      }),
+    };
+    const surface = entry === 'app page' ? adapter.getSurfaceContext() : createChannelsSettingsSurfaceContextFixture({
+      machineConnectionPending: false, machineExecutionReady: false, requesterExecutionReady: true,
+    });
+    try {
+      renderer = await renderChannelsSurface(adapter.api as never, surface, hostPresentation, undefined, '');
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Resource execution is unavailable');
+      await act(async () => { findPressableByTestId(renderer!, 'host-add-machine').props.onPress(); });
+      expect(openMachineSetup).toHaveBeenCalledOnce();
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it('opens the Account-local policy editor during a real mounted daemon outage and returns online on reconnect', async () => {
     const connection = offlineConnectionStateRow();
     const binding = offlineBindingStateRow();

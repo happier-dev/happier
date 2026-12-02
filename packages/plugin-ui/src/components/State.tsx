@@ -1,7 +1,7 @@
 import { useContext, useMemo, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiResourceSnapshot } from '../hostApi/resourceStore.js';
+import type { PluginUiResourceError, PluginUiResourceSnapshot } from '../hostApi/resourceStore.js';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { PluginUiSurfaceNoticeContext, useClaimedPluginUiSurfaceNotice, useReportSurfaceStateContent } from '../presentationHost/surfaceNotice.js';
@@ -164,6 +164,8 @@ export type EmptyStateProps = StateCopyProps & Readonly<{
 export type ErrorStateProps = StateCopyProps & Readonly<{
   kind?: 'error' | 'unavailable' | 'denied';
   layout?: 'centered' | 'line';
+  /** Presents a settled Resource prerequisite with the mount's recovery, when available. */
+  resourceError?: PluginUiResourceError;
   /**
    * Diagnostic detail for a support or expert reader — a code, a diagnostic.
    * It sits behind a collapsed "Details" disclosure under the state and is
@@ -437,6 +439,13 @@ function useStateScene(
   );
 }
 
+function useResourceReadinessFailure(error: PluginUiResourceError | undefined, translate: ReturnType<typeof usePluginTranslation>) {
+  const host = useOptionalPluginUiPresentationHost();
+  if (error?.readinessCause === undefined) return undefined;
+  return (error.readinessCause === 'machine_not_ready' ? host?.readMachineResourceRecovery?.() : undefined)
+    ?? { description: translate('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.') };
+}
+
 /**
  * The resource could not be resolved.
  *
@@ -448,7 +457,8 @@ function useStateScene(
  */
 export function ErrorState(props: ErrorStateProps): ReactElement {
   const translate = usePluginTranslation();
-  const retry = props.onRetry && props.action === undefined ? {
+  const readiness = useResourceReadinessFailure(props.resourceError, translate);
+  const retry = !readiness && props.onRetry && props.action === undefined ? {
     label: props.retryLabel ?? translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'),
     onPress: props.onRetry,
   } : undefined;
@@ -458,12 +468,12 @@ export function ErrorState(props: ErrorStateProps): ReactElement {
       testID={props.testID}
       title={props.title}
       titleKey={props.titleKey}
-      description={props.description}
-      descriptionKey={props.descriptionKey}
+      description={readiness?.description ?? props.description}
+      descriptionKey={readiness ? undefined : props.descriptionKey}
       size={props.layout === 'line' ? 'line' : props.size}
       accessibilitySemantics={props.accessibilitySemantics}
       details={props.details}
-      action={retry}
+      action={props.action === undefined ? readiness?.action ?? retry : undefined}
       actionSlot={props.action}
     />
   );
@@ -789,6 +799,7 @@ export function State({
   children,
 }: StateProps): ReactElement | null {
   const translate = usePluginTranslation();
+  const readiness = useResourceReadinessFailure(resource?.value === undefined ? undefined : resource.error, translate);
   if (resource?.value !== undefined) {
     const retained = isEmpty
       ? empty ?? <EmptyState title={translate(STATE_EMPTY_TRANSLATION_KEY, 'Nothing to show')} />
@@ -799,11 +810,12 @@ export function State({
       {refreshing || resource.error || resource.freshness === 'stale' ? (
         <FreshnessLine
           busy={refreshing}
-          reason={resource.error?.message ?? (refreshing
+          reason={readiness?.description ?? (refreshing
             ? translate(STATE_REFRESHING_TRANSLATION_KEY, 'Refreshing plugin content')
             : translate(STATE_STALE_TRANSLATION_KEY, 'Plugin content may be out of date'))}
           tone={resource.error ? 'warning' : 'neutral'}
-          action={onRetry ? { label: translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'), onPress: () => { void onRetry(); } } : undefined}
+          action={readiness?.action ?? (!readiness && onRetry
+            ? { label: translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'), onPress: () => { void onRetry(); } } : undefined)}
         />
       ) : null}
     </>;
@@ -815,7 +827,7 @@ export function State({
     if (error !== undefined) {
       return <>{typeof error === 'function' ? error(resource) : error}</>;
     }
-    return <ErrorState title={translate(STATE_ERROR_TRANSLATION_KEY, 'Something went wrong')} onRetry={onRetry} />;
+    return <ErrorState title={translate(STATE_ERROR_TRANSLATION_KEY, 'Something went wrong')} resourceError={resource.error} onRetry={onRetry} />;
   }
   return <>{empty ?? <EmptyState title={translate(STATE_EMPTY_TRANSLATION_KEY, 'Nothing to show')} />}</>;
 }

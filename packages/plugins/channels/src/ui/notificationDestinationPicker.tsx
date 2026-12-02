@@ -69,7 +69,8 @@ function ProviderDestinations(props: Readonly<{
   const parsed = resource.value === undefined ? null : parseConnectionsResource(resource.value);
   if (resource.error !== undefined) return <ErrorState kind="unavailable"
     title={t('plugins.channels.surface.connectionsUnavailable', 'Connections could not be loaded')}
-    description={resource.error.message} />;
+    resourceError={resource.error}
+    details={hostRefusalDetails(resource.error)} />;
   if (parsed === null) return <LoadingState title={t('plugins.channels.surface.loadingConnections', 'Loading connections')} />;
   if (parsed.kind === 'invalid') return <ErrorState kind="error"
     title={t('plugins.channels.surface.connectionsInvalid', 'Connections could not be read')} />;

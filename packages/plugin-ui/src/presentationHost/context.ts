@@ -249,6 +249,11 @@ export type PluginUiPaneHeaderHost = Readonly<{
  * navigation roots, or modal/portal infrastructure.
  */
 export type PluginUiPresentationHost = Readonly<{
+  /** Presentation and recovery of a Machine prerequisite already classified by the Resource owner. */
+  readMachineResourceRecovery?(): Readonly<{
+    description: string;
+    action?: Readonly<{ label: string; onPress(): void; testID?: string }>;
+  }> | undefined;
   /** The same selected-subject controller core resource pages use; no plugin-only attachment owner. */
   renderAutomationsSection?(props: AutomationsSectionProps): ReactNode;
   /** The incumbent picker owns demand and contributed list reads. */

@@ -137,7 +137,7 @@ function usePluginResourceBinding(
   return { entry, enabled, active, readiness, refresh };
 }
 
-function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiHostReadiness) {
+function usePluginResourceReadinessPresentation<T>({ pending, ready, cause }: PluginUiHostReadiness) {
   return useMemo(() => {
     let previous: PluginUiResourceProjectionSnapshot<T> | undefined;
     let presented: PluginUiResourceProjectionSnapshot<T> | undefined;
@@ -157,6 +157,7 @@ function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiH
           // readiness prevents dispatch, so consumers can use their Account read.
           error: Object.freeze({
             code: 'unavailable',
+            ...(cause === undefined ? {} : { readinessCause: cause }),
             message: 'Resource execution is unavailable',
             diagnostics: Object.freeze(['host_api_method_unavailable:readResource']),
           }),
@@ -167,7 +168,7 @@ function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiH
       previous = state;
       return presented;
     };
-  }, [pending, ready]);
+  }, [pending, ready, cause]);
 }
 
 function usePluginResourceResult(

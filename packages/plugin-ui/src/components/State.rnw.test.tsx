@@ -77,7 +77,8 @@ describe('plugin-ui resource state renders real React Native semantics', () => {
       await mount.render(<PluginUiProvider hostApi={hostApi} context={context}><Harness /><Refresh /></PluginUiProvider>);
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="refresh-resource"]')?.click(); });
       expect(mount.container.querySelector('[data-testid="hook-content"]')?.textContent).toBe('Ready');
-      expect(mount.container.textContent).toContain('Machine offline');
+      expect(mount.container.textContent).toContain('Plugin content may be out of date');
+      expect(mount.container.textContent).not.toContain('Machine offline');
     } finally { mount.unmount(); }
     function Refresh() {
       const { refresh } = usePluginResource('reviews');
@@ -108,7 +109,8 @@ describe('plugin-ui resource state renders real React Native semantics', () => {
       expect(mount.container.textContent).toContain('Contenu à actualiser');
       await mount.render(render({ value, freshness: 'stale', pending: 'idle', subscription: 'reconnecting', error: { code: 'unavailable', message: 'Machine offline' } }));
       expect(mount.container.querySelector('[data-testid="retained"]')).toBe(retained);
-      expect(mount.container.textContent).toContain('Machine offline');
+      expect(mount.container.textContent).toContain('Contenu à actualiser');
+      expect(mount.container.textContent).not.toContain('Machine offline');
       expect(mount.container.querySelector('[role="progressbar"]')).toBeNull();
       await mount.render(render({ value, freshness: 'fresh', pending: 'idle', subscription: 'ended' }));
       expect(mount.container.querySelector('[data-testid="retained"]')).toBe(retained);
