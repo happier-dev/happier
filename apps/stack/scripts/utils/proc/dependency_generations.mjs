@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -88,6 +88,9 @@ export async function createDependencyGeneration(installDir, { genRoot: target, 
   const genRoot = target ? resolve(target) : join(resolveDependencyGenerationContainer(root), name);
   const projects = await readProjectDirs(root);
   const spine = new Set(['']);
+  // Publication locks and generation records belong to the staging install.
+  // Keep the basis's tracked .project inputs without borrowing its scratch.
+  if (existsSync(join(root, '.project'))) spine.add('.project');
   for (const project of projects) {
     for (let dir = project; dir && dir !== '.'; dir = dirname(dir)) spine.add(dir);
   }
@@ -95,6 +98,7 @@ export async function createDependencyGeneration(installDir, { genRoot: target, 
     await mkdir(join(genRoot, dir), { recursive: true });
     for (const entry of await readdir(join(root, dir))) {
       if (entry === 'node_modules' || (dir === '' && SKIPPED_ROOT_ENTRIES.has(entry))) continue;
+      if (dir === '.project' && entry === 'tmp') continue;
       const child = dir ? join(dir, entry) : entry;
       if (spine.has(child)) continue;
       await symlink(join(root, child), join(genRoot, child));

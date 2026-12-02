@@ -7,8 +7,8 @@ import { dirname, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
-import { moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
+import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
 import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks } from './source_revision_install.mjs';
 import { resolveExpoBin } from '../utils/expo/command.mjs';
 
@@ -73,6 +73,29 @@ async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false
   };
   return { fixture, repoDir, env, installIdentity, prepare };
 }
+
+test('a frozen dependency generation takes its own publication lock while its basis is locked', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-lock-' });
+  const base = fixture.path('base');
+  const genRoot = fixture.path('staging');
+  for (const app of ['ui', 'cli', 'server']) {
+    await mkdir(join(base, 'apps', app), { recursive: true });
+    await writeFile(join(base, 'apps', app, 'package.json'), JSON.stringify({ name: app }));
+  }
+  await writeFile(join(base, 'package.json'), '{"private":true}');
+  await writeFile(join(base, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await mkdir(join(base, '.project', 'tmp'), { recursive: true });
+  await writeFile(join(base, '.project', 'policy.txt'), 'tracked input');
+
+  await withDependencyRefreshLock({ installDir: base, signal: t.signal }, async basis => {
+    await createDependencyGeneration(base, { genRoot });
+    assert.equal(await readFile(join(genRoot, '.project', 'policy.txt'), 'utf8'), 'tracked input');
+    await withDependencyRefreshLock({ installDir: genRoot, wait: false, signal: t.signal }, async staging => {
+      assert.notEqual(await realpath(staging.lockPath), await realpath(basis.lockPath));
+    });
+    assert.equal(existsSync(basis.lockPath), true, 'staging releases only its own lock');
+  });
+});
 
 test('frozen revision UI preparation writes its owned installation before publication', async t => {
   const { prepare } = await createWorkspace(t, { uiPostinstall: true, dependencyBin: true });
