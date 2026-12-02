@@ -95,11 +95,15 @@ export async function main(argv = process.argv.slice(2)) {
       'run-id': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
       'source-profile': { type: 'string', default: '' },
+      'require-mysql': { type: 'boolean', default: false },
+      'require-platform': { type: 'boolean', default: false },
+      'require-trust-roots': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
   const sourceProfile = String(values['source-profile'] ?? '').trim();
-  if (sourceProfile && !['integrated', 'stable'].includes(sourceProfile)) throw new Error('Unsupported source validation profile');
+  if (sourceProfile && !['integrated', 'stable', 'hotfix'].includes(sourceProfile)) throw new Error('Unsupported source validation profile');
+  const requiredGates = ['mysql', 'platform', 'trust_roots'].filter((gate) => values[`require-${gate.replaceAll('_', '-')}`] === true);
   const repository = String(values.repository ?? '').trim();
   const workflow = String(values.workflow ?? '').trim();
   const sourceSha = String(values['source-sha'] ?? '').trim();
@@ -136,10 +140,13 @@ export async function main(argv = process.argv.slice(2)) {
     try {
       const download = spawnSync('gh', ['run', 'download', String(run.id), '--repo', repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
       if (download.error || download.status !== 0) throw new Error('Source suite summary unavailable');
-      sourceSuiteReuse = projectSourceSuiteReuse(JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8')), { runId: String(run.id), sourceSha, profile: sourceProfile });
-    } catch {
+      sourceSuiteReuse = projectSourceSuiteReuse(JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8')), { runId: String(run.id), sourceSha, profile: sourceProfile, requiredGates });
+    } catch (error) {
+      if (sourceProfile === 'hotfix') {
+        throw new Error(`Hotfix source evidence unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      }
       // Older CI remains valid ordinary evidence; absent suite proof runs the suite.
-      sourceSuiteReuse = projectSourceSuiteReuse(null, { runId: String(run.id), sourceSha, profile: sourceProfile });
+      sourceSuiteReuse = projectSourceSuiteReuse(null, { runId: String(run.id), sourceSha, profile: sourceProfile, requiredGates });
     } finally { await rm(root, { recursive: true, force: true }); }
   }
   const output = { runId: Number(run.id), runUrl: String(run.html_url ?? ''), sourceSha, sourceBranch };
