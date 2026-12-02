@@ -3,9 +3,11 @@ import type {
 import type {
   QualifiedConnectedAccountProfileV4,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 
+type ServiceConfigurationRead = ReturnType<typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get']['parse']>;
 export type ConnectedAccountServiceConfigurationStatusByModeId = Readonly<
-  Record<string, 'ready' | 'configurationRequired' | undefined>
+  Record<string, ServiceConfigurationRead['configuration']['status'] | Readonly<{ failure: unknown }> | undefined>
 >;
 
 export function isConnectedAccountServiceConfigurationBlocked(

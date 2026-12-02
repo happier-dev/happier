@@ -69,6 +69,7 @@ import {
 import {
     resolveQualifiedConnectedAccountLabel,
 } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import type { ConnectedAccountServiceConfigurationStatusByModeId } from '@/sync/domains/connectedServices/configurationReadiness';
 import {
     runConnectedAccountAuthenticationAction,
     listPendingConnectedAccountAuthenticationActions,
@@ -129,11 +130,6 @@ type ServiceDescription = Extract<
     { status: 'described' }
 >;
 type ConfigurationDescription = ReturnType<typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get']['parse']>;
-type ServiceConfigurationStatus =
-    ConfigurationDescription['configuration']['status'];
-type ServiceConfigurationStatusByModeId = Readonly<
-    Record<string, ServiceConfigurationStatus | undefined>
->;
 type PendingIntent =
     | Readonly<{
         kind: 'connect';
@@ -247,9 +243,9 @@ function useConnectedAccountControllerLifetime(operationAbortControllerRef?: Rea
 
 type ServiceConfigurationObservation = Readonly<{
     description: ServiceDescription;
-    statuses: ServiceConfigurationStatusByModeId;
+    statuses: ConnectedAccountServiceConfigurationStatusByModeId;
 }>;
-const emptyServiceConfigurationStatuses: ServiceConfigurationStatusByModeId = Object.freeze({});
+const emptyServiceConfigurationStatuses: ConnectedAccountServiceConfigurationStatusByModeId = Object.freeze({});
 
 type ConnectedAccountServiceControllerProps = Readonly<{
     params: ReturnType<typeof useLocalSearchParams>;
@@ -890,7 +886,7 @@ const ConnectedAccountServiceController = React.memo(
                 try {
                     const execution = await executeAction('connectedServices.configuration.get',
                         { service: result.service, modeId: mode.id }, { signal });
-                    if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
+                    if (!execution.ok) return [mode.id, { failure: createActionExecuteFailureError(execution) }] as const;
                     const configurationResult = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(execution.result);
                     const current =
                         configurationResult.target.kind === 'service'
@@ -908,10 +904,7 @@ const ConnectedAccountServiceController = React.memo(
                     ] as const;
                 } catch (error) {
                     if (signal.aborted) throw error;
-                    return [
-                        mode.id,
-                        'configurationRequired',
-                    ] as const;
+                    return [mode.id, { failure: error }] as const;
                 }
             }),
         ).then(entries => {

@@ -59,6 +59,7 @@ export function renderCollectionFrame(frame: string): React.ReactNode | null {
         case 'A5': case 'A5p': return <CollectionFrame presentation="list" settled />;
         case 'D1': case 'D1p': return <DetailFrame accountKey="chatgpt:personal" />;
         case 'D2': case 'D2p': return <DetailFrame accountKey="chatgpt:team" />;
+        case 'configuration-refused': return <DetailFrame accountKey="chatgpt:personal" configurationRefused />;
         case 'MT': return <MeterBoard />;
         default: return null;
     }
@@ -355,7 +356,7 @@ function uiGroup(group: QualifiedConnectedAccountGroupV4): QualifiedConnectedAcc
     return fromQualifiedGroup(group, group.ref.service);
 }
 
-function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt:team' }>) {
+function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt:team'; configurationRefused?: boolean }>) {
     const model = useCastModel();
     const phone = useDeviceType() === 'phone';
     const signedOut = props.accountKey === 'chatgpt:team';
@@ -375,6 +376,10 @@ function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt
             providerAccountId={shown.accountId}
             planLabel={usage.plan}
             status={profile.status}
+            serviceConfigurations={props.configurationRefused ? [{
+                modeId: 'enterprise', title: 'Enterprise sign-in', blocked: true,
+                failureReason: t('connectedServices.errors.accountServiceUnavailable'), onConfigure: noop,
+            }] : undefined}
             groups={[uiGroup(POOLS[1]!)]}
             agentDefaults={{
                 choices: [

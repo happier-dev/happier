@@ -3833,8 +3833,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             : command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-configuration-settings:oauth')).not.toBeNull());
-        // Canonical text boundary emits keys: this is the displayed blocked state, not copy wording.
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('common.blocked');
+        // The rejected passive read keeps its typed reason on the exact settings row.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connectedServices.errors.accountServiceUnavailable'));
         // Service configuration belongs to the Account catalog. A descriptor without
         // its current Account lifetime cannot authorize a native read as a fallback.
         expect(controlCommands.filter(command => command.operation === 'readConfiguration')).toEqual([]);

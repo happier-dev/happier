@@ -496,12 +496,18 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                         serviceConfigurationStatusByModeId: props.serviceConfigurationStatusByModeId,
                     }),
                 } : {})}
-                serviceConfigurations={props.onConfigureService ? props.modes.filter((mode) => mode.configuration?.scope === 'service').map((mode) => ({
-                    modeId: mode.id,
-                    title: resolveConnectedAccountModeTitle(mode, props.localize),
-                    blocked: isConnectedAccountServiceConfigurationBlocked(props.serviceConfigurationStatusByModeId, mode.id),
-                    onConfigure: () => props.onConfigureService?.(mode.id),
-                })) : undefined}
+                serviceConfigurations={props.onConfigureService ? props.modes.filter((mode) => mode.configuration?.scope === 'service').map((mode) => {
+                    const observation = props.serviceConfigurationStatusByModeId?.[mode.id];
+                    return {
+                        modeId: mode.id,
+                        title: resolveConnectedAccountModeTitle(mode, props.localize),
+                        blocked: isConnectedAccountServiceConfigurationBlocked(props.serviceConfigurationStatusByModeId, mode.id),
+                        ...(typeof observation === 'object' ? {
+                            failureReason: resolveConnectedServiceSettingsErrorMessage(observation.failure, { phase: 'load', serviceName: props.title }),
+                        } : {}),
+                        onConfigure: () => props.onConfigureService?.(mode.id),
+                    };
+                }) : undefined}
                 // Pools apply only when this service has a pool source at all;
                 // an empty array still renders the section with its empty state.
                 {...(poolsAvailable ? {

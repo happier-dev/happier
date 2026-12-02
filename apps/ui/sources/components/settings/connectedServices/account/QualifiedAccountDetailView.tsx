@@ -119,6 +119,7 @@ export type QualifiedAccountDetailViewProps = Readonly<{
         modeId: string;
         title: string;
         blocked: boolean;
+        failureReason?: string;
         onConfigure: () => void;
     }>[];
     onDisconnect?: () => void | Promise<void>;
@@ -524,7 +525,7 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             key={configuration.modeId}
                             testID={`connected-service-configuration-settings:${configuration.modeId}`}
                             title={t('connectedServices.account.configurationTitle')}
-                            detail={[configuration.title, configuration.blocked ? t('common.blocked') : null].filter(Boolean).join(' · ')}
+                            detail={[configuration.title, configuration.failureReason ?? (configuration.blocked ? t('common.blocked') : null)].filter(Boolean).join(' · ')}
                             disabled={props.configurationDisabled}
                             onPress={configuration.onConfigure}
                         />
