@@ -91,8 +91,10 @@ it.each(['actionPopup', 'optionsPage'] as const)('captures an admitted persisten
             .toMatchObject({ status: 'dispatched' });
         expect(await context?.captureSnapshot?.({ ...view, navigationGeneration: 0, contextId: 'snapshot' }))
             .toMatchObject({ visibleText: 'Extension control', sourceViewId: view.viewId });
-        expect(control?.getCommandAccessFailure?.({ ...view, commandId: 'guest-access' },
-            { machineAdmission: { role: 'use', actorAccountId: 'guest', custodianAccountId: 'owner' } }))
+        expect(control?.getCommandAccessFailure?.({ ...view, commandId: 'guest-access' }, {
+            machineAdmission: { role: 'use', actorAccountId: 'guest', custodianAccountId: 'owner',
+                machineId: 'machine', installationId: 'installation', encryptionMode: 'plain' },
+        }))
             .toMatchObject({ status: 'failed', error: { code: 'profile_policy_denied' } });
         const openInNextSession = () => control?.extensions?.execute(kind === 'actionPopup' ? 'browser.extensions.openActionPopup' : 'browser.extensions.openOptions',
             { machineId: 'machine', browserSessionId: 'next-session', viewId: 'next-view', profileId: profile.profileId,
