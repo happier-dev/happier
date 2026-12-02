@@ -95,16 +95,22 @@ export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'o
         };
         return adapter;
     }
-    const parser = schema instanceof z.core.$ZodType
-        ? schema
-        : createPluginJsonSchemaZodObjectAdapter(schema);
-    const jsonSchema = projectMcpToolInputJsonSchema(zodSchemaToJsonSchemaObject(parser, { target: 'draft-7', reused: 'ref' }));
+    const declaredZodSchema = schema instanceof z.core.$ZodType;
+    const parser = declaredZodSchema ? schema : createPluginJsonSchemaZodObjectAdapter(schema);
+    const projectInput = () => projectMcpToolInputJsonSchema(zodSchemaToJsonSchemaObject(parser, { target: 'draft-7', reused: 'ref' }));
+    // Validate externally declared plugin schemas at admission. For host-owned
+    // parsers, names and direct calls do not consume the discovery document.
+    let jsonSchema = declaredZodSchema ? undefined : projectInput();
     // MCP SDK 1.25 recognizes an object definition before projecting discovery.
     // Parsing remains pass-through, including omitted/non-object arguments:
     // canonical Action dispatch owns validation and typed field repair.
     const adapter: z.ZodMiniType = z.looseObject({});
     adapter._zod.run = z.unknown()._zod.run;
-    adapter._zod.processJSONSchema = (_ctx, json) => { Object.assign(json, jsonSchema); json.type = 'object'; };
+    adapter._zod.processJSONSchema = (_ctx, json) => {
+        jsonSchema ??= projectInput();
+        Object.assign(json, jsonSchema);
+        json.type = 'object';
+    };
     return adapter;
 }
 

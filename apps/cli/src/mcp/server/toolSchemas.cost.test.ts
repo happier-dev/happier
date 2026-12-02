@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 
 describe('Session MCP input schema preparation cost', () => {
-    it('converts a static schema once per supplied context shape across Sessions', () => {
+    it('converts static schemas on discovery, once per supplied context shape across Sessions', () => {
         let conversions = 0;
         const field = z.string();
         // Instrument the external Zod conversion boundary with the string's real JSON shape.
@@ -14,12 +14,15 @@ describe('Session MCP input schema preparation cost', () => {
             actionToolNameToId: new Map([['session_fixture', 'session.get']]) };
         const prepare = (sessionId = '') => prepareHappierMcpToolInventory({ inventory, sessionId }).registrations[0]!.meta.inputSchema;
         const prepared = ['one', 'two', 'three'].map(prepare);
-        expect(conversions).toBe(1);
-        for (const schema of prepared) expect(z.toJSONSchema(schema).required ?? []).not.toContain('sessionId');
         const unbound = prepare();
-        expect(conversions).toBe(2);
+        expect(prepared[0]!.safeParse({ sessionId: 'target' })).toMatchObject({
+            success: true, data: { sessionId: 'target' },
+        });
+        expect(conversions).toBe(0);
+        for (const schema of prepared) expect(z.toJSONSchema(schema).required ?? []).not.toContain('sessionId');
+        expect(conversions).toBe(1);
         expect(z.toJSONSchema(unbound).required).toContain('sessionId');
-        prepare('four');
+        expect(z.toJSONSchema(prepare('four')).required ?? []).not.toContain('sessionId');
         expect(conversions).toBe(2);
     });
 });
