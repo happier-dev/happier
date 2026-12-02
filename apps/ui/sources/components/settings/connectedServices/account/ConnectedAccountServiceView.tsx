@@ -429,20 +429,19 @@ const ConnectedAccountServiceController = React.memo(
         ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
             && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
         : null;
-    const vercelKeyReconnect = service?.pluginId === 'happier.machine.vercel' && service.localId === 'vercel-account'
-        ? declaredAuthentication?.modes.find(mode => mode.kind === 'manual' && mode.id === reconnectedAccount?.authenticationModeId)
-        : undefined;
-    const reconnectFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: vercelKeyReconnect !== undefined });
-    const defaultReconnectMode = vercelKeyReconnect && declaredAuthentication?.modes.find(mode =>
+    const savedManualMode = declaredAuthentication?.modes.find(mode =>
+        mode.kind === 'manual' && mode.id === reconnectedAccount?.authenticationModeId);
+    const defaultReconnectMode = savedManualMode && declaredAuthentication?.modes.find(mode =>
         mode.kind === 'oauthAuthorizationCode' && mode.id === declaredAuthentication.defaultModeId);
+    const reconnectFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: defaultReconnectMode !== undefined });
     const reconnectOAuthMode = service && defaultReconnectMode?.kind === 'oauthAuthorizationCode'
         && reconnectFeatures.status === 'ready' && resolveConnectedAccountPublicOAuthClient({
             service, modeId: defaultReconnectMode.id, defaultScopes: defaultReconnectMode.scopes,
             clients: reconnectFeatures.features.capabilities.connectedServices.publicOAuthClients,
         }) ? defaultReconnectMode : null;
     const waitingForReconnectMethods = Boolean(defaultReconnectMode) && reconnectFeatures.status === 'loading';
-    const offersFreshOAuth = reconnectOAuthMode !== null && activeModeId !== vercelKeyReconnect?.id;
-    const defersKeyReconnect = waitingForReconnectMethods || offersFreshOAuth;
+    const offersFreshOAuth = reconnectOAuthMode !== null && activeModeId !== savedManualMode?.id;
+    const defersManualReconnect = waitingForReconnectMethods || offersFreshOAuth;
     const reconnectDirectMode = declaredAuthentication?.modes.find(mode => mode.id === reconnectedAccount?.authenticationModeId
         && isAccountDirectConnectedAccountModeV1(mode)) ?? null;
     const hasAccountDirectSetup = panelIntent?.kind === 'add'
@@ -450,7 +449,7 @@ const ConnectedAccountServiceController = React.memo(
         : reconnectDirectMode !== null;
     const accountDirectMode = panelIntent?.kind === 'add'
         ? hasAccountDirectSetup && isAccountDirectConnectedAccountModeV1(selectedSetupMode) ? selectedSetupMode : null
-        : reconnectDirectMode;
+        : defersManualReconnect ? null : reconnectDirectMode;
     const accountDirectIdRef = React.useRef<string | null>(null);
     const [busy, setBusy] = React.useState(false);
     // Presentation reads which step failed so it can explain what the person can safely do next.
@@ -1051,7 +1050,7 @@ const ConnectedAccountServiceController = React.memo(
     }, [acceptAttemptResponse, accountLifetime, attempt]);
 
     React.useEffect(() => {
-        if (defersKeyReconnect) return;
+        if (defersManualReconnect) return;
         if (panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
         if ((!description && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
         const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId]);
@@ -1134,7 +1133,7 @@ const ConnectedAccountServiceController = React.memo(
                 discoveredScopeRef.current = null;
             }
         };
-    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersKeyReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, serverId, service]);
+    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, serverId, service]);
 
     const runAuthentication = React.useCallback(async (
         command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command'],
@@ -1447,7 +1446,7 @@ const ConnectedAccountServiceController = React.memo(
     // A fresh method's Ready action owns beginning authentication, including after a method change.
     React.useEffect(() => {
         const panel = panelRef.current;
-        if (!panel || defersKeyReconnect || accountDirectMode || panelStartedRef.current || !service || !description || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
+        if (!panel || defersManualReconnect || accountDirectMode || panelStartedRef.current || !service || !description || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
         if (panel.intent.kind === 'reconnect') {
             panelStartedRef.current = true;
             void beginIntent({ kind: 'reconnect', account: { service, accountId: panel.intent.accountId } });
@@ -1456,7 +1455,7 @@ const ConnectedAccountServiceController = React.memo(
         if (!preparesInitialClientConfiguration || !selectedSetupMode) return;
         panelStartedRef.current = true;
         void beginIntent({ kind: 'connect', service, modeId: selectedSetupMode.id });
-    }, [accountDirectMode, attempt, beginIntent, busy, defersKeyReconnect, description, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
+    }, [accountDirectMode, attempt, beginIntent, busy, defersManualReconnect, description, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
 
     const title = resolveProjectedLocalizedText(description?.descriptor.title, localizeServiceText)
         || (registryEntry
@@ -2038,7 +2037,7 @@ const ConnectedAccountServiceController = React.memo(
         const panelIntent = controllerProps.panel.intent;
         const ranked = panelIntent.kind === 'add'
             ? rankConnectedAccountSetupModes(description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? [], leadModeId)
-            : reconnectOAuthMode && vercelKeyReconnect ? rankConnectedAccountSetupModes([reconnectOAuthMode, vercelKeyReconnect]) : [];
+            : reconnectOAuthMode && savedManualMode ? rankConnectedAccountSetupModes([reconnectOAuthMode, savedManualMode]) : [];
         // Declared methods can be chosen before an execution host is requested.
         // The initial Account-only description is not a native sign-in failure.
         const choosingMethod = panelIntent.kind === 'add' && !hasExplicitAuthenticationIntent

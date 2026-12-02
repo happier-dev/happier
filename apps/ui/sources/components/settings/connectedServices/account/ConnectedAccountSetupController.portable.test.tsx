@@ -464,6 +464,26 @@ it('offers fresh Vercel OAuth before key repair when the Home advertises it', ()
     } finally { await screen.unmount(); }
 }));
 
+it('offers the declared Cloudflare OAuth default before repairing a saved manual account', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(cloudflare, true);
+    const ref = { service: cloudflare, accountId: 'old-cloudflare-token' };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref, status: 'needs_reauth', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: cloudflare, accounts: [profile] } });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [profile] });
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare}
+        reconnectAccountId={ref.accountId} onCancel={() => {}} />);
+    try {
+        // Cloudflare can require a Machine on web. The method choice still leads with OAuth.
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')?.props.accessibilityState?.checked).toBe(true));
+        expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+        expect(fixture.creates).toBe(0);
+    } finally { await screen.unmount(); }
+}));
+
 it('clears the Connect sheet Machine chip when the selected mode is Account placed', () => withPortableSheetBrowser(async () => {
     const fixture = await restoreClaudeBrowserMachineFixture('online', 'add');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
