@@ -14496,8 +14496,8 @@ settingsSession: {
         summary: {
             title: '使用摘要',
             currentStreak: '目前連續活躍',
-            currentStreakSubtitle: ({ count }: { count: number }) => `${count} active days in the last 30`,
-            currentStreakSubtitleForPeriod: ({ count, period }: { count: number; period: string }) => `${count} active days · ${period}`,
+            currentStreakSubtitle: ({ count }: { count: number }) => `近 30 天中有 ${count} 個活躍日`,
+            currentStreakSubtitleForPeriod: ({ count, period }: { count: number; period: string }) => `${count} 個活躍日 · ${period}`,
             thisWeek: '本週',
             thisWeekSubtitle: '近期動能',
             topModel: '常用模型',

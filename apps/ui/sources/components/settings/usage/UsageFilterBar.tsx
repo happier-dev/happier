@@ -14,7 +14,7 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import type { UsageWidgetPageScope } from './usageWidgetPageContext';
-import { USAGE_SCOPE_FILTER_ALL, USAGE_SOURCES_SHOW_AGENTS, USAGE_SOURCES_SHOW_APPS, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
+import { isUsageScopeFilterNarrowed, USAGE_SCOPE_FILTER_ALL, USAGE_SOURCES_SHOW_AGENTS, USAGE_SOURCES_SHOW_APPS, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAgentColor } from './usageAccent';
 import { UsageAgentMark } from './widgets/usageBodyKit';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -44,6 +44,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     coverageIncomplete: boolean;
     scopeFilters: readonly UsageWidgetPageFilter[];
     openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
+    /** Puts every scope back to the page's default; offered beside the chips while one narrows the page. */
+    onClearScope?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
     /** The usage read that tells which cost bases exist has not answered yet. */
     costBasisPending: boolean;
@@ -121,7 +123,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
           showLabel: true,
           valueLabel: value,
           // Your apps narrows the page away from its default Agents, so its chip reads as chosen.
-          active: selected.length > 0 || filter.shown === 'apps',
+          active: isUsageScopeFilterNarrowed(filter),
           // The gap dot comes and goes with coverage; its slot stays so the chips beside Sources never move.
           ...(field === 'sources' ? { reservePresence: true } : {}),
           ...(field === 'sources' && coverageIncomplete ? { presence: 'attention' as const } : {}),
@@ -237,12 +239,28 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
         : null,
     [phone, props.showPeriod, periodTabs, props.period, props.onPeriodChange, props.testID],
   );
+  // One press puts every scope back (lab d2filter-ON): it stands after the chips it clears, only while one narrows the
+  // page. A phone's Filters sheet keeps each scope's All row instead.
+  const narrowed = filters.some(filter => filter.active);
+  const { onClearScope } = props;
+  const clearFilter = React.useMemo(
+    (): SelectionListFilter | null => condensed || !narrowed || !onClearScope ? null : {
+      id: 'clear',
+      label: t('usage.board.page.clearFiltersLabel'),
+      valueLabel: t('usage.board.page.clearFilters'),
+      muted: true,
+      onClear: onClearScope,
+      testID: `${props.testID}.clear`,
+    },
+    [condensed, narrowed, onClearScope, props.testID],
+  );
   const chips = (
     <>
       {periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : null}
       {scopeChooser ? <SelectionListFilterChip filter={scopeChooser} currentUiContextCommandScope={scopeChooser.testID} /> : filters.map((filter) => (
         <SelectionListFilterChip key={filter.id} filter={filter} currentUiContextCommandScope={filter.testID} />
       ))}
+      {clearFilter ? <SelectionListFilterChip filter={clearFilter} currentUiContextCommandScope={clearFilter.testID} /> : null}
     </>
   );
   const metricToggle = props.onMetricChange && props.metricOptions.length > 0 ? (

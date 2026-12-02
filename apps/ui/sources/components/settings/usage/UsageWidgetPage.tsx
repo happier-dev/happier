@@ -51,7 +51,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
-import { USAGE_SCOPE_FILTER_ALL, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
+import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageAppsNothingRecorded } from './UsageAppsNothingRecorded';
@@ -447,12 +447,17 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const appEnvironments = useUsageAppEnvironments(props.sessionId === undefined ? props.authority ?? null : null);
   const scopeFilters = useUsageWidgetPageFilters(page, filterSlices, props.sessionId !== undefined, props.authority?.scope.serverId ?? '',
     appEnvironments);
-  const filterCommands = React.useMemo(() => scopeFilters.flatMap(filter => filter.options.map(option => ({
+  const setPageScope = page.setScope;
+  const filterCommands = React.useMemo(() => [...scopeFilters.flatMap(filter => filter.options.map(option => ({
     field: filter.field,
     id: option.id,
     title: `${filter.title}: ${option.label}`,
     invoke: (context?: ActionExecutorContext) => filter.select(option.id, context),
-  }))), [scopeFilters]);
+  }))),
+    // Clear is one more scope choice: one write back to every default, published while a scope narrows the page.
+    ...(scopeFilters.some(isUsageScopeFilterNarrowed) ? [{ ...USAGE_SCOPE_CLEAR_COMMAND, title: t('usage.board.page.clearFiltersLabel'),
+      invoke: (context?: ActionExecutorContext) => setPageScope(clearedUsageScope(), context) }] : []),
+  ], [scopeFilters, setPageScope]);
   const pageReadRetry = useUsageWidgetPageRetry();
   const homeUnavailable = useActiveHomeUnavailable();
   const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod);
@@ -477,6 +482,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const admittedFilters = React.useMemo(() => scopeFilters.map(filter => ({
     ...filter, select: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => selectFilter(filter.field, id, context, invocation),
   })), [scopeFilters, selectFilter]);
+  const clearScope = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+    void selectFilter(USAGE_SCOPE_CLEAR_COMMAND.field, USAGE_SCOPE_CLEAR_COMMAND.id, context, invocation);
+  }, [selectFilter]);
   const drill = React.useMemo(() => usageDrillFromPageFilters(admittedFilters), [admittedFilters]);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
   const { theme } = useUnistyles();
@@ -530,6 +538,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     coverageIncomplete={facts.coverageIncomplete}
     scopeFilters={admittedFilters}
     openScopeFilter={openScopeFilter}
+    onClearScope={clearScope}
     onPeriodChange={selectPeriod}
     onCostBasisChange={selectCostBasis}
     costBasisOptions={costBasisOptions}
@@ -541,7 +550,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     // One Session is read over its whole life: a period choice would only cut it short.
     showPeriod={props.sessionId === undefined}
     testID="usage-filters"
-  />, [page.period, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, selectPeriod, selectCostBasis, costBasisOptions,
+  />, [page.period, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
     costBasisPending, metricOptions, metric, metricPending, changeMetric, props.sessionId]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.

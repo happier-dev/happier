@@ -223,8 +223,14 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const hasIntervals = props.intervals.some(interval => interval.kind !== 'point');
   const lanesLayout = props.layout === 'lanes';
   const fullLabel = (interval: IntervalTimelineInterval) => interval.labelLead ? `${interval.labelLead} ${interval.label}` : interval.label;
+  // An end that reads as its start (a span shorter than the labels resolve) says nothing new: the row keeps the start.
+  const rowEnd = (interval: IntervalTimelineInterval) => {
+    if (interval.kind === 'point') return '';
+    const end = format(interval.end, interval.endLabel);
+    return end === format(interval.start, interval.startLabel) ? '' : end;
+  };
   const rowValues = (interval: IntervalTimelineInterval) => [...(lanesLayout ? [interval.lane ?? ''] : []), fullLabel(interval), format(interval.start, interval.startLabel),
-    ...(hasIntervals ? [interval.kind === 'point' ? '' : format(interval.end, interval.endLabel)] : []), interval.annotation ?? ''];
+    ...(hasIntervals ? [rowEnd(interval)] : []), interval.annotation ?? ''];
   const describe = (interval: IntervalTimelineInterval) => [fullLabel(interval), interval.flag, lanesLayout ? interval.lane : null, `${startLabel}: ${format(interval.start, interval.startLabel)}`,
     interval.kind === 'point' ? null : `${endLabel}: ${format(interval.end, interval.endLabel)}`, interval.value, interval.annotation, props.basis].filter(Boolean).join(', ');
   const selected = props.intervals.find((interval) => interval.id === selectedId);

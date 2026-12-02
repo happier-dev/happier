@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
 import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -98,7 +99,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const facts = KIND_ORDER.flatMap((kind) => (props.slice.costFactTotals ?? []).filter((fact) => fact.kind === kind &&
       (fact.kind === 'unpriced'
         ? fact.eventCount > 0 || (resolveUsageMeasuredTokens(fact.tokens).total ?? 0) > 0
-        : fact.eventCount > 0 || fact.amountUsd !== null && fact.amountUsd > 0)
+        // A zero-token tariff is no price: it never reads as API money (lab fidelity D15).
+        : isMonetaryUsageFact(fact) && (fact.eventCount > 0 || fact.amountUsd !== null && fact.amountUsd > 0))
   ));
   // The lead is the page cost. When exactly one displayed fact is that same money (its kind, its currency and its
   // amount), the lead says it once and carries that fact's token basis; the fact is not said again beneath it (design

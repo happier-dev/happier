@@ -1092,6 +1092,40 @@ describe('one selected money basis across Usage bodies', () => {
     }
     expect(frame.read()).toContain(reason);
   });
+  it('says no API-price value when only a zero-token row carries an API figure (lab fidelity D15)', async () => {
+    const props = mountedCosts('all');
+    const query = normalizeUsageQuery({ ...props.query, metric: 'tokens' });
+    const source = props.slice.accounting!;
+    const none = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+    // One unpriced model carries every token; a zero-token row is priced at $0 as an aggregation identity only.
+    const accounting = repriceUsageAnalyticsResponse({ ...source, contributions: source.contributions!.map((row, index) =>
+      index === 1 ? { ...row, tokens: none } : row) }, bundledUsageModelPriceCatalog, {}, query.costBasis);
+    const slice = resolveUsagePageAggregation({
+      queries: [query], accounting: [{ query, status: 'available', value: accounting }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(slice.costFactTotals?.some(fact => fact.kind === 'api_equivalent' && fact.amountUsd === 0)).toBe(true);
+    const screen = await renderScreen(<>
+      <UsagePeriodSummaryWidget {...props} query={query} slice={slice} id="usage_period_summary" testID="identity-summary" />
+      <UsageCostFactsWidget {...props} query={query} slice={slice} id="usage_cost_facts" testID="identity-facts" />
+    </>);
+    const money = t('usage.board.page.atApiPrices', { amount: '§' }).split('§');
+    expect(screen.getTextContent()).not.toContain(money[1]!.trim());
+    // Cost facts lists no API-price money either; the tokens stay with the unpriced fact.
+    const facts = screen.findAllByType(HappierDataMetric).map(metric => metric.props.testID);
+    expect(facts).not.toContain('identity-facts.fact.api_equivalent');
+    expect(facts).toContain('identity-facts.fact.unpriced');
+    // The same priced fact still says its value when a model has an API price.
+    const priced = repriceUsageAnalyticsResponse({ ...accounting, contributions: accounting.contributions!.map(row =>
+      ({ ...row, modelId: 'claude-haiku-4-5' })) }, bundledUsageModelPriceCatalog, {}, query.costBasis);
+    const pricedSlice = resolveUsagePageAggregation({
+      queries: [query], accounting: [{ query, status: 'available', value: priced }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    await screen.update(<>
+      <UsagePeriodSummaryWidget {...props} query={query} slice={pricedSlice} id="usage_period_summary" testID="identity-summary" />
+      <UsageCostFactsWidget {...props} query={query} slice={pricedSlice} id="usage_cost_facts" testID="identity-facts" />
+    </>);
+    expect(screen.getTextContent()).toContain(money[1]!.trim());
+  });
   it('explains the two missing Reported amounts in the Breakdown rows', async () => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, costBasis: 'reported' });

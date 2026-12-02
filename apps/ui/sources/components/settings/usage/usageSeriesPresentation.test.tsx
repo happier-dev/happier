@@ -95,6 +95,22 @@ describe('usage projection into the shared series renderer', () => {
         expect(series[0]?.sourceDetails?.['0']?.map(part => part.value)).toEqual([null, 12]);
     });
 
+    it('tells apart captures that share a title by how each was counted (lab fidelity D14)', () => {
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const tokens = (total: number) => ({ input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total });
+        // A live capture and its log replay are both "usage" for the same Agent and execution.
+        const project = (paths: readonly ('runtime' | 'native')[]) => usageSourceTimelineSeries({ timeline: [{ bucketStartMs: 0, bucketEndMs: 10,
+            leaders: [{ key: 'codex:local', eventCount: 2, tokens: tokens(63_400), cost, sources: paths.map((path, index) => (
+                { source: path, path, execution: 'happier' as const, eventCount: 1, tokens: tokens(index === 0 ? 63_400 : 0), cost })) }] }],
+            range: null, metric: 'tokens', costSelection: null, dimensionKey: key => key.split(':')[0]!,
+            label: key => key, color: () => 'ink', bucketLabel: String }).series[0]!.sourceDetails!['0']!;
+        const both = project(['native', 'runtime']);
+        expect(new Set(both.map(part => part.label)).size).toBe(2);
+        expect(both.map(part => part.label).join('\n')).toContain(t('usage.board.page.sourceKindFromLogs'));
+        // A capture with no look-alike keeps its plain name.
+        expect(project(['native'])[0]!.label).not.toContain(t('usage.board.page.sourceKindFromLogs'));
+    });
+
     it.each(['tokens', 'cost'] as const)('combines repeated engine source partitions with unique stable lens keys for %s', async (metric) => {
         const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
         const cost = { reportedUsd: 0, estimatedUsd: 9, currency: 'USD' };

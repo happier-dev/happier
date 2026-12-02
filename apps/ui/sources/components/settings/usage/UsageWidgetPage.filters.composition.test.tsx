@@ -641,6 +641,40 @@ describe('mounted Usage page scope commands', () => {
             expect.soft(screen.findAllByType(SurfaceStateCard).some(node => node.props.diagnosticCode === 'action_disabled')).toBe(true);
         } finally { getStorage().setState({ settings }); }
     });
+    it('offers one Clear beside a narrowing scope that puts every scope back (lab fidelity D17)', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-scope-clear.test', accountId: 'account-a' }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort /><RoutedUsagePage />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const filters = () => screen.findAllByType(SelectionListFilterChip).map(node => node.props.filter);
+        const chip = (id: string) => filters().find(filter => filter.id === id);
+        await waitForHomeGovernance(() => expect(chip('machines')?.options
+            .some((option: { id: string }) => option.id === 'machine-a')).toBe(true));
+        await flushHookEffects({ cycles: 40 });
+        // Nothing narrows the page yet: there is nothing to clear.
+        expect(chip('clear')).toBeUndefined();
+        await act(async () => { await chip('machines')!.onChange('machine-a'); });
+        await waitForHomeGovernance(() => expect(chip('machines')?.active).toBe(true));
+        expect(chip('clear')).toBeDefined();
+        await act(async () => { chip('clear')!.onClear(); });
+        await waitForHomeGovernance(() => expect(chip('machines')?.active).toBe(false));
+        expect(chip('clear')).toBeUndefined();
+    });
+
     it('retains unchanged offered filter command IDs while a new period read is pending', async () => {
         let readStarted = createDeferred<void>();
         let readGate = createDeferred<void>();

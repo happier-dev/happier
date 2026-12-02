@@ -9,7 +9,7 @@ import { useAllMachines } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import type { UsageWidgetPageContextState } from './useUsageWidgetPageContext';
-import { toggleUsageScopeSelection } from './usageWidgetPageContext';
+import { toggleUsageScopeSelection, type UsageWidgetPageScope } from './usageWidgetPageContext';
 import { usageSourceAgentId } from '@/sync/domains/usage/usageLabels';
 import { readUsageCoverageGaps, useUsageProjectAnchorOf, useUsageProjectChoiceMachineNames, useUsageProjectOptionFacts, usageMachinePlace, usageAgentTitle, usageSourceTitle, usageCoverageSummary } from './widgets/usageBodyKit';
 import { useUsageWidgetBatchInventorySelection } from './widgets/usageWidgetBatch';
@@ -26,6 +26,17 @@ const FIELD_TITLE = { sources: 'usage.board.page.filterSources', agents: 'usage.
 /** The Sources chooser's exclusive "Show" choice (D33): Agents or Your apps, never both. */
 export const USAGE_SOURCES_SHOW_AGENTS = '\u0000show:agents';
 export const USAGE_SOURCES_SHOW_APPS = '\u0000show:apps';
+
+/** A scope narrows the page while it names a choice, or while Sources shows Your apps instead of the default Agents. */
+export function isUsageScopeFilterNarrowed(filter: Pick<UsageWidgetPageFilter, 'selected' | 'shown'>): boolean {
+    return filter.selected.length > 0 || filter.shown === 'apps';
+}
+/** Clear (lab d2filter-ON) puts every scope back to the page's default in one write. */
+export function clearedUsageScope(): Partial<UsageWidgetPageScope> {
+    return { sources: [], agents: [], machines: [], projects: [] };
+}
+/** Clear's published page command, beside the scope choices' own. */
+export const USAGE_SCOPE_CLEAR_COMMAND = { field: 'scope', id: 'clear' } as const;
 
 /** A choice's name starts a line: source names are composed for mid-sentence use ("usage · Claude"). */
 function sentenceCase(text: string): string {

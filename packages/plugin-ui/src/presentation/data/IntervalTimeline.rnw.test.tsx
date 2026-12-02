@@ -72,3 +72,34 @@ describe('a narrow rows timeline (a phone waterfall)', () => {
     }
   });
 });
+
+describe('a tile rows timeline', () => {
+  // Usage lab fidelity D11: a 6 s span read "7 min · 7 min · 6 s" because its end labelled the same as its start.
+  it('says a span\'s end only when it reads differently from its start', () => {
+    const minutes = (value: number) => `${Math.floor(value / 60)} min`;
+    const mount = mountThroughReactNativeWeb(
+      <IntervalTimeline
+        theme={theme}
+        label="Witnessed phases"
+        size="tile"
+        domain={{ start: 0, end: 900 }}
+        testID="phases"
+        formatValue={minutes}
+        intervals={[
+          { id: 'short', label: 'Turn 1', start: 420, end: 426, annotation: '6 s' },
+          { id: 'long', label: 'Turn 2', start: 480, end: 900, annotation: '7 min' },
+        ]}
+      />,
+    );
+    try {
+      const short = query(mount.container, 'phases-values-row-0')!.textContent!;
+      expect(short.split('7 min')).toHaveLength(2);
+      expect(short).toContain('6 s');
+      const long = query(mount.container, 'phases-values-row-1')!.textContent!;
+      expect(long).toContain('8 min');
+      expect(long).toContain('15 min');
+    } finally {
+      mount.unmount();
+    }
+  });
+});

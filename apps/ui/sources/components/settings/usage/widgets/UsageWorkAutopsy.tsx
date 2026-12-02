@@ -199,7 +199,10 @@ export function UsageWorkAutopsy(
         start: moment.atMs,
         end: moment.atMs,
         color: appTheme.colors.text.primary,
-        annotation: [turnLabel(turn.turnId), gitTime(moment.atMs), evidenceLine(turn), turn.outcome ? outcomeLine(turn) : '']
+        // The moment's own time and commit, never the turn's whole evidence line: that line re-says each commit's time,
+        // so a Commit row read its date twice (lab fidelity D11).
+        annotation: [turnLabel(turn.turnId), gitTime(moment.atMs), ...turn.branches.map(usageWorkBranchName),
+          moment.kind === 'commit' ? usageWorkShortCommit(moment.sha) : '', turn.outcome ? outcomeLine(turn) : '']
           .filter(Boolean)
           .join(' · '),
       })),

@@ -14,7 +14,7 @@ import {
   readAppCallsPricingV1,
 } from '@happier-dev/plugin-sdk/usage';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { resolveUsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, resolveUsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -137,7 +137,7 @@ export function TelemetryAppLlmCalls(
     if (!totals || !pricing) return null;
     const usage = projectAppCallsUsageV1(totals, pricing.catalog, pricing.viewerOverrides, { granularity, costMode: 'api_equivalent' });
     const facts = usage.accounting.costFacts ?? [];
-    const hasApiPrice = facts.some(fact => fact.kind === 'api_equivalent' && fact.source !== 'no_tokens' && fact.amountUsd !== null);
+    const hasApiPrice = facts.some(fact => fact.kind === 'api_equivalent' && isMonetaryUsageFact(fact) && fact.amountUsd !== null);
     const hasReportedCost = facts.some(fact => fact.kind === 'reported' && fact.amountUsd !== null);
     const query: UsageQuery = normalizeUsageQuery({
       period: { startMs: totals.since, endMs: totals.until }, metric: 'cost',

@@ -133,9 +133,12 @@ export function resolveUsagePageCostSelection(costs: readonly UsageObservationCo
   return first ? { kind: facts.every(fact => fact.kind === first.kind) ? first.kind : 'mixed', currency: first.currency, mode } : null;
 }
 
-function isMonetaryUsageFact(fact: { kind: UsageAnalyticsCostFactKind | UsageSelectedCostBasis['kind']; source: string }): boolean {
+/** Whether a fact (or a fact total over several sources) is money a price or charge produced. */
+export function isMonetaryUsageFact(fact: { kind: UsageAnalyticsCostFactKind | UsageSelectedCostBasis['kind'] }
+  & ({ source: string } | { sources: readonly string[] })): boolean {
   // A zero-token tariff is an aggregation identity, not evidence of a model price.
-  return fact.kind !== 'unpriced' && fact.source !== 'no_tokens';
+  if (fact.kind === 'unpriced') return false;
+  return 'sources' in fact ? fact.sources.some(source => source !== 'no_tokens') : fact.source !== 'no_tokens';
 }
 
 function hasMonetaryUsageCost(cost: UsageObservationCost): boolean {

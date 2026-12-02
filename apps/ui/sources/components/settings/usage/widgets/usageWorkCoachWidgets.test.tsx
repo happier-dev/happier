@@ -1937,6 +1937,23 @@ describe('Work and Coach widget bodies', () => {
       await preloadTranslations();
     }
   });
+  it('says each witnessed git moment once: its own time and commit, never the turn\'s whole evidence (lab fidelity D11)', async () => {
+    const committedAtMs = 7_200_000;
+    const checkpointCommittedAtMs = 3_600_000;
+    const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });
+    const timedWork = allocateFixtureWork({ contributions,
+      evidence: [{ ...evidence('s1', 't1', 2493), committedAtMs, checkpointCommittedAtMs }] });
+    const screen = await renderScreen(<UsageSessionValueWidget {...props} query={sessionQuery}
+      slice={withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery, work: timedWork })} id="usage_session_value" testID="value" />);
+    const time = (atMs: number) => new Intl.DateTimeFormat(getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }).format(atMs);
+    const intervals: readonly { id: string; annotation?: string }[] = screen.findByType(IntervalTimeline).props.intervals;
+    const commit = intervals.find(interval => interval.id === `commit:${'b'.repeat(40)}`)!.annotation!;
+    const checkpoint = intervals.find(interval => interval.id === `checkpoint:${'a'.repeat(40)}`)!.annotation!;
+    expect(commit.split(time(committedAtMs))).toHaveLength(2);
+    // A checkpoint row says when the checkpoint was made; the commit's time is the Commit row's.
+    expect(checkpoint).toContain(time(checkpointCommittedAtMs));
+    expect(checkpoint).not.toContain(time(committedAtMs));
+  });
   it('names the admitted historical model and machine through the existing catalog and display reader', async () => {
     const previous = storage.getState().machineDisplayById;
     const machine = createMachineFixture({ id: 'machine' });
@@ -2217,6 +2234,21 @@ describe('Work and Coach widget bodies', () => {
     const spoken = String(screen.findHostByTestId('outcomes.prs-row-0')?.props.accessibilityLabel ?? '');
     expect(spoken).toContain(formatUsageCost(3, 'USD'));
     expect(spoken.split(phrase)).toHaveLength(2);
+  });
+
+  it('names a merged PR state once in its Cost per PR line (lab fidelity D12)', async () => {
+    const linked = evidence('s1', 't1', 2493);
+    const timed = allocateFixtureWork({ contributions, evidence: [{ ...linked,
+      pullRequest: { ...linked.pullRequest, createdAtMs: 0, mergedAtMs: 180_000 } }] });
+    const timedSlice = withFixtureWorkAccounting({ ...slice, work: timed,
+      workSummary: projectUsageWorkSummary(timed.outcomes, true, { work: timed, contributions: fixtureContributions(timed) }) });
+    const screen = await renderScreen(<UsageOutcomesWidget {...props} slice={timedSlice} id="usage_outcomes" testID="outcomes" />);
+    const annotation = String(screen.findAllByType(RankedRows).find(rows => rows.props.testID === 'outcomes.prs')?.props.rows[0]?.annotation);
+    const mergedIn = t('usage.board.work.mergedIn', { duration: '§' }).split('§')[0]!.trim();
+    expect(annotation).toContain(mergedIn);
+    // The state is said by "merged in …" alone, never again as its own part.
+    const parts = annotation.split(' · ');
+    expect(parts.filter(part => part.toLowerCase().includes(mergedIn.split(' ')[0]!.toLowerCase()))).toHaveLength(1);
   });
 
   it('shows unlinked Sessions once when a wide scatter has no witnessed outcome axis', async () => {

@@ -20,6 +20,7 @@ import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
 import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
+import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
 
 
 /**
@@ -58,7 +59,10 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
       : view.hero.totalTokensFromParts || previousTokens?.fromParts ? null : previousAccounting.totals.tokens.total
     : null;
   const comparison = usageComparison(current, previous);
-  const apiEquivalent = props.slice.costFactTotals?.find(fact => fact.kind === 'api_equivalent' && fact.currency === currency);
+  // The value line says API-priced money only: a zero-token tariff is no API price, so with only that the line is quiet,
+  // as the Cost fact's "Without an API price" says (lab fidelity D15).
+  const apiEquivalent = props.slice.costFactTotals?.find(fact => fact.kind === 'api_equivalent' && fact.currency === currency
+    && isMonetaryUsageFact(fact));
   const invoice = props.slice.costFactTotals?.find(fact => fact.kind === 'invoice' && fact.currency === currency);
   const merged = props.slice.workSummary?.mergedPrCount ?? null;
   const measuredIntervals = props.slice.howYouWork?.intervals;

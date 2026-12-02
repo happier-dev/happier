@@ -20872,6 +20872,8 @@ const enUsage = {
       priceCancel: "Cancel",
       priceSave: "Save",
       filtersLabel: "Filters",
+      clearFilters: "Clear",
+      clearFiltersLabel: "Clear filters",
       filterCount: ({ count }: { count: string | number }) => `${count} selected`,
       filterAllOf: ({ what }: { what: string | number }) => `All ${what}`,
       drillFilterTo: ({ name }: { name: string | number }) => `Show only ${name}`,
@@ -21896,14 +21898,14 @@ const enUsage = {
     title: 'Usage summary',
     currentStreak: 'Current streak',
     currentStreakSubtitle: ({ count }: { count: number }) =>
-      `${count} active days in the last 30`,
+      `${count} active ${plural({ count, singular: 'day', plural: 'days' })} in the last 30`,
     currentStreakSubtitleForPeriod: ({
       count,
       period,
     }: {
       count: number;
       period: string;
-    }) => `${count} active days · ${period}`,
+    }) => `${count} active ${plural({ count, singular: 'day', plural: 'days' })} · ${period}`,
     thisWeek: 'This week',
     thisWeekSubtitle: 'Recent momentum',
     topModel: 'Go-to model',

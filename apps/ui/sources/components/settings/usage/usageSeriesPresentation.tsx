@@ -6,7 +6,7 @@ import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalen
 import { addUsageMeasurements, mergeUsageSelectedCosts, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageCostBucket, projectUsageSelectedCostBucket, resolveUsageCostForSelection,
     resolveUsagePageCostSelectionMode, selectUsageCostBucket, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
-import { type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse, type UsageAnalyticsSourceContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { ChartTooltip } from '@/components/ui/charts';
 import { rankUsageTimelineSeries, resolveUsageMeasuredTokens, USAGE_MODEL_MIX_OTHER_KEY, type UsageHourRhythm, type UsageModelMix } from '@/sync/api/account/usageAnalytics';
@@ -159,6 +159,14 @@ export function usageMixSeries(mix: UsageCalendarMix, options: Readonly<{
 }
 
 type UsageSourceDetail = Readonly<{ id: string; label: string; execution: 'happier' | 'outside' | 'unknown'; value: number | null }>;
+type UsageSourcePath = UsageAnalyticsSourceContext['path'];
+/** How a capture path counted its usage, in the Sources filter's words; an unknown path adds nothing. */
+const USAGE_PATH_LABEL = {
+    runtime: 'usage.board.page.sourceKindMeasured',
+    native: 'usage.board.page.sourceKindFromLogs',
+    legacy: undefined,
+    unknown: undefined,
+} as const satisfies Record<UsageSourcePath, string | undefined>;
 export type UsageSourceSeries = HappierSeries & Readonly<{ dimensionKey: string;
     sourceDetails?: Readonly<Record<string, readonly UsageSourceDetail[]>>;
 }>;
@@ -189,6 +197,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
     const costMode = costSelection ? resolveUsagePageCostSelectionMode(costSelection) : 'auto';
     type SourceDetail = Pick<UsageSourceDetail, 'id' | 'execution' | 'value'> & {
         source: string;
+        path: UsageSourcePath;
         selected: UsageSelectedCostAccumulator | undefined;
     };
     type Series = { key: string; label: string; values: Map<number, number | null>; allOutside: boolean;
@@ -232,7 +241,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
             const id = JSON.stringify([key, part.source, part.path, part.execution]);
             const previous = details.get(id);
             const selected = costSelection ? selectUsageCostBucket(part.cost, costSelection) : undefined;
-            details.set(id, { id, source: part.source, execution: part.execution,
+            details.set(id, { id, source: part.source, path: part.path, execution: part.execution,
                 value: addUsageMeasurements(previous?.value ?? null, value),
                 selected: previous?.selected && selected ? mergeUsageSelectedCosts(previous.selected, selected, costMode) : selected });
             entry.details[String(bucket.bucketStartMs)] = details;
@@ -271,16 +280,26 @@ export function usageSourceTimelineSeries(input: Readonly<{
     const emptyValues = starts.map(bucketDefault);
     const valueAt = (entry: Series, startMs: number, index: number) =>
         entry.values.has(startMs) ? entry.values.get(startMs)! : emptyValues[index]!;
-    const presentDetail = ({ id, execution, source, selected, value }: SourceDetail): UsageSourceDetail => {
+    const presentDetail = ({ id, execution, source, selected, value }: SourceDetail) => {
         const executionLabel = execution === 'happier' ? t('usage.board.page.executionHappier')
             : execution === 'outside' ? t('usage.board.page.executionOutside') : t('usage.board.page.executionUnknown');
         const reading = selected ? projectUsageSelectedCostBucket(selected) : null;
         const basisLabel = reading ? usageCostBucketLabel(reading, readUsageAppCallsEnvironmentIds([source]) !== null) : undefined;
         return { id, execution, value: reading ? reading.amountUsd : value,
-            label: [executionLabel, usageSourceTitle(source), basisLabel].filter(Boolean).join(' · ') };
+            parts: [executionLabel, usageSourceTitle(source), basisLabel] };
+    };
+    // Captures that read alike (a live capture and its log replay are both "usage") say how each was counted, so a
+    // bucket's rows can be told apart (lab fidelity D14).
+    const presentBucket = (details: Iterable<SourceDetail>): UsageSourceDetail[] => {
+        const shown = [...details].map(detail => ({ detail, ...presentDetail(detail) }));
+        const labels = shown.map(entry => entry.parts.filter(Boolean).join(' · '));
+        return shown.map(({ detail, parts, ...entry }, index) => {
+            const path = labels.indexOf(labels[index]!) !== labels.lastIndexOf(labels[index]!) ? USAGE_PATH_LABEL[detail.path] : undefined;
+            return { ...entry, label: path ? [parts[0], t(path), ...parts.slice(1)].filter(Boolean).join(' · ') : labels[index]! };
+        });
     };
     const series = displayed.map((entry, index) => ({ id: entry.key, dimensionKey: entry.key, label: entry.label,
-        sourceDetails: Object.fromEntries(Object.entries(entry.details).map(([bucket, details]) => [bucket, [...details.values()].map(presentDetail)])),
+        sourceDetails: Object.fromEntries(Object.entries(entry.details).map(([bucket, details]) => [bucket, presentBucket(details.values())])),
         color: input.color(index, entry.key),
         ...(entry.allOutside ? { fillPattern: 'hatch' as const } : {}),
         ...(entry.key === USAGE_MODEL_MIX_OTHER_KEY ? { foldedMembers: other.map(({ entry: member }) => ({

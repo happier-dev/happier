@@ -203,20 +203,16 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             ),
             rows: group.rows.map((row) => {
               const pullRequest = row.outcome.pullRequest;
+              // "merged in 3 min" already says the state, so the line names it once (lab fidelity D12).
+              const merged = mergedIn(row);
               return {
                 id: row.key,
                 value: row.amount,
                 color: pullRequest.state === 'merged' ? accent : usageSeriesColor(appTheme, 4),
                 label: usageWorkPullRequestTitle(pullRequest),
-                annotation: [
-                  t('usage.board.work.prLine', {
-                    sessions: row.sessions.length,
-                    state: usageWorkPullRequestState(pullRequest),
-                  }),
-                  mergedIn(row),
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
+                annotation: merged
+                  ? `${t('usage.board.page.sessionsCount', { count: row.sessions.length })} · ${merged}`
+                  : t('usage.board.work.prLine', { sessions: row.sessions.length, state: usageWorkPullRequestState(pullRequest) }),
               };
             }),
             rowDatums: group.rows.map(row => datum(usageWorkPullRequestTitle(row.outcome.pullRequest), row.amount, row.moneyBasis)),
