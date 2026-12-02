@@ -101,6 +101,7 @@ const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
   'how-you-work': 'clock',
   sources: 'stack',
   agents: 'robot',
+  recap: 'calendar',
 };
 const PRESET_NAME_KEYS = {
   overview: 'usage.presets.overview',
@@ -112,6 +113,7 @@ const PRESET_NAME_KEYS = {
   'how-you-work': 'usage.presets.how-you-work',
   sources: 'usage.presets.sources',
   agents: 'usage.presets.agents',
+  recap: 'usage.presets.recap',
 } as const satisfies Record<UsageWidgetPresetId, string>;
 export type UsageWidgetPageProps = Readonly<{
   /** Supplied only by the Session route after its own scope/hydration admission. */

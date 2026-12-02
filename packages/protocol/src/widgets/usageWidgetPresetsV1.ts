@@ -38,11 +38,11 @@ export function readUsagePageWidgetFollowBindingsV1(descriptor: WidgetInputDescr
     }));
 }
 
-export const USAGE_WIDGET_PRESET_IDS = ['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents'] as const;
+export const USAGE_WIDGET_PRESET_IDS = ['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents', 'recap'] as const;
 export type UsageWidgetPresetId = typeof USAGE_WIDGET_PRESET_IDS[number];
 const defaultNames: Readonly<Record<UsageWidgetPresetId, string>> = {
     overview: 'Overview', costs: 'Costs', work: 'Work', usage: 'Usage', plans: 'Plans', coach: 'Coach',
-    'how-you-work': 'How you work', sources: 'Sources', agents: 'Agents',
+    'how-you-work': 'How you work', sources: 'Sources', agents: 'Agents', recap: 'Recap',
 };
 
 const scopes = USAGE_QUERY_INPUT_FIELDS.filter(field => field.contextMode === 'follow');
@@ -98,6 +98,11 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
     agents: [{ width: 'full', widgets: [w('usage_score', 'full'), w('usage_orbit', 'medium'),
         w('usage_breakdowns', 'medium', { style: 'crew', breakdown: ['agent'] }), w('usage_flow', 'full', { style: 'agentRiver' }),
         w('usage_constellation', 'full'), w('usage_outcomes', 'full', { style: 'shipped' })] }],
+    // Lab urecap-M (PLAN §4.7 `urecap`, monthly/year report): the period's sentence and its observed bests lead with Play
+    // and Share, then the period's figures beside its night work, then the period by Agent. The page's period picks the
+    // month or the year; every part is the stock widget that owns it.
+    recap: [{ width: 'full', widgets: [w('usage_recap', 'full'), w('usage_period_summary', 'medium'), w('usage_night_shift', 'medium'),
+        w('usage_flow', 'full')] }],
 };
 
 /**

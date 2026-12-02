@@ -14243,6 +14243,12 @@ settingsSession: {
         }, recap: {
             deliveryUnconfirmed: "系統分享面板已開啟，但無法確認是否完成。重試前請檢查所選應用程式。",
             statMergedPrs: "已連結的已合併 PR",
+            headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,
+            headlineMerged: ({ count }: { count: number }) => `${count} 個已合併 PR`,
+            headlineStreak: ({ count }: { count: number }) => `連續 ${count} 天`,
+            headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `其中 ${share} 來自 ${agent}`,
+            bestDay: "用量最多的一天",
+            fastestMerge: "最快的合併",
         }, sources: {
             dismissedSources: '已隱藏的來源',
             dismissalsUnreadable: '無法讀取已隱藏的來源。',
@@ -14393,6 +14399,7 @@ settingsSession: {
           "plans": "方案",
           "coach": "教練",
           "how-you-work": "工作方式",
+          "recap": "回顧",
           "sources": "來源",
         },
         // Usage panel strings

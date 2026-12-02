@@ -121,7 +121,7 @@ describe('native widget target contracts', () => {
             expect(readBuiltinWidgetDescriptorV1({ kind: 'builtin', id })).toMatchObject({ target: 'app' });
         }
         const presets = createUsageWidgetPresets();
-        expect(presets.map(preset => preset.id)).toEqual(['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents']);
+        expect(presets.map(preset => preset.id)).toEqual(['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents', 'recap']);
         const agents = presets.find(preset => preset.id === 'agents')!;
         expect(agents).toBeDefined();
         const children = agents.items.flatMap(item => item.kind === 'group' ? item.children : []);

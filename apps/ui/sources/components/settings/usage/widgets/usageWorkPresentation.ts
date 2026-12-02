@@ -82,6 +82,16 @@ export type UsageWorkIdentities = Readonly<{
   /** At least one contribution carries no admitted Provider binding. */
 }>;
 
+/**
+ * A merged PR's open-to-merged time, from the host's own two timestamps; null when either was not reported. The
+ * Outcomes rows ("merged in 38 min") and the Recap's fastest merge read the same figure.
+ */
+export function usageWorkMergeDurationMs(pullRequest: Pick<ScmPullRequestSummary, 'state' | 'createdAtMs' | 'mergedAtMs'>): number | null {
+  const { state, createdAtMs, mergedAtMs } = pullRequest;
+  return state === 'merged' && createdAtMs !== undefined && mergedAtMs !== undefined && mergedAtMs >= createdAtMs
+    ? mergedAtMs - createdAtMs : null;
+}
+
 export type UsageWorkOutcomeRow = UsageWorkIdentities & MoneyDisplay & Readonly<{
   key: string;
   outcome: UsageWorkOutcome;

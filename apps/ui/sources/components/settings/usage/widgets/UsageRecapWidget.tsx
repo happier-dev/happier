@@ -43,6 +43,14 @@ import { openUsageRecapComposer } from './recap/UsageRecapComposer';
 import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageRecordsStyleBody } from './UsageChartStyleBodies';
+import { Text } from '@/components/ui/text/Text';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
+import { buildUsageRecapHeadline } from '@/sync/domains/usage/recap/buildUsageRecapHeadline';
+import { projectUsageRecordFacts, resolveUsageChartMetric } from './usageChartModels';
+import { formatUsageChartMetric, usageChartDateLabels, usageChartMetricName } from './usageChartHost';
+import { formatUsageDuration } from './usageHowYouWorkPresentation';
+import { usageWorkMergeDurationMs } from './usageWorkPresentation';
+import { usageWorkPullRequestTitle } from './UsageWorkParts';
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRecapWidget(props: UsageBodyProps) {
@@ -165,6 +173,36 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       }),
     [viewModel, filters, shownQuery],
   );
+  // The report's lead and its observed bests (lab urecap-M): one sentence of the period's measured facts, then the best
+  // day (the Personal records owner's busiest day) and the fastest merge (the Outcomes owner's open-to-merged time).
+  const headline = React.useMemo(() => viewModel === null ? null : buildUsageRecapHeadline({
+    period: usagePeriodPhrase(shownQuery),
+    tokens: viewModel.hero.totalTokens,
+    agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
+      tokens: resolveUsageMeasuredTokens(row.tokens).total })),
+    mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
+    currentStreakDays: viewModel.insights.currentStreakDays,
+  }), [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
+  const bests = React.useMemo((): UsageRecapHighlight[] => {
+    const rows: UsageRecapHighlight[] = [];
+    const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
+    const best = projectUsageRecordFacts(props.slice, metric, Date.now())?.busiestDay;
+    if (best) {
+      const fromParts = props.slice.howYouWork?.agentCalendar?.days.find(day => day.date === best.date)?.totals.tokensFromParts;
+      rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
+        value: usageChartDateLabels(shownQuery).day(best.date),
+        detail: `${formatUsageChartMetric(metric, best.value)} · ${usageChartMetricName(metric, fromParts)}` });
+    }
+    let fastest: Readonly<{ ms: number; pullRequest: NonNullable<typeof props.slice.work>['outcomes'][number]['pullRequest'] }> | null = null;
+    for (const outcome of props.slice.work?.outcomes ?? []) {
+      const ms = usageWorkMergeDurationMs(outcome.pullRequest);
+      if (ms !== null && (fastest === null || ms < fastest.ms)) fastest = { ms, pullRequest: outcome.pullRequest };
+    }
+    if (fastest) rows.push({ id: 'fastestMerge', testID: `${props.testID}.fastestMerge`, label: t('usage.board.recap.fastestMerge'),
+      value: formatUsageDuration(fastest.ms), detail: usageWorkPullRequestTitle(fastest.pullRequest) });
+    return rows;
+  }, [props.slice, props.query.metric, shownQuery, props.testID]);
+  const shownHighlights = React.useMemo(() => highlights.length === 0 ? highlights : [...highlights, ...bests], [highlights, bests]);
   // Its active days and streak count days with recorded usage (W2).
   useWidgetFrameBodyCaption(`${t('usage.board.recap.captionPeriod', {
     period: usagePeriodPhrase(props.query),
@@ -229,36 +267,40 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         autopsy={autopsy} />
     );
   return (
-    <UsageRecapBody theme={theme} model={{ highlights }} testID={props.testID}
-      highlightBorderColor={appTheme.colors.border.subtle} highlightSpacing={appTheme.space}
-      autopsy={autopsy}
-      actions={<>
-        {/* The one primary: the private card is what this widget makes (lab urecap/s2card). */}
-        <RoundButton
-          size="small"
-          title={t('usage.board.recap.shareCard')}
-          onPress={() => { void commands.invoke('composer'); }}
-          testID={`${props.testID}.share`}
-        />
-        <RoundButton
-          size="small"
-          display="secondary"
-          title={t('usage.recap.play')}
-          onPress={() => { void commands.invoke('story'); }}
-          testID={`${props.testID}.play`}
-        />
-        {/* The facts behind the card are three quiet exports behind one overflow, not three more buttons. */}
-        <ItemRowActions
-          title={t('common.moreActions')}
-          overflowOnly
-          overflowOpen={exportsOpen}
-          onOverflowOpenChange={open => { void commands.invoke('exports', open); }}
-          overflowTriggerTestID={`${props.testID}.exports`}
-          overflowTriggerAccessibilityLabel={t('common.moreActions')}
-          actions={exportActions}
-        />
-      </>}
-      notice={exportNotice ? <SurfaceFreshnessLine testID={`${props.testID}.exportNotice`} tone="warning"
-        reason={t(`usage.board.recap.${exportNotice}`)} /> : null} />
+    <View style={{ gap: appTheme.space.s16 }}>
+      {headline ? <Text variant="title" emphasis="semiBold" testID={`${props.testID}.headline`}
+        style={{ color: appTheme.colors.text.primary }}>{headline}</Text> : null}
+      <UsageRecapBody theme={theme} model={{ highlights: shownHighlights }} testID={props.testID}
+        highlightBorderColor={appTheme.colors.border.subtle} highlightSpacing={appTheme.space}
+        autopsy={autopsy}
+        actions={<>
+          {/* The one primary: the private card is what this widget makes (lab urecap/s2card). */}
+          <RoundButton
+            size="small"
+            title={t('usage.board.recap.shareCard')}
+            onPress={() => { void commands.invoke('composer'); }}
+            testID={`${props.testID}.share`}
+          />
+          <RoundButton
+            size="small"
+            display="secondary"
+            title={t('usage.recap.play')}
+            onPress={() => { void commands.invoke('story'); }}
+            testID={`${props.testID}.play`}
+          />
+          {/* The facts behind the card are three quiet exports behind one overflow, not three more buttons. */}
+          <ItemRowActions
+            title={t('common.moreActions')}
+            overflowOnly
+            overflowOpen={exportsOpen}
+            onOverflowOpenChange={open => { void commands.invoke('exports', open); }}
+            overflowTriggerTestID={`${props.testID}.exports`}
+            overflowTriggerAccessibilityLabel={t('common.moreActions')}
+            actions={exportActions}
+          />
+        </>}
+        notice={exportNotice ? <SurfaceFreshnessLine testID={`${props.testID}.exportNotice`} tone="warning"
+          reason={t(`usage.board.recap.${exportNotice}`)} /> : null} />
+    </View>
   );
 }

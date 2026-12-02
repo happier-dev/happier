@@ -22,6 +22,7 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { UsageRecapWidget } from './UsageRecapWidget';
+import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -136,6 +137,36 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
     expect(Boolean(screen.findByTestId('usage-recap-story-slide-coach'))).toBe(false);
   });
   expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
+});
+
+// Lab urecap-M/Mp (USAGE-LAB-FIDELITY-1202 "urecap monthly" MISSING): the recap reads as the period's report. It leads with
+// one sentence of measured facts and adds the observed bests the lab shows (best day, fastest merge) from their owners.
+it('leads with the period sentence and adds the fastest merge from the PR timestamps the Work read produced', async () => {
+  const witness: UsageWorkEvidence = { sessionId: 's1', turnId: 'turn', repositoryKey: 'fixture-repository', checkpointRef: 'checkpoint',
+    checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
+    pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
+      nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } }, number: 2488, title: 'Key settings modals by route',
+      url: 'https://github.com/owner/repo/pull/2488', baseBranch: 'main', headBranch: 'topic', state: 'merged',
+      createdAtMs: 200, mergedAtMs: 200 + 38 * 60_000 } };
+  const value: UsageAnalyticsQueryResponse = { ...accounting,
+    contributions: [{ id: 'observation', observedAtMs: 500, sessionId: 's1', turnId: 'turn', agentId: 'claude', modelId: null,
+      machineId: 'pinned-machine', projectKey: 'opaque-project', workspaceId: 'workspace', source: 'native',
+      tokens: accounting.totals.tokens, cost: accounting.totals.cost }] };
+  const slice = resolveUsagePageAggregation({ queries: [shownQuery],
+    accounting: [{ query: shownQuery, value, status: 'available' }],
+    work: [{ query: shownQuery, status: 'partial', evidence: [witness] }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  expect(slice.work?.outcomes[0]?.pullRequest.mergedAtMs).toBe(200 + 38 * 60_000);
+  const screen = await mount(false, undefined, true, shownQuery, 'available', accounting, slice);
+  const headline = screen.findByTestId('recap.headline');
+  expect(headline).toBeTruthy();
+  expect(screen.getTextContent()).toContain(t('usage.board.recap.tokensValue', { value: '12' }));
+  const fastest = screen.findByTestId('recap.fastestMerge');
+  expect(fastest?.props.accessibilityLabel).toContain(t('usage.board.recap.fastestMerge'));
+  expect(fastest?.props.accessibilityLabel).toContain('Key settings modals by route');
+  expect(fastest?.props.accessibilityLabel).toContain(formatUsageDuration(38 * 60_000));
+  // The existing highlights stay: the report adds to them, it does not replace the streak or usage cards.
+  expect(screen.findByTestId('recap.highlights')).toBeTruthy();
 });
 
 describe('Recap table/text controls through the admitted export Action', () => {

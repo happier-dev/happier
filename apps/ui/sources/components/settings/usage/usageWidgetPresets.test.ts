@@ -99,17 +99,20 @@ describe('Usage host fragment presets', () => {
         // Plans (lab p2sheet-D, a two-column sheet): Limits leads, where each live window lands beside what each plan is
         // worth (two short lists), then the reset planner across the days as its own band (acceptance 11-21 #3).
         expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);
+        // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year): the period's sentence and bests lead, its figures beside its
+        // night work, then the period by Agent; every part is the stock widget that owns it.
+        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_period_summary'], ['usage_night_shift']], [['usage_flow']]]);
     });
 
     it('uses declared Usage inputs for every definition; Home owns values and Project follows only projects', () => {
         const presets = createUsageWidgetPresets(names).map(preset => WidgetAreaPresetV1Schema.parse(preset));
-        expect(presets.length).toBe(9);
+        expect(presets.length).toBe(10);
         const ids = new Set(presets.flatMap(preset => flattenWidgetLayoutWidgetsV1(preset.items).map(row => row.instance.definition.kind === 'builtin' ? row.instance.definition.id : '')));
         expect([...ids].sort()).toEqual(['usage_daily', 'usage_period_summary', 'usage_cost_facts', 'usage_flow', 'usage_efficiency',
             'usage_breakdowns', 'usage_capacity', 'usage_projections', 'usage_resets', 'usage_plan_fit', 'usage_project_ledger', 'usage_session_value',
             'usage_outcomes', 'usage_coach', 'usage_rhythm', 'usage_parallel', 'usage_human_loop', 'usage_recap', 'usage_sources',
             'usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length',
-            'usage_source_coverage', 'usage_unpriced'].sort());
+            'usage_source_coverage', 'usage_unpriced', 'usage_night_shift'].sort());
         for (const preset of presets) for (const row of flattenWidgetLayoutWidgetsV1(preset.items)) {
             const descriptor = readBuiltinWidgetDescriptorV1(row.instance.definition)!;
             expect(descriptor).not.toBeNull();

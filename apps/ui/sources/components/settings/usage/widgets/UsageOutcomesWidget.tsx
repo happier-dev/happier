@@ -19,7 +19,7 @@ import {
 import { useUsageWork, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
-import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
   UsageWorkMarks,
@@ -38,13 +38,8 @@ import { UsageShippedStyleBody } from './UsageChartStyleBodies';
 
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
 function mergedIn(row: UsageWorkOutcomeRow): string | null {
-  const { state, createdAtMs, mergedAtMs } = row.outcome.pullRequest;
-  return state === 'merged' &&
-    createdAtMs !== undefined &&
-    mergedAtMs !== undefined &&
-    mergedAtMs >= createdAtMs
-    ? t('usage.board.work.mergedIn', { duration: formatUsageDuration(mergedAtMs - createdAtMs) })
-    : null;
+  const duration = usageWorkMergeDurationMs(row.outcome.pullRequest);
+  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatUsageDuration(duration) });
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */

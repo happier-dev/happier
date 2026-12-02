@@ -837,8 +837,8 @@ export default {
         {
           icon: 'gauge',
           href: '#more-views',
-          title: '9 presets &amp; 31 composable widgets',
-          text: 'Switch between Overview, Costs, Work, Usage, Plans, Coach, How you work, Sources, and Agents, or build custom views.',
+          title: '10 presets &amp; 31 composable widgets',
+          text: 'Switch between Overview, Costs, Work, Usage, Plans, Coach, How you work, Sources, Agents, and Recap, or build custom views.',
         },
         {
           icon: 'pulse',
@@ -1005,7 +1005,7 @@ export default {
           label: 'How you work & 7-style recaps',
           icon: 'palette',
           title: 'Visual rhythm charts and private shareable recap cards',
-          text: 'Explore Sky of days, Steering tide, A day in agents, Run length, Orbit, Constellation, and Agent river, all backed by the same exact-value query model. Compose private recaps across 7 styles (Daybreak, Sigil, Editorial, Glass, Holo, Skyline, Terminal) with dollars and project names off by default.',
+          text: 'Explore Sky of days, Steering tide, A day in agents, Run length, Orbit, Constellation, and Agent river, all backed by the same exact-value query model. The Recap view reads a month or a year as one report: a sentence of what you measured, your best day and fastest merge, the period\'s figures and the period by agent. Compose private recaps across 7 styles (Daybreak, Sigil, Editorial, Glass, Holo, Skyline, Terminal) with dollars and project names off by default.',
           pic: {
             ...S2_CARD_C,
             alt: 'Private recap card composer with seven visual styles, format selector, and per-field privacy switches.',

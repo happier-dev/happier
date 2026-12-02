@@ -185,6 +185,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
       'how-you-work',
       'sources',
       'agents',
+      'recap',
     ]);
     expect(b.rows.size).toBe(0);
     for (const view of listed) {
@@ -216,7 +217,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
       displayName: 'Mine',
     });
     const personal = await views.list();
-    expect(personal).toHaveLength(9);
+    expect(personal.map((row) => row.artifactId)).toEqual(listed.map((row) => row.artifactId));
     expect(
       personal.filter((row) => row.artifactId === listed[0]!.artifactId),
     ).toEqual([
@@ -234,8 +235,8 @@ describe('personal widget areas at the Account Artifact owner', () => {
       fromSurface: listed[0]!.surface,
     });
     const withCopy = await views.list();
-    expect(withCopy).toHaveLength(10);
-    expect(new Set(withCopy.map((row) => row.artifactId)).size).toBe(10);
+    expect(withCopy).toHaveLength(listed.length + 1);
+    expect(new Set(withCopy.map((row) => row.artifactId)).size).toBe(withCopy.length);
     expect(
       new Set(
         withCopy.map((row) =>
@@ -244,7 +245,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
             : null,
         ),
       ).size,
-    ).toBe(10);
+    ).toBe(withCopy.length);
     expect(copy).toMatchObject({
       isPreset: false,
       isDefault: false,
