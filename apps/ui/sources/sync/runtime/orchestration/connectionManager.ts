@@ -93,7 +93,10 @@ let lastAppliedGeneration = -1;
 // just as a sign-in is; neither can reuse the old runtime's encryption material.
 let appliedCredentialScopeKey: string | null = null;
 let requestedGeneration = -1;
-let activeRecoveryPromise: Promise<void> | null = null;
+let activeRecovery: Readonly<{
+    snapshot: ReturnType<typeof getActiveServerSnapshot>;
+    promise: Promise<void>;
+}> | null = null;
 let recoveryRuntime: IrohHomeTunnelRuntime | null = null;
 let recoveryUnsubscribe: (() => void) | null = null;
 
@@ -112,7 +115,8 @@ function recoverFailedApplyWhenHomeAnswers(
 ): void {
     // Retry owns this failed attempt; do not arm another automatic admission.
     // A pre-existing offline subscription remains available to a manual Retry.
-    if (activeRecoveryPromise || (admissionVerdict && 'retryable' in admissionVerdict && !admissionVerdict.retryable)) return;
+    if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) return;
+    if (admissionVerdict && 'retryable' in admissionVerdict && !admissionVerdict.retryable) return;
     stopFailedApplyRecovery?.();
     stopFailedApplyRecovery = null;
     const token = credentials?.token?.trim();
@@ -394,9 +398,11 @@ async function ensureIrohHomeTunnelForActiveSwitch(
  * runtime origin here before asking the existing Sync lifecycle to reconnect.
  */
 export async function retryActiveServerConnection(): Promise<void> {
-    if (activeRecoveryPromise) return await activeRecoveryPromise;
-    activeRecoveryPromise = (async () => {
-        const snapshot = getActiveServerSnapshot();
+    if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
+        return await activeRecovery.promise;
+    }
+    const snapshot = getActiveServerSnapshot();
+    const promise = (async () => {
         // A silent read, a long reachability backoff or a probe the Home never
         // answered must not hold this Retry. Replace them first: carrier
         // preparation below waits on this Home's readiness verdict.
@@ -423,10 +429,12 @@ export async function retryActiveServerConnection(): Promise<void> {
         if (!isPublicationTargetCurrent(publicationTarget)) return;
         sync.retryNow();
     })();
+    const recovery = { snapshot, promise };
+    activeRecovery = recovery;
     try {
-        await activeRecoveryPromise;
+        await promise;
     } finally {
-        activeRecoveryPromise = null;
+        if (activeRecovery === recovery) activeRecovery = null;
     }
 }
 

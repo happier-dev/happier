@@ -857,7 +857,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         );
     });
 
-    it('does not acquire or retry through Home A after focus changes while its credentials are loading', async () => {
+    it('retries the newly paired Home while the preceding Home recovery is still reading credentials', async () => {
         let activeSnapshot = {
             serverId: 'srv_home_a',
             serverUrl: 'https://home-a.example.test',
@@ -875,7 +875,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             publishActiveServerRuntimeOrigin: publishActiveServerRuntimeOriginSpy,
             releaseActiveServerRuntimeOrigin: vi.fn(),
         }));
-        vi.doMock('@/sync/domains/server/serverProfiles', () => ({
+        vi.doMock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
+            ...await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>(),
             getServerProfileById: (serverId: string) => serverId === 'srv_home_a'
                 ? buildExactIrohProfileFixture({
                     id: 'profile-a',
@@ -890,18 +891,21 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
                     serverUrl: 'https://home-b.example.test',
                 }),
         }));
+        let holdPreviousCredentials = false;
         let resolveCredentials: ((value: { token: string; secret: string }) => void) | null = null;
         vi.doMock('@/auth/storage/tokenStorage', async (importOriginal) => await createTokenStorageModuleMock({
             importOriginal,
             tokenStorage: {
-                getCredentialsForServerUrl: vi.fn(async (serverUrl: string) => serverUrl === 'https://home-b.example.test'
-                    ? { token: 'token-b', secret: 'secret-b' }
-                    : await new Promise<{ token: string; secret: string }>((resolve) => {
+                getCredentialsForServerUrl: vi.fn(async (serverUrl: string) => {
+                    if (serverUrl === 'https://home-b.example.test') return { token: 'token-b', secret: 'secret-b' };
+                    if (!holdPreviousCredentials) return { token: 'token-a', secret: 'secret-a' };
+                    return await new Promise<{ token: string; secret: string }>((resolve) => {
                         resolveCredentials = resolve;
-                    })),
+                    });
+                }),
             },
         }));
-        const { retryNow } = mockSyncInfra();
+        const { retryNow, syncSwitchServer } = mockSyncInfra();
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -909,7 +913,14 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             startNativeLoopbackTunnelRuntimeAppStateLifecycle: startLifecycleSpy,
         }));
 
-        const { retryActiveServerConnection } = await import('./connectionManager');
+        const { retryActiveServerConnection, switchConnectionToActiveServer } = await import('./connectionManager');
+        await switchConnectionToActiveServer();
+        expect(syncSwitchServer).toHaveBeenCalledOnce();
+        syncSwitchServer.mockClear();
+        irohRuntimeMock.ensureHomeTunnel.mockClear();
+        publishActiveServerRuntimeOriginSpy.mockClear();
+
+        holdPreviousCredentials = true;
         const retry = retryActiveServerConnection();
         await vi.waitFor(() => expect(resolveCredentials).toBeTypeOf('function'));
         activeSnapshot = {
@@ -918,9 +929,21 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             kind: 'custom',
             generation: 12,
         };
-        resolveCredentials!({ token: 'token-a', secret: 'secret-a' });
-
-        await expect(retry).resolves.toBeUndefined();
+        const replacement = retryActiveServerConnection();
+        try {
+            await Promise.race([
+                replacement,
+                vi.waitFor(() => expect(syncSwitchServer).toHaveBeenCalledWith(
+                    { token: 'token-b', secret: 'secret-b' },
+                    expect.objectContaining({ serverId: 'srv_home_b', generation: 12 }),
+                )),
+            ]);
+            await replacement;
+        } finally {
+            resolveCredentials!({ token: 'token-a', secret: 'secret-a' });
+            await Promise.allSettled([retry, replacement]);
+        }
+        expect(syncSwitchServer).toHaveBeenCalledOnce();
         expect(irohRuntimeMock.ensureHomeTunnel).not.toHaveBeenCalled();
         expect(publishActiveServerRuntimeOriginSpy).not.toHaveBeenCalled();
         expect(retryNow).not.toHaveBeenCalled();
