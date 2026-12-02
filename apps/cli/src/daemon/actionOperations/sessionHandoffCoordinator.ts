@@ -592,55 +592,57 @@ export async function coordinateTrackedSessionHandoff(
   }
   committedTarget = committedResponse.data;
 
-  let workspaceCommitted: WorkspaceSyncHandoffCommitted | undefined;
-  let workspaceCleanupFailure: Failure | null = null;
-  if (preparedWorkspace) {
+  const commitWorkspace = async (): Promise<{
+    committed: WorkspaceSyncHandoffCommitted | undefined;
+    failure?: Failure;
+  }> => {
+    if (!preparedWorkspace) return { committed: undefined };
     try {
-      workspaceCommitted = await input.workspaceSyncAdapter.commit({
+      const committed = await input.workspaceSyncAdapter.commit({
         operationId: workspaceOperationId,
         prepared: preparedWorkspace,
         signal: completionSignal,
       });
+      return { committed };
     } catch (error) {
-      workspaceCleanupFailure = readThrownFailure(error, 'workspace_sync_commit_failed');
-      workspaceCommitted = finalizedWorkspace;
       // Durable relationship publication completed during finalize and target
-      // custody is committed. Only fence release remains, so this is cleanup
-      // debt and must not invoke abort/relationship compensation.
+      // custody is committed. Only fence release remains.
+      return { committed: finalizedWorkspace, failure: readThrownFailure(error, 'workspace_sync_commit_failed') };
     } finally {
       preparedWorkspace = undefined;
     }
-  }
+  };
 
-  publishPhase(input.publishOwnerUpdate, 'cleaning_source', 'Cleaning up source');
-  let cleanupWarning: Failure | null = null;
-  try {
-    const cleanup = await input.cleanupSource({
-      machineId: source.sourceMachineId,
-      handoffId,
-      mode: 'source_cleanup',
-    }, completionSignal);
-    const cleanupFailure = readFailure(cleanup, 'session_handoff_source_cleanup_failed');
-    const cleanupResponse = SessionHandoffCommitResponseSchema.safeParse(cleanup);
-    cleanupWarning = cleanupFailure ?? (!cleanupResponse.success
-      ? {
-          ok: false as const,
-          errorCode: 'session_handoff_source_cleanup_invalid',
-          error: 'session_handoff_source_cleanup_invalid',
-        }
-      : null);
-  } catch (error) {
-    // Target custody is already committed. Source cleanup is an idempotent
-    // source-side commit mode, so a throw or cancellation is explicit cleanup
-    // debt for a later retry, never authority to abort the committed target.
-    cleanupWarning = readThrownFailure(error, 'session_handoff_source_cleanup_failed');
-  }
+  const cleanupSource = async (): Promise<Failure | null> => {
+    try {
+      publishPhase(input.publishOwnerUpdate, 'cleaning_source', 'Cleaning up source');
+      const cleanup = await input.cleanupSource({
+        machineId: source.sourceMachineId,
+        handoffId,
+        mode: 'source_cleanup',
+      }, completionSignal);
+      const cleanupFailure = readFailure(cleanup, 'session_handoff_source_cleanup_failed');
+      const cleanupResponse = SessionHandoffCommitResponseSchema.safeParse(cleanup);
+      return cleanupFailure ?? (!cleanupResponse.success
+        ? {
+            ok: false,
+            errorCode: 'session_handoff_source_cleanup_invalid',
+            error: 'session_handoff_source_cleanup_invalid',
+          }
+        : null);
+    } catch (error) {
+      // Source cleanup is an idempotent source-side commit. Its failure is
+      // cleanup debt and never aborts the already committed target.
+      return readThrownFailure(error, 'session_handoff_source_cleanup_failed');
+    }
+  };
+  const [workspace, cleanupWarning] = await Promise.all([commitWorkspace(), cleanupSource()]);
   // Workspace cleanup debt belongs to the workspace outcome; the top-level
   // warning stays the source-cleanup owner so neither is reported as the other.
   committedWorkspaceOutcome = buildWorkspaceOutcome(
-    workspaceCommitted,
-    workspaceCleanupFailure
-      ? { code: workspaceCleanupFailure.errorCode, message: workspaceCleanupFailure.error }
+    workspace.committed,
+    workspace.failure
+      ? { code: workspace.failure.errorCode, message: workspace.failure.error }
       : null,
   );
 

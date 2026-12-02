@@ -961,7 +961,9 @@ describe('tracked session handoff coordinator', () => {
     expect(abort).not.toHaveBeenCalled();
   });
 
-  it('keeps target-commit success when post-publication workspace fence cleanup fails', async () => {
+  it('starts source cleanup while the workspace fence is releasing and preserves both failures', async () => {
+    const workspaceReleaseStarted = Promise.withResolvers<void>();
+    const finishWorkspaceRelease = Promise.withResolvers<void>();
     const workspaceSyncAdapter = {
       prepare: vi.fn(async (input: { operationId: string; action: { kind: 'create_relationship' } }) => ({
         kind: input.action.kind,
@@ -975,13 +977,18 @@ describe('tracked session handoff coordinator', () => {
         relationshipId: 'relationship-created',
       })),
       commit: vi.fn(async () => {
+        workspaceReleaseStarted.resolve();
+        await finishWorkspaceRelease.promise;
         throw Object.assign(new Error('target workspace authority release failed'), { code: 'peer_unavailable' });
       }),
       abort: vi.fn(async () => undefined),
     };
-    const { deps } = createDeps({ workspaceSyncAdapter });
+    const { deps } = createDeps({
+      workspaceSyncAdapter,
+      cleanupSource: vi.fn(async () => ({ ok: false, errorCode: 'source_stop_failed', error: 'source stop failed' })),
+    });
 
-    const result = await coordinateTrackedSessionHandoff({
+    const handoff = coordinateTrackedSessionHandoff({
       input: {
         operationId: 'action-request-1',
         sessionId: 'session-1',
@@ -1000,14 +1007,18 @@ describe('tracked session handoff coordinator', () => {
       ...deps,
     });
 
-    // The workspace outcome is the strict terminal result: a newly created
-    // relationship, with its own post-commit cleanup debt rather than a
-    // source-cleanup warning that never happened.
+    await workspaceReleaseStarted.promise;
+    const sourceCleanupsWhileWorkspacePending = deps.cleanupSource.mock.calls.length;
+    finishWorkspaceRelease.resolve();
+    const result = await handoff;
+    expect(sourceCleanupsWhileWorkspacePending).toBe(1);
+    // Each cleanup failure remains attached to its own outcome.
     expect(result).toEqual({
       ok: true,
       result: {
         handoffId: 'handoff-1',
         status: expect.anything(),
+        warning: { code: 'source_cleanup_failed', message: 'source stop failed' },
         workspace: {
           kind: 'relationship',
           relationshipId: 'relationship-created',

@@ -295,6 +295,17 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     }
     const daemonMaterializesEndpoints = workspaceAction?.kind === 'create_relationship' || workspaceAction?.kind === 'copy_once';
     const daemonResolvesWorkspaceMembership = workspaceAction?.kind === 'relationship' || workspaceAction?.kind === 'linked_workspace';
+    const directContentSelection = workspaceAction?.kind === 'copy_once' || workspaceAction?.kind === 'create_relationship'
+      ? workspaceAction.contentPolicy.selection
+      : undefined;
+    const sessionCwd = source.sourceRootPath;
+    const directTransferRoot = directContentSelection === 'git_worktree' && sessionCwd && !hostInput.signal.aborted
+      // Settle Git independently so a Home refusal or cancellation can still return immediately.
+      ? resolveWorkspaceTransferRoot({ sessionCwd }).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : undefined;
     const accountServerId = readNonEmptyString(rawInput.accountServerId);
     let workspaceAccountServerId = deps.expectedAccountServerId.trim();
     if (daemonMaterializesEndpoints || daemonResolvesWorkspaceMembership) {
@@ -386,12 +397,11 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         return readWorkspaceFailure(error, 'workspace_ref_not_ready');
       }
     }
-    const directContentSelection = workspaceAction?.kind === 'copy_once' || workspaceAction?.kind === 'create_relationship'
-      ? workspaceAction.contentPolicy.selection
-      : undefined;
-    if (directContentSelection === 'git_worktree' && source.sourceRootPath) {
+    if (directTransferRoot) {
       try {
-        const transferRoot = await resolveWorkspaceTransferRoot({ sessionCwd: source.sourceRootPath });
+        const git = await directTransferRoot;
+        if (!git.ok) throw git.error;
+        const transferRoot = git.value;
         if (!transferRoot) throw Object.assign(new Error('Git worktree selection is unavailable'), { code: 'git_selection_unavailable' });
         sourceWorkspaceRootPath = transferRoot.repositoryRoot;
         sessionRelativeCwd = transferRoot.sessionRelativeCwd;
@@ -436,8 +446,8 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
 
     // The TARGET decides whether this requester copies only into their own member
     // folder there (no Manage on another person's Machine) and captures it before
-    // any Sync effect. Its result names both endpoints; the SOURCE's terminal state
-    // releases the capture.
+    // any Sync effect. Capture can persist endpoint rows, so capability must
+    // already have succeeded. The SOURCE's terminal state releases the capture.
     let memberCapture: Readonly<{ sourceWorkspaceRefId: string; targetWorkspaceRefId: string; targetRootPath: string }> | undefined;
     if (daemonMaterializesEndpoints && workspaceAction && targetPath && sourceWorkspaceRootPath) {
       const captured = SessionHandoffWorkspaceCaptureResultV3Schema.safeParse(await preflightMachineRpc({ credentials,

@@ -1282,8 +1282,18 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       ],
       relationships: [],
     }));
+    const homeStarted = Promise.withResolvers<void>();
+    const home = Promise.withResolvers<string>();
+    const resolveWorkspaceTransferRoot = vi.fn(async () => ({
+      repositoryRoot: '/source/workspace',
+      sessionRelativeCwd: 'packages/app',
+    }));
     const coordinate = createTrackedSessionHandoffCoordinator({
       expectedAccountServerId: 'server-1',
+      resolveWorkspaceAccountServerId: async () => {
+        homeStarted.resolve();
+        return await home.promise;
+      },
       readCredentials: async () => ({ token: 'token', encryption: null }),
       resolveSource: async () => ({
         ok: true,
@@ -1295,14 +1305,11 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       wait: async () => undefined,
       workspaceSyncAdapter,
       refreshProjectSnapshot,
-      resolveWorkspaceTransferRoot: async () => ({
-        repositoryRoot: '/source/workspace',
-        sessionRelativeCwd: 'packages/app',
-      }),
+      resolveWorkspaceTransferRoot,
     });
 
     let privateStartInput: unknown;
-    const result = await coordinate({
+    const handoff = coordinate({
       operationId: 'action-request-1',
       actionInput: {
         sessionId: 'session-1',
@@ -1340,6 +1347,11 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       publishOwnerUpdate: vi.fn(),
     });
 
+    await homeStarted.promise;
+    const gitChecksWhileHomePending = resolveWorkspaceTransferRoot.mock.calls.length;
+    home.resolve('server-1');
+    const result = await handoff;
+    expect(gitChecksWhileHomePending).toBe(1);
     if (!result.ok) throw new Error(JSON.stringify(result));
     expect(result.result).toMatchObject({
       handoffId: 'handoff-1',
