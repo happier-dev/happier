@@ -503,6 +503,9 @@ function addMenuItemIds(
 
 describe('All machines (the Settings door index)', () => {
   beforeEach(async () => {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    const bridge = await loadSyncSingletonForTests();
+    onTestFinished(bridge.dispose);
     routerPushSpy.mockClear();
     routerReplaceSpy.mockClear();
     desktopState.value = false;
@@ -617,6 +620,9 @@ describe('All machines (the Settings door index)', () => {
     const cores = (count: number) => t('machineVitals.header.coresMemory', { cores: count, memory: '16 GB' }).split(' · ')[0]!;
     const line2 = (id: string) => text(tree.findAll(node => typeof node.type === 'string' && node.props?.testID === `machines.index.facts.machine:srv_a:${id}`)[0]);
     await waitForHomeGovernance(() => expect(line2('big')).toContain(cores(64)));
+    const machineReads = vi.spyOn(await import('@/sync/domains/machines/resolveServerScopedMachine'), 'resolveServerScopedMachine');
+    const label = (id: string) => tree.findAll(node => typeof node.type === 'string'
+      && node.props.testID === `machines.index.row.machine:srv_a:${id}`)[0]?.props.accessibilityLabel;
     // Call-through instrumentation at the published-resource schema boundary; no domain logic is replaced.
     const parses = vi.spyOn(MachinePublishedResourceSummaryV1Schema, 'safeParse');
     try {
@@ -630,13 +636,23 @@ describe('All machines (the Settings door index)', () => {
       // A heartbeat leaves every machine's published resources as they were: no host fact is re-derived.
       expect(parses.mock.calls.filter(([value]) => value === current.daemonState?.resources)).toEqual([]);
       expect(line2('big')).toContain(cores(64));
+      machineReads.mockClear();
+
       await act(async () => storage.getState().applyMachines([{ ...current, seq: current.seq + 1,
         daemonStateVersion: current.daemonStateVersion + 1,
         daemonState: { status: 'running', resources: published(96) } }], false, { sourceServerId: serverId }));
       await flushHookEffects();
       expect(line2('big')).toContain(cores(96));
+      expect(label('big')).toContain(cores(96));
       expect(line2('small')).toContain(cores(8));
-    } finally { parses.mockRestore(); }
+      expect(label('small')).toContain(cores(8));
+      // The visible sibling still has its presence and resource consumers. The
+      // host fact publication fits their existing read budget with no fleet scan.
+      expect(machineReads.mock.calls.filter(([, , machineId]) => machineId === 'small').length).toBeLessThanOrEqual(5);
+    } finally {
+      machineReads.mockRestore();
+      parses.mockRestore();
+    }
   });
 
   it('gives the Status column the room the row leaves at desktop width, so its sentence is not cut (LABPARITY-ACCEPT-F fix 1)', async () => {

@@ -1,7 +1,5 @@
 import * as React from 'react';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, Status, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
@@ -58,7 +56,7 @@ import type { MachineAttentionEntry } from '@/components/machines/attention/coll
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
-import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, readMachinePublishedResources, selectAttentionSubjects, selectFleetLookSubjects, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectAttentionSubjects, selectFleetLookSubjects, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { useMachineIndexCardAttention } from './machineIndexCardAttention';
@@ -82,15 +80,6 @@ import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machi
 const NO_ATTENTION_ENTRIES: readonly MachineAttentionEntry[] = [];
 const NO_ITEMS: MachineIndexItem[] = [];
 
-type HostFactTarget = Readonly<{ key: string; serverId: string; machineId: string }>;
-type HostFactInputs = Parameters<typeof resolveServerScopedMachine>[0];
-const NO_HOST_FACTS: ReadonlyMap<string, string> = new Map();
-function hostFactKey(serverId: string, machineId: string): string {
-    return `${serverId}\u0000${machineId}`;
-}
-function readHostFactTargetKey(target: HostFactTarget): string {
-    return target.key;
-}
 const NO_MACHINE_KEYS: readonly Readonly<{ serverId: string; machineId: string }>[] = [];
 const NO_METRICS: readonly MachineSummaryMetric[] = [];
 
@@ -125,8 +114,7 @@ type MachineIndexItem = MachineCollectionRow & Readonly<{
     key: string;
     sectionKey: string;
     thisComputer: boolean;
-    /** What the machine is, from its published host facts ("48 cores · 125 GB"); `null` until it has reported. */
-    facts: string | null;
+    facts?: string;
 }>;
 
 /**
@@ -275,7 +263,6 @@ export function AllMachinesIndex() {
 }
 
 function AllMachinesIndexBody() {
-    const language = usePreferredLanguage();
     const router = useRouter();
     const door = useMachinesDoor();
     const deviceType = useDeviceType();
@@ -319,50 +306,12 @@ function AllMachinesIndexBody() {
             ...(tab ? { tab } : {}) }) as never));
         if (result !== true) fireAndForget(result, { tag: 'AllMachinesIndex.needsYou' });
     }, [door, router]);
-    // Host facts are published resources, read per machine from the store, since the groups carry machine facts only
-    // (a resource publication must not rebuild this page; a changed host still shows at once).
-    const hostTargets = useReconciledStableRows(React.useMemo(() => viewModel.visibleMachineGroups.flatMap(group => group.machines
-        .map((machine): HostFactTarget => ({ key: hostFactKey(group.serverId, machine.id), serverId: group.serverId, machineId: machine.id }))),
-    [viewModel.visibleMachineGroups]), readHostFactTargetKey);
-    const selectHostFacts = React.useMemo(() => {
-        // A fact is derived once per published daemon state; the map keeps its identity until a fact changes.
-        const factByDaemonState = new WeakMap<object, string | null>();
-        let inputs: HostFactInputs | null = null;
-        let published = NO_HOST_FACTS;
-        return (state: HostFactInputs): ReadonlyMap<string, string> => {
-            if (inputs && inputs.machines === state.machines && inputs.machineListByServerId === state.machineListByServerId
-                && inputs.machineRecordsByServerId === state.machineRecordsByServerId
-                && inputs.machineListStatusByServerId === state.machineListStatusByServerId) return published;
-            inputs = state;
-            const next = new Map<string, string>();
-            for (const target of hostTargets) {
-                const daemonState = resolveServerScopedMachine(state, target.serverId, target.machineId)?.daemonState;
-                if (typeof daemonState !== 'object' || daemonState === null) continue;
-                let fact = factByDaemonState.get(daemonState);
-                if (fact === undefined) {
-                    const host = readMachinePublishedResources(daemonState)?.host;
-                    fact = host ? t('machineVitals.header.coresMemory', {
-                        cores: resolveMachineCoreCount(host), memory: formatMachineBytes(host.memoryTotalBytes, 'memory'),
-                    }) : null;
-                    factByDaemonState.set(daemonState, fact);
-                }
-                if (fact !== null) next.set(target.key, fact);
-            }
-            if (next.size !== published.size || [...next].some(([key, fact]) => published.get(key) !== fact)) published = next;
-            return published;
-        };
-    // `language`: the facts are localized.
-    }, [hostTargets, language]);
-    const factsByMachine = storage(selectHostFacts);
-    // Inventory revisions remain current at the store; only changed row facts
-    // replace the Collection's item, rather than every item on a heartbeat.
     const answeredItems = useReconciledStableRows(React.useMemo((): MachineIndexItem[] => sections.flatMap(section => section.rows.map(row => ({
         ...row,
         key: machineCollectionRowKey(row),
         sectionKey: section.key,
         thisComputer: row.kind === 'machine' && row.machineId === thisComputerMachineId,
-        facts: factsByMachine.get(hostFactKey(row.serverId, row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '')) ?? null,
-    }))), [factsByMachine, sections, thisComputerMachineId]), readKey);
+    }))), [sections, thisComputerMachineId]), readKey);
     // The first answer is held whole behind the Collection's loading contract: rows, headline and count land once,
     // together, and a later re-read keeps what is already shown (same first load as the list column).
     const answerPending = (viewModel.isLoadingMachines && answeredItems.length === 0) || collection.firstAnswerPending;
@@ -510,6 +459,7 @@ function AllMachinesIndexBody() {
                 testID="machines.index.collection"
                 model={model}
                 anatomy={anatomy}
+                useRowItem={useMachineIndexRowItem}
                 accessibilityLabel={t('allMachines.rowTitle')}
                 presentation={view === 'grid' ? 'grid' : 'list'}
                 detail="none"
@@ -770,6 +720,17 @@ const MachineIndexCardStatus = React.memo(function MachineIndexCardStatus(props:
 
 function machineKeyOf(item: MachineIndexItem): Readonly<{ serverId: string; machineId: string }> {
     return { serverId: item.serverId, machineId: item.kind === 'machine' ? item.machineId : item.enrolledMachineId ?? '' };
+}
+
+/** Format hardware for the rendered row, including its accessibility label. */
+function useMachineIndexRowItem(item: MachineIndexItem): MachineIndexItem {
+    const { serverId, machineId } = machineKeyOf(item);
+    const language = usePreferredLanguage();
+    const host = useMachineField(machineId, 'daemonState', 'resources', { serverId, enabled: Boolean(machineId) })?.host;
+    const facts = React.useMemo(() => host ? t('machineVitals.header.coresMemory', {
+        cores: resolveMachineCoreCount(host), memory: formatMachineBytes(host.memoryTotalBytes, 'memory'),
+    }) : undefined, [host, language]);
+    return React.useMemo(() => facts ? { ...item, facts } : item, [facts, item]);
 }
 
 /** The table, phone line and card anchor live demand to their actual metric band. */
