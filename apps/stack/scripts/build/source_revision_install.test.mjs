@@ -169,6 +169,28 @@ test('generation snapshots remount workspace binaries at the selected depth and 
     await assert.rejects(second.mount(), error => error.message.includes(join(second.baseDir, executable)));
   });
 
+test('a finite source view links an unbuilt workspace bin into its own replica', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-revision-unbuilt-bin-' });
+  const sourceDir = fixture.path('install');
+  const captureDir = fixture.path('basis');
+  const modulesViewDir = fixture.path('views');
+  const owner = join('packages', 'tools');
+  const bin = join('node_modules', '.bin', 'workspace-tool');
+  const output = join(owner, 'dist', 'tool.js');
+  const workspaceLinks = { [bin]: output };
+  await mkdir(join(sourceDir, 'node_modules'), { recursive: true });
+  await mkdir(join(captureDir, owner), { recursive: true });
+  await writeFile(join(captureDir, owner, 'package.json'), '{}');
+  const options = { sourceDir, captureDir, modulesViewDir, workspaceDirs: [owner], workspaceLinks };
+
+  await assert.rejects(mountRevisionWorkspaceDependencies(options), /revision workspace link target is unresolved/);
+  await mountRevisionWorkspaceDependencies({ ...options, capturedOnly: true });
+
+  await mkdir(dirname(join(captureDir, output)));
+  await writeFile(join(captureDir, output), 'built by this replica');
+  assert.equal(await readFile(join(modulesViewDir, bin), 'utf8'), 'built by this replica');
+});
+
 test('a broken retained dependency prevents publication of the revision install', async t => {
   const { fixture, repoDir, env, installIdentity } = await createWorkspace(t);
   await symlink('./missing-dependency', join(repoDir, 'node_modules', 'broken-dependency'));
