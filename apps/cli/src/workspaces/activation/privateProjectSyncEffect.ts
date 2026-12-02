@@ -12,7 +12,6 @@ import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } from '@/mac
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { realizeWorkspaceCheckoutWithScmWorkspace } from '@/scm/workspace/workspaceCheckoutOperations';
-import { requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
@@ -287,6 +286,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               }
               const payload = await seed.openPayload({ transferId: request.transferId, signal: request.signal });
               try {
+                const { requestDirectPeerTransferToFile } = await import('@/machines/transfer/directPeerTransport');
                 return await requestDirectPeerTransferToFile({ ...payloadRequest, endpointCandidates: payload.endpointCandidates });
               } finally {
                 await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));

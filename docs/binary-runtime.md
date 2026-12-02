@@ -745,9 +745,11 @@ installer retains that install home through service replacement and Updates;
 it is an installation input rather than an Account preference.
 
 In 0.3 development, managed Workspace Sync workers validate the executing CLI
-against the prepared guest's install home. They reuse a verified Mutagen engine
-there when present and acquire a missing engine under the guest user's
-`~/.happier`, which also holds workspace sync state and retained Copy-once baselines.
+against the prepared guest's install home. Preparation and execution select the
+Mutagen release ring from the guest CLI's install path. The worker reuses the
+verified engine from that install home or acquires a missing engine under the
+guest user's `~/.happier`, which also holds Workspace Sync state and retained
+Copy-once baselines.
 
 Personal Linux separate-user setup writes the tools-only location to the private
 `install-layout.json`. CLI configuration reads it at the next process startup

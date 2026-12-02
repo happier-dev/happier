@@ -19,11 +19,11 @@ export function readManagedGuestCliInstallLocation(binaryPath: string) {
 }
 
 /** Start the private worker inside the admitted workspace parent on the POSIX guest. */
-export function buildManagedWorkspaceEffectArgv(input: Readonly<{
+export function resolveManagedWorkspaceEffectLaunch(input: Readonly<{
     root: string;
     binaryPath: string;
     createParent?: boolean;
-}>): readonly string[] {
+}>): Readonly<{ argv: readonly string[]; releaseChannel?: (typeof PUBLIC_RELEASE_RING_IDS)[number] }> {
     // The prepared-image supplier retains the installed binary path, which can
     // live outside the bootstrap user's home. Scope only this worker to that
     // installation. The worker still verifies custody of its executing root.
@@ -31,7 +31,7 @@ export function buildManagedWorkspaceEffectArgv(input: Readonly<{
     const enterWorkspace = (input.createParent ? 'mkdir -p -- "$1" && ' : '') + 'cd "$1" && ';
     const invoke = 'exec "$2" workspace-effect';
     return location
-        ? ['sh', '-c', enterWorkspace + `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}="$3" ${invoke}`,
-            'workspace-sync', input.root, input.binaryPath, location.installHome]
-        : ['sh', '-c', enterWorkspace + invoke, 'workspace-sync', input.root, input.binaryPath];
+        ? { argv: ['sh', '-c', enterWorkspace + `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}="$3" ${invoke}`,
+            'workspace-sync', input.root, input.binaryPath, location.installHome], releaseChannel: location.channel }
+        : { argv: ['sh', '-c', enterWorkspace + invoke, 'workspace-sync', input.root, input.binaryPath] };
 }

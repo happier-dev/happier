@@ -12,7 +12,7 @@ import { ensureInstalledFirstPartyComponent, FIRST_PARTY_INSTALL_HOME_ENV_KEY, M
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
-import { buildManagedWorkspaceEffectArgv } from './workspaceEffectArgv';
+import { resolveManagedWorkspaceEffectLaunch } from './workspaceEffectArgv';
 
 it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as const)(
     'resolves SCM custody and verifies the Copy once engine on a %s guest', async placement => {
@@ -36,9 +36,10 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
         // Observe the shell launch environment, then resolve real packaged custody.
         await writeFile(binaryPath, '#!/bin/sh\ntest "$1" = workspace-effect || exit 1\nenv\n', { mode: 0o755 });
         if (placement === 'prepared') await chmod(installHome, 0o555);
-        const [shell, ...args] = buildManagedWorkspaceEffectArgv({
+        const launch = resolveManagedWorkspaceEffectLaunch({
             root: join(home, 'workspace parent'), binaryPath, createParent: true,
         });
+        const [shell, ...args] = launch.argv;
         const { stdout } = await promisify(execFile)(shell!, args, {
             env: { PATH: process.env.PATH, HOME: home, USER: 'happier-bootstrap' },
         });
@@ -88,8 +89,10 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
             const guestEngine = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel,
                 processEnv: placement === 'baked' ? processEnv : { HAPPIER_HOME_DIR: join(home, '.happier') } });
             expect(await realpath(runtime.agentPath)).toBe(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION, 'bin', 'happier-mutagen-agent'));
+            const controllerRing = 'stable';
+            const fallbackDownload = vi.fn(async () => { throw new Error('An already verified engine needs no install'); });
             const installed = await resolveWorkspaceSyncNativeRuntime({
-                releaseChannel: channel,
+                releaseChannel: launch.releaseChannel ?? controllerRing,
                 managedGuestHome: home,
                 ...{ guestTiming },
                 ...(placement === 'baked' ? {} : {
@@ -100,8 +103,9 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
                     expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
                     return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
                 },
-                ensureInstalled: async () => { throw new Error('An already verified engine needs no install'); },
+                ensureInstalled: fallbackDownload,
             });
+            expect(fallbackDownload).not.toHaveBeenCalled();
             expect(await realpath(installed.agentPath)).toBe(await realpath(runtime.agentPath));
             expect(timing.mock.calls.flatMap(([label, fields]) =>
                 label === '[Session launch] Phase timing' && (fields as { phase?: string })?.phase === 'guest_mutagen_validate' ? [fields] : [],

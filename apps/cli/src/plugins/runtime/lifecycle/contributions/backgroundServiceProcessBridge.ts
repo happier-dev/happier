@@ -1,4 +1,5 @@
-import { isPluginError, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { z } from 'zod';
 
 /** Private, same-binary stdio ABI. This is not an independently versioned SDK wire surface. */

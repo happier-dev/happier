@@ -72,6 +72,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
   const channels: Duplex[] = [];
   const workers: Promise<void>[] = [];
   const capturedNetworks: Parameters<typeof startPrivateProjectSyncChannel>[0]['network'][] = [];
+  const guestAgents: Parameters<typeof startPrivateProjectSyncChannel>[0]['configuration']['agent'][] = [];
   const remoteSourceCalls = vi.fn(async () => {
     throw Object.assign(new Error('Original Project SOURCE envelope is unavailable'), { code: 'peer_unavailable' });
   });
@@ -88,7 +89,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
       activeServerDir: join(directory, 'server'),
       activeServerId: serverId,
       localMachineId: 'host',
-      releaseChannel: 'publicdev',
+      releaseChannel: 'stable',
       credentials,
       isCurrent: async () => true,
       callWorkspaceProjectSource: remoteSourceCalls,
@@ -147,6 +148,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
       },
       startManagedSyncChannel: async input => {
         capturedNetworks.push(input.network);
+        guestAgents.push(input.configuration.agent);
         return startPrivateProjectSyncChannel({
           ...input,
           configuration: { ...input.configuration, agent: { executablePath: '/fixture-agent' } },
@@ -246,7 +248,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
 
   return {
     directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload,
-    runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, openTarget, ensureRuntime,
+    runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, guestAgents, openTarget, ensureRuntime,
     buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
   };
 }
@@ -288,6 +290,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
     const timing = vi.spyOn(logger, 'infoFile');
     onTestFinished(() => { timing.mockRestore(); });
     const f = await setupManagedSessionFixture('srv_p03_copy_once_empty', 'empty');
+    f.ensureRuntime.mockResolvedValue({ binaryPath: '/opt/happier/cli-dev/current/happier' });
     const requestId = 'spawn-copy-once-empty';
     const policy = { ...createDefaultWorkspaceContentPolicyV1(), selection: 'all_files' as const };
     const seeded = await runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
@@ -305,6 +308,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
     expect(seeded.baseline).toBeNull();
     expect(f.openTarget).toHaveBeenCalledTimes(1);
     expect(f.ensureRuntime).toHaveBeenCalledTimes(1);
+    expect(f.guestAgents).toEqual([{ releaseChannel: 'publicdev' }]);
     expect(await readdir(f.targetRootPath)).toEqual([]);
     const names = ['worker_channel_ready', 'guest_scm_registry', 'root_prepare_reply'];
     const phases = timing.mock.calls.flatMap(([label, fields]) => {

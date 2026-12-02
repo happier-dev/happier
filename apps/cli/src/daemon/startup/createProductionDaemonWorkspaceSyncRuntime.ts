@@ -70,7 +70,7 @@ import { captureRetainedCheckoutTeardown } from '@/workspaces/projectSetup/captu
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceSyncTarget } from '@/machines/managed/acquire';
-import { buildManagedWorkspaceEffectArgv } from '@/machines/managed/workspaceEffectArgv';
+import { resolveManagedWorkspaceEffectLaunch } from '@/machines/managed/workspaceEffectArgv';
 import type { startPrivateProjectSyncChannel } from '@/workspaces/activation/privateProjectCheckoutProcess';
 import { prepareAdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -1127,8 +1127,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         managedId: request.workspace.managedId, operationId: request.operationId,
       });
       try {
-        const channel = request.target.openChannel(buildManagedWorkspaceEffectArgv({ root,
-          binaryPath: installed.binaryPath, createParent: request.createParent }), request.signal);
+        const launch = resolveManagedWorkspaceEffectLaunch({ root, binaryPath: installed.binaryPath, createParent: request.createParent });
+        const channel = request.target.openChannel(launch.argv, request.signal);
         return await startManagedSyncChannel({ channel, signal: request.signal, memberHome: request.target.home,
           onWorkerReady: () => { finishReady?.('completed'); finishReady = undefined; },
           effect: { request: { serverId: semanticServerId, machineId: input.localMachineId,
@@ -1139,7 +1139,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             ...admitted.effect },
           configuration: { serverId: semanticServerId, machineId: input.localMachineId, accountId: request.accountId,
             snapshot: request.snapshot, localManagedTarget: { managedId: request.workspace.managedId, controller: request.workspace.controller },
-            agent: { releaseChannel: input.releaseChannel } }, network: request.network, onEffectsIssued() {} });
+            agent: { releaseChannel: launch.releaseChannel ?? input.releaseChannel } }, network: request.network, onEffectsIssued() {} });
       } catch (error) {
         finishReady?.('failed');
         throw error;
@@ -4034,8 +4034,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const workspaceRoot = dirname(workspace.rootPath);
         const { runWorkspaceEffectChannel } = await import('@/workspaces/activation/workspaceEffectProcess');
         signal.throwIfAborted();
-        const channel = target.openChannel(buildManagedWorkspaceEffectArgv({ root: workspaceRoot,
-          binaryPath: installed.binaryPath }), signal);
+        const launch = resolveManagedWorkspaceEffectLaunch({ root: workspaceRoot, binaryPath: installed.binaryPath });
+        const channel = target.openChannel(launch.argv, signal);
         const effect: WorkspaceNativeCopyBaselineEffect = { kind: 'native_copy_baseline', workspaceRoot,
           memberHome: target.home, owner: { accountId, target: workspace },
           policyDigest: request.contentPolicyDigest ?? createDefaultWorkspaceContentPolicyV1().policyDigest };

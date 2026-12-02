@@ -1,11 +1,9 @@
 import type { Readable, Writable } from 'node:stream';
 import { join } from 'node:path';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProcessFrame, parseBackgroundServiceProcessMessage } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol';
 import { createBackgroundServiceProcessServiceClient, type BackgroundServiceProcessBridgeValue } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBridge';
 import type { WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
-import { privateSyncEffectError } from './privateSyncEffectError';
 import type { PrivateProjectNativeSyncProcessPort,
   PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork, WorkspaceNativeSyncEffect, WorkspaceNativeCopyBaselineEffect } from './privateProjectSyncEffect';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -139,8 +137,11 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
             }
             if ('kind' in dispatched && dispatched.kind === 'native_sync') {
               if (!services.readNativeSyncConfiguration || !services.completeNativeSync) throw await checkoutRefusal();
-              const { executePrivateProjectSyncEffect } = await import('./privateProjectSyncEffect');
-              const configuration = await services.readNativeSyncConfiguration();
+              // Send the first service request while the native Sync graph loads.
+              const [configuration, { executePrivateProjectSyncEffect }] = await Promise.all([
+                services.readNativeSyncConfiguration(),
+                import('./privateProjectSyncEffect'),
+              ]);
               nativeSync = await executePrivateProjectSyncEffect(dispatched, configuration.configuration, configuration.network, { signal,
                 connectedAccounts: services.connectedAccounts,
                 onEffectsIssued: () => { effectsIssued = true; void services.onEffectsIssued().catch(() => {}); } });
@@ -168,11 +169,13 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
           } catch (error) {
             // Cancellation can close the service bridge before the process receives its stop signal.
             if ('kind' in dispatched && (dispatched.kind === 'scm_read' || dispatched.kind === 'session_import' || dispatched.kind === 'session_export')
-              && (signal.aborted || readRpcErrorCode(error) === 'background_service_process_bridge_closed')) return;
+              && (signal.aborted || (await import('@happier-dev/protocol/rpcErrors')).readRpcErrorCode(error)
+                === 'background_service_process_bridge_closed')) return;
             // The existing bridge ErrorValue preserves PluginError.data,
             // including reason/phase. Do not flatten it into failed.code/message.
             await services.fail('kind' in dispatched && dispatched.kind === 'native_sync'
-              ? privateSyncEffectError(error) : error instanceof Error ? error : new Error('workspace_effect_failed'), effectsIssued);
+              ? (await import('./privateSyncEffectError')).privateSyncEffectError(error)
+              : error instanceof Error ? error : new Error('workspace_effect_failed'), effectsIssued);
             send({ kind: 'settled', id: runId });
           }
         })();
