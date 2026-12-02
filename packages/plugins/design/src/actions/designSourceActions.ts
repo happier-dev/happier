@@ -124,10 +124,14 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
         if (capture.status !== 'captured' || !('media' in capture)) {
             unavailable('design_evidence_unavailable', 'The selected window has no Session image.');
         }
-        const query = completed(await context.services.actions.execute('computer.query', request, options));
+        const [response, image] = await Promise.all([
+            context.services.actions.execute('computer.query', request, options),
+            read(capture.media),
+        ]);
+        const query = completed(response);
         if (query.status === 'failed') unavailable(query.code, 'Computer Use could not observe the selected window.');
         return extractDesignEvidence({ source: 'window', locator: `computer:${selection.sourceId}`,
-            ...await read(capture.media), observedRoles: query.status === 'queried' ? query.accessibility.nodes.map(node => node.role) : [] });
+            ...image, observedRoles: query.status === 'queried' ? query.accessibility.nodes.map(node => node.role) : [] });
     }
     if (input.kind === 'website') {
         const read = bindImageReader(context);

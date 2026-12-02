@@ -18,7 +18,7 @@ export type StoreTranslation = Readonly<{
   /** Plural kind names used within sentences, preserving locale-specific capitalization. */
   setupFamilyTitle: string;
   checksFamilyTitle: string;
-  kindSentenceNames: Readonly<Record<keyof StoreTranslation['kindWord'] | 'watchedService' | 'setup' | 'configuredCheck', string>>;
+  kindSentenceNames: Readonly<Record<Exclude<keyof StoreTranslation['kindWord'], 'designSystem'> | 'watchedService' | 'setup' | 'configuredCheck', string>>;
   allProjects: string;
   browseStore: string;
   suggestionsTitle: string;
@@ -37,6 +37,7 @@ export type StoreTranslation = Readonly<{
     designSystem: KindCopy;
   }>;
   kindWord: Readonly<{
+    designSystem: string;
     app: string;
     browserExtension: string;
     mcpServer: string;
@@ -187,6 +188,7 @@ const en: StoreTranslation = {
     starter: { title: 'Starters', description: 'Start a project from a maintained repository template.', search: 'Search starters' },
   },
   kindWord: {
+    designSystem: 'Design system',
     app: storeAppTranslations.en.word,
     browserExtension: storeBrowserExtensionTranslations.en.word,
     mcpServer: 'MCP server',
@@ -333,6 +335,7 @@ const ca: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Sistema de disseny',
     app: storeAppTranslations.ca.word,
     browserExtension: storeBrowserExtensionTranslations.ca.word,
     mcpServer: 'Servidor MCP',
@@ -477,6 +480,7 @@ const de: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Designsystem',
     app: storeAppTranslations.de.word,
     browserExtension: storeBrowserExtensionTranslations.de.word,
     mcpServer: 'MCP-Server',
@@ -620,6 +624,7 @@ const es: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Sistema de diseño',
     app: storeAppTranslations.es.word,
     browserExtension: storeBrowserExtensionTranslations.es.word,
     mcpServer: 'Servidor MCP',
@@ -763,6 +768,7 @@ const fr: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Système de design',
     app: storeAppTranslations.fr.word,
     browserExtension: storeBrowserExtensionTranslations.fr.word,
     mcpServer: 'Serveur MCP',
@@ -907,6 +913,7 @@ const it: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Sistema di design',
     app: storeAppTranslations.it.word,
     browserExtension: storeBrowserExtensionTranslations.it.word,
     mcpServer: 'Server MCP',
@@ -1049,6 +1056,7 @@ const ja: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'デザインシステム',
     app: storeAppTranslations.ja.word,
     browserExtension: storeBrowserExtensionTranslations.ja.word,
     mcpServer: 'MCP サーバー',
@@ -1192,6 +1200,7 @@ const pl: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'System projektowy',
     app: storeAppTranslations.pl.word,
     browserExtension: storeBrowserExtensionTranslations.pl.word,
     mcpServer: 'Serwer MCP',
@@ -1335,6 +1344,7 @@ const pt: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Sistema de design',
     app: storeAppTranslations.pt.word,
     browserExtension: storeBrowserExtensionTranslations.pt.word,
     mcpServer: 'Servidor MCP',
@@ -1479,6 +1489,7 @@ const ru: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: 'Дизайн-система',
     app: storeAppTranslations.ru.word,
     browserExtension: storeBrowserExtensionTranslations.ru.word,
     mcpServer: 'MCP-сервер',
@@ -1620,6 +1631,7 @@ const zhHans: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: '设计系统',
     app: storeAppTranslations.zhHans.word,
     browserExtension: storeBrowserExtensionTranslations.zhHans.word,
     mcpServer: 'MCP 服务器',
@@ -1761,6 +1773,7 @@ const zhHant: StoreTranslation = {
     },
   },
   kindWord: {
+    designSystem: '設計系統',
     app: storeAppTranslations.zhHant.word,
     browserExtension: storeBrowserExtensionTranslations.zhHant.word,
     mcpServer: 'MCP 伺服器',

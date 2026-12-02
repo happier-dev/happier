@@ -6,6 +6,7 @@ import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/compo
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { StoreItemMark } from './catalog/StoreItemMark';
+import { storeKindWord } from './catalog/storeKindCopy';
 import { t } from '@/text';
 
 export type StoreStarterListingState = Readonly<{
@@ -29,7 +30,7 @@ export function StoreStarterListing({ reference, children }: Readonly<{
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <><CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
             mark={<StoreItemMark facts={{ kind: 'starter', title: item.summary.title }} size={40} />}
-            facts={{ extra: [t('capabilities.store.kindWord.starter')] }} testID="store.starter.header" /><CapabilityAddDetailAction /></>,
+            facts={{ extra: [storeKindWord('starter')] }} testID="store.starter.header" /><CapabilityAddDetailAction /></>,
         detailFooter: item => ({ primary: { label: t('capabilities.store.add'), onPress: async () => {
             openNewApp(item.summary.itemId);
             return null;

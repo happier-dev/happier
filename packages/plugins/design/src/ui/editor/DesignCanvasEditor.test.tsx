@@ -90,6 +90,23 @@ function pressLayer(container: HTMLElement, layerId: string) {
 }
 
 describe('DesignCanvasEditor', () => {
+  it('keeps canvas markup when the mounted editor has no authorized send destination', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      const layer = editor.container.querySelector('svg[aria-label="Markup"]')!;
+      await act(async () => {
+        layer.dispatchEvent(new MouseEvent('pointerdown', { clientX: 10, clientY: 10 }));
+        layer.dispatchEvent(new MouseEvent('pointermove', { clientX: 40, clientY: 40 }));
+        layer.dispatchEvent(new MouseEvent('pointerup'));
+      });
+      const send = editor.button('Send to session')!;
+      expect(send.disabled).toBe(true);
+      await act(async () => send.click());
+      expect(editor.container.querySelector('[role="region"][aria-label="Markup"]')?.textContent).toContain('1 mark');
+    } finally { await editor.unmount(); }
+  });
+
   it('Details on a multi-level result: crumbs with case counts, position, and the variant switch', async () => {
     const work = createCheckoutFlowResult();
     const editor = await mount({

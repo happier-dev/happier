@@ -13,6 +13,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { defineSettingsCollectionAdapter, type SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { StoreInstalledInput } from '../catalog/storeKinds';
+import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory';
 import { t } from '@/text';
 import type { ManagedInventoryAttention } from './inventoryAttention';
@@ -26,8 +27,7 @@ function inventoryKindLabel(kind: InstalledRow['kind'], presentation: 'title' | 
         case 'setup': return t('capabilities.store.setupFamilyTitle');
         case 'configuredCheck': return t('capabilities.store.checksFamilyTitle');
         case 'configuredBackup': return t('projects.deployments.sectionBackups');
-        case 'theme': return t(presentation === 'title' ? 'themeStore.title' : 'settingsAppearance.theme');
-        default: return presentation === 'title' ? t(`capabilities.store.kinds.${kind}.title`) : t(`capabilities.store.kindWord.${kind}`);
+        default: return presentation === 'title' ? kindCopy(kind).title : storeKindWord(kind);
     }
 }
 export function inventoryKindTitle(kind: InstalledRow['kind']): string {

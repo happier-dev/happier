@@ -46,6 +46,7 @@ import { releaseMcpAddDraftContinuation } from '@/components/settings/mcpServers
 import { StoreThemeListing } from './StoreThemeListing';
 import { StorePluginThemeListingController } from './StorePluginThemeListingController';
 import { StorePetListingController } from './StorePetListingController';
+import { storeKindWord } from './catalog/storeKindCopy';
 
 type Presentation = 'pane' | 'page';
 
@@ -65,8 +66,7 @@ const THEME_LISTING_PANE_WIDTH_PX = 420;
 
 function storeListingKindWord(reference: StoreListingReference | null): string {
   const kind = storeListingKind(reference);
-  return kind === null ? t('capabilities.store.listingLabel') : kind === 'theme' ? t('settingsAppearance.theme')
-    : kind === 'pet' ? t('settingsPets.store.kicker') : t(`capabilities.store.kindWord.${kind}`);
+  return kind === null ? t('capabilities.store.listingLabel') : storeKindWord(kind);
 }
 
 /**

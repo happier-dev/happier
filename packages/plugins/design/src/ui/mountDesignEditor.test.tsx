@@ -238,18 +238,27 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
         expect(host.querySelector('[aria-label="Proposal"]')?.textContent).toContain('proposes a change');
         expect(host.textContent).toContain('Increase contrast');
+        const requestTweak = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak');
+        await act(async () => requestTweak!.click());
+        expect(host.querySelector('[aria-label="Proposal"]')).toBeNull();
+        expect(host.querySelector('.dce-thread input')).not.toBeNull();
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Raise contrast here.');
+        expect(watchDiscussion).toHaveBeenLastCalledWith(discussionId, expect.any(Function), expect.anything());
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        const readsBeforeReject = historyReads();
         const rejectProposal = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Reject');
         expect(rejectProposal).toBeDefined();
         await act(async () => rejectProposal!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.proposalsDecide, { decision: 'decline', proposalRef: open.messageRef }, expect.anything());
-        expect(historyReads()).toBe(3);
+        expect(historyReads()).toBe(readsBeforeReject);
         expect(host.querySelector('.dce-propchip')).toBeNull();
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
-        expect(watchDiscussion).toHaveBeenCalledTimes(2);
+        expect(watchDiscussion).toHaveBeenCalledTimes(3);
         expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 6 }, expect.anything());
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('discussion.archive', { discussionId }, expect.anything());
-        expect(disposeDiscussion).toHaveBeenCalledTimes(2);
+        expect(disposeDiscussion).toHaveBeenCalledTimes(3);
     });
 
     it('a fresh Work gets its first page and frame, then a viewport, through the scene Actions', async () => {

@@ -963,7 +963,7 @@ export function DesignMarkupBar(props: {
   note: string;
   onNote: (note: string) => void;
   onClear: () => void;
-  onSend: () => void;
+  onSend?: () => void;
 }) {
   return (
     <div className="dce-flt dce-markbar" role="region" aria-label="Markup">
@@ -980,7 +980,7 @@ export function DesignMarkupBar(props: {
       <button type="button" className="dce-btn ghost" onClick={props.onClear}>
         Clear
       </button>
-      <button type="button" className="dce-btn primary" onClick={props.onSend}>
+      <button type="button" className="dce-btn primary" disabled={!props.onSend} onClick={props.onSend}>
         <DesignIcon name="arrowUp" />
         Send to {props.target}
       </button>

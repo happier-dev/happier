@@ -11,7 +11,7 @@ vi.mock('@react-navigation/native', async () =>
 const { StoreDirectory } = await import('./StoreDirectorySection');
 const { useSkillAdded } = await import('../catalog/storeAdded');
 
-it('uses native membership for Discover Added controls and leaves contribution-only Agents without Add', async () => {
+it('uses native membership for Discover Added controls and labels Design System results as individual items', async () => {
     const reference = { type: 'registryItem', kind: 'skill', sourceId: 'test:skills', itemId: 'review', version: '1' } as const;
     const home = await createSeededSkillsHome('https://store-discover-membership.test', { skills: [{ id: 'held-review', header: {
         skillLock: { provenance: { kind: 'registry', registry: { sourceId: reference.sourceId, itemId: reference.itemId,
@@ -23,6 +23,9 @@ it('uses native membership for Discover Added controls and leaves contribution-o
         kind: 'skill', title: 'Review', description: 'Review changes' };
     const agent: StoreDiscoverItem = { id: 'agent', key: 'agent', sourceId: 'curated',
         reference: { type: 'agentContribution', targetKey: 'codex' }, kind: 'agent', title: 'Agent', description: 'Built in' };
+    const designSystem: StoreDiscoverItem = { id: 'studio-tokens', key: 'studio-tokens', sourceId: 'curated', kind: 'designSystem',
+        reference: { type: 'registryItem', kind: 'designSystem', sourceId: 'curated', itemId: 'studio-tokens', version: '1' },
+        title: 'Studio tokens', description: 'Shared design tokens' };
     let nativeAdded = false;
     function NativeMembership() {
         const added = useSkillAdded(true);
@@ -30,9 +33,10 @@ it('uses native membership for Discover Added controls and leaves contribution-o
         return null;
     }
     const screen = await renderScreen(<><NativeMembership /><StoreDirectory testID="discover.membership" accessibilityLabel="Discover"
-        sections={[{ key: 'picks', title: 'Picks', items: [skill, agent] }]} showKind onOpen={() => {}} onAdd={() => {}} /></>);
+        sections={[{ key: 'picks', title: 'Picks', items: [skill, agent, designSystem] }]} showKind onOpen={() => {}} onAdd={() => {}} /></>);
     await vi.waitFor(() => expect(nativeAdded).toBe(true));
     await vi.waitFor(() => expect(screen.findAllByTestId('discover.membership.review.add.added').length).toBeGreaterThan(0));
     expect(screen.findAllByTestId('discover.membership.review.add.add')).toHaveLength(0);
     expect(screen.findAllByTestId('discover.membership.agent.add.add')).toHaveLength(0);
+    expect(screen.getTextContent()).toContain('capabilities.store.kindWord.designSystem');
 });

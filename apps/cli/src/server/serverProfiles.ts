@@ -282,6 +282,19 @@ export async function isServerProfileHomeIdentity(profileId: string, homeServerI
   return (await selectServerProfileHomeIdentityMatches([profileId], homeServerIdentityId)).has(profileId);
 }
 
+function matchesServerProfileHome(profileId: string, targetId: string, profileHomeId: string | null, targetHomeId: string | null): boolean {
+  return areServerProfileIdentifiersEquivalent(profileId, targetId,
+    identifier => identifier === profileId ? profileHomeId : identifier === targetId ? targetHomeId : null);
+}
+
+/** Projects the admitted Home for portable requests, retaining local-only targets for unverified profiles. */
+export async function resolveAdmittedServerProfileHomeIdentityId(profileId: string, targetId: string): Promise<string | null> {
+  const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  const profileHomeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
+  const targetHomeId = targetId === profileId ? profileHomeId : resolveSavedServerProfileHomeIdentityId(servers, targetId);
+  return matchesServerProfileHome(profileId, targetId, profileHomeId, targetHomeId) ? profileHomeId ?? profileId : null;
+}
+
 /** Admit all aliases against the same saved profile snapshot for this read. */
 export async function selectServerProfileHomeIdentityMatches(
   profileIds: readonly string[],
@@ -296,8 +309,7 @@ export async function selectServerProfileHomeIdentityMatches(
   const targetHomeId = resolveSavedServerProfileHomeIdentityId(servers, homeServerIdentityId);
   for (const profileId of aliases) {
     const profileHomeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
-    if (areServerProfileIdentifiersEquivalent(profileId, homeServerIdentityId,
-      identifier => identifier === profileId ? profileHomeId : identifier === homeServerIdentityId ? targetHomeId : null)) {
+    if (matchesServerProfileHome(profileId, homeServerIdentityId, profileHomeId, targetHomeId)) {
       matched.add(profileId);
     }
   }

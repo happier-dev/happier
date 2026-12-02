@@ -15,6 +15,7 @@ afterEach(() => {
 });
 
 const account = (accountId: string, name: string) => ({ accountId, name, firstName: null, lastName: null, username: null, avatarUrl: null });
+const proposalRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'p1' } as const;
 
 async function mount(props: Partial<DesignCanvasEditorProps>) {
     const container = document.createElement('div');
@@ -71,7 +72,7 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: { messageId: 'p1' }, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: "From Jules's comment",
+            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: "From Jules's comment",
             baseRevision: 14, currentRevision: 14, operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast 2.1 → 4.8 : 1' }],
         };
@@ -87,7 +88,8 @@ describe('Design collaboration', () => {
         expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'accept');
         await editor.unmount();
 
-        const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: 15 }], canEdit: true, onDecideProposal, initialSelection: null });
+        const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: 15 }], canEdit: true, onDecideProposal, onComment: vi.fn(), initialSelection: null,
+            comments: [{ id: 'thread', frameId: 'pricing-page', nodeId: cta, where: 'Pricing', resolved: false, messages: [], parent: null }] });
         await act(async () => stale.button('proposed a change')!.click());
         expect(stale.button('Accept')).toBeUndefined();
         expect(stale.button("Ask Ari's agent to update it")).toBeDefined();
@@ -117,7 +119,7 @@ describe('Design collaboration', () => {
     it('releases the proposal comparison drag when switching away from the slider', async () => {
         const work = createPricingWork();
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: null, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
             baseRevision: 14, currentRevision: 14, operations: [], changes: [],
         };
         const editor = await mount({ work, proposals: [proposal] });
@@ -195,7 +197,7 @@ describe('Design collaboration', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const headline = layerIdByName(work, 'pricing-page', 'Headline');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: null, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
             baseRevision: 14, currentRevision: 14,
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }, { op: 'set_styles', nodeId: headline, styles: { 'font-size': '64px' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }, { nodeId: headline, label: 'Headline', detail: 'One line' }],
@@ -212,7 +214,7 @@ describe('Design collaboration', () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const proposal: DesignProposalReviewItem = {
-            id: 'p1', ref: null, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
             baseRevision: 14, currentRevision: 14,
             operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],

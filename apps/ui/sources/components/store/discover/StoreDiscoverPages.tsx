@@ -50,7 +50,7 @@ import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useStoreUpdatesCount } from '../updates/storeUpdatesSummary';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
-import { kindCopy } from '../catalog/storeKindCopy';
+import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import { BOT_STORE_KIND } from '../catalog/storeKindContributions';
 import { STORE_KIND_GLYPHS, StoreItemMark, storeItemHasArtwork, storeMarkFactsOfReference } from '../catalog/StoreItemMark';
 import { useContributedStoreKinds } from '../StoreKindSurface';
@@ -59,7 +59,6 @@ import { storeEditorialGroupKey } from '../catalog/storeEditorialIdentity';
 import {
   StoreDirectory,
   StoreDiscoverItemMark,
-  storeKindWord,
 } from './StoreDirectorySection';
 import {
   findStoreDiscoverCategory,

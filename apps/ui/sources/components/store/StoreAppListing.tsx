@@ -22,6 +22,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { StoreItemMark, type StoreMarkFacts } from './catalog/StoreItemMark';
+import { storeKindWord } from './catalog/storeKindCopy';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
@@ -288,7 +289,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
               facts={{
                 // What it is and where it comes from, on one line: App · its catalog · that catalog's version.
                 extra: [
-                  t('capabilities.store.kindWord.app'),
+                  storeKindWord('app'),
                   summary.publisher?.name,
                   catalogFacts.sourceTitle,
                   catalogFacts.version,

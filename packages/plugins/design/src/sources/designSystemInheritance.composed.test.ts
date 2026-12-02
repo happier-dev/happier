@@ -5,6 +5,7 @@ import { prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sou
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
@@ -13,6 +14,7 @@ import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { activate, activateAccount, manifest as designManifest } from '../manifest.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { designSourceActions } from '../actions/designSourceActions.js';
 
 const proposed = {
     serverId: 'home', sourceId: 'project', expectedRevision: 1,
@@ -142,6 +144,36 @@ it('extracts declared checkout evidence and consumes it through the Blend Action
         expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-color-accent-500: #5d53d9'));
         expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-radius-panel: 12px'));
     } finally { await kit.dispose(); }
+});
+
+it('reads the captured Window image while accessibility evidence is still in flight', async () => {
+    const media = { mediaId: 'image-1', mediaKind: 'image' as const, sizeBytes: 4, width: 1, height: 1, file: {
+        sessionId: 'requester-session', storage: 'session' as const, path: 'media/window.png', sha256: 'a'.repeat(64), mimeType: 'image/png' as const,
+    } };
+    const actions = {
+        async execute(id: string) {
+            if (id === 'computer.target.select') return { sourceId: 'selected-window', access: 'see' };
+            if (id === 'computer.capture') return { status: 'captured', media };
+            if (id === 'computer.query') {
+                await Promise.resolve();
+                expect(imageRead).toBe(true);
+                return { status: 'queried', accessibility: { nodes: [{ role: 'button' }] } };
+            }
+            throw new Error(`Unexpected Action ${id}`);
+        },
+    } as ActionsService;
+    let imageRead = false;
+    const sessions = { current: { media: { async readImagePixels(reference: unknown) {
+        expect(reference).toEqual(media);
+        imageRead = true;
+        return { width: 1, height: 1, rgba: Uint8Array.of(17, 34, 51, 255) };
+    } } } } as SessionsService;
+    await expect(designSourceActions[DESIGN_ACTION_IDS.extract].run({
+        kind: 'window', machineId: 'requester-machine', displayId: 'display', pid: 1, windowId: 1,
+    }, { signal: new AbortController().signal, services: { actions, sessions } } as PluginInvocationContext)).resolves.toMatchObject({
+        evidence: { source: 'window', locator: 'computer:selected-window', revision: media.file.sha256,
+            aspects: { components: { markdown: expect.stringContaining('button') } } },
+    });
 });
 
 it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads a Website with navigation %s', async state => {

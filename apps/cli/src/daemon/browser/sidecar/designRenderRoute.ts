@@ -16,7 +16,7 @@ import { canUseLocalRuntimeAccount, projectRpcRequesterWorkAttribution } from '@
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
 import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
-import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveAdmittedServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
 import { decodeSessionMediaBase64 } from '@/session/media/base64';
 import type { SessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
@@ -94,10 +94,14 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
             async reverse(request, clientId) {
-                if (!await isServerProfileHomeIdentity(input.serverId, request.target.ref.serverId)) {
+                const { target } = request;
+                const serverId = await resolveAdmittedServerProfileHomeIdentityId(input.serverId, target.ref.serverId);
+                if (!serverId) {
                     return failure('design_home_mismatch', 'The Design Artifact belongs to a different Home.');
                 }
-                return input.reverse({ request, principalAccountId: requesterAccountId, clientId, signal });
+                const routed = serverId === target.ref.serverId ? request
+                    : { ...request, target: { ...target, ref: { ...target.ref, serverId } } };
+                return input.reverse({ request: routed, principalAccountId: requesterAccountId, clientId, signal });
             },
             async open(target) {
                 try {

@@ -8,6 +8,7 @@
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';
@@ -183,7 +184,7 @@ export type DesignProposalChange = Readonly<{ nodeId: string; label: string; det
 export type DesignProposalReviewItem = Readonly<{
     id: string;
     /** The proposal message reference `proposals/decide` takes. */
-    ref: unknown;
+    ref: DiscussionOpenedMessageV1['messageRef'];
     /** "Ari's Codex": the agent under the person it acts for. */
     proposer: string;
     frameId: string;
@@ -232,7 +233,7 @@ export function DesignProposalReview(props: {
     modeId: string | null;
     canDecide: boolean;
     onDecide: (decision: 'accept' | 'decline') => void;
-    onRequestTweak: () => void;
+    onRequestTweak?: () => void;
 }) {
     const { proposal } = props;
     const after = useMemo(() => designProposedFrame(props.work, proposal), [props.work, proposal]);
@@ -298,7 +299,7 @@ export function DesignProposalReview(props: {
                 {props.canDecide ? (
                     <>
                         <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>Reject</button>
-                        <button type="button" className="dce-btn secondary" onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button>
+                        {props.onRequestTweak ? <button type="button" className="dce-btn secondary" onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button> : null}
                         {stale ? null : <button type="button" className="dce-btn primary" onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
                     </>
                 ) : <span className="dce-none">Only people who can edit this work decide proposals.</span>}

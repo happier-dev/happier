@@ -177,7 +177,6 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
-  onRequestTweak?: (proposal: DesignProposalReviewItem) => void;
   /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   /** A frozen public preview: read-only, outside the live room (no presence, no comments). */
@@ -516,6 +515,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ?? placements[0];
 
   const comments = live ? (props.comments ?? []) : [];
+  const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
+  const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => openThread(id, frameId, nodeId, { x: -1, y: -1 });
   const layersBody = (
     <LayersBody
       comments={comments}
@@ -523,7 +524,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onCreatePage={createPage}
       onOpenThread={(threadId) => {
         const found = comments.find((candidate) => candidate.id === threadId);
-        if (found) setThread({ threadId, frameId: found.frameId, nodeId: found.nodeId, x: -1, y: -1 });
+        if (found) openCommentThread(found);
       }}
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
       work={work}
@@ -659,6 +660,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const markupLayer = (
     <DesignMarkupLayer store={store} active={tool === 'draw'} strokes={strokes} onStroke={addStroke} />
   );
+  const sendMarkup = props.onSendMarkup;
   const markupBar = strokes.length ? (
     <DesignMarkupBar
       count={strokes.length}
@@ -666,7 +668,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       note={markNote}
       onNote={setMarkNote}
       onClear={() => { setStrokes([]); setMarkNote(''); }}
-      onSend={() => { props.onSendMarkup?.(strokes, markNote); setStrokes([]); setMarkNote(''); store.setTool('select'); }}
+      onSend={sendMarkup && (() => { sendMarkup(strokes, markNote); setStrokes([]); setMarkNote(''); store.setTool('select'); })}
     />
   ) : null;
   const variantInView = nav?.variants.find((variant) => variant.frameId === navFrameId) ?? null;
@@ -939,7 +941,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             modeId={modeId}
             canDecide={Boolean(props.canEdit && props.onDecideProposal)}
             onDecide={(decision) => { props.onDecideProposal?.(reviewing, decision); setReview(null); }}
-            onRequestTweak={() => props.onRequestTweak?.(reviewing)}
+            {...(proposalThread && props.onComment ? { onRequestTweak: () => {
+              setReview(null);
+              openCommentThread(proposalThread);
+            } } : {})}
           />
         ) : (
         <Canvas

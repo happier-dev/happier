@@ -26,6 +26,7 @@ import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { StoreItemMark } from './catalog/StoreItemMark';
+import { storeKindWord } from './catalog/storeKindCopy';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
@@ -432,7 +433,7 @@ function SoftwareListingBody(
                 mark={<SoftwareMark item={item} pixelSize={30} />}
                 title={item.label}
                 {...(item.description ? { purpose: item.description } : {})}
-                facts={{ extra: [t('capabilities.store.kindWord.software')] }}
+                facts={{ extra: [storeKindWord('software')] }}
               />
               {unsupported ? (
                 <Text

@@ -1,13 +1,117 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { designActions } from '../actions/designActions.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPage } from './mountDesignPage.js';
 
 const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
 vi.mock('@happier-dev/plugin-sdk/ui/client', () => ({ createPluginUiRenderContext: renderContext }));
+
+it('sends a media-bearing Studio edit through the same revision-bound Action as an agent', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = document.createElement('main');
+    root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(root);
+    const lifetime = new AbortController();
+    onTestFinished(async () => {
+        await act(async () => lifetime.abort());
+        root.remove();
+        vi.unstubAllGlobals();
+    });
+    const work = createPricingWork();
+    const frame = work.frames['pricing-page']!;
+    frame.layerTree = importDesignHtml('<div>Original</div>');
+    const checkout = work.frames.checkout!;
+    checkout.layerTree = importDesignHtml('<div>Checkout</div>');
+    const frameTextId = frame.layerTree.nodes[frame.layerTree.roots[0]!]!.children[0]!;
+    const checkoutTextId = checkout.layerTree.nodes[checkout.layerTree.roots[0]!]!.children[0]!;
+    const asset = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+    work.assets.push(asset.assetId);
+    let bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [asset], fontFaces: [] });
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    let currentRevision = revision;
+    const ref = { serverId: 'home', artifactId: 'work' };
+    const artifact = () => ({ artifactId: ref.artifactId, header: { kind: work.kind, title: 'Packaged' },
+        ownerAccountId: 'owner', access: 'owner', body: { mime: DESIGN_PACKAGE_MIME_V1,
+            blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf', sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) },
+        revision: currentRevision, seq: 1, createdAt: 1, updatedAt: 1 });
+    const accountScope = { serverId: ref.serverId, accountId: 'owner' };
+    const runEdit = (input: unknown) => designActions[DESIGN_ACTION_IDS.edit].run(input, {
+        accountScope, signal: lifetime.signal, services: { actions: {
+            async execute(action: string, value: unknown, options?: ActionExecutionOptions) {
+                const transfer = options?.artifactBinaryTransfer;
+                if (action === 'artifact.get') {
+                    transfer?.opened?.(ref.artifactId, bytes);
+                    return { artifact: artifact() };
+                }
+                if (action === 'artifact.update') {
+                    const destination = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+                    if (!('uploadHandle' in destination)) throw new Error('Expected the package upload handle');
+                    const uploaded = transfer?.consume?.(destination);
+                    if (!uploaded) throw new Error('The Artifact owner did not receive the package');
+                    expect(destination.expectedRevision).toEqual(currentRevision);
+                    bytes = uploaded.bytes;
+                    currentRevision = { ...currentRevision, bodyVersion: currentRevision.bodyVersion + 1 };
+                    return { artifactId: ref.artifactId, revision: currentRevision };
+                }
+                throw new Error(action);
+            },
+        } },
+    } as unknown as PluginAccountActionContext);
+    const request = vi.fn(async (operation: PluginHostedWebArtifactBinaryOperationV1) => ({ kind: 'data', value:
+        operation.operation === 'artifact.blob.read' ? encodeBase64(bytes) :
+            operation.operation === 'artifact.blob.stage' ? operation.arguments[0].uploadHandle : operation.arguments[0] }));
+    const executeAction = vi.fn(async (id: string, input: unknown, _options: unknown) => {
+        if (id === 'artifact.get') return { artifact: artifact() };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === DESIGN_ACTION_IDS.edit) return runEdit(input);
+        throw new Error(id);
+    });
+    renderContext.mockResolvedValue({
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request }),
+        },
+        surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' }, accountScope },
+        subPath: 'work/work', signal: lifetime.signal, hostApi: { executeAction },
+    });
+    await act(mountDesignPage);
+    await runEdit({ ref, expectedRevision: revision, frameId: checkout.frameId, expectedFrameRevision: checkout.frameRevision,
+        mutationId: 'other-editor', operations: [{ op: 'set_text', nodeId: checkoutTextId, text: 'Remote checkout' }] });
+    const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
+    const layer = placement.shadowRoot!.querySelector<HTMLElement>('[data-sc-layer]')!;
+    await act(async () => {
+        layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+        layer.textContent = 'Edited';
+        layer.dispatchEvent(new FocusEvent('blur'));
+    });
+    expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.objectContaining({
+        ref, expectedRevision: revision, frameId: frame.frameId,
+        expectedFrameRevision: frame.frameRevision, operations: [{ op: 'set_text', nodeId: frameTextId, text: 'Edited' }],
+    }), expect.anything());
+    const saved = decodeDesignPackageV1(bytes);
+    const committed = DesignWorkV1Schema.parse(JSON.parse(saved.snapshot));
+    expect(committed.frames[checkout.frameId]).toMatchObject({ frameRevision: 3, layerTree: { nodes: expect.objectContaining({
+        [checkoutTextId]: expect.objectContaining({ text: 'Remote checkout' }),
+    }) } });
+    expect(committed.frames[frame.frameId]).toMatchObject({ frameRevision: 4, layerTree: { nodes: expect.objectContaining({
+        [frameTextId]: expect.objectContaining({ text: 'Edited' }),
+    }) } });
+    expect(saved.assets.get(asset.assetId)?.bytes).toEqual(asset.bytes);
+    expect(request.mock.calls.map(([operation]) => operation.operation)).toEqual(['artifact.blob.read', 'artifact.blob.read']);
+});
 
 it('cancels the superseded Work open and starts follow-up reads only for the selected Work', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

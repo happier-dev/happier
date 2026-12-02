@@ -10,7 +10,7 @@ import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
@@ -180,23 +180,6 @@ export async function mountDesignPage() {
             basis = await readWork(artifactId);
             return opened();
         }
-        async function persistPackage(work: DesignWorkV1) {
-            if (!binary || !basis.media) throw new Error('The Design package could not be saved.');
-            const { artifact, media } = basis;
-            const bytes = encodeDesignPackageV1({
-                snapshot: JSON.stringify(work), assets: [...media.assets.values()], fontFaces: media.fontFaces,
-            });
-            const result = await binary.withStagedUpload({
-                artifactId, expectedRevision: artifact.revision, bytes, mime: DESIGN_PACKAGE_MIME_V1,
-            }, async uploadHandle => {
-                const saved = await hostApi.executeAction('artifact.update', {
-                    artifactId, expectedRevision: artifact.revision, header: artifact.header, uploadHandle,
-                }, options);
-                return ArtifactRevisionV1Schema.parse(isRecord(saved) ? saved.revision : undefined);
-            }, options);
-            basis = { ...basis, artifact: { ...artifact, revision: result }, work };
-            return result;
-        }
         // The canvas editor owns the opened Work from here: Studio on a Project page, Details in a Session, touch on a phone.
         detachEditor?.();
         importDiagnostics?.remove();
@@ -211,7 +194,7 @@ export async function mountDesignPage() {
                 onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
             } } : {}),
             ...(frozen ? { readOnly: true, frozenPreview: true } : revision ? { readOnly: true } : {
-                reopen, persistPackage,
+                reopen,
                 ...(basis.artifact.access === 'owner' ? {
                     openShare: (id: string) => hostApi.openResource({ kind: 'artifact', artifactId: id, presentation: 'share' }, options),
                 } : {}),

@@ -23,6 +23,7 @@ import { StorePluginListing, type StorePluginListingState } from './StorePluginL
 import { resolveStoreContributionRoute } from './catalog/useStoreOpenReference';
 import { StoreStarterListing, type StoreStarterListingState } from './StoreStarterListing';
 import { StoreItemMark } from './catalog/StoreItemMark';
+import { storeKindWord } from './catalog/storeKindCopy';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
 import { StoreThemeListingController } from './StoreThemeListingController';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
@@ -55,7 +56,7 @@ function StoreBrowserExtensionListing({ reference, children }: Readonly<{
         renderDetail: item => <><CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
             mark={<StoreItemMark facts={{ kind: 'browserExtension', title: item.summary.title,
                 brand: admitRegistrySummaryMark(item.summary).brandMark }} size={40} />}
-            facts={{ extra: [t('capabilities.store.kindWord.browserExtension')] }} testID="store.browserExtension.header" /><CapabilityAddDetailAction />
+            facts={{ extra: [storeKindWord('browserExtension')] }} testID="store.browserExtension.header" /><CapabilityAddDetailAction />
             {item.payload.kind === 'browserExtension' ? <PluginListingFacts browserExtension={item.payload.listing ?? {}}
                 publisher={item.summary.publisher?.name} sourceTitle={sourceTitle} testID="store.browserExtension.facts" /> : null}</>,
         detailFooter: item => ({ primary: { label: t('capabilities.store.add'),
@@ -92,7 +93,7 @@ function StoreDesignSystemListing({ reference, children }: Readonly<{
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
             mark={<StoreItemMark facts={{ kind: 'designSystem', title: item.summary.title }} size={40} />}
-            facts={{ extra: [t('capabilities.store.kinds.designSystem.title')] }} testID="store.designSystem.header" />,
+            facts={{ extra: [storeKindWord('designSystem')] }} testID="store.designSystem.header" />,
     }), []);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }

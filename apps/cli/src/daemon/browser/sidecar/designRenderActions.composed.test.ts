@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { MountedRenderRequestV1Schema, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { mountedRenderMethodV1, MountedRenderRequestV1Schema, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction } from '@happier-dev/plugins-design';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../../../../../packages/plugins/design/src/artifacts/designPackageV1';
@@ -20,6 +20,7 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { bindDaemonDesignRenderAction, createDaemonDesignRenderRoute } from './designRenderRoute';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
+import * as persistence from '@/persistence';
 import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
@@ -103,13 +104,29 @@ describe('Design render Actions', () => {
     });
 });
 
-it('executes a bundled Design render Action admitted from a first-party source checkout', async () => {
+it('executes a source-admitted Design render against the canonical mount when CLI input uses its local profile', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-design-render-source-'));
     const owner = 'design-owner';
-    const { nodeIds: _nodeIds, properties: _properties, ...target } = input;
+    const { nodeIds: _nodeIds, properties: _properties, ...localTarget } = input;
+    const profileId = localTarget.ref.serverId;
+    const canonicalHome = 'srv_design_render';
+    const serverUrl = 'https://design-render.example.test';
+    const readSettings = persistence.readSettings;
+    const settings = vi.spyOn(persistence, 'readSettings').mockImplementation(async () => {
+        const base = await readSettings();
+        return { ...base, servers: { ...base.servers, [profileId]: { id: profileId, name: 'Design render', serverUrl,
+            webappUrl: serverUrl, createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: canonicalHome, canonicalServerUrl: serverUrl,
+                revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] },
+        } } };
+    });
+    const target = { ...localTarget, ref: { ...localTarget.ref, serverId: canonicalHome } };
     const viewport = { width: 390, height: 844 };
     const reverse = createMountedRenderReverseDispatcher({ getMachineClient: () => ({
-        async callConnectedClientRpc(_method, request, options) {
+        async callConnectedClientRpc(method, request, options) {
+            if (method !== mountedRenderMethodV1({ requesterAccountId: owner, target })) {
+                return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
             expect(MountedRenderRequestV1Schema.parse(request).target).toEqual(target);
             expect(options.principalAccountId).toBe(owner);
             return { ok: true, result: { v: 1, status: 'rendered', target, requesterAccountId: owner,
@@ -118,7 +135,7 @@ it('executes a bundled Design render Action admitted from a first-party source c
     }) });
     const route = createDaemonDesignRenderRoute({
         credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`, encryption: null },
-        serverId: target.ref.serverId, serverHttpBaseUrl: 'http://127.0.0.1:1', reverse,
+        serverId: profileId, serverHttpBaseUrl: serverUrl, reverse,
         sessionImages: createSessionImageMediaWriter({ workingDirectory: directory, storage: 'daemon',
             pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
         readSessionAccountId: () => owner,
@@ -133,12 +150,19 @@ it('executes a bundled Design render Action admitted from a first-party source c
             pluginIds: [DESIGN_PLUGIN_ID], runtimeActionExecute: execute,
         } });
         expect(runtime.registry.readPluginSourceCustody(DESIGN_PLUGIN_ID)).toMatchObject({ kind: 'development' });
-        const result = await runtime.registry.targetActionInvocations.invoke({
-            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.stylesRead, input, surface: 'cli',
+        const invoke = (serverId: string) => runtime!.registry.targetActionInvocations.invoke({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.stylesRead,
+            input: { ...input, ref: { ...input.ref, serverId }, clientId: 'selected-client' }, surface: 'cli',
             approvalContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: owner },
         });
-        expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { placement: 'mounted', engine: 'webkit', viewport, observation } });
+        const expected = { status: 'executed', value: { ref: target.ref, placement: 'mounted', engine: 'webkit', viewport, observation } };
+        const portable = await invoke(canonicalHome);
+        expect(portable, JSON.stringify(portable)).toMatchObject(expected);
+        const result = await invoke(profileId);
+        expect(result, JSON.stringify(result)).toMatchObject({ ...expected, value: { ...expected.value, ref: localTarget.ref } });
+        expect(await invoke('srv_other_home')).toMatchObject({ status: 'failed', code: 'design_home_mismatch' });
     } finally {
+        settings.mockRestore();
         try { await runtime?.dispose(); }
         finally { await rm(directory, { recursive: true, force: true }); }
     }

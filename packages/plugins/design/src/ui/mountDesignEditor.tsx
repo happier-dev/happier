@@ -62,7 +62,6 @@ export type DesignEditorMountInput = Readonly<{
     canEdit?: boolean;
   }>;
   reopen?(): Promise<DesignEditorMountInput['opened']>;
-  persistPackage?(work: DesignWorkV1): Promise<ArtifactRevisionV1>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string) => void;
@@ -632,14 +631,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     enqueue(async snapshot => {
       const current = snapshot.frames[frameId];
       if (!current) return reopen();
-      if (media && input.persistPackage) {
-        if (current.frameRevision !== frame.frameRevision) return reopen();
-        const next = editDesignWorkLayers(snapshot, frameId, operations, revision.bodyVersion + 1).work;
-        revision = await input.persistPackage(next);
-        committed = next;
-        if (root && !input.signal.aborted) input.onStatus('');
-        return;
-      }
       const result = await input.executeAction(
         DESIGN_ACTION_IDS.edit,
         {

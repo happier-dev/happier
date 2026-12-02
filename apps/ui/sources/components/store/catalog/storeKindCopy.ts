@@ -1,7 +1,7 @@
 import { t } from '@/text';
 import type { StoreKind } from './storeKinds';
 
-/** Native kind words have one owner across directories, Discover and filter labels. */
+/** Plural section copy used by directories, Discover and filters. */
 export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; description: string; search: string }> {
     switch (kind) {
         case 'theme': return { title: t('themeStore.title'), description: t('themeStore.description'), search: t('themeStore.search') };
@@ -18,4 +18,11 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
         case 'provider': return { title: t('capabilities.store.kinds.provider.title'), description: t('capabilities.store.kinds.provider.description'), search: t('capabilities.store.kinds.provider.search') };
         case 'plugin': return { title: t('capabilities.store.kinds.plugin.title'), description: t('capabilities.store.kinds.plugin.description'), search: t('capabilities.store.kinds.plugin.search') };
     }
+}
+
+/** The kind of an individual listing, such as “MCP server”. */
+export function storeKindWord(kind: StoreKind): string {
+    if (kind === 'theme') return t('settingsAppearance.theme');
+    if (kind === 'pet') return t('settingsPets.store.kicker');
+    return t(`capabilities.store.kindWord.${kind}`);
 }

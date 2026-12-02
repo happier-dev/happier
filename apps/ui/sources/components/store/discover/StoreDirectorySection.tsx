@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
+import { storeKindWord } from '../catalog/storeKindCopy';
 
 import { directoryKeyOf } from '../StoreKindPage';
 import { useStoreListingSelection } from '../StoreListing';
@@ -20,24 +21,6 @@ import type { StoreDiscoverItem, StoreDiscoverKind } from './storeDiscoverModel'
 const ROW_MARK_PX = 26;
 /** The page is the scroller: the directory's Collection draws none of its own. */
 const passThroughScroller = (children: React.ReactNode) => children;
-
-/** The kind word on a mixed list's title line ("Playwright  MCP server"). */
-export function storeKindWord(kind: StoreDiscoverKind): string {
-    switch (kind) {
-        case 'theme': return t('settingsAppearance.theme');
-        case 'pet': return t('settingsPets.store.kicker');
-        case 'app': return t('capabilities.store.kindWord.app');
-        case 'browserExtension': return t('capabilities.store.kindWord.browserExtension');
-        case 'mcpServer': return t('capabilities.store.kindWord.mcpServer');
-        case 'skill': return t('capabilities.store.kindWord.skill');
-        case 'agent': return t('capabilities.store.kindWord.agent');
-        case 'provider': return t('capabilities.store.kindWord.provider');
-        case 'plugin': return t('capabilities.store.kindWord.plugin');
-        case 'software': return t('capabilities.store.kinds.software.title');
-        case 'designSystem': return t('capabilities.store.kinds.designSystem.title');
-        case 'starter': return t('capabilities.store.kindWord.starter');
-    }
-}
 
 /** Consume the page's admitted summary; a mark never acquires an item's install payload. */
 export function StoreDiscoverItemMark(props: Readonly<{ item: StoreDiscoverItem; size?: number }>): React.ReactElement {
