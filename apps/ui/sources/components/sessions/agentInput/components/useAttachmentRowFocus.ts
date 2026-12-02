@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { View } from 'react-native';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { restoreFocusToBestTarget, type FocusReturnRef } from '@/keyboard/focusReturn';
 import { hapticsLight } from '@/components/ui/theme/haptics';
@@ -16,7 +16,7 @@ function neighborKeys(items: readonly AttachmentKey[], key: string): readonly st
 
 /** The row owns the same neighbor → Composer return for direct and picker removals. */
 export function useAttachmentRowFocus(items: readonly AttachmentKey[], onRequestComposerFocus?: () => void) {
-    const targets = React.useRef(new Map<string, View>());
+    const targets = React.useRef(new Map<string, HappierFocusable>());
     const pending = React.useRef<PendingAttachmentFocus | null>(null);
     const restore = useEventCallback((neighbors: readonly string[]) => {
         for (const key of neighbors) {
@@ -25,8 +25,8 @@ export function useAttachmentRowFocus(items: readonly AttachmentKey[], onRequest
         onRequestComposerFocus?.();
     });
     const readAttachmentFocusTarget = React.useCallback((key: string) => targets.current.get(key) ?? null, []);
-    const attachmentFocusRef = React.useCallback((key: string, anchorRef?: React.RefObject<unknown>) => (target: View | null): void => {
-        if (anchorRef) (anchorRef as React.MutableRefObject<unknown | null>).current = target;
+    const attachmentFocusRef = React.useCallback((key: string, anchorRef?: React.RefObject<unknown>) => (target: HappierFocusable | null): void => {
+        if (anchorRef) anchorRef.current = target;
         if (target === null) targets.current.delete(key);
         else targets.current.set(key, target);
     }, []);

@@ -22,7 +22,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
-import { HappierImageCheckerboard, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierImageCheckerboard, HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { useImageBacking } from '@/components/ui/media/imageBacking';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { Typography } from '@/constants/Typography';
@@ -161,7 +161,7 @@ function TrayPictureTile(props: Readonly<{
     onRemove: (() => void) | undefined;
     removeTestID: string | undefined;
     removeAccessibilityLabel: string;
-    removeRef?: (target: View | null) => void;
+    removeRef?: (target: HappierFocusable | null) => void;
     /** The picture carries marks: the pen badge reopens them (lab `ia · I3`). */
     onEditMarks?: () => void;
 }>) {

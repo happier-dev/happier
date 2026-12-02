@@ -39,7 +39,8 @@ type CreateSessionItemRowViewModelInput = Readonly<{
     overrides?: Partial<Omit<SessionListRowViewModel, 'session'>>;
 }>;
 
-export type ModelBackedSessionItemTestProps = Omit<SessionItemProps, 'rowViewModel'> & Readonly<{
+export type ModelBackedSessionItemTestProps = Omit<SessionItemProps, 'rowViewModel'>
+    & Partial<Pick<SessionListRowViewModel, 'subtitleOverride' | 'subtitleEllipsizeMode' | 'secondaryLineMode'>> & Readonly<{
     rowViewModel?: SessionListRowViewModel;
     rowViewModelOverrides?: Partial<Omit<SessionListRowViewModel, 'session'>>;
 }>;

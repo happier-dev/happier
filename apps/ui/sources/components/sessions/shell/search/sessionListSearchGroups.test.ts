@@ -70,7 +70,7 @@ describe('resolveSessionListSearchOutsideMatches', () => {
             ],
             filters: {
                 searchQuery: 'Payments',
-                selectedTagIds: [],
+                selectedTagIds: { include: [], exclude: [] },
                 sessionTagIdsBySessionKey: {},
                 searchableTextBySessionKey: {
                     [key('current')]: 'current\nrelease Payments migration',

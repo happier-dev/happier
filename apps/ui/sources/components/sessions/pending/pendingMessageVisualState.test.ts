@@ -441,6 +441,7 @@ describe('getPendingMessageVisualState', () => {
  */
 describe('pendingMessageStatesBlockedReason', () => {
     const EXPECTED_BY_KIND = {
+        held: true,
         saving: false,
         send_unconfirmed: false,
         send_failed: false,
@@ -457,6 +458,7 @@ describe('pendingMessageStatesBlockedReason', () => {
     } as const satisfies Record<PendingMessageVisualStateKind, boolean>;
 
     const REACHED_BY: Readonly<Record<PendingMessageVisualStateKind, () => PendingMessage>> = {
+        held: () => pendingMessage(),
         saving: () => pendingMessage({ source: 'local_outbound' }),
         send_unconfirmed: () => pendingMessage({ source: 'local_outbound', sendState: 'unconfirmed' }),
         send_failed: () => pendingMessage({ source: 'local_outbound', sendState: 'failed' }),
@@ -480,7 +482,8 @@ describe('pendingMessageStatesBlockedReason', () => {
             const typedKind = kind as PendingMessageVisualStateKind;
             const visualState = getPendingMessageVisualState(
                 REACHED_BY[typedKind](),
-                typedKind === 'materializing' ? { materializingLocalIds: new Set(['p1']) } : undefined,
+                typedKind === 'materializing' ? { materializingLocalIds: new Set(['p1']) }
+                    : typedKind === 'held' ? { machineAccessRemoved: true } : undefined,
             );
             expect(visualState.kind, `fixture for ${kind} drifted`).toBe(typedKind);
             expect(pendingMessageStatesBlockedReason(visualState), kind).toBe(expected);

@@ -76,7 +76,7 @@ describe('transcript file links through workspace navigation', () => {
         const mounted = await mountLinks('/work/repo', true, undefined, {
             featureOverrides: { features: { browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true } } } },
             request: async (input, init) => {
-                if (new URL(String(input)).pathname !== '/v1/actions/browser.view.open') return undefined;
+                if (new URL(String(input)).pathname !== '/v1/actions/browser.view.open') return null;
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
                 if (command.target.kind !== 'externalUrl') throw new Error('Expected external URL');

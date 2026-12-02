@@ -61,7 +61,7 @@ const recipientAccess = (level: 'view' | 'edit', sources: SessionEffectiveAccess
 
 function row(id: string, activity: number, overrides: Readonly<{ effectiveAccess?: SessionEffectiveAccessV1; archivedAt?: number }> = {}) {
     const record = createPlainSessionCurrentProjectionRecordFixture({ id, createdAt: activity, updatedAt: activity,
-        activeAt: activity, archivedAt: overrides.archivedAt ?? null, metadata: { name: `Session ${id}` } });
+        activeAt: activity, archivedAt: overrides.archivedAt ?? null, metadata: { path: "/workspace", host: "host", name: `Session ${id}` } });
     if (!overrides.effectiveAccess) return { ...record, viewer: OWNER_VIEWER };
     // A recipient reads the shared projection only; the owner-private envelope is never sent to it.
     const { ownerMetadata: _ownerMetadata, ...shared } = record;

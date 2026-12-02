@@ -74,9 +74,9 @@ describe('resolveSessionCompanionContentItems', () => {
     });
     it('admits the Period summary offered by the Companion picker without a Session plugin runtime', () => {
         const candidate = selectWidgetCandidates(null).find(({ definition }) =>
-            definition.kind === 'builtin' && definition.id === 'usage_period_summary');
+            definition?.kind === 'builtin' && definition.id === 'usage_period_summary');
         expect(candidate).toBeDefined();
-        if (!candidate) throw new Error('Expected the built-in Period summary');
+        if (!candidate?.definition) throw new Error('Expected the built-in Period summary');
         const instance = { v: 1 as const, id: 'period-summary', definition: candidate.definition, bindings: {} };
         expect(canAddSessionCompanionItem({ kind: 'instance', instance }, null)).toBe(true);
         expect(canAddSessionCompanionItem({ kind: 'instance', instance: {

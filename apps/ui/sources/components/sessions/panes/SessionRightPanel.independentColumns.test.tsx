@@ -32,7 +32,7 @@ it('opens Session pages and companions from keyboard commands through the existi
     vi.stubGlobal('window', new EventTarget());
     storage.getState().applyLocalSettings({ paneArrangement: 'editor', uiMultiPanePanelsEnabled: true }, { persist: false });
     const scopeId = createSessionPaneScopeId('s1', runtime.serverId);
-    let command: ReturnType<typeof useKeyboardCommand>;
+    let command: ReturnType<typeof useKeyboardCommand> = () => { throw new Error("Keyboard command provider has not mounted"); };
     function Commands() { command = useKeyboardCommand(); return null; }
     const wrap = (content: React.ReactElement) => <SessionRightSidebarProvider sessionId="s1" scopeId={scopeId}>
         <Commands />{content}

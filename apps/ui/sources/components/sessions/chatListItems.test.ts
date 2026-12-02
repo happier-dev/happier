@@ -309,6 +309,7 @@ describe('buildChatListItems', () => {
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {
@@ -912,6 +913,7 @@ describe('buildChatListItemsCached', () => {
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {
@@ -947,6 +949,7 @@ describe('buildChatListItemsCached', () => {
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {

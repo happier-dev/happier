@@ -72,7 +72,7 @@ it.each([false, true])('opens a native sibling on the same Home through its spaw
         expect(references.map(reference => reference.label)).toEqual(['Scout']);
         const [reference] = references;
         expect(bindings.inlineReferences?.resolve(reference!.ref, reference!.token)).toMatchObject({ label: 'Scout', agentId: 'codex' });
-        bindings.inlineReferences?.onPress(reference!.ref);
+        bindings.inlineReferences?.onPress?.(reference!.ref);
         expect(navigate).toHaveBeenCalledWith(`/session/parent/message/${encodeURIComponent(buildMessageRouteId(scout))}?serverId=${encodeURIComponent(serverId)}`);
         await act(async () => { storage.getState().applySettingsLocal({ transcriptLinkAgentNames: false }); });
         expect(rendered.getCurrent().projection.markdown).toBeUndefined();

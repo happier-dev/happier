@@ -205,7 +205,6 @@ describe('SessionItem navigation', () => {
             serverName: 'Server A',
             showServerBadge: true,
             selected: false,
-            variant: 'default',
             compact: false,
         });
 
@@ -224,7 +223,6 @@ describe('SessionItem navigation', () => {
             serverName: 'Server A',
             showServerBadge: true,
             selected: false,
-            variant: 'default',
             compact: true,
             compactMinimal: true,
         });

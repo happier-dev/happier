@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { useOptionPickerSections } from './optionPickerSections';
+import type { OptionPickerOption, OptionPickerSection } from './OptionPickerOverlay';
 import { foldUnavailableRows } from './foldUnavailableRows';
 import { OptionPickerSelectedControlsContext } from './optionPickerSelectedControlsState';
 
@@ -54,7 +55,7 @@ describe('Option picker descriptor publication', () => {
         type Value = string | null;
         const status = (key: string, label: string) => ({ value: null as Value, key, label, description: 'Broker offline',
             disabled: true, availability: 'unavailable' as const });
-        const folded = foldUnavailableRows({
+        const folded = foldUnavailableRows<OptionPickerOption<Value>, OptionPickerSection<Value>>({
             sections: [
                 { id: 'native', options: [{ value: 'model-a' as Value, label: 'Model A', availability: 'available' as const }] },
                 { id: 'team-resource:t1:muse', options: [status('team-resource:t1:muse', 'Muse')] },

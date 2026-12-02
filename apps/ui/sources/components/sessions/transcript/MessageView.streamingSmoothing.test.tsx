@@ -835,7 +835,7 @@ describe('MessageView (streaming smoothing)', () => {
         // A structural change (the segment's end) is the row's to redraw: the leaf does not follow it.
         await act(async () => {
             source.update({ messages: [{ ...held, text: 'Hello streamed world, done', meta: { happierStreamSegmentV1: {
-                ...meta(1_100).happierStreamSegmentV1, segmentState: 'completed' } } }],
+                ...meta(1_100).happierStreamSegmentV1, segmentState: 'complete' } } }],
                 agentState: null, metadata: null, reducerState: null });
         });
         await flushHookEffects({ cycles: 2, turns: 2 });

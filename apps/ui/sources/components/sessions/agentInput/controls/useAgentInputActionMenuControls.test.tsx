@@ -9,7 +9,7 @@ import { useAgentInputActionMenuControls } from './useAgentInputActionMenuContro
 import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
 
 const resolved = (collapsed: readonly string[]): AgentInputResolvedControlLines => ({
-    primary: [], secondary: [], collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
+    header: [], primary: [], secondary: [], collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
 });
 
 vi.mock('@/components/ui/theme/haptics', () => ({

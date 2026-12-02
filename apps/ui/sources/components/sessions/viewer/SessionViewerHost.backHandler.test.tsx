@@ -84,12 +84,14 @@ describe('SessionViewerHost hardware Back', () => {
       return calls[calls.length - 1][1]();
     };
     const hidden = await mountExpanded(retained(false));
-    const handledWhileHidden = await act(async () => pressBack());
+    let handledWhileHidden = false;
+    await act(async () => { handledWhileHidden = pressBack(); });
     const modeWhileHidden = hidden.controller().state.mode;
     await hidden.unmount();
     nativeBack.addEventListener.mockClear();
     const shown = await mountExpanded(retained(true));
-    const handledWhileShown = await act(async () => pressBack());
+    let handledWhileShown = false;
+    await act(async () => { handledWhileShown = pressBack(); });
     await shown.unmount();
     expect({ handledWhileHidden, modeWhileHidden, handledWhileShown })
       .toEqual({ handledWhileHidden: false, modeWhileHidden: 'expanded', handledWhileShown: true });

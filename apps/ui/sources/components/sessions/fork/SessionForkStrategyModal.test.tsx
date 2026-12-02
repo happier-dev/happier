@@ -452,14 +452,16 @@ describe('SessionForkStrategyModal', () => {
         ]));
         const address = current.readCurrentUiContext()!.commands[0]!.id;
         const command = current.resolveCurrentUiCommand(address)!;
-        if (command.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+        const commandLocalCommand = command.command;
+        if (commandLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await commandLocalCommand.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
         expect(configure).toHaveBeenCalledOnce();
         expect(close).toHaveBeenCalledOnce();
         expect(forkSessionMock).not.toHaveBeenCalled();
         const settings = current.resolveCurrentUiCommand(current.readCurrentUiContext()!.commands[1]!.id)!;
-        if (settings.command.kind !== 'hostLocal') throw new Error('Expected local settings command');
-        await act(async () => { await settings.command.invoke({ signal: settings.retirementSignal, context: { surface: 'agent' } }); });
+        const settingsLocalCommand = settings.command;
+        if (settingsLocalCommand.kind !== 'hostLocal') throw new Error('Expected local settings command');
+        await act(async () => { await settingsLocalCommand.invoke({ signal: settings.retirementSignal, context: { surface: 'agent' } }); });
         expect(routerPushMock).toHaveBeenCalledWith('/(app)/settings/session/resume');
         forkSessionMock.mockResolvedValue({ ok: false, errorCode: 'SESSION_WEBHOOK_TIMEOUT', errorMessage: 'timed out' });
         await screen.pressByTestIdAsync('session-fork-strategy-native');
@@ -481,8 +483,9 @@ describe('SessionForkStrategyModal', () => {
             nextCursor: null, hasNext: false,
         } });
         const check = current.resolveCurrentUiCommand(current.readCurrentUiContext()!.commands[0]!.id)!;
-        if (check.command.kind !== 'hostLocal') throw new Error('Expected local check');
-        await act(async () => { await check.command.invoke({ signal: check.retirementSignal, context: { surface: 'agent' } }); });
+        const checkLocalCommand = check.command;
+        if (checkLocalCommand.kind !== 'hostLocal') throw new Error('Expected local check');
+        await act(async () => { await checkLocalCommand.invoke({ signal: check.retirementSignal, context: { surface: 'agent' } }); });
         await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('reconciled_child', { serverId }));
         expect(forkSessionMock).toHaveBeenCalledOnce();
         await screen.update(<Observe />);
@@ -508,8 +511,9 @@ describe('SessionForkStrategyModal', () => {
             .toEqual(['approvals.technicalDetails', 'session.forking.strategy.configure.title']));
         const address = current.readCurrentUiContext()!.commands.find(command => command.title === 'approvals.technicalDetails')!.id;
         const resolved = current.resolveCurrentUiCommand(address)!;
-        if (resolved.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        const resolvedLocalCommand = resolved.command;
+        if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         const alert = screen.findAllByType(WebAlertModal).find(node => node.props.visible)!;
         expect(alert.props.config.title).toBe('approvals.technicalDetails');
         const message = alert.props.config.message;
@@ -543,8 +547,9 @@ describe('SessionForkStrategyModal', () => {
             .toEqual(['common.close', 'session.forking.strategy.configure.title']));
         const address = current.readCurrentUiContext()!.commands.find(command => command.title === 'common.close')!.id;
         const resolved = current.resolveCurrentUiCommand(address)!;
-        if (resolved.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        const resolvedLocalCommand = resolved.command;
+        if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         expect(current.resolveCurrentUiCommand(address)).toBeNull();
         expect(forkSessionMock).not.toHaveBeenCalled();
     });
@@ -570,8 +575,9 @@ describe('SessionForkStrategyModal', () => {
         const address = current.readCurrentUiContext()!.commands[0]!.id;
         installChild('child_1');
         const command = current.resolveCurrentUiCommand(address)!;
-        if (command.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+        const commandLocalCommand = command.command;
+        if (commandLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await commandLocalCommand.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
         await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('child_1', { serverId }));
         expect(forkSessionMock).toHaveBeenCalledOnce();
         expect(current.readCurrentUiContext()!.commands).toEqual([]);

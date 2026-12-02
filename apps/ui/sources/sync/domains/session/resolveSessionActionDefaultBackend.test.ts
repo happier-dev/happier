@@ -13,7 +13,7 @@ import {
       it('uses the canonical current configured target for Session Actions', () => {
         const target = buildConfiguredAcpAgentSelectionV1('review-bot');
         const resolved = resolveSessionActionDefaultBackend({ session: createSessionFixture({ metadata: {
-          flavor: target.agentId, runtimeDescriptorV1: target.runtimeDescriptorV1,
+          path: "/workspace", host: "host", flavor: target.agentId, runtimeDescriptorV1: target.runtimeDescriptorV1,
           acpConfiguredBackendV1: { v: 1, backendId: 'review-bot', title: 'Review Bot', updatedAt: 1 },
         } }) });
 
@@ -23,7 +23,7 @@ import {
       it('preserves the canonical refusal for contradictory current configured targets', () => {
         const target = buildConfiguredAcpAgentSelectionV1('review-bot');
         const resolved = resolveSessionActionDefaultBackend({ session: createSessionFixture({ metadata: {
-          flavor: target.agentId, runtimeDescriptorV1: target.runtimeDescriptorV1,
+          path: "/workspace", host: "host", flavor: target.agentId, runtimeDescriptorV1: target.runtimeDescriptorV1,
           acpConfiguredBackendV1: { v: 1, backendId: 'other-bot', title: 'Other Bot', updatedAt: 1 },
         } }) });
 
@@ -51,7 +51,7 @@ import {
       session: {
         id: 's1',
         metadata: {
-          flavor: 'customAcp',
+          path: "/workspace", host: "host", flavor: 'customAcp',
           acpConfiguredBackendV1: {
             v: 1,
             updatedAt: 1,
@@ -85,7 +85,7 @@ import {
       session: {
         id: 's1',
         metadata: {
-          flavor: 'customAcp',
+          path: "/workspace", host: "host", flavor: 'customAcp',
           agent: 'customAcp',
           acpConfiguredBackendV1: {
             v: 1,
@@ -118,7 +118,7 @@ import {
       session: {
         id: 's1',
         metadata: {
-          flavor: 'codex',
+          path: "/workspace", host: "host", flavor: 'codex',
         },
       } as any,
       enabledAgentIds: ['claude', 'codex'],
@@ -165,7 +165,7 @@ import {
       session: {
         id: 's1',
         metadata: {
-          flavor: 'claude',
+          path: "/workspace", host: "host", flavor: 'claude',
           agent: 'coderabbit',
         },
       } as any,

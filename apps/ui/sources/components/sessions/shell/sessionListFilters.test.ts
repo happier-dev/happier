@@ -15,7 +15,7 @@ const activeHeader: Extract<SessionListIndexItem, { type: 'header' }> = {
 
 function sessionItem(
     sessionId: string,
-    overrides: Partial<Pick<Extract<SessionListIndexItem, { type: 'session' }>, 'groupKey' | 'groupKind' | 'section'>> = {},
+    overrides: Partial<Pick<Extract<SessionListIndexItem, { type: 'session' }>, 'groupKey' | 'groupKind' | 'section' | 'folderDepth'>> = {},
 ): Extract<SessionListIndexItem, { type: 'session' }> {
     return {
         type: 'session',
@@ -23,6 +23,7 @@ function sessionItem(
         serverId: 'server-a',
         section: overrides.section ?? 'active',
         groupKey: overrides.groupKey ?? 'active',
+        folderDepth: overrides.folderDepth,
         groupKind: overrides.groupKind ?? 'active',
     };
 }

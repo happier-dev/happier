@@ -7,7 +7,7 @@ import { resolveRenderedExtraActionChipNodes } from './resolveRenderedExtraActio
 import type { AgentInputExtraActionChipRenderContext } from '../agentInputContracts';
 
 const resolved = (primary: readonly string[], secondary: readonly string[] = [], collapsed: readonly string[] = []): AgentInputResolvedControlLines => ({
-    primary, secondary, collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
+    header: [], primary, secondary, collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
 });
 const node = (key: string) => <React.Fragment key={key}>{key}</React.Fragment>;
 const keys = (nodes: readonly React.ReactNode[]) => nodes.map((chip) => (chip as React.ReactElement).key);

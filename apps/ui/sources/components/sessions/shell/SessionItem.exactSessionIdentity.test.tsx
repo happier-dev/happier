@@ -226,7 +226,6 @@ async function renderCollidingHomeARow() {
         serverName: 'Home A',
         showServerBadge: true,
         selected: false,
-        variant: 'default',
         compact: false,
         agentSwitchingEnabled: false,
         forkActionContext: { settings: null, replayEnabled: true, executionRunsEnabled: false },

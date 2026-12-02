@@ -56,8 +56,9 @@ describe('SessionHandoffProgressModal', () => {
         const detailsAddress = inventory()[1]!.id;
         const invoke = async (address: string) => {
             const resolved = current.resolveCurrentUiCommand(address)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('Expected local command');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const resolvedLocalCommand = resolved.command;
+            if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+            await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         };
         await invoke(detailsAddress);
         expect(screen.findByTestId('session-handoff-failure-technical-details')).toBeTruthy();

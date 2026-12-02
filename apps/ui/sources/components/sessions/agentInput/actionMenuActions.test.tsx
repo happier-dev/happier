@@ -17,7 +17,7 @@ vi.mock('@/text', async () => {
 vi.mock('@/components/ui/theme/haptics', () => ({ hapticsLight: vi.fn() }));
 
 const resolved = (collapsed: readonly string[]): AgentInputResolvedControlLines => ({
-    primary: [], secondary: [], collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
+    header: [], primary: [], secondary: [], collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
 });
 const base = {
     tint: '#fff', agentId: 'codex', agentLabel: 'Codex', profileLabel: null, profileIcon: 'user-circle', dismiss: () => {}, blurInput: () => {},

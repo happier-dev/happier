@@ -117,7 +117,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
 
@@ -169,7 +168,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
             dragEnabled: true,
             isBeingDragged: true,
@@ -188,7 +186,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
 
@@ -222,7 +219,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
 
@@ -249,7 +245,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
 
@@ -294,7 +289,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
         const row = findSessionRow(screen, 'sess_6');
@@ -318,7 +312,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             pinned: false,
             onTogglePinned: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
         const row = findSessionRow(screen, 'sess_7');
@@ -359,7 +352,6 @@ describe('SessionItem pin hover affordance (web)', () => {
             allKnownTags: ['alpha', 'beta'],
             onSetTags: vi.fn(),
             selected: false,
-            variant: 'default',
             compact: false,
         });
 

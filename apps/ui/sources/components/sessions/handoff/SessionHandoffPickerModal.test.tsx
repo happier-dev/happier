@@ -1909,8 +1909,9 @@ describe('SessionHandoffPickerModal', () => {
         ]);
         const address = current.readCurrentUiContext()!.commands.find(command => command.title === 'common.cancel')!.id;
         const resolved = current.resolveCurrentUiCommand(address)!;
-        if (resolved.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        const resolvedLocalCommand = resolved.command;
+        if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         expect(await pending).toBeNull();
         expect(current.resolveCurrentUiCommand(address)).toBeNull();
     });
@@ -1959,8 +1960,9 @@ describe('SessionHandoffPickerModal', () => {
         ]);
         const targetAddress = targetCommands[3]!.id;
         const closeTarget = reader!.resolveCurrentUiCommand(targetCommands[5]!.id)!;
-        if (closeTarget.command.kind !== 'hostLocal') throw new Error('Expected picker close');
-        await act(async () => { await closeTarget.command.invoke({ signal: closeTarget.retirementSignal, context: { surface: 'agent' } }); });
+        const closeTargetLocalCommand = closeTarget.command;
+        if (closeTargetLocalCommand.kind !== 'hostLocal') throw new Error('Expected picker close');
+        await act(async () => { await closeTargetLocalCommand.invoke({ signal: closeTarget.retirementSignal, context: { surface: 'agent' } }); });
         await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).toBeNull());
         const current = reader!;
         expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual([
@@ -1968,8 +1970,9 @@ describe('SessionHandoffPickerModal', () => {
         ]);
         const address = current.readCurrentUiContext()!.commands[0]!.id;
         const command = current.resolveCurrentUiCommand(address)!;
-        if (command.command.kind !== 'hostLocal') throw new Error('Expected local command');
-        await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+        const commandLocalCommand = command.command;
+        if (commandLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await commandLocalCommand.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
         expect(onResolve).toHaveBeenCalledWith(null);
         await act(async () => { screen.findAllByType(MachineSelector)[0]!.props.onSelect(allMachinesState[0]); });
         await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual([
@@ -1977,16 +1980,18 @@ describe('SessionHandoffPickerModal', () => {
         ]));
         const transferAddress = current.readCurrentUiContext()!.commands[2]!.id;
         const transfer = current.resolveCurrentUiCommand(transferAddress)!;
-        if (transfer.command.kind !== 'hostLocal') throw new Error('Expected local draft command');
-        await act(async () => { await transfer.command.invoke({ signal: transfer.retirementSignal, context: { surface: 'agent' } }); });
+        const transferLocalCommand = transfer.command;
+        if (transferLocalCommand.kind !== 'hostLocal') throw new Error('Expected local draft command');
+        await act(async () => { await transferLocalCommand.invoke({ signal: transfer.retirementSignal, context: { surface: 'agent' } }); });
         expect(screen.findByTestId('session-handoff-transfer-session-data')!.props.value).toBe(false);
         await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
         await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
         const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
         await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.some(command => command.description === 'session.handoff.target.option:machine_target')).toBe(true));
         const targetCommand = current.resolveCurrentUiCommand(current.readCurrentUiContext()!.commands.find(command => command.description === 'session.handoff.target.option:machine_target')!.id)!
-        if (targetCommand.command.kind !== 'hostLocal') throw new Error('Expected target draft');
-        await act(async () => { await targetCommand.command.invoke({ signal: targetCommand.retirementSignal, context: { surface: 'agent' } }); });
+        const targetCommandLocalCommand = targetCommand.command;
+        if (targetCommandLocalCommand.kind !== 'hostLocal') throw new Error('Expected target draft');
+        await act(async () => { await targetCommandLocalCommand.invoke({ signal: targetCommand.retirementSignal, context: { surface: 'agent' } }); });
         expect(screen.findAllByType(MachineSelector)[0]!.props.selectedMachine.id).toBe('machine_target');
         expect(current.resolveCurrentUiCommand(targetAddress)).toBeNull();
         await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
@@ -2001,8 +2006,9 @@ describe('SessionHandoffPickerModal', () => {
         expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.back']);
         const backAddress = current.readCurrentUiContext()!.commands[0]!.id;
         const back = current.resolveCurrentUiCommand(backAddress)!;
-        if (back.command.kind !== 'hostLocal') throw new Error('Expected local navigation command');
-        await act(async () => { await back.command.invoke({ signal: back.retirementSignal, context: { surface: 'agent' } }); });
+        const backLocalCommand = back.command;
+        if (backLocalCommand.kind !== 'hostLocal') throw new Error('Expected local navigation command');
+        await act(async () => { await backLocalCommand.invoke({ signal: back.retirementSignal, context: { surface: 'agent' } }); });
         expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(1);
         expect(current.resolveCurrentUiCommand(backAddress)).toBeNull();
         await screen.update(<><Observe /><SessionHandoffPickerModal sessionId="sess_1" serverId={homeA.id}

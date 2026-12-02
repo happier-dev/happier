@@ -224,7 +224,7 @@ describe('Add selection to message', () => {
   function Answer(
     props: Readonly<{ onAdd: (answer: string, selected?: string) => void }>,
   ) {
-    const answerRef = React.useRef<View>(null);
+    const answerRef = React.useRef<React.ComponentRef<typeof View>>(null);
     return (
       <>
         <View ref={answerRef} testID="answer">

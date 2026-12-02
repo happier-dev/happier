@@ -9,7 +9,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 // The decoder is the platform boundary; unsupported VP8/WebM reports error on these devices.
 vi.mock('expo-video', async () => {
     const React = await import('react');
-    return { VideoView: React.forwardRef((props: { player: { status: string }; [key: string]: unknown }, ref) => {
+    return { VideoView: React.forwardRef<unknown, { player: { status: string }; [key: string]: unknown }>((props, ref) => {
         const video = React.useMemo(() => new EventTarget(), [props.player]);
         boundary.video = video;
         React.useImperativeHandle(ref, () => ({ nativeRef: { current: video } }), [video]);

@@ -43,8 +43,9 @@ describe('New Session open Machine picker publication', () => {
         const commands = reader.readCurrentUiContext()!.commands;
         expect(commands.map(command => command.title)).toEqual(['Sandbox preset', 'Close']);
         const resolved = reader.resolveCurrentUiCommand(commands[0]!.id)!;
-        if (resolved.command.kind !== 'hostLocal') throw new Error('Expected draft command');
-        await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        const resolvedLocalCommand = resolved.command;
+        if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected draft command');
+        await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         expect(screen.getTextContent()).toContain('true');
         await screen.unmount();
         expect(reader.resolveCurrentUiCommand(commands[0]!.id)).toBeNull();
