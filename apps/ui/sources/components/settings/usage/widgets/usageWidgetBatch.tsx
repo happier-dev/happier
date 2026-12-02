@@ -36,7 +36,7 @@ import {
   type UsageWidgetQueryOverrides,
 } from '../usageWidgetPageContext';
 import {
-  useUsageWidgetBodyModel,
+  useUsageWidgetQueryModel,
   useUsageWidgetQuerySliceSelection,
   useUsageWidgetResource,
   useUsageWidgetResourceSubscription,
@@ -100,9 +100,16 @@ export function isUsageCoachGlance(presentation: ReturnType<typeof useWidgetPres
   return presentation?.size !== undefined && presentation.size !== 'large';
 }
 
-type UsageWidgetBatch = Readonly<{
+type UsageWidgetBodyResource = Pick<UsageWidgetResource, 'entry' | 'lifetime'>;
+type UsageWidgetBodyBatch = Readonly<{
   clauses: UsageWidgetBatchClauses;
   register(id: string, registration: BoundRegistration): () => void;
+  resource: UsageWidgetBodyResource;
+}>;
+const UsageWidgetBodyBatchContext = React.createContext<UsageWidgetBodyBatch | null>(null);
+const NO_WIDGET_QUERIES: readonly Registration[] = Object.freeze([]);
+
+type UsageWidgetBatch = Readonly<{
   resource: UsageWidgetResource;
   inventoryQuery: UsageQuery | undefined;
   inventoryCollecting: boolean;
@@ -115,7 +122,9 @@ const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
 /** A setup preview belongs to its destination, independently of the page beneath it. */
 export function UsageWidgetBatchBoundary(props: Readonly<{ children: React.ReactNode }>) {
   return <UsageWidgetBatchContext.Provider value={null}>
-    <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+    <UsageWidgetBodyBatchContext.Provider value={null}>
+      <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+    </UsageWidgetBodyBatchContext.Provider>
   </UsageWidgetBatchContext.Provider>;
 }
 
@@ -127,25 +136,16 @@ export function buildUsageWidgetQueryPlan(
   scope: ServerAccountScope | null,
   rows: ReadonlyMap<string, Registration>,
   inventoryQuery?: UsageQuery,
+  collecting = false,
 ): UsageWidgetQueryPlan {
-  const widgets = new Map(
-    [...rows].map(([id, row]) => [
-      id,
-      {
-        resolution: { status: 'ready' as const, input: {} },
-        query: row.query,
-        key: row.key,
-      },
-    ]),
-  );
-  const queries = [...rows.values()].map((row) => row.query);
-  if (inventoryQuery) queries.push(inventoryQuery);
+  const queries = collecting ? [] : [...rows.values()].map(row => row.query);
+  if (!collecting && inventoryQuery) queries.push(inventoryQuery);
   const input = scope && queries.length ? normalizeUsageQueryBatchInput({ queries }) : null;
   return {
     scope: scope ?? { serverId: '', accountId: '' },
     input,
     batchKey: input ? getUsageQueryBatchKey(input) : null,
-    widgets,
+    widgets: rows,
   };
 }
 
@@ -177,7 +177,11 @@ export function UsageWidgetBatchProvider(
   const demand = React.useMemo<WidgetFrameDemand>(() => ({
     place(id, builtinId, visible) {
       const placement = { builtinId, visible };
-      setPlacements(current => new Map(current).set(id, placement));
+      setPlacements(current => {
+        const previous = current.get(id);
+        const next = retainShallow(previous, placement);
+        return next === previous ? current : new Map(current).set(id, next);
+      });
       return () => setPlacements(current => {
         if (current.get(id) !== placement) return current;
         const next = new Map(current); next.delete(id); return next;
@@ -226,13 +230,9 @@ export function UsageWidgetBatchProvider(
     || [...rows.values()].some(row => row.clauses !== props.clauses)
     || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
     && (placement.visible === null || placement.visible && !rows.has(id) && !refusals.has(id)));
-  const plan = React.useMemo(
-    () => {
-      const next = buildUsageWidgetQueryPlan(scope, rows, rows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined);
-      return collecting ? { ...next, input: null, batchKey: null } : next;
-    },
-    [scope, rows, inventoryQuery, props.inventoryOnly, collecting, placements.size],
-  );
+  const plannedInventory = rows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
+  const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, rows, plannedInventory, collecting),
+    [scope, rows, plannedInventory, collecting]);
   const resource = useUsageWidgetResource({
     credentials: auth.credentials,
     enabled: props.enabled !== false && auth.credentials != null,
@@ -243,16 +243,22 @@ export function UsageWidgetBatchProvider(
   });
   const inventoryCollecting = collecting && scope !== null && props.enabled !== false && auth.credentials != null;
   const value = React.useMemo(
-    () => ({ clauses: props.clauses, register, resource, inventoryQuery, inventoryCollecting }),
-    [props.clauses, inventoryQuery, register, resource, inventoryCollecting],
+    () => ({ resource, inventoryQuery, inventoryCollecting }),
+    [resource, inventoryQuery, inventoryCollecting],
   );
+  const { entry, lifetime } = resource;
+  // Bodies already own their registration. Only batch admission changes their shared Resource.
+  const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, register, resource: { entry, lifetime } }),
+    [props.clauses, register, entry, lifetime]);
   return (
     <UsageWidgetBatchContext.Provider value={value}>
-      <WidgetFrameDemandContext.Provider value={demand}>
-        <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
-          {props.children}
-        </UsageWidgetQueryDemandHostContext.Provider>
-      </WidgetFrameDemandContext.Provider>
+      <UsageWidgetBodyBatchContext.Provider value={bodyBatch}>
+        <WidgetFrameDemandContext.Provider value={demand}>
+          <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
+            {props.children}
+          </UsageWidgetQueryDemandHostContext.Provider>
+        </WidgetFrameDemandContext.Provider>
+      </UsageWidgetBodyBatchContext.Provider>
     </UsageWidgetBatchContext.Provider>
   );
 }
@@ -397,7 +403,7 @@ export function useUsageWidgetDemand(
   registration: BoundRegistration | null;
   acquireExactHistory(): () => void;
 }> {
-  const batch = React.useContext(UsageWidgetBatchContext);
+  const batch = React.useContext(UsageWidgetBodyBatchContext);
   const ownId = React.useId();
   const id = React.useContext(WidgetFrameInstanceIdContext) ?? ownId;
   const [standaloneClauses] = React.useState(readStandaloneClauses);
@@ -429,7 +435,7 @@ function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
 }
 
 export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {
-  const batch = React.useContext(UsageWidgetBatchContext);
+  const batch = React.useContext(UsageWidgetBodyBatchContext);
   const auth = useAuth();
   const viewer = useActiveServerAccountScope();
   const { id, registration } = demand;
@@ -452,7 +458,8 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
     enabled: standalone && auth.credentials != null,
     plan: ownPlan,
   });
-  return useUsageWidgetBodyModel(batch?.resource ?? own, id, registration?.projectSlice);
+  const rows = React.useMemo(() => registration ? [registration] : NO_WIDGET_QUERIES, [registration]);
+  return useUsageWidgetQueryModel(batch?.resource ?? own, id, rows, undefined, registration?.projectSlice);
 }
 
 /** Standalone or synchronously rendered bodies use the same registration and Resource. */
@@ -632,7 +639,7 @@ export function useUsageWidgetPageNothingRecorded(): boolean {
 }
 
 export function useUsageWidgetPageHasCoverageDetail(): boolean {
-    const batch = React.useContext(UsageWidgetBatchContext);
+    const batch = React.useContext(UsageWidgetBodyBatchContext);
     // Coverage belongs to the page from its first frame, including the time
     // before its inventory responds. Loading does not transfer it to a body.
     return batch !== null;

@@ -146,7 +146,7 @@ export function useUsageWidgetBodyModel(resource: UsageWidgetResource, instanceI
 }
 
 /** Bodies and page choices share the same query identity and period continuity. */
-export function useUsageWidgetQueryModel(resource: UsageWidgetResource | null, instanceId: string,
+export function useUsageWidgetQueryModel(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
     rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean = acceptsEverySlice,
     projectSlice: UsageWidgetSliceProjection = identitySlice): UsageWidgetBodyModel {
     return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsSlice, projectSlice,
@@ -164,7 +164,7 @@ export function useUsageWidgetQuerySliceSelection<T>(resource: UsageWidgetResour
     return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsSlice, identitySlice, select, equal, hasSettledRead).selection;
 }
 
-function useUsageWidgetQueryModelSelection<T>(resource: UsageWidgetResource | null, instanceId: string,
+function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
     rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
     projectSlice: UsageWidgetSliceProjection, select: (snapshot: UsageWidgetBodySnapshot) => T,
     equal: (left: T, right: T) => boolean,

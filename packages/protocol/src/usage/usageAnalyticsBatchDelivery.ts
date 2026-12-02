@@ -4,6 +4,9 @@ import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 
 export type UsageContributionProjection = 'work';
+export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
+export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
+
 /** An Accept parameter is ignorable by older Homes, whose strict JSON grammar stays unchanged. */
 export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
   return accept?.split(',').some(media => media.split(';').slice(1)

@@ -335,7 +335,9 @@ describe('mounted Usage page scope commands', () => {
                 await act(async () => { await screen.findAllByType(UsagePeriodSummaryWidget)[0]!.props.model.refresh(); });
                 await settle(period);
                 expect(summary()!.accounting).not.toBe(prior.deref());
-                if (index % 5 !== 0) continue;
+                // Period and Machine selection repeat together every four switches.
+                // Compare GC counts at the same point in that presentation cycle.
+                if (index % 4 !== 0) continue;
                 resourceObservation.mockClear(); projectionObservation.mockClear(); subscriptionObservation.mockClear();
                 await new Promise<void>(resolve => setImmediate(resolve));
                 await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
@@ -3083,7 +3085,7 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(() => {
             expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.accounting).toBeDefined();
         });
-        const bodyModel = vi.spyOn(usageWidgetResource, 'useUsageWidgetBodyModel');
+        const bodyModel = vi.spyOn(usageWidgetResource, 'useUsageWidgetQueryModel');
         const select = async (id: 'coach' | 'how-you-work') => {
             await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(id));
             await waitForHomeGovernance(() => {

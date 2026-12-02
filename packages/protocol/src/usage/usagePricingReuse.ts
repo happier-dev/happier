@@ -11,6 +11,11 @@ const retainedCatalogDigests = new WeakMap<UsageModelPriceCatalog, string | null
 
 export { retainUsageModelPriceCatalog } from './usageModelPriceSchemas.js';
 
+/** The delivered catalog's exact identity, including provenance used by the price explanation. */
+export function getUsageModelPriceCatalogVersion(catalog: UsageModelPriceCatalog): string {
+    return captureCatalogDigest(catalog)();
+}
+
 function captureCatalogDigest(catalog: UsageModelPriceCatalog): () => string {
     if (!isRetainedUsageModelPriceCatalog(catalog)) {
         // Preserve the old capture's getters, optional fields and point-in-time values.

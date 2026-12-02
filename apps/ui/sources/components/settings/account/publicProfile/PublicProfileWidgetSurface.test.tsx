@@ -93,6 +93,22 @@ describe('PublicProfileWidgetSurface', () => {
     const labels = { identityLine: '', periodTitle: '', periodDetail: '', emptyLayout: '', footerNote: '', report: '', madeWith: '',
       inert: { success: '', warning: '', error: '', incomplete: '' } };
     const instances = Array.from({ length: 20 }, (_, i) => ({ ...instance, id: String(i) }));
+    let placedBlockReads = 0;
+    const preview = { kind: 'ready' as const, source, labels: {
+      ...labels,
+      get inert() { placedBlockReads++; return labels.inert; },
+    } };
+    const stableBlocks = instances.map((item, i) => <PublicProfileWidgetSurface key={item.id} instance={item}
+      descriptor={descriptor} size="medium" testID={`block-${i}`} />);
+    const stableTree = () => <PublicProfileWidgetPreviewProvider value={preview}>{stableBlocks}</PublicProfileWidgetPreviewProvider>;
+    const stable = await renderScreen(stableTree());
+    expect(stable.getTextContent()).toContain('3');
+    const before = placedBlockReads;
+    expect(before).toBeGreaterThanOrEqual(instances.length);
+    await stable.update(stableTree());
+    expect(placedBlockReads - before, 'unchanged preview should not render any placed block').toBe(0);
+    await stable.unmount();
+    visits = 0;
     const tree = (size: 'medium' | 'wide', facts = snapshot, label = '') => <PublicProfileWidgetPreviewProvider value={{ kind: 'ready', source: {
       ...source, snapshot: facts, appearance: { ...source.appearance, theme: size === 'medium' ? 'auto' : 'dark' },
     }, labels: { ...labels, periodTitle: label } }}>

@@ -10,12 +10,15 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
+import { USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 
 /** Accounting batches retain their caller's Home transport and finite read lifetime. */
 export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
     input: UsageAnalyticsQueryBatchRequest & Readonly<{ contributionProjection?: UsageContributionProjection }>,
     options: Readonly<{ readTransport: Pick<CapturedServerReadTransport, 'serverId' | 'read'>; signal: AbortSignal;
         onIssued?: () => void;
+        priceCatalogVersion?: string;
+        onRetainedPriceCatalog?: () => void;
         onChunk: (value: UsageAnalyticsQueryBatchResponse) => void }>): Promise<void> {
     const features = options.readTransport.serverId
         ? await getServerFeaturesSnapshot({ serverId: options.readTransport.serverId, signal: options.signal })
@@ -23,11 +26,16 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
     throwIfAborted(options.signal);
     const compact = features?.status === 'ready'
         && readServerEnabledBit(features.features, 'usage.compactBatch') === true;
-    const path = '/v2/usage/query-batch';
+    const catalogVersion = options.priceCatalogVersion;
+    const path = catalogVersion
+        ? `/v2/usage/query-batch?${USAGE_PRICE_CATALOG_VERSION_QUERY}=${catalogVersion}`
+        : '/v2/usage/query-batch';
     const { contributionProjection, ...wireInput } = input;
     const init = { method: 'POST', signal: options.signal, headers: {
         Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
-        Accept: `application/x-ndjson; contribution-encoding=dictionary${contributionProjection ? `; contribution-projection=${contributionProjection}` : ''}`,
+        Accept: ['application/x-ndjson', 'contribution-encoding=dictionary',
+            ...(contributionProjection ? [`contribution-projection=${contributionProjection}`] : []),
+        ].join('; '),
     // Strict older Homes cannot parse per-query delivery selectors. Retain this
     // wire translation until every supported/development Home advertises compactBatch.
     }, body: JSON.stringify(compact || input.contributionQueries === undefined ? wireInput
@@ -46,7 +54,12 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
                 message: 'Invalid Usage accounting response', details: { issues: projectUsageQueryResultIssues(admitted.error.issues, UsageAnalyticsQueryBatchResponseSchema) } });
             options.onChunk(admitted.data);
         };
-        if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+        const contentType = response.headers.get('content-type');
+        // Fastify can quote token values when it adds a charset.
+        if (contentType?.split(';').some(parameter =>
+            parameter.trim().replace(/="([^"]*)"$/, '=$1') === USAGE_PRICE_CATALOG_RETAINED))
+            options.onRetainedPriceCatalog?.();
+        if (!contentType?.includes('application/x-ndjson')) {
             admit(await response.json());
             return;
         }

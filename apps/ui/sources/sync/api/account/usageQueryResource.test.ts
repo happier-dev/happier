@@ -2334,6 +2334,27 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
+  it('reuses the settled Home observation for each Coach preference read', async () => {
+    const captured = await context(() => undefined);
+    const { fetchAccountEncryptionIdentity } = await import('./apiAccountEncryptionMode');
+    const { sync } = await import('@/sync/sync');
+    const observation = sync.getAccountEncryptionObservationBinding(captured.credentials, captured.accountLifetime.scope.serverId);
+    expect(observation?.isCurrent()).toBe(true);
+    await fetchAccountEncryptionIdentity(captured.credentials, { usage: 'identity' });
+    const count = (path: string) => home!.httpRequests.filter(row => row.path === path).length;
+    const before = count('/v1/account/encryption/currentness');
+    const countCoachReads = () => home!.httpRequests.filter(row => row.path === '/v1/kv/bulk'
+      && (row.body as { keys?: string[] } | undefined)?.keys?.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)).length;
+    const beforeKv = countCoachReads();
+    for (const endMs of [1000, 2000]) {
+      await readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs },
+        includeQuota: false, includeComparison: false, includeWorkEvidence: false,
+        includeSessionEvidence: true, includeCoach: true })] });
+    }
+    expect(countCoachReads() - beforeKv).toBe(2);
+    expect(count('/v1/account/encryption/currentness') - before, 'Coach should reuse admitted Home currentness').toBe(0);
+  });
+
   it('issues one Coach preference read while cold accounting issuance is held', async () => {
     const releaseAccounting = createDeferred<void>();
     let preferenceReads = 0;

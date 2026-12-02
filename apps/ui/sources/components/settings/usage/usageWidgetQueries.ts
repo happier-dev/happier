@@ -1,5 +1,4 @@
 import type { UsageQueryBatchInput, UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { WidgetBindingResolutionV1 } from '@happier-dev/protocol/widgets';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /**
@@ -13,5 +12,5 @@ export type UsageWidgetQueryPlan = Readonly<{
     input: UsageQueryBatchInput | null;
     /** Canonical identity computed with the normalized batch at plan construction. */
     batchKey: string | null;
-    widgets: ReadonlyMap<string, Readonly<{ resolution: WidgetBindingResolutionV1; query?: UsageQuery; key?: string }>>;
+    widgets: ReadonlyMap<string, Readonly<{ query: UsageQuery; key: string }>>;
 }>;

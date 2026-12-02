@@ -19,6 +19,8 @@ import { queryUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsB
 import { Readable } from 'node:stream';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery,
     readUsageContributionEncoding, readUsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
+import { USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 
@@ -143,6 +145,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
 
     app.post<{
         Body: UsageAnalyticsQueryBatchRequest;
+        Querystring: Partial<Record<typeof USAGE_PRICE_CATALOG_VERSION_QUERY, string>>;
         Reply: UsageAnalyticsQueryBatchResponse | ReturnType<FastifyReply['serialize']> | Readable;
     }>(accountUsageRoutePaths.analyticsQueryBatch, {
         schema: { body: UsageAnalyticsQueryBatchRequestSchema, response: { 200: UsageAnalyticsQueryBatchResponseSchema } },
@@ -174,11 +177,16 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             }) : undefined;
         if (reply.raw.destroyed) { reply.hijack(); return; }
         const results = new Map(projected?.results.map(result => [getUsageAnalyticsQueryRequestKey(result.query), result]));
-        const batch = { v: 1 as const, ...(projected?.priceCatalog ? { priceCatalog: projected.priceCatalog } : {}),
+        const catalog = projected?.priceCatalog;
+        const knownVersion = request.query[USAGE_PRICE_CATALOG_VERSION_QUERY];
+        const retainedCatalog = catalog !== undefined && knownVersion !== undefined
+            && knownVersion === getUsageModelPriceCatalogVersion(catalog);
+        const batch = { v: 1 as const, ...(catalog && !retainedCatalog ? { priceCatalog: catalog } : {}),
             results: queries.map(query => results.get(getUsageAnalyticsQueryRequestKey(query)) ?? { query, error: 'not_found' as const }) };
+        const contentType = (media: string) => retainedCatalog ? `${media}; ${USAGE_PRICE_CATALOG_RETAINED}` : media;
         const sendJson = (value: typeof batch) => {
             const serialized = timing.measure('serialize', () => reply.serialize(value));
-            return reply.header('Server-Timing', timing.header()).type('application/json').send(serialized);
+            return reply.header('Server-Timing', timing.header()).type(contentType('application/json')).send(serialized);
         };
         const sendLines = (chunks: Iterable<typeof batch>) => {
             const dictionary = readUsageContributionEncoding(request.headers.accept);
@@ -188,7 +196,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 }
             })();
             return reply.header('Server-Timing', timing.header({ streaming: true }))
-                .type('application/x-ndjson').send(Readable.from(lines));
+                .type(contentType('application/x-ndjson')).send(Readable.from(lines));
         };
         if (request.body.contributionQueries !== undefined) {
             const streaming = request.headers.accept?.includes('application/x-ndjson') === true;

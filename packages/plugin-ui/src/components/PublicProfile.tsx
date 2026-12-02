@@ -17,8 +17,8 @@ export type { HappierPublicProfileUsageHost, HappierPublicProfileUsageLabels } f
 type PublishedProps = Omit<Extract<PresentationProps, { view: unknown }>, 'view' | 'projection'> & Readonly<{ view: PublicProfileInputView }>;
 export type HappierPublicProfileProps = PublishedProps | Extract<PresentationProps, { result: unknown }>;
 
-function profileCells(view: PublicProfileInputView) {
-  return new Map(resolveWidgetGroupCells('corePage', view.layout.items.flatMap(item =>
+function profileCells(items: PublicProfileInputView['layout']['items']) {
+  return new Map(resolveWidgetGroupCells('corePage', items.flatMap(item =>
     item.kind === 'widget' ? [item] : [{ id: item.id, size: undefined }, ...item.children])).map(cell => [cell.id, cell]));
 }
 
@@ -28,7 +28,9 @@ function usePublicProfileProjection(view: PublicProfileInputView, usage: Happier
   const format = usage?.labels.records?.format;
   const records = useMemo(() => format && view.snapshot ? projectPublicUsageRecords(view.snapshot, format) : null,
     [view.snapshot, format]);
-  return { models, records, cells: profileCells(view), renderDeclarative: renderInertDeclarativeView };
+  const items = view.layout.items;
+  return useMemo(() => ({ models, records, cells: profileCells(items), renderDeclarative: renderInertDeclarativeView }),
+    [models, records, items]);
 }
 
 type SharedProfileData = Readonly<{
@@ -42,8 +44,10 @@ export function HappierPublicProfileDataProvider(props: Readonly<{
   view: PublicProfileInputView; usage?: HappierPublicProfileUsageHost; children: ReactNode;
 }>) {
   const projection = usePublicProfileProjection(props.view, props.usage);
-  return <PublicProfileDataContext.Provider value={{ snapshot: props.view.snapshot, metadata: props.view.metadata,
-    format: props.usage?.labels.records, projection }}>{props.children}</PublicProfileDataContext.Provider>;
+  const { snapshot, metadata } = props.view;
+  const format = props.usage?.labels.records;
+  const data = useMemo(() => ({ snapshot, metadata, format, projection }), [snapshot, metadata, format, projection]);
+  return <PublicProfileDataContext.Provider value={data}>{props.children}</PublicProfileDataContext.Provider>;
 }
 
 function useSharedProjection(view: PublicProfileInputView, usage: HappierPublicProfileUsageHost | undefined) {
@@ -54,7 +58,7 @@ function useSharedProjection(view: PublicProfileInputView, usage: HappierPublicP
 
 function PublishedPublicProfile(props: PublishedProps) {
   const shared = useSharedProjection(props.view, props.usage);
-  return shared ? <ProfilePresentation {...props} projection={{ ...shared, cells: profileCells(props.view) }} />
+  return shared ? <ProfilePresentation {...props} projection={{ ...shared, cells: profileCells(props.view.layout.items) }} />
     : <HappierPublicProfileDataProvider view={props.view} usage={props.usage}><PublishedPublicProfile {...props} /></HappierPublicProfileDataProvider>;
 }
 

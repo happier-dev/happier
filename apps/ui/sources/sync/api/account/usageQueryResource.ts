@@ -38,6 +38,7 @@ import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/lis
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -1499,7 +1500,11 @@ function createUsageQueryAccountContext(credentials: AuthCredentials, accountLif
             return response;
         } finally { await transport.release(); }
     };
-    return { credentials, accountLifetime, request,
+    return { credentials, accountLifetime,
+        request: bindCurrentAccountEncryptionObservation(request, () => captureAccountEncryptionObservationForHome({
+            serverId: accountLifetime.scope.serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl,
+            credentials, isCurrent: accountLifetime.isCurrent,
+        }) ?? null),
         readTransport: createCapturedServerReadTransport({ serverId: accountLifetime.scope.serverId, profile, credentials }) };
 }
 

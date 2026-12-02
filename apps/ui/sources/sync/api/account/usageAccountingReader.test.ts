@@ -1,4 +1,6 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { expect, it } from 'vitest';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
@@ -22,6 +24,32 @@ function reader(transport: CapturedServerReadTransport) {
     return createUsageAccountingReader({ credentials: { token: 'test' }, readTransport: transport,
         request: async () => { throw new Error('Unexpected scalar read'); } }, new AbortController().signal);
 }
+
+it('reuses an acknowledged catalog and accepts its replacement and older Homes', async () => {
+    const ask = { ...query, includePriceCatalog: true };
+    const catalog = bundledUsageModelPriceCatalog;
+    const digest = computeSha256HexDigest(createCanonicalJsonSigningInput(catalog));
+    const replacement = { ...catalog, provenance: { ...catalog.provenance, revision: 'replacement' } };
+    const deliveries: number[] = [];
+    let sent = 0;
+    const accounting = createUsageAccountingReader({ credentials: { token: 'test' },
+        request: async path => {
+            sent++;
+            const version = new URL(path, 'https://home.test').searchParams.get('priceCatalogVersion');
+            const retained = sent === 2 && version === digest;
+            const response = { v: 1, results: [{ query: ask, value }],
+                ...(retained ? {} : { priceCatalog: sent >= 3 ? replacement : catalog }) };
+            const body = JSON.stringify(response);
+            deliveries.push(new TextEncoder().encode(body).length);
+            return new Response(body, { headers: { 'Content-Type': retained
+                ? 'application/json; price-catalog="retained"; charset=utf-8' : 'application/json' } });
+        },
+    }, new AbortController().signal);
+    expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(catalog);
+    expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(catalog);
+    expect(deliveries[0]! - deliveries[1]!).toBeGreaterThan(50_000);
+    expect((await accounting.read(ask, undefined, false)).priceCatalog).toEqual(replacement);
+});
 
 it.each([true, false])('keeps invocation authority while selecting aggregate delivery, compact=%s', async compact => {
     const serverId = `invocation-usage-${compact}`;

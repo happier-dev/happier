@@ -24,7 +24,7 @@ import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
 import { UsageCostFactsReading } from './UsageCostFactsReading';
 import { UsageCostFactsWidget } from './UsageCostFactsWidget';
-import { UsageFlowWidget } from './UsageFlowWidget';
+import { UsageFlowReading, UsageFlowWidget } from './UsageFlowWidget';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
 import { UsageCapacityWidget } from './UsageCapacityWidget';
@@ -151,16 +151,18 @@ export function UsageWidgetBody(
 
 type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
 
-function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
+// The outer body reports settled geometry. Its local layout update need not rerun
+// the query subscriber when the body's inputs and selected facts are unchanged.
+const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
   const read = useUsageWidgetModel(props.input, props.id);
   return <UsageQueryWidgetPresentation {...props} {...read} />;
-}
+});
 
-function UsageAdmittedQueryWidgetBody(props: UsageQueryWidgetBodyInput & Readonly<{ demand: UsageWidgetDemand }>) {
+const UsageAdmittedQueryWidgetBody = React.memo(function UsageAdmittedQueryWidgetBody(props: UsageQueryWidgetBodyInput & Readonly<{ demand: UsageWidgetDemand }>) {
   const model = useUsageWidgetDemandModel(props.demand);
   const { registration, acquireExactHistory } = props.demand;
   return <UsageQueryWidgetPresentation {...props} model={model} query={registration?.query ?? null} acquireExactHistory={acquireExactHistory} />;
-}
+});
 
 function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
   const { model, query, acquireExactHistory } = props;
@@ -261,6 +263,7 @@ function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
     // Pending is never zero: the rows' space is held until the first facts arrive.
     // Daily holds its chart's room under the name its bars will have, so neither moves when the facts arrive.
     if (props.id === 'usage_daily') return <UsageDailyReading query={query} testID={`${props.testID}.loading`} />;
+    if (props.id === 'usage_flow' && style !== 'agentRiver') return <UsageFlowReading testID={`${props.testID}.loading`} />;
     if (readingShape) return <UsageBodyReading testID={`${props.testID}.loading`} shape={readingShape} />;
     // Cost facts lead with figures: its first read holds a figure-led block, never list rows (r223 #66).
     if (props.id === 'usage_cost_facts') return <UsageCostFactsReading testID={`${props.testID}.loading`} />;

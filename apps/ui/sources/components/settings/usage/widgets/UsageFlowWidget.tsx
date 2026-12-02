@@ -47,6 +47,15 @@ import { UsageRiverStyleBody } from './UsageChartStyleBodies';
 import { projectUsageFlowModel } from './usageChartModels';
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
+function useUsageFlowPlotPx(): number {
+  return useUsageChartPlotPx(120);
+}
+
+export function UsageFlowReading(props: Readonly<{ testID: string }>) {
+  const height = useUsageFlowPlotPx();
+  return <UsageBodyReading testID={props.testID} shape={{ kind: 'chart', plotPx: height }} />;
+}
+
 export function UsageFlowWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
   if (style === 'agentRiver') return <UsageRiverStyleBody {...props} />;
@@ -159,7 +168,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   });
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), hasChart);
   // The plot takes what the frame declares after its chrome, decided before the first paint (sweep 1110 #9).
-  const height = useUsageChartPlotPx(120);
+  const height = useUsageFlowPlotPx();
   if ((series.length === 0 || (!cost && !sourceSeries.length && !mix?.hasData)) && isUsageReadOutstanding(props.slice, ['accounting']))
     return <UsageBodyReading testID={`${props.testID}.loading`} shape={{ kind: 'chart', plotPx: height }}
       waitingOn={{ slice: props.slice, sources: ['accounting'] }} />;

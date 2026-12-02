@@ -9,6 +9,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { queryUsageAnalyticsBatch } from './apiUsageBatch';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
+import { getUsageModelPriceCatalogVersion, retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usagePricingReuse';
 
 type AccountingRead = UsageAnalyticsQueryResponse | { error: 'not_found' | 'usage_query_failed' };
 
@@ -24,7 +25,7 @@ export function getUsageAccountingReadKey(request: UsageAnalyticsQueryRequest, i
     return JSON.stringify([getUsageAnalyticsQueryRequestKey(request), includeContributions, includeSessionIds, ...(workOnly ? [true] : [])]);
 }
 
-/** The existing Account-owned pending reader batches transport; it retains no settled responses. */
+/** The Account-owned reader shares pending responses and retains the public tariff for conditional delivery. */
 export function createUsageAccountingReader(context: Readonly<{
     credentials: AuthCredentials; request: ServerFetch; readTransport?: CapturedServerReadTransport;
     accountLifetime?: Pick<ServerAccountScopeLifetime, 'scope'>;
@@ -32,6 +33,7 @@ export function createUsageAccountingReader(context: Readonly<{
     // Share only while a borrower needs the read. Keeping physical work alive
     // for the entire Account made Retry leave its superseded body downloading.
     const pending = createScopedBatchResolutionSingleFlight<AccountingRead>();
+    let knownCatalog: UsageAnalyticsQueryResponse['priceCatalog'];
     // This typed Account owner invalidates accounting explicitly. Unrelated
     // Home traffic must not split an admitted read when viewport demand changes.
     const captured = context.readTransport ? { transport: context.readTransport, binding: context.readTransport.key } : null;
@@ -74,14 +76,22 @@ export function createUsageAccountingReader(context: Readonly<{
                 const resolved = new Map<string, AccountingRead>();
                 const pages = new Map<string, { value: UsageAnalyticsQueryResponse;
                     rows: NonNullable<UsageAnalyticsQueryResponse['contributions']>; totalCount?: number }>();
+                const wantsCatalog = queries.some(query => query.includePriceCatalog);
+                const offeredCatalog = wantsCatalog ? knownCatalog : undefined;
                 let priceCatalog: UsageAnalyticsQueryResponse['priceCatalog'];
                 const invalid = (code: string, path: string[]) => new PluginError({
                     code: 'usage_query_result_invalid', message: 'Invalid accounting batch membership or page',
                     details: { issues: [{ code, path }] } });
                 await queryUsageAnalyticsBatch(context.credentials, { queries, includeContributions: false, contributionQueries, sessionQueries,
                     ...(contributionProjection ? { contributionProjection } : {}) },
-                    { readTransport: transport, signal: physicalSignal, onIssued: issued, onChunk(batch) {
-                        priceCatalog ??= batch.priceCatalog;
+                    { readTransport: transport, signal: physicalSignal, onIssued: issued,
+                        priceCatalogVersion: offeredCatalog && getUsageModelPriceCatalogVersion(offeredCatalog),
+                        onRetainedPriceCatalog() { priceCatalog = offeredCatalog; },
+                        onChunk(batch) {
+                        if (batch.priceCatalog && !priceCatalog) {
+                            priceCatalog = batch.priceCatalog;
+                            if (wantsCatalog) knownCatalog = retainUsageModelPriceCatalog(priceCatalog);
+                        }
                         const chunk = new Map<string, AccountingRead>();
                         const complete = (id: string, value: AccountingRead) => {
                             if (!wanted.delete(id)) throw invalid('duplicate_result', ['results']);

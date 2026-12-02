@@ -1,3 +1,5 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -275,6 +277,27 @@ describe("accountRoutes v2 usage", () => {
             const chunks = streamedBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
             expect(chunks.flatMap(chunk => chunk.contributionPages ?? []).map(page => page.rows.length)).toEqual([2, 2, 1]);
+            const priced = { ...query, includePriceCatalog: true };
+            for (const media of ['application/json', 'application/x-ndjson']) {
+                const prices = (version?: string) => app.inject({ method: 'POST',
+                    url: `/v2/usage/query-batch${version ? `?priceCatalogVersion=${version}` : ''}`,
+                    headers: { ...headers, accept: media }, payload: { queries: [priced], contributionQueries: [] } });
+                const first = await prices();
+                expect(first.statusCode).toBe(200);
+                const firstLine = first.body.trim().split('\n')[0]!;
+                const catalog = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(firstLine)).priceCatalog;
+                expect(catalog).toBeDefined();
+                const digest = computeSha256HexDigest(createCanonicalJsonSigningInput(catalog));
+                const repeated = await prices(digest);
+                expect(repeated.statusCode).toBe(200);
+                expect(repeated.headers['content-type']).toMatch(/;\s*price-catalog=(?:"retained"|retained)(?:;|$)/);
+                expect(first.body.length - repeated.body.length).toBeGreaterThan(50_000);
+                const changed = await prices('0'.repeat(64));
+                expect(changed.statusCode).toBe(200);
+                expect(changed.headers['content-type']).not.toContain('price-catalog=');
+                const changedFirstLine = changed.body.trim().split('\n')[0]!;
+                expect(UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(changedFirstLine)).priceCatalog).toEqual(catalog);
+            }
             const workStream = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { ...headers, accept: 'application/x-ndjson; contribution-projection=work' },
                 payload: { queries: [query], contributionQueries: [query] } });

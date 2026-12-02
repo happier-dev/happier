@@ -53,7 +53,7 @@ const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
     cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } } };
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 function plan(query: UsageQuery): UsageWidgetQueryPlan {
-    const row = { query, key: getUsageQueryKey(query), resolution: { status: 'ready' as const, input: { metric: query.metric } } };
+    const row = { query, key: getUsageQueryKey(query) };
     const input = normalizeUsageQueryBatchInput({ queries: [query] });
     return { scope: { serverId: home!.homes.a!.id, accountId: 'account-a' },
         input, batchKey: getUsageQueryBatchKey(input), widgets: new Map([['first', row], ['second', row]]) };
@@ -1192,8 +1192,7 @@ describe('Usage widget shared Resource selection', () => {
             batchKey: getUsageQueryBatchKey({ queries: expanded ? [query, sibling] : [query] }),
             widgets: new Map(bodyIds.map((id, index) => {
                 const selected = expanded && index === bodyIds.length - 1 ? sibling : query;
-                return [id, { query: selected, key: getUsageQueryKey(selected),
-                    resolution: { status: 'ready' as const, input: {} } }] as const;
+                return [id, { query: selected, key: getUsageQueryKey(selected) }] as const;
             })) });
         const models = new Map<string, UsageWidgetBodyModel>();
         const views = new Set<NonNullable<ReturnType<typeof useUsageAnalyticsView>>>();
@@ -1366,7 +1365,7 @@ describe('Usage widget shared Resource selection', () => {
         const bodyIds = Array.from({ length: 7 }, (_, index) => `body-${index}`);
         const makePlan = (): UsageWidgetQueryPlan => ({ ...plan(query), widgets: new Map(bodyIds.map(id => {
             const equivalent = normalizeUsageQuery(query);
-            return [id, { query: equivalent, key: getUsageQueryKey(equivalent), resolution: { status: 'ready' as const, input: {} } }] as const;
+            return [id, { query: equivalent, key: getUsageQueryKey(equivalent) }] as const;
         })) });
         const models = new Map<string, UsageWidgetBodyModel>();
         let renders = 0;

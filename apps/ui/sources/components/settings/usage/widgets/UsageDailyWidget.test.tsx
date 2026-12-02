@@ -22,6 +22,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageDailyWidget } from './UsageDailyWidget';
 import { UsageFlowWidget } from './UsageFlowWidget';
+import { UsageWidgetBody } from './UsageWidgetBody';
 import { ScrubLens } from '../UsageScrubLens';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { resetPlayedEntrancesForTests } from '../usageEntrance';
@@ -558,6 +559,24 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     expect([chart.props.showScaleValues, chart.props.showPeakValue, chart.props.showLegend]).toEqual([false, false, false]);
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
     expect(unknown.findAllByType(StackedSeriesChart)).toHaveLength(0);
+  });
+  it('reserves the same Flow plot height before the first accounting slice arrives', async () => {
+    const { query, slice } = fixture([10, 30, 20], start + 3 * day);
+    const authority = { serverId: 'home', accountId: 'account-a' };
+    const refresh = async () => {};
+    const geometry = { width: 560, height: 336 };
+    const tree = (shown: typeof slice | null) => (
+      <WidgetPresentationProvider value={{ ...medium, geometry }}>
+        <UsageWidgetBody id="usage_flow" input={{}} serverId="home" testID="first-flow"
+          facts={{ authority, query, slice: shown, pending: shown === null, error: null, refresh }} />
+      </WidgetPresentationProvider>
+    );
+    const screen = await renderScreen(tree(null));
+    const reading = screen.findHostByTestId('first-flow.loading.plot');
+    expect(reading, 'the first read should reserve the Flow plot').not.toBeNull();
+    const height = reading!.props.style.height;
+    await screen.update(tree(slice));
+    expect(height).toBe(plotOf(screen));
   });
   it('holds the settled chart\'s room while its first read is pending, then says what it is still reading', async () => {
     vi.useFakeTimers();

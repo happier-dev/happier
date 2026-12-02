@@ -3607,7 +3607,11 @@ composed private facts through this same owner. The response carries one shared
 `priceCatalog` only when a query declares `includePriceCatalog: true`, independently
 of contribution-row demand. Scalar queries omit it by default. The shared UsageQuery
 transport builder requests it for local repricing, price explanations and exports;
-totals-only workflow reads leave it absent. Server-side pricing always uses the
+totals-only workflow reads leave it absent. In 0.3 development a batch reader
+that holds the exact catalog can send its SHA-256 digest of canonical JSON as
+`?priceCatalogVersion=<digest>` on the batch URL. When the delivered catalog matches, the Home
+omits it and sends `price-catalog=retained` on Content-Type to confirm reuse.
+Older Homes ignore the parameter and send the usual catalog. Server-side pricing always uses the
 captured tariff, even when the response omits it. The Account Resource
 retains these answers across view switches until inputs or source evidence change;
 the widget owner and Add-widget preview request only their consumed projections.

@@ -47,8 +47,9 @@ function ReadyPublicProfileWidgetPreview(props: Readonly<{
   const projection = React.useMemo(() => props.value.projection ?? projector?.project(source) ?? null,
     [props.value.projection, projector, source.context, source.policy, source.metadata]);
   const view = React.useMemo(() => projection ? { ...projection.view, layout: { v: 1 as const, items: [] } } : null, [projection]);
-  if (!projection || !view) return <PublicProfileWidgetPreviewContext.Provider value={null}>{props.children}</PublicProfileWidgetPreviewContext.Provider>;
-  return <PublicProfileWidgetPreviewContext.Provider value={{ ...props.value, projection }}>
+  const preview = React.useMemo(() => projection ? { ...props.value, projection } : null, [props.value, projection]);
+  if (!preview || !view) return <PublicProfileWidgetPreviewContext.Provider value={null}>{props.children}</PublicProfileWidgetPreviewContext.Provider>;
+  return <PublicProfileWidgetPreviewContext.Provider value={preview}>
     <HappierPublicProfileDataProvider view={view} usage={props.value.usage}>{props.children}</HappierPublicProfileDataProvider>
   </PublicProfileWidgetPreviewContext.Provider>;
 }
@@ -107,7 +108,7 @@ export function PublicProfileWidgetPreviewRead(props: Readonly<{
 }
 
 /** Public-area mounts can draw only an admitted inert template/shared body, never the private renderer. */
-export function PublicProfileWidgetSurface(props: Readonly<{
+export const PublicProfileWidgetSurface = React.memo(function PublicProfileWidgetSurface(props: Readonly<{
   instance: WidgetInstanceV1; descriptor: WidgetCandidate | null; size?: WidgetSizeV1; testID: string;
 }>) {
   const shared = React.useContext(PublicProfileWidgetPreviewContext);
@@ -128,7 +129,7 @@ export function PublicProfileWidgetSurface(props: Readonly<{
   return <CorePluginUiPresentationScope><HappierPublicProfileWidget view={view} widgetId={props.instance.id}
     labels={preview.labels} usage={preview.usage} testID={props.testID}
     {...(preview.owner ? { owner: preview.owner } : {})} /></CorePluginUiPresentationScope>;
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   awaiting: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: theme.space.s24 },

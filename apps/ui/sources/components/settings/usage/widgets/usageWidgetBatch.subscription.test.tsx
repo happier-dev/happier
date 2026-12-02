@@ -205,6 +205,34 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
   }
 });
 
+it('does not render a mounted body for each sibling arriving during cohort collection', async () => {
+  const renders = new Map<string, number>();
+  const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity: 'day' }));
+  const declared = Array.from({ length: 8 }, (_, index) => String(index));
+  const Probe = React.memo(function Probe({ id }: { id: string }) {
+    const demand = React.useContext(WidgetFrameDemandContext);
+    React.useLayoutEffect(() => demand?.place(id, 'usage_daily', true), [demand, id]);
+    renders.set(id, (renders.get(id) ?? 0) + 1);
+    useUsageWidgetModel({}, 'usage_daily');
+    return null;
+  });
+  const children = declared.map(id => <WidgetFrameDemandProbe key={id} id={id} />);
+  function WidgetFrameDemandProbe({ id }: { id: string }) {
+    return <WidgetFrameInstanceIdContext.Provider value={id}><Probe id={id} /></WidgetFrameInstanceIdContext.Provider>;
+  }
+  const tree = (count: number) => <InjectedAuthProvider credentials={null}>
+    <UsageWidgetBatchProvider clauses={clauses} queryWidgetIds={declared}>{children.slice(0, count)}</UsageWidgetBatchProvider>
+  </InjectedAuthProvider>;
+  const screen = await renderScreen(tree(1));
+  const first = renders.get('0');
+  expect(first).toBeGreaterThan(0);
+  // Leave the last frame unplaced so the Resource has not changed entry.
+  for (let count = 2; count < declared.length; count++) await screen.update(tree(count));
+  expect(renders.size).toBe(7);
+  expect(renders.get('0')).toBe(first);
+  await screen.unmount();
+});
+
 it('updates filter inventory without rendering an unchanged visible widget', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(2_000);
   const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
