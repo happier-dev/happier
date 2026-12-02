@@ -21,7 +21,8 @@ dependencies {
   // credential store or notification-specific cipher.
   implementation project(':happier-crypto-worker')
   // Expo SDK 55 autolinks notifications through its bundled Maven publication,
-  // not as a Gradle subproject. Compile against that same published artifact.
-  compileOnly 'host.exp.exponent:expo.modules.notifications:55.0.16'
-  compileOnly 'com.google.firebase:firebase-messaging:25.0.1'
+  // not as a Gradle subproject. The public service exposes these superclasses,
+  // so app lint needs them on its compile classpath to resolve the Service chain.
+  api 'host.exp.exponent:expo.modules.notifications:55.0.16'
+  api 'com.google.firebase:firebase-messaging:25.0.1'
 }
