@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { classifyChangedPaths, deriveVersionedComponentChanges } from './component-registry.mjs';
-import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
+import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 
 function fail(msg) {
   process.stderr.write(`[compute-changed-components] ${msg}\n`);
@@ -81,6 +81,7 @@ function main() {
     risk_mysql_contract: String(risks.mysqlContract),
     risk_platform_services: String(risks.platformServices),
     risk_trust_roots: String(risks.trustRoots),
+    verification_risks_json: JSON.stringify(parseReleaseVerificationRisks(risks)),
     commit_count: String(commitCount),
   };
 

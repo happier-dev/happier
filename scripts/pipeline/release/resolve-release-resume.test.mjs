@@ -10,6 +10,7 @@ import {
   inspectReleaseResumeOrigin,
   resolveReleaseResume,
 } from './resolve-release-resume.mjs';
+import { projectReleaseStatus } from './project-release-status.mjs';
 
 const SOURCE_SHA = 'a'.repeat(40);
 const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -145,6 +146,28 @@ const expected = {
   workflowPath: '.github/workflows/nightly-dev.yml',
   channel: 'dev',
 };
+
+test('resume carries admitted verification risks through the real status producer and retains legacy recovery', () => {
+  const risks = { cliUpgrade: false, sessionContinuity: true, relayUpgrade: false };
+  const projected = projectReleaseStatus('standard', {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'preview', SOURCE_SHA,
+    VERIFICATION_RISKS_JSON: JSON.stringify(risks),
+  });
+  const admission = projected.surfaces.find(surface => surface.id === 'immutable_candidate_verification');
+  const input = {
+    originRun: originRun({ path: '.github/workflows/release.yml' }),
+    artifacts: [statusArtifact()], downloadedDigest: DIGEST,
+    status: status({ channel: 'preview', surfaces: [previewCliCandidate(), ...standardOptionalSurfaces(false), admission] }),
+    expected: { repository: REPOSITORY, workflowPath: '.github/workflows/release.yml', channel: 'preview' },
+  };
+  assert.deepEqual(resolveReleaseResume(input).verificationRisks, risks);
+  admission.identity.verificationRisks = { ...risks, cliUpgrade: 'false' };
+  assert.throws(() => resolveReleaseResume(input), /verification risk cliUpgrade must be boolean/);
+  delete admission.identity.verificationRisks;
+  assert.deepEqual(resolveReleaseResume(input).verificationRisks,
+    { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true });
+});
 
 test('combined release resume reuses only exact-source, channel-scoped successful mobile and OTA flows', () => {
   const workflowPath = '.github/workflows/release-preview-and-production.yml';
@@ -317,6 +340,7 @@ test('resume resolution reuses only successful verified immutable candidates', (
     expected,
   }), {
     sourceSha: SOURCE_SHA,
+    verificationRisks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true },
     uiCompleted: { ota: false, nativeIos: false, nativeAndroid: false, apk: false },
     // No reusable desktop bytes: no inherited run number, so rebuilt candidates carry the new run's own number
     // and a later resume from that run binds the number they actually contain (2026-11-26, preview .229 vs .230).

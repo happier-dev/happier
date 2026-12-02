@@ -114,6 +114,28 @@ export function resolveReleaseValidationPlan(input) {
 }
 
 /**
+ * One suite execution serves each product's existing applicability rules. The candidate
+ * result comes from verify-immutable-release-candidate (identity, signatures and platforms).
+ * @param {{
+ *   plan: Omit<Parameters<typeof resolveReleaseValidationPlan>[0], 'hasCliCandidate' | 'hasServerCandidate'>;
+ *   candidateResults: Record<string, string>;
+ *   suiteResults: Record<string, boolean>;
+ * }} input
+ */
+export function resolveReleaseValidationProductResults(input) {
+  return Object.fromEntries(Object.entries(input.candidateResults).map(([product, candidateResult]) => {
+    const artifactVerified = candidateResult === 'true';
+    if (!artifactVerified) return [product, false];
+    const plan = resolveReleaseValidationPlan({ ...input.plan,
+      hasCliCandidate: product === 'cli', hasServerCandidate: product === 'server' });
+    const evidence = { ...input.suiteResults, run_artifact_verify: artifactVerified };
+    const suitesPassed = Object.entries(plan).every(([key, selected]) =>
+      !key.startsWith('run_') || selected !== 'true' || evidence[key] === true);
+    return [product, suitesPassed];
+  }));
+}
+
+/**
  * One suite that gates a component build rather than release verification (build-tauri.yml runs
  * desktop-setup on its just-finalized Linux bundle). Selection comes from the same registry rule
  * as every profile suite; the hard stop derives from the suite's registry budget.
