@@ -1661,6 +1661,7 @@ describe('Environment draft Machine Home', () => {
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
     const reviewNotice = continuation === 'providerNotice' ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
+    const imagePin = `sha256:${'b1'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1676,7 +1677,8 @@ describe('Environment draft Machine Home', () => {
     } as const;
     const pluginId = 'com.example.draft-platform-taken';
     const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, {
-      create: true, ...(checkout ? { createSourceMethod: 'gitIntegration' } : {}), ...(reviewNotice ? { reviewNotice, upload: true } : {}),
+      create: true, ...(checkout ? { createSourceMethod: 'gitIntegration' } : {}), ...(reviewNotice ? { reviewNotice, upload: true,
+        buildRuntime: { name: 'Node.js', version: '24.21.0', pin: imagePin, tool: 'Wrangler', toolVersion: '4.156.0' } } : {}),
     });
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authoredPlugin.manifest,
       activate: api => authoredPlugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
@@ -1927,8 +1929,10 @@ describe('Environment draft Machine Home', () => {
       await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
       expect(frame().waitingFor).toBeNull();
       if (reviewNotice) {
+        expect(screen.getTextContent()).not.toContain(imagePin);
         await screen.pressByTestIdAsync('project-deployments.draft.result.details');
         await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
+        expect(screen.getTextContent().replaceAll('\u200b', '')).toContain(imagePin);
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));

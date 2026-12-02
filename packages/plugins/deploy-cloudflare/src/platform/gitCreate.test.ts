@@ -7,6 +7,7 @@ import * as entry from '../index.js';
 import { projectDeploymentReceiptInvestigationV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { resolvePublishTargetRecommendation } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetRoleResultV1ProtocolSchema, type JsonValue } from '@happier-dev/plugin-sdk';
+import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
 
 // Provider response projection from the Pages create API example, read 2026-11-16.
 // https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/create/
@@ -14,7 +15,7 @@ const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudf
 it.each([
   { product: 'pages', sourceMethod: 'upload', notices: ['final at creation', 'Uploads build on the selected Machine'] },
   { product: 'pages', sourceMethod: 'gitIntegration', notices: ['final at creation', 'latest commit', 'branch'] },
-  { product: 'workers', sourceMethod: 'upload', notices: ['controller', 'Wrangler'] },
+  { product: 'workers', sourceMethod: 'upload', notices: ['Machine', 'Node 24', 'Wrangler'] },
   { product: 'workers', sourceMethod: 'gitIntegration', notices: ['Workers Builds', 'branch'] },
 ])('inspects the $product $sourceMethod notice before Create without resource discovery', async ({ product, sourceMethod, notices }) => {
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry });
@@ -29,6 +30,13 @@ it.each([
     const notice = (result as { preparedNative: { reviewNotice: string } }).preparedNative.reviewNotice;
     for (const fact of notices) expect(notice).toContain(fact);
     if (sourceMethod === 'gitIntegration') expect(notice).not.toContain('Wrangler');
+    if (product === 'workers' && sourceMethod === 'upload') {
+      expect(notice).not.toContain(CLOUDFLARE_BUILD_IMAGE_PIN);
+      expect(result).toMatchObject({ preparedNative: { buildRuntime: {
+        version: CLOUDFLARE_BUILD_NODE_VERSION, tool: 'Wrangler', toolVersion: CLOUDFLARE_WRANGLER_VERSION,
+        pin: CLOUDFLARE_BUILD_IMAGE_PIN,
+      } } });
+    }
     const { product: _product, ...productDraft } = draft;
     const alias = `${product}-inspect`;
     expect(await kit.invokeAction(alias, { ...productDraft,

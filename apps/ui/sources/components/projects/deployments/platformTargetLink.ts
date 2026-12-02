@@ -22,7 +22,6 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { t } from '@/text';
 import type { InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { readDeploymentRefusal, type DeploymentActionOutcome } from './deploymentActionOutcome';
-import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 
 /**
  * One runtime platform a person can link (Vercel, Cloudflare Workers, Cloudflare Pages), read from the plugin's
@@ -345,13 +344,13 @@ type PlatformTargetReviewRuntime = Readonly<{
   toolVersion: string;
 }>;
 
-/** The provider names its build runtime. Review and Store Versions use the same abbreviated pin. */
+/** Preserve the provider's exact runtime pin for technical review. */
 export function readPlatformReviewRuntime(value: unknown): PlatformTargetReviewRuntime | null {
   const runtime = record(value) && record(value.preparedNative) ? value.preparedNative.buildRuntime : null;
   if (!record(runtime)) return null;
   const { name, version, pin, tool, toolVersion } = runtime;
   if (!text(name) || !text(version) || !text(pin) || !text(tool) || !text(toolVersion)) return null;
-  return { name, version, pin: formatContentDigestPrefix(pin), tool, toolVersion };
+  return { name, version, pin, tool, toolVersion };
 }
 
 /**

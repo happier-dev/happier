@@ -28,6 +28,29 @@ it.each(['pages-create', 'workers-create'])('keeps %s Account options stable whi
   expect(accountField?.optionsDraftDependencies).toEqual([]);
 });
 
+it('admits the new Workers Upload selector when checking the pre-Create notice without provider coordinates', async () => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request() { throw new Error('A draft Worker has no provider resource to query'); } }),
+  } });
+  try {
+    const localId = 'workers-inspect';
+    const providerEnvironment = { kind: 'native', selection: { kind: 'script', scriptName: 'reviewed-app' } };
+    const input = { v: 1, serverId: 'home', credentialRef, credentialPrincipal: { ...credentialPrincipal,
+      purpose: { ...credentialPrincipal.purpose, consumer: { pluginId: entry.manifest.id, localId } } },
+      sourceMethod: 'upload', providerEnvironment };
+    const resource = kit.registration('resources', 'workers-target-options');
+    if (!resource) throw new Error('Missing Workers choices Resource');
+    const bytes = await resource.read(createTestResourceInvocationContext({
+      query: { draftInput: input, fieldPath: 'providerEnvironment' },
+      readAction: async (ref, actionInput) => ({ ok: true, result: await kit.invokeAction(ref.localId, actionInput) }),
+    }));
+    expect(typeof bytes === 'string' ? JSON.parse(bytes) : bytes).toMatchObject({
+      options: [{ value: providerEnvironment }],
+    });
+    expect(await kit.invokeAction(localId, input)).toMatchObject({ preparedNative: { reviewNotice: expect.any(String) } });
+  } finally { await kit.dispose(); }
+});
+
 it('keeps an empty Account discovery distinct from a missing draft dependency', async () => {
   const http = createPluginHttpFixture({ async request() { return json([]); } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });

@@ -42,7 +42,7 @@ function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: Plug
         const sourceMethod = request.sourceMethod!;
         return { preparedNative: {
           reviewNotice: cloudflareReviewNotice(target, sourceMethod),
-          ...(target === 'pages' && sourceMethod === 'upload' ? { buildRuntime: {
+          ...(sourceMethod === 'upload' ? { buildRuntime: {
             name: 'Node.js', version: CLOUDFLARE_BUILD_NODE_VERSION, pin: CLOUDFLARE_BUILD_IMAGE_PIN,
             tool: 'Wrangler', toolVersion: CLOUDFLARE_WRANGLER_VERSION,
           } } : {}),

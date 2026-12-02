@@ -31,6 +31,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
+import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
 import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
@@ -1283,7 +1284,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* How it deploys already names the Machine it builds on; this row says with what. */}
         <Item mode="info" title={t('projects.deployments.platformLink.buildImage')}
           detail={`${reviewRuntime.name} ${reviewRuntime.version}`}
-          subtitle={`${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${reviewRuntime.pin}`} />
+          subtitle={`${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${formatContentDigestPrefix(reviewRuntime.pin)}`} />
       </ItemGroup>
     ) : null;
     // What Happier creates leads; the build runtime is a developer detail after it (PAGE-ACCEPT-176 R10-D7).
@@ -1733,10 +1734,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     // is reached from and an upload's build Machine are named here, never as rows at rest on the cards.
     // Every value takes one treatment (lab dt12 cf-details, R4 N7): its own mark, then the value in the row's ink.
     const machineMark = <DeployMachineGlyph online={chosenPresence === 'online'} />;
+    const buildImageDigest = reviewRuntime ? <FieldValue value={reviewRuntime.pin} code /> : null;
     const detailRows: ReadonlyArray<Readonly<{ key: string; label: string; value: React.ReactNode }>> = [
       ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: <FieldValue
         mark={<Icon name="cube" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-        value={`${reviewRuntime.name} ${reviewRuntime.version}`} note={`${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${reviewRuntime.pin}`} /> }] : []),
+        value={`${reviewRuntime.name} ${reviewRuntime.version}`} note={`${reviewRuntime.tool} ${reviewRuntime.toolVersion}`} /> }] : []),
+      ...(buildImageDigest ? [{ key: 'buildImageDigest', label: t('projects.deployments.platformLink.buildImage'), value: buildImageDigest }] : []),
       // The result line already names a Machine target's Machine; only an upload's build Machine is a fact here (R3 D9).
       ...(chosen && codeMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
         value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
@@ -1904,7 +1907,9 @@ export const DeploymentEnvironmentDraft = React.memo(
                 action={{ label: t('approvals.technicalDetails'),
                   testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
             </ItemGroup>
-            {deployAskOpen ? reviewFacts : null}
+            {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
+              <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
+            </ItemGroup> : null}</> : null}
           </>
           : stepReview ? reviewFacts : null}
         {nameTakenStop ? <ItemGroup surface="none" header="none">{nameTakenStop}</ItemGroup> : null}

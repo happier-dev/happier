@@ -1,4 +1,4 @@
-import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
+import { CLOUDFLARE_BUILD_NODE_VERSION } from './cloudflareToolchain.js';
 
 /** Inspect, Create and Prepare disclose the same source consequences. */
 export function cloudflareReviewNotice(target: 'pages' | 'workers', sourceMethod: 'gitIntegration' | 'upload'): string {
@@ -9,6 +9,6 @@ export function cloudflareReviewNotice(target: 'pages' | 'workers', sourceMethod
     return `A Pages source is final at creation. ${deployment}`;
   }
   return sourceMethod === 'upload'
-    ? `Uploads build on the controller using ${CLOUDFLARE_BUILD_IMAGE} and Wrangler ${CLOUDFLARE_WRANGLER_VERSION}.`
+    ? `Builds on the selected Machine with Node ${CLOUDFLARE_BUILD_NODE_VERSION.split('.')[0]} and Wrangler.`
     : 'Cloudflare Workers Builds deploys the configured repository branch.';
 }

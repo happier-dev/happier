@@ -71,6 +71,11 @@ async function read(input: Input, context: DeploymentContext) {
         label: `Preview: ${input.gitBranch}`, icon: 'preview' as const,
       }] : []),
     ], input.query) };
+  } else if (input.product === 'workers' && input.fieldPath === 'providerEnvironment' && input.resourceName) {
+    // A name in a Create draft is a new selection, so there is no provider resource to query.
+    return { options: options([
+      { value: { kind: 'native', selection: { kind: 'script', scriptName: input.resourceName } }, label: input.resourceName, icon: 'terminal' },
+    ], input.query) };
   } else {
     const accountId = input.providerIdentity?.providerAccountId ?? input.providerAccountId;
     if (!accountId) missingDependency(input.fieldPath.startsWith('providerIdentity.') ? 'providerIdentity.providerAccountId' : 'providerAccountId');
@@ -90,9 +95,6 @@ async function read(input: Input, context: DeploymentContext) {
         if (!input.resourceName) return missingDependency('resourceName');
         return { options: options([{ value: input.resourceName, label: input.resourceName, icon: 'terminal' }], input.query) };
       }
-      if (input.fieldPath === 'providerEnvironment' && input.resourceName) return { options: options([
-        { value: { kind: 'native', selection: { kind: 'script', scriptName: input.resourceName } }, label: input.resourceName, icon: 'terminal' },
-      ], input.query) };
       selectedScript = input.fieldPath === 'providerEnvironment' ? input.scriptName : undefined;
       if (!selectedScript) {
         const scripts = await readWorkerScripts(accountId, context);
@@ -195,7 +197,15 @@ function targetOptionsFor(product?: 'workers' | 'pages') {
     const carrier = draft.providerEnvironment;
     if (isObject(carrier) && isObject(carrier.selection)) {
       const selection = carrier.selection;
-      if (typeof selection.scriptName === 'string') input.scriptName = selection.scriptName;
+      if (typeof selection.scriptName === 'string') {
+        input.scriptName = selection.scriptName;
+        if (selectedProduct === 'workers' && selection.kind === 'script' && !selection.workerTag
+          && draft.providerAccountId === undefined && draft.providerIdentity === undefined
+          && (draft.sourceMethod === 'upload' || draft.sourceMethod === 'gitIntegration')) {
+          // Pre-Create Inspect names the draft script in the selector and carries no provider coordinates.
+          input.resourceName ??= selection.scriptName;
+        }
+      }
       if (selectedProduct === 'workers' && selection.kind === 'script' && name(selection.workerTag)) input.workerTag = selection.workerTag;
       if (selectedProduct === 'pages' && selection.kind === 'preview' && name(selection.gitBranch)) input.gitBranch = selection.gitBranch;
     }

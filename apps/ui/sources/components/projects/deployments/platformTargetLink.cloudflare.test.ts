@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../../../../../../packages/plugins/deploy-cloudflare/src/index';
+import { CLOUDFLARE_BUILD_IMAGE_PIN } from '../../../../../../packages/plugins/deploy-cloudflare/src/platform/cloudflareToolchain';
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -286,7 +287,7 @@ it('reads the Pages upload runtime as versioned facts through the Pages inspect 
     expect(readPlatformReviewRuntime(result)).toEqual({
       name: 'Node.js',
       version: '24.21.0',
-      pin: 'sha256:3d27e5c11e57',
+      pin: CLOUDFLARE_BUILD_IMAGE_PIN,
       tool: 'Wrangler',
       toolVersion: '4.156.0',
     });
