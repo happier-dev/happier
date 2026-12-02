@@ -36,9 +36,6 @@
 .cc--plus .btn--ghost { box-shadow: 0 0 0 1px color-mix(in oklab, var(--sun) 38%, var(--line-2)) inset; }
 .cc--plus .btn--ghost:hover { background: color-mix(in oklab, var(--sun) 7%, transparent); }
 
-/* The version a fact arrives in: a small quiet pill, never a colour. */
-.ver { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 11.5px; line-height: 1; color: var(--fg-3); box-shadow: 0 0 0 1px var(--line-2) inset; font-variant-numeric: tabular-nums; transform: translateY(-1px); }
-
 /* ── Companions: Self-hosted and Supporter, the same page column, two equal cards on one subgrid ─────────── */
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 clamp(16px, 1.6vw, 24px); margin-top: clamp(20px, 2vw, 28px); }
 .mate { grid-row: span 4; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: clamp(26px, 2.8vw, 40px); min-width: 0; }
@@ -63,6 +60,26 @@
 /* Sections share the plans' page column: their sheets and headings start on the same edge as the Cloud sheet. */
 .s > .page { width: min(100%, var(--page)); padding-inline: max(20px, env(safe-area-inset-left, 0px)); }
 
+/* ── When Happier runs it for you: one sheet, a row per service; Happier Cloud's way and your own way side by side, equal ─ */
+.runs { overflow: hidden; }
+.runs__head, .run { display: grid; grid-template-columns: minmax(170px, 4fr) minmax(0, 6fr) minmax(0, 5fr); gap: 0 clamp(24px, 3vw, 48px); padding-inline: clamp(26px, 2.8vw, 40px); }
+.runs__head { padding-block: 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--fg-3); }
+.runs__head > span { display: inline-flex; align-items: center; gap: 9px; }
+.runs__head canvas { flex: none; }
+.run { padding-block: 22px; align-items: baseline; }
+.run + .run { border-top: 1px solid var(--line); }
+.run h3 { margin: 0; font-size: 17px; font-weight: 500; letter-spacing: -.016em; }
+.run h3 span { color: var(--fg-3); font-weight: 400; }
+.run h3 a { color: inherit; text-decoration: none; background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .25s var(--ease-out); }
+.run h3 a:hover { background-size: 100% 1px; }
+.run h3 a:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; border-radius: 4px; }
+.run__price { margin: 4px 0 0; font-size: 14px; color: var(--fg-3); }
+.run__price b { font-weight: 400; color: var(--fg); font-variant-numeric: tabular-nums; }
+.run__cell p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--fg); text-wrap: pretty; }
+.run__cell--self p { color: var(--fg-2); }
+.run__k { display: none; }
+.runs__note { margin: 18px 0 0; padding-inline: 6px; font-size: 14px; color: var(--fg-3); }
+
 /* ── History ribbon: three rows, the plan and its length in a left column, the year on the right ───────── */
 .ribbons { padding: clamp(24px, 2.8vw, 40px); }
 .rib { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0 clamp(20px, 2.4vw, 36px); align-items: end; }
@@ -86,6 +103,10 @@
   .cc__row dd { text-align: left; }
 }
 @media (max-width: 900px) {
+  .runs__head, .run { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 28px; }
+  .runs__head > :first-child { display: none; }
+  .run__id { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  .run__price { margin: 0; text-align: right; }
   .cloud { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
   .cc { grid-row: auto; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); grid-template-rows: auto auto 1fr auto; column-gap: 32px; }
   .cc + .cc { border-left: 0; border-top: 1px solid var(--line); }
@@ -133,4 +154,20 @@
   .cc + .cc { border-top: 0; border-left: 1px solid var(--line); }
   .cc__cta { margin-top: auto; align-self: stretch; }
   .mate__note { display: none; }
+}
+
+/* ── R19 P7 phone: "When Happier runs it for you" follows the Cloud plans above it: one swipe strip, one service wide with
+   the next peeking, and each card keeps both ways to run it, labelled, so neither reads as the lesser path. ─────────── */
+@media (max-width: 620px) {
+  .runs__head { display: none; }
+  .runs__rows { display: flex; overflow-x: auto; overflow-y: clip; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .runs__rows::-webkit-scrollbar { display: none; }
+  .run { flex: 0 0 84%; display: flex; flex-direction: column; gap: 0; padding: 24px 20px; scroll-snap-align: start; }
+  .run + .run { border-top: 0; border-left: 1px solid var(--line); }
+  .run__id { display: block; }
+  .run__price { margin-top: 4px; text-align: left; }
+  .run__cell { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .run__k { display: block; margin-bottom: 4px; font-size: 13px; color: var(--fg-3); }
+  .run__cell p { font-size: 14.5px; line-height: 1.5; }
+  .runs__note { margin-top: 14px; padding-inline: 0; }
 }

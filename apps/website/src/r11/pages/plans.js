@@ -11,12 +11,11 @@ const world = boot({ current: 'plans' });
 wireR11Chrome();
 mountAlphaBar();
 
-const V03 = '<span class="ver" title="Arrives with Happier 0.3">0.3</span>';
 const ext = (href) => (href.startsWith('http') ? ' target="_blank" rel="noopener"' : '');
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
 
 /* ── Happier Cloud: the same six facts, in the same order, on every column ── */
-const FACTS = ['Sessions kept after last activity', 'Pins', 'Subagent transcripts', `Files ${V03}`, 'Teams', 'Supporter Pack'];
+const FACTS = ['Sessions kept after last activity', 'Pins', 'Subagent transcripts', 'Files', 'Teams', 'Supporter Pack'];
 const CLOUD = [
   { plan: 'free', name: 'Free', price: '$0', per: 'every feature', blurb: 'Every feature on Happier Cloud, at no cost.',
     values: ['60 days', 'Up to 50', '7 days, pinned or not', '500 MB', '3 people free', 'From $3'],
@@ -39,7 +38,7 @@ $('[data-cloud]').innerHTML = CLOUD.map((c) => `<article class="cc cc--${c.plan}
 /* ── The two companions: they work with any server, so they sit outside the Cloud sheet ── */
 const PAIR = [
   { mark: 'selfhosted', k: 'Your server', id: 'self-hosted', name: 'Self-hosted', price: 'Free', per: 'your own server',
-    lines: ['Set your own limits for history, files and people', 'One command to install', `Guided Personal Home setup ${V03}`, 'MIT licence'],
+    lines: ['Set your own limits for history, files and people', 'One command to install', 'Guided Personal Home setup', 'MIT licence'],
     cta: ['Self-host guide', 'https://docs.happier.dev/self-hosting/quickstart'] },
   { badge: true, k: 'Any server', id: 'supporter', name: 'Supporter Pack', price: 'From $3', per: 'monthly or once',
     lines: ['A permanent supporter number', 'Your Supporter pass and badge in the app', 'An optional listing on the supporters wall, in Credits and in the README'],
@@ -57,12 +56,43 @@ $('[data-pair]').innerHTML = PAIR.map((c) => `<article class="mate sheet" aria-l
   <div class="mate__cta"><a class="btn btn--ghost" href="${c.cta[1]}"${ext(c.cta[1])}>${c.cta[0]}${ICON.arrow}</a></div>
 </article>`).join('');
 
+/* ── When Happier runs it for you: each thing Happier Cloud can operate, beside the way to run it yourself. Only Plus and
+   Hosted Home Personal carry a price (owner 12-02); the others say how they're billed, never a number. ── */
+const RUNS = [
+  { name: 'Plus', price: '$6.99', per: 'a month',
+    cloud: 'Longer Cloud history and storage, plus included Happier Voice minutes with zero setup.',
+    self: 'Self-host your own Home with your own storage, and run voice locally or with your own keys.' },
+  { name: 'Hosted Home', kind: 'Personal', href: '/features/hosted-homes', price: '$24.99', per: 'a month',
+    cloud: 'A dedicated Home with your own address or custom domain, end-to-end encrypted by default, automatic updates with rollback, nightly verified backups and 1‑click export.',
+    self: 'Self-host the exact same MIT-licensed Home on your own computer or VPS.' },
+  { name: 'Hosted Home', kind: 'Team', href: '/features/hosted-homes', per: 'Monthly',
+    cloud: 'A dedicated Home with extra CPU and memory for your team, a custom domain, end-to-end encryption by default, nightly verified backups and 1‑click export.',
+    self: 'Self-host the exact same Team Home on your own infrastructure.' },
+  { name: 'Always-on', href: '/features/always-on', per: 'Monthly',
+    cloud: 'Webhooks, chat, email and schedules answered while your laptop sleeps, a machine or sandbox woken on your own provider account, and around-the-clock server monitoring.',
+    self: 'Run your own always-on computer, home server or VPS.' },
+  { name: 'Happier Voice', href: '/features/voice#pipeline', per: 'Minutes come with your plan',
+    cloud: 'A voice engine run by Happier, with no keys to configure. Optional prepaid top-ups stop cleanly at zero.',
+    self: 'Run a fully local Hear, Think and Speak pipeline on your device, or bring your own provider keys.' },
+];
+$('[data-runs]').innerHTML = RUNS.map((r) => {
+  const name = `${r.name}${r.kind ? ` <span>${r.kind}</span>` : ''}`;
+  return `<div class="run" role="row">
+  <div class="run__id" role="rowheader">
+    <h3>${r.href ? `<a href="${r.href}">${name}</a>` : name}</h3>
+    <p class="run__price">${r.price ? `<b>${r.price}</b> ` : ''}${r.per}</p>
+  </div>
+  <div class="run__cell" role="cell"><span class="run__k">Happier Cloud runs it</span><p>${r.cloud}</p></div>
+  <div class="run__cell run__cell--self" role="cell"><span class="run__k">Run it yourself</span><p>${r.self}</p></div>
+</div>`;
+}).join('');
+
 $('[data-below]').innerHTML = `<span>Prices are in US dollars. Monthly subscriptions renew until you cancel. On the web, the Supporter Pack is also available as a one-time purchase. In the App Store and Google Play, it comes in fixed amounts.</span>`;
 
 /* ── Questions ── */
 const CHEV = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 const FAQ = [
-  ['Which features come with Free?', 'Every feature is free. Free, Lite, Plus, the Supporter Pack and self-hosted run the same features. Lite and Plus change how much history our servers keep, and how much room your files get.'],
+  ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every feature is MIT-licensed and works on your own machines at no cost. Paid plans cover only what Happier Cloud operates for you: longer Cloud history and storage, always-on connections and monitoring, Happier Voice, and dedicated Hosted Homes. Every option keeps an equal path you can run yourself.'],
   ['What’s the difference between Lite and the Supporter Pack?', 'Lite is Happier Cloud history: sessions kept 90 days after their last activity, 100 pins and subagent transcripts for 14 days, with the Supporter Pack included. The Supporter Pack on its own changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.'],
   ['What happens when a session reaches 60 days?', 'Seven days before, the app shows it in Keep or let go. Pin it or keep working in it and it stays. Otherwise it leaves Happier Cloud and stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
   ['What happens if I cancel?', 'Your subscription ends after the period you paid for. You keep your paid history limits for another 90 days, then Free limits apply. Pins above 50 stay pinned.'],

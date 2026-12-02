@@ -27,17 +27,20 @@
   .ed--voice .ed-hero__plate--vduo { padding-bottom: clamp(24px, 4vw, 40px); }
 }
 
-/* ── Bespoke Interactive Block: Hear → Think → Speak Pipeline (#pipeline) ─────────────────────────────────────────── */
-.vpipe__rail { list-style: none; margin: 0 0 clamp(20px, 2.4vw, 28px); padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
-.vpipe__rail li { flex: 0 0 auto; }
-.vpipe__btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line); font: 400 14.5px/1.2 var(--sans); color: var(--fg-3); background: transparent; transition: color .2s, background-color .2s, border-color .2s, transform .15s var(--ease-out); }
-.vpipe__btn:hover { color: var(--fg); border-color: var(--line-2); }
-.vpipe__btn:active { transform: scale(.98); }
+/* ── Voice engines (#pipeline): three equal engine tiles, one stage card, the same Voice window on every engine ─────── */
+.vpipe__rail { margin: 0 0 clamp(20px, 2.4vw, 28px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.vpipe__btn { position: relative; display: grid; align-content: start; gap: 8px; min-width: 0; padding: 16px 18px 18px; border-radius: 14px; border: 1px solid var(--line); font: 400 14.5px/1.45 var(--sans); text-align: left; color: var(--fg-3); background: transparent; transition: color .2s, background-color .2s, border-color .2s, transform .15s var(--ease-out); }
+.vpipe__btn:hover { border-color: var(--line-2); }
+.vpipe__btn:active { transform: scale(.99); }
 .vpipe__btn:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
-.vpipe__btn canvas { display: block; flex: none; width: 16px; height: 16px; }
-.vpipe__btn[aria-selected="true"] { color: var(--fg); background: var(--fill-2); border-color: var(--line-2); }
-.vpipe__btn::after { content: ""; position: absolute; left: 50%; bottom: -1px; width: 18px; height: 2px; margin-left: -9px; border-radius: 2px; background: var(--sun); opacity: 0; transform: scaleX(.4); transition: opacity .25s, transform .25s var(--ease-out); }
-.vpipe__btn[aria-selected="true"]::after { opacity: 1; transform: none; }
+.vpipe__btn-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.vpipe__btn-h canvas { display: block; flex: none; width: 20px; height: 20px; }
+.vpipe__btn-h b { flex: 1; min-width: 0; font-size: 16px; font-weight: 500; letter-spacing: -.01em; color: var(--fg-2); }
+.vpipe__btn-i { text-wrap: pretty; }
+.vpipe__radio { flex: none; width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--line-2) inset; transition: box-shadow .2s var(--ease-out); }
+.vpipe__btn[aria-selected="true"] { color: var(--fg-2); background: var(--fill-2); border-color: var(--line-2); }
+.vpipe__btn[aria-selected="true"] .vpipe__btn-h b { color: var(--fg); }
+.vpipe__btn[aria-selected="true"] .vpipe__radio { box-shadow: 0 0 0 5px var(--fg) inset; }
 
 .vpipe__stage { padding: clamp(20px, 3vw, 42px); }
 .vpipe__card { position: relative; z-index: 1; border-radius: 16px; background: color-mix(in srgb, var(--bg-1) 92%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2) inset; overflow: hidden; }
@@ -50,7 +53,6 @@
 .vpipe__badge--preview { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 13%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 30%, transparent) inset; }
 
 .vpipe__flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding: clamp(18px, 2.4vw, 28px) clamp(16px, 2.2vw, 24px); }
-.vpipe__flow--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .vpipe__node { position: relative; display: grid; align-content: start; gap: 10px; padding: 18px 18px 20px; border-radius: 14px; background: color-mix(in srgb, var(--fill-2) 66%, transparent); box-shadow: 0 0 0 1px var(--line) inset; min-width: 0; }
 .vpipe__node-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vpipe__step { display: inline-flex; align-items: center; gap: 8px; font: 500 12px/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-3); }
@@ -67,18 +69,51 @@
 .ed .vpipe__privacy-t { margin: 0; font-size: 14.5px; line-height: 1.45; color: var(--fg); text-wrap: pretty; }
 .vpipe__route { font: 400 12.5px/1.3 var(--mono); color: var(--fg-3); white-space: nowrap; }
 
-@media (max-width: 860px) {
-  .vpipe__flow,
-  .vpipe__flow--two { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+/* The stage card and the Voice window side by side; the window never changes with the engine, only its subtitle. */
+.vpipe__grid { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); gap: clamp(16px, 1.8vw, 24px); align-items: stretch; }
+.vpipe__flow--one { grid-template-columns: minmax(0, 1fr); }
+.vpipe__cards { display: grid; min-width: 0; }
+.vpipe__cards > .vpipe__card { grid-area: 1 / 1; display: flex; flex-direction: column; transition: opacity .2s var(--ease-out); }
+.vpipe__cards > .vpipe__card[data-off] { visibility: hidden; opacity: 0; }
+.vpipe__card .vpipe__flow { flex: 1; }
+.vpipe__node-h { min-height: 20px; }
+.vpipe__card .vpipe__privacy { margin-top: auto; }
+/* One service runs the whole loop: its stage fills the card, words at the top and what it needs at the bottom. */
+.vpipe__flow--one .vpipe__node { grid-template-rows: auto auto 1fr; }
+.vpipe__flow--one .vpipe__marks { align-self: end; }
+.vpipe__card .vpipe__privacy-l { align-items: flex-start; }
+.vpipe__card .vpipe__privacy-l canvas { margin-top: 1px; }
+.vpipe__win { display: flex; flex-direction: column; min-width: 0; margin: 0; }
+.vpipe__feed .aui-feed__in { gap: 12px; padding-block: 14px 18px; }
+.ed .vpipe__all { flex-wrap: nowrap; gap: 10px; margin-top: 16px; font-size: 15px; color: var(--fg-2); text-wrap: pretty; }
+.vpipe__all canvas { display: block; flex: none; width: 18px; height: 18px; }
+
+@media (max-width: 1100px) {
+  .vpipe__flow { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
-@media (max-width: 680px) {
+@media (max-width: 860px) {
+  .vpipe__grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* Phones: the three engines stay one equal row of short tiles (name only); the Voice window steps aside because the
+   next section (#across-sessions) plays the same conversation, and the shared line says what all three do. */
+@media (max-width: 720px) {
   .vpipe__stage { padding: 12px; }
   .vpipe__bar, .vpipe__privacy { padding: 12px 14px; }
-  .vpipe__flow { padding: 14px; }
-  .vpipe__btn { font-size: 13.5px; padding: 7px 13px; }
+  .vpipe__rail { gap: 8px; margin-bottom: 16px; }
+  .vpipe__btn { padding: 12px 10px; gap: 0; border-radius: 12px; }
+  .vpipe__btn-h { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .vpipe__btn-h canvas { width: 18px; height: 18px; }
+  .vpipe__btn-h b { font-size: 14px; line-height: 1.3; }
+  .vpipe__btn-i, .vpipe__radio, .vpipe__route { display: none; }
+  .vpipe__win { display: none; }
+  /* Split stages: the chips restate each stage's sentence, so the sentence carries it alone. A merged stage keeps them. */
+  .vpipe__flow:not(.vpipe__flow--one) .vpipe__marks { display: none; }
+  .vpipe__node { gap: 6px; padding: 14px 16px; }
+  .ed .vpipe__all { align-items: flex-start; margin-top: 12px; font-size: 14px; }
+  .vpipe__all canvas { margin-top: 1px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .vpipe__btn, .vpipe__btn::after { transition: none; }
+  .vpipe__btn, .vpipe__radio, .vpipe__cards > .vpipe__card { transition: none; }
 }
 
 /* Keep tall settings crops balanced in the #voice-tools tab showcase */
@@ -170,8 +205,8 @@
 .vpipe__flow { gap: 0; margin: clamp(14px, 2vw, 22px); padding: 0; border-radius: 14px; background: color-mix(in srgb, var(--fill-2) 60%, transparent); }
 .vpipe__node { border-radius: 0; background: transparent; box-shadow: none; }
 .vpipe__node + .vpipe__node { box-shadow: inset 1px 0 0 var(--line); }
-@media (max-width: 860px) {
-  .vpipe__flow, .vpipe__flow--two { gap: 0; }
+@media (max-width: 1100px) {
+  .vpipe__flow { gap: 0; }
   .vpipe__node + .vpipe__node { box-shadow: inset 0 1px 0 var(--line); }
 }
 .ed--voice .vtw__note { background: radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%), color-mix(in srgb, var(--bg-1) 90%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
@@ -184,18 +219,17 @@
 /* R19 lane D · Phones, one idea per demo; desktop unchanged.
    #two-ways: the same composer dictates a draft or starts a conversation. The window and the mode's note stay; the
    note's four checks return on wider screens.
-   #pipeline: pick a service and see how it hears, thinks and speaks. The five services sit in one row you swipe.
+   #pipeline: the three voice engines fit one row of short tiles (rules beside #pipeline above), so nothing swipes.
    #across-sessions: say one thing and Voice acts on any session. The phrases sit in one row you swipe, next one peeking;
    the window still quotes what you said. */
 @media (max-width: 720px) {
   .ed--voice .vtw__facts { display: none; }
   /* The note's line changes as the walkthrough plays; it reserves its longest line (4 lines, 5 under 375px) so nothing below moves. */
   .ed--voice .vtw__note-t { min-height: 5.8em; }
-  .ed--voice .vpipe__rail, .ed--voice .vas__rail { --gut: 20px; display: flex; flex-wrap: nowrap; gap: 8px; margin-inline: calc(-1 * var(--gut));
+  .ed--voice .vas__rail { --gut: 14px; display: flex; flex-wrap: nowrap; gap: 8px; margin-inline: calc(-1 * var(--gut));
     padding: 0 var(--gut) 2px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: var(--gut); scrollbar-width: none; }
-  .ed--voice .vas__rail { --gut: 14px; }
-  .ed--voice .vpipe__rail::-webkit-scrollbar, .ed--voice .vas__rail::-webkit-scrollbar { display: none; }
-  .ed--voice .vpipe__rail > li, .ed--voice .vas__rail > li { flex: none; scroll-snap-align: start; }
+  .ed--voice .vas__rail::-webkit-scrollbar { display: none; }
+  .ed--voice .vas__rail > li { flex: none; scroll-snap-align: start; }
   .ed--voice .vas__rail > li { min-height: 0; padding: 0; }
   .ed--voice .vas__rail > li::before { display: none; }
   .ed--voice .vas__rail button { white-space: nowrap; padding: 8px 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); }

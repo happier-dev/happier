@@ -1,6 +1,6 @@
 // Round 11 · Voice. Copy: locked Neon Copy Sheet r11/copy/voice.md VERBATIM.
 // Composition: centered hero with desktop + phone Voice Island → 12-mark 48px dotted ecosystem wall (#ecosystem)
-// → 20-row full feature index (#capabilities) → bespoke interactive Hear → Think → Speak pipeline (#pipeline, 4 presets)
+// → 20-row full feature index (#capabilities) → three ways to run the voice engine (#pipeline: Happier Voice, your own pipeline, realtime providers)
 // → 4 alternating 50/50 unclipped spotlights (#steering, #brief-me, #transcripts, #setup-recovery)
 // → interactive 6-stop spoken-turn loop (#hands-free-loop) → 6-tab daily Voice controls & privacy showcase (#voice-tools)
 // → 12-tile Everything else grid (#everything-else) → 4-row Under the hood ledger (#under-the-hood)
@@ -48,183 +48,132 @@ const paintAll = (root) => {
   });
 };
 
-/* ── Bespoke Interactive Block: Hear → Think → Speak Pipeline (#pipeline) ─────────────────────────────────────────────── */
-const PIPELINE_PRESETS = [
+/* ── Voice engines (#pipeline): three equal ways to run the voice engine ──────────────────────────────────────────────
+   Owner framing 12-02: the feature is talking to Happier; Happier Voice, your own Hear/Think/Speak pipeline and realtime
+   providers you bring are three equal engines, and all three steer the same sessions and run the same Actions. One stage
+   card per engine shows who runs Hear, Think and Speak (one merged stage when one service runs the whole loop); the Voice
+   window beside it stays the same on every engine, which is the point. Happier Voice never names what runs it. */
+const ENGINES = [
   {
-    id: 'local-neural',
-    tab: 'Fully local',
-    title: 'Local voice, all on your own hardware',
+    id: 'happier',
+    tab: 'Happier Voice',
+    idea: 'Happier runs it for you, with no setup and no keys.',
+    icon: 'voice',
+    title: 'Happier Voice',
+    route: 'Run by Happier',
+    stages: [
+      {
+        stage: 'Hear → Think → Speak',
+        text: 'Turn on Happier Voice and start talking right away. There are no provider accounts to create and no keys to paste, and minutes come with your plan.',
+        chips: [{ icon: 'check', label: 'No setup' }, { icon: 'key', label: 'No keys' }, { icon: 'clock', label: 'Minutes with your plan' }],
+      },
+    ],
+    note: 'Audio passes through Happier’s hosted voice engine rather than end-to-end encryption, and Happier does not log your transcripts or tool results.',
+  },
+  {
+    id: 'pipeline',
+    tab: 'Your own pipeline',
+    idea: 'Pick each stage, fully on-device or with your own keys.',
     icon: 'cube',
-    badge: 'Available',
-    badgeTone: 'ga',
-    route: 'Your device or your computer',
-    privacy: 'No audio leaves your hardware.',
-    nodes: [
+    title: 'Your own pipeline',
+    route: 'Your device or your keys',
+    stages: [
       {
         stage: 'Hear',
-        icon: 'voice',
-        text: 'Live transcription while you talk, and dictation in 25 languages',
-        chips: [{ icon: 'cube', label: 'Live English · 73 MB' }, { icon: 'file', label: '25 languages' }],
+        text: 'On-device transcription, or a speech service with your key',
+        chips: [{ icon: 'cube', label: 'On-device' }, { icon: 'key', label: 'Your key' }],
       },
       {
         stage: 'Think',
-        icon: 'machines',
-        text: 'The Voice agent runs on your machine and stays there between turns',
-        chips: [{ icon: 'machines', label: 'Your machine' }, { icon: 'lock', label: 'Stays local' }],
+        text: 'A local model, your connected OpenAI or Anthropic account, or your coding session',
+        chips: [{ icon: 'machines', label: 'Local model' }, { mark: 'openai', label: 'OpenAI' }, { mark: 'anthropic', label: 'Anthropic' }, { icon: 'sessions', label: 'Your session' }],
       },
       {
         stage: 'Speak',
-        icon: 'pulse',
-        text: 'Kokoro neural voices, previewed before you pick one',
-        chips: [{ icon: 'pulse', label: 'Kokoro TTS' }],
+        text: 'On-device neural voices, or a speech service with your key',
+        chips: [{ icon: 'cube', label: 'On-device' }, { icon: 'key', label: 'Your key' }],
       },
     ],
+    note: 'Run every stage on your own hardware and no audio leaves your device.',
   },
   {
-    id: 'elevenlabs',
-    tab: 'ElevenLabs',
-    title: 'ElevenLabs Voice, paid by Happier or your own account',
-    icon: 'cloud',
-    badge: 'Available',
-    badgeTone: 'ga',
-    route: 'ElevenLabs Conversational AI',
-    privacy: 'Audition voices inline before you call. Your key is kept as an encrypted Saved Secret.',
-    nodes: [
-      {
-        stage: 'Hear & Speak',
-        icon: 'voice',
-        text: 'ElevenLabs realtime voice. Pay with Happier, or with your own ElevenLabs account and agent, which Happier can set up for you',
-        chips: [{ icon: 'voice', label: 'ElevenLabs' }, { icon: 'key', label: 'Encrypted saved secret' }],
-      },
-      {
-        stage: 'Think',
-        icon: 'agent',
-        text: 'A Voice agent that hands work to your coding agents through Actions',
-        chips: [{ icon: 'terminal', label: 'Voice Actions' }, { mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
-      },
-    ],
-  },
-  {
-    id: 'realtime-webrtc',
-    tab: 'OpenAI Realtime or Grok',
-    title: 'OpenAI Realtime or Grok Voice',
+    id: 'realtime',
+    tab: 'Realtime providers',
+    idea: 'OpenAI Realtime, ElevenLabs, xAI or Codex Live, with your key.',
     icon: 'rocket',
-    badge: '0.3 preview',
-    badgeTone: 'preview',
-    route: 'Straight to the provider',
-    privacy: 'Audio goes from your device to the provider, never through Happier’s relay.',
-    nodes: [
+    title: 'Realtime providers you bring',
+    route: 'Your account or key',
+    stages: [
       {
-        stage: 'Hear & Speak',
-        icon: 'rocket',
-        text: 'Audio goes straight from your device to the provider over WebRTC; Happier’s relay carries none of it',
-        chips: [{ mark: 'codex', label: 'OpenAI Realtime' }, { mark: 'grok', label: 'xAI Grok Voice' }],
-      },
-      {
-        stage: 'Think',
-        icon: 'key',
-        text: 'Signs in with your saved key or a connected account, and never switches to another one behind your back',
-        chips: [{ icon: 'key', label: 'Your key or account' }],
+        stage: 'Hear → Think → Speak',
+        text: 'One realtime provider runs the whole speech-to-speech loop on your own account. Audio flows straight between your device and the provider you choose.',
+        chips: [{ mark: 'openai', label: 'OpenAI Realtime' }, { icon: 'voice', label: 'ElevenLabs' }, { mark: 'grok', label: 'xAI' }, { mark: 'codex', label: 'Codex Live' }],
       },
     ],
-  },
-  {
-    id: 'codex-live',
-    tab: 'Codex Live',
-    title: 'Codex Live, a call with a Codex session',
-    icon: 'agent',
-    badge: 'Experimental',
-    badgeTone: 'preview',
-    route: 'Attached to a Codex session',
-    privacy: 'The Codex session is the conversation, so every turn lives in its transcript. Approve its requests with a tap.',
-    nodes: [
-      {
-        stage: 'Hear & Speak',
-        icon: 'voice',
-        text: 'A realtime voice call that talks straight to Codex',
-        chips: [{ mark: 'codex', label: 'Codex Realtime' }],
-      },
-      {
-        stage: 'Think',
-        icon: 'agent',
-        text: 'Start it from a Codex session to talk about that work, or globally for a fresh one',
-        chips: [{ mark: 'codex', label: 'Codex' }, { icon: 'sessions', label: 'Same session' }],
-      },
-    ],
-  },
-  {
-    id: 'self-hosted',
-    tab: 'Your own speech server',
-    title: 'Your own speech server, like Whisper or Piper',
-    icon: 'server',
-    badge: 'Available',
-    badgeTone: 'ga',
-    route: 'Any OpenAI-compatible server',
-    privacy: 'Set a character limit per endpoint. Google Gemini speech-to-text and Cloud TTS work too.',
-    nodes: [
-      {
-        stage: 'Hear',
-        icon: 'server',
-        text: 'Any OpenAI-compatible transcription endpoint, such as Whisper.cpp or Faster-Whisper',
-        chips: [{ icon: 'server', label: 'Whisper.cpp' }, { icon: 'cloud', label: 'Google Gemini STT' }],
-      },
-      {
-        stage: 'Think',
-        icon: 'agent',
-        text: 'Any coding agent: Claude Code, Codex, Antigravity and more',
-        chips: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
-      },
-      {
-        stage: 'Speak',
-        icon: 'pulse',
-        text: 'Any OpenAI-compatible speech endpoint, such as Piper or Speaches',
-        chips: [{ icon: 'pulse', label: 'Piper / Speaches' }, { icon: 'cloud', label: 'Cloud TTS' }],
-      },
-    ],
+    note: 'Your key stays an encrypted Saved Secret, and Happier keeps full access to your sessions and Actions.',
   },
 ];
+const ENGINE_START = 1;
+
+/* Every engine's card is in the page from the first paint; the cards share one grid cell, so the stage keeps the height of
+   the tallest and nothing below moves when you switch. The inactive ones are hidden and inert. */
+const engineCard = (e, i) => {
+  const n = e.stages.length;
+  const on = i === ENGINE_START;
+  return `<div class="vpipe__card" id="vpipe-p-${e.id}" role="tabpanel" aria-labelledby="vpipe-t-${e.id}" data-vp-panel${on ? '' : ' data-off inert'}>
+      <div class="vpipe__bar">
+        <span class="vpipe__bar-l">${dotIcon(e.icon, 20)}<b>${esc(e.title)}</b></span>
+        <span class="vpipe__route">${esc(e.route)}</span>
+      </div>
+      <div class="vpipe__flow${n === 1 ? ' vpipe__flow--one' : ''}">${e.stages.map((s, idx) => `
+        <div class="vpipe__node">
+          <div class="vpipe__node-h">
+            <span class="vpipe__step">${esc(s.stage)}</span>
+            ${idx < n - 1 ? '<span class="vpipe__arrow" aria-hidden="true">→</span>' : ''}
+          </div>
+          <p class="vpipe__node-t">${esc(s.text)}</p>
+          <div class="vpipe__marks">${s.chips.map((c) => `<span class="vpipe__chip">${c.mark ? dotMark(c.mark, 14) : dotIcon(c.icon, 14)}${esc(c.label)}</span>`).join('')}</div>
+        </div>`).join('')}
+      </div>
+      <div class="vpipe__privacy">
+        <span class="vpipe__privacy-l">${dotIcon('lock', 18)}<p class="vpipe__privacy-t">${esc(e.note)}</p></span>
+      </div>
+    </div>`;
+};
 
 const pipelineHTML = () => `<div class="vpipe" data-vpipe>
-  <ol class="vpipe__rail" role="tablist" aria-label="Voice pipeline presets">${PIPELINE_PRESETS.map((p, i) => `
-    <li role="presentation"><button type="button" class="vpipe__btn" role="tab" id="vpipe-t-${p.id}" aria-controls="vpipe-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-vp="${i}">${dotIcon(p.icon, 16)}<span>${esc(p.tab)}</span></button></li>`).join('')}
-  </ol>
-  <div class="ed-plate vpipe__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-    <div class="vpipe__card" id="vpipe-panel" role="tabpanel" aria-labelledby="vpipe-t-${PIPELINE_PRESETS[0].id}" data-vp-panel></div>
+  <div class="vpipe__rail" role="tablist" aria-label="Ways to run the voice engine">${ENGINES.map((e, i) => `
+    <button type="button" class="vpipe__btn" role="tab" id="vpipe-t-${e.id}" aria-controls="vpipe-p-${e.id}" aria-selected="${i === ENGINE_START}" tabindex="${i === ENGINE_START ? 0 : -1}" data-vp="${i}">
+      <span class="vpipe__btn-h">${dotIcon(e.icon, 20)}<b>${esc(e.tab)}</b><i class="vpipe__radio" aria-hidden="true"></i></span>
+      <span class="vpipe__btn-i">${esc(e.idea)}</span>
+    </button>`).join('')}
   </div>
+  <div class="ed-plate vpipe__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
+    <div class="vpipe__grid">
+      <div class="vpipe__cards">${ENGINES.map(engineCard).join('')}</div>
+      <figure class="aui vpipe__win" aria-label="The same Voice conversation on every engine">
+        ${auiHead({ mark: null, title: 'Voice', sub: `All your sessions · ${ENGINES[ENGINE_START].tab}`, pill: { tone: 'ok', text: 'Listening' } })}
+        <div class="aui-feed vpipe__feed"><div class="aui-feed__in">
+          ${auiYou('Brief me.', 'Spoken')}
+          ${auiSay('Review #2481 wants to run the end-to-end tests on Studio. Should I allow it?')}
+          ${auiYou('Yes, allow it.', 'Spoken')}
+          <div class="aui-tools" data-state="done"><p class="aui-tools__h">${auiIcon('layers', 15)}<b>Actions</b><span>· 1</span></p><ol><li class="aui-tool"><span class="aui-tool__row">${auiIcon('check', 15)}<b>Allow yarn test:e2e</b><span class="aui-tool__d">Review #2481</span>${auiIcon('circleCheck', 15)}</span></li></ol></div>
+          ${auiSay('Allowed. Review #2481 is running the end-to-end tests.')}
+        </div></div>
+      </figure>
+    </div>
+  </div>
+  <p class="ed-cap vpipe__all">${dotIcon('sessions', 18)}<span>All three can see and steer your coding sessions and run Happier Actions.</span></p>
 </div>`;
 
 function mountPipeline(sec) {
   const root = sec.querySelector('[data-vpipe]');
   const tabs = [...root.querySelectorAll('[role="tab"]')];
-  const panel = root.querySelector('[data-vp-panel]');
-  let cur = 0;
-
-  const render = (i) => {
-    const p = PIPELINE_PRESETS[i];
-    const flowClass = p.nodes.length === 2 ? 'vpipe__flow vpipe__flow--two' : 'vpipe__flow';
-    panel.setAttribute('aria-labelledby', `vpipe-t-${p.id}`);
-    panel.innerHTML = `
-      <div class="vpipe__bar">
-        <span class="vpipe__bar-l">${dotIcon(p.icon, 20)}<b>${esc(p.title)}</b></span>
-        <span class="vpipe__badge vpipe__badge--${p.badgeTone}">${esc(p.badge)}</span>
-      </div>
-      <div class="${flowClass}">
-        ${p.nodes.map((n, idx) => `
-          <div class="vpipe__node">
-            <div class="vpipe__node-h">
-              <span class="vpipe__step">${dotIcon(n.icon, 18)}${esc(n.stage)}</span>
-              ${idx < p.nodes.length - 1 ? '<span class="vpipe__arrow" aria-hidden="true">→</span>' : ''}
-            </div>
-            <p class="vpipe__node-t">${esc(n.text)}</p>
-            <div class="vpipe__marks">${n.chips.map((c) => `<span class="vpipe__chip">${c.mark ? dotMark(c.mark, 14) : dotIcon(c.icon, 14)}${esc(c.label)}</span>`).join('')}</div>
-          </div>`).join('')}
-      </div>
-      <div class="vpipe__privacy">
-        <span class="vpipe__privacy-l">${dotIcon('lock', 18)}<p class="vpipe__privacy-t">${esc(p.privacy)}</p></span>
-        <span class="vpipe__route">${esc(p.route)}</span>
-      </div>`;
-    paintAll(root);
-  };
+  const panels = [...root.querySelectorAll('[data-vp-panel]')];
+  const sub = root.querySelector('.vpipe__win .aui-head__t small');
+  const headMark = root.querySelector('.vpipe__win .aui-head__mark');
+  if (headMark) headMark.innerHTML = vmark(18);
+  let cur = ENGINE_START;
 
   const select = (i, focus = false) => {
     cur = (i + tabs.length) % tabs.length;
@@ -232,7 +181,11 @@ function mountPipeline(sec) {
       t.setAttribute('aria-selected', String(k === cur));
       t.tabIndex = k === cur ? 0 : -1;
     });
-    render(cur);
+    panels.forEach((p, k) => {
+      p.toggleAttribute('data-off', k !== cur);
+      p.inert = k !== cur;
+    });
+    if (sub) sub.textContent = `All your sessions · ${ENGINES[cur].tab}`;
     if (focus) tabs[cur].focus({ preventScroll: true });
   };
 
@@ -247,10 +200,10 @@ function mountPipeline(sec) {
   });
 
   // Repaint dot icons & marks if the user toggles light/dark theme.
+  paintAll(root);
   new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  select(0);
+  select(cur);
 }
-
 
 /* ── Two ways to talk (#two-ways): Dictation in the composer vs a two-way Voice conversation ─────────────────────────────
    Drawn from the real composer (apps/ui composer: the Dictation mic sits in the input, the Voice mark beside Send) and the
@@ -560,14 +513,11 @@ start · end · mute toggle · Brief me · say this now · open history`,
 };
 
 const MATRIX_CODE = {
-  title: 'Voice providers & verified neural packs',
-  html: `<span class="c-sun">Available today</span>
-  Happier Voice (ElevenLabs) · My ElevenLabs account (your own key)
-  Local voice (mix-and-match) · Composer Dictation
-
-<span class="c-sun">0.3 Preview / Experimental</span>
-  OpenAI Realtime (WebRTC) · Grok Voice (your own key)
-  Codex Live (Experimental) · Device speech (Experimental)
+  title: 'Voice engines & verified neural packs',
+  html: `<span class="c-sun">Three ways to run the voice engine</span>
+  Happier Voice       · run by Happier, no setup, no keys
+  Your own pipeline   · Hear, Think, Speak: each on-device or your key
+  Realtime providers  · OpenAI Realtime · ElevenLabs · xAI · Codex Live
 
 <span class="c-sun">Verified Local Neural Packs</span>
   Streaming STT · Sherpa Zipformer English (73 MB)
@@ -608,7 +558,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Talk to your agents and keep both hands free',
-    lede: 'Dictate prompts into any composer, listen to long replies with Read aloud, or start a live Voice conversation that briefs you on what needs you and messages, approves or answers for any of your sessions. Use ElevenLabs, OpenAI Realtime, Grok Voice, or speech that runs on your own machine.',
+    lede: 'Dictate prompts into any composer, listen to long replies with Read aloud, or start a live Voice conversation that briefs you on what needs you and messages, approves or answers for any of your sessions. Let Happier run the voice engine, build your own pipeline on your own hardware, or bring a realtime provider.',
     desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
     narrow: { ...ISLAND_PHONE, crop: [0, 0, 780, 1688], alt: 'Happier mobile session with the floating Voice Island above the bottom navigation bar and the composer Dictation microphone.' },
     cap: 'A live Voice call in the Companion and the floating Island, while the agent keeps working in the session.',
@@ -657,8 +607,8 @@ export default {
         { icon: 'voice', title: 'Dictation in every composer', text: 'Dictate editable text into any prompt, even with Voice conversations off. It never sends on its own.', href: '#two-ways' },
         { icon: 'pulse', title: 'Live preview &amp; failed-recording Retry', text: 'See words stream in as you speak, or retry a failed recording without repeating yourself.', href: '#voice-tools' },
         { icon: 'bell', title: 'Read aloud &amp; Say this now', text: 'Listen to any reply with zero microphone permission, or speak notifications aloud via Say this now.', href: '#voice-tools' },
-        { icon: 'cloud', title: 'ElevenLabs managed, or your own key', text: 'One-click Happier Voice or your own ElevenLabs account with in-app auto-provisioning and voice previews.', href: '#pipeline' },
-        { icon: 'rocket', title: 'OpenAI Realtime, Grok Voice &amp; Codex Live', text: 'Direct WebRTC audio with zero relay exposure (0.3 preview; Codex Live experimental).', href: '#pipeline' },
+        { icon: 'cloud', title: 'Happier Voice', text: 'Let Happier run the voice engine for you: no setup, no keys, and minutes come with your plan.', href: '#pipeline' },
+        { icon: 'rocket', title: 'OpenAI Realtime, ElevenLabs, xAI &amp; Codex Live', text: 'Bring a realtime provider that runs the whole speech-to-speech loop with your own key.', href: '#pipeline' },
         { icon: 'cube', title: 'Local neural speech packs', text: 'On-device &amp; daemon Kokoro TTS, streaming Zipformer STT, and 25-language batch Parakeet v3.', href: '#pipeline' },
         { icon: 'server', title: 'Self-hosted &amp; Google speech', text: 'Connect Whisper.cpp, Faster-Whisper, or Piper via OpenAI-compatible endpoints, plus Google Gemini STT and Cloud TTS.', href: '#pipeline' },
         { icon: 'apps', title: 'Top bar, Island, Orb &amp; Companion', text: 'Switch presence views or drag the floating Island without dropping your live audio call.', href: '#steering' },
@@ -680,9 +630,9 @@ export default {
     {
       type: 'custom',
       id: 'pipeline',
-      eyebrow: 'Mix and match',
-      title: 'Build the voice setup you want: cloud, local, or both',
-      lede: 'Pick a service to see how it hears you, who does the thinking, how it speaks back, and what leaves your machine.',
+      eyebrow: 'Voice engines',
+      title: 'Three ways to run the voice engine',
+      lede: 'Talking to Happier works the same way no matter what powers the audio. Pick whichever engine fits your setup and privacy preferences, and switch between them at any time.',
       html: pipelineHTML(),
       mount: mountPipeline,
     },
@@ -704,7 +654,7 @@ export default {
       items: [
         {
           id: 'steering',
-          eyebrow: 'Calm presence & live controls',
+          eyebrow: 'Presence & live controls',
           title: 'Keep talking while you work, from the top bar, an Island or the Companion',
           text: 'Show live Voice in the Top bar, a floating Island or the Orb, and open its section in the Companion, without dropping the call. The Voice mark moves only when your microphone hears you and stays still in silence. Mute, Interrupt and End are separate buttons, and ⌥⌘V starts or ends Voice.',
           points: [
@@ -837,7 +787,7 @@ export default {
           label: 'Dictation & Read aloud',
           icon: 'voice',
           title: 'Dictation & Read aloud',
-          text: 'The composer mic works even with Voice conversations off: your words land in the draft and never send on their own, and a failed recording offers Retry. Read aloud plays any reply sentence by sentence, with no microphone permission.',
+          text: 'The composer mic works even with Voice conversations off: your words land in the draft and never send on their own, and a failed recording offers Retry. Read aloud plays any reply sentence by sentence, with no microphone permission, and you can opt into dictation cleanup before the text lands in your draft.',
           pic: { ...SETTINGS_DICTATION, crop: CROP_DICTATION, alt: 'Voice Dictation settings showing Hear to Write composer draft flow, speech engine choices, and independent dictation language.' },
           cap: 'Dictation has its own settings and works even with voice conversations off.',
         },
@@ -872,7 +822,7 @@ export default {
           id: 'ui-context',
           label: 'UI context',
           icon: 'capture',
-          title: 'Current UI context (developer preview)',
+          title: 'Current UI context',
           text: 'Set Current UI context to Off, On demand, or Automatic so Voice reads a lightweight summary of the active Happier window only, never screen-scraping or reading other apps.',
           pic: { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' },
           cap: 'Choose whether voice can see the Happier window: off, on demand, or automatic.',
@@ -900,7 +850,7 @@ export default {
         { icon: 'check', title: 'Verified model downloads', text: 'Resumable speech-pack downloads verify file integrity and exclude iOS cloud backups.' },
         { icon: 'machines', title: 'Dynamic machine model catalogs', text: 'Model pickers probe your selected Machine live and respect Team credential guardrails.', href: '/features/teams' },
         { icon: 'gauge', title: 'Prewarm on connect', text: 'Keep local daemon speech models warm while you work and automatically unload them when idle.' },
-        { icon: 'bot', title: 'A voice per session or Bot', text: 'Pick a voice for one session or Bot without changing your account choice. Its own instructions are still being integrated.', href: '/features/bots' },
+        { icon: 'bot', title: 'A voice per session or Bot', text: 'Pick a voice for one session or Bot without changing your account choice.', href: '/features/bots' },
         { icon: 'phone', title: 'Android ongoing mic notification', text: 'Android shows a persistent microphone foreground notification that returns to Happier on tap.' },
         { icon: 'terminal', title: 'Command Palette controls', text: 'Start, End, Mute, Brief me, Dictate, Say this now, and open History straight from the palette.' },
         { icon: 'pulse', title: 'Diagnostic audio controls', text: 'Opt-in diagnostic capture with explicit consent, export, and one-click deletion.' },
@@ -930,17 +880,17 @@ export default {
           cap: 'Start a voice agent from the command line.',
         },
         {
-          title: 'Which voice providers you can use',
-          claim: 'Available now, in preview, and fully local',
-          body: 'What ships today, what is in the 0.3 preview, and the speech models that run entirely on your machine.',
+          title: 'Which voice engines you can use',
+          claim: 'Run by Happier, built by you, or brought by you',
+          body: 'Three ways to run the voice engine, and the speech models that run entirely on your machine.',
           specs: [
-            ['Available today', 'Happier Voice (ElevenLabs), My ElevenLabs account, Local voice, Dictation'],
-            ['In 0.3 preview', 'OpenAI Realtime, Grok Voice with your own key; Codex Live (experimental)'],
-            ['Live transcription, local', 'English, a 73 MB download'],
-            ['More local speech', 'Transcription in 25 languages, natural local voices, or your own speech server'],
+            ['Happier Voice', 'Run by Happier, with no setup and no keys'],
+            ['Your own pipeline', 'Each stage on-device, with your own key, or on your own speech server'],
+            ['Realtime providers', 'OpenAI Realtime, ElevenLabs, xAI and Codex Live with your key'],
+            ['Live transcription, local', 'English, a 73 MB download, plus 25 languages for dictation'],
           ],
           code: MATRIX_CODE,
-          cap: 'Pick a provider, or keep everything on your machine.',
+          cap: 'Pick an engine, or keep everything on your machine.',
         },
         {
           title: 'Privacy and team controls',
@@ -982,8 +932,20 @@ export default {
           'Dictation is the microphone inside the composer. It turns what you say into editable text in your draft and never sends it, and it works even when Voice conversations are off. A Voice conversation answers out loud, can brief you, and can message, ask, approve or answer for your sessions.',
         ],
         [
-          'Which voice providers ship today versus in 0.3 preview?',
-          'Happier Voice (managed ElevenLabs), My ElevenLabs account (your own key), Local voice (mix-and-match STT/TTS), and composer Dictation are shipped today. OpenAI Realtime (WebRTC) and Grok Voice (your own key) are in 0.3 development, Codex Live and Device speech are experimental, and native iOS/Android physical-device realtime audio certification is a release check.',
+          'Do all three voice engines work with my coding sessions and Happier Actions?',
+          'Yes. Whether you use Happier Voice, your own Hear, Think, and Speak pipeline, or a realtime provider you bring (OpenAI Realtime, ElevenLabs, xAI, or Codex Live), Voice can see which sessions need you, steer work, and run Happier Actions under the same approval rules.',
+        ],
+        [
+          'Do I need an API key to talk to Happier?',
+          'No. You can use Happier Voice with zero setup and no keys, or run a fully local on-device pipeline on your own hardware. Bring your own keys only when you choose a cloud stage in your own pipeline or a realtime provider you bring.',
+        ],
+        [
+          'Is Voice end-to-end encrypted?',
+          'A fully local on-device pipeline keeps all audio on your hardware. Happier Voice and external providers require a server-side speech processor to hear you and speak back. Happier’s voice orchestrator does not log your transcripts or tool results, and file paths and tool arguments stay filtered by your Voice privacy settings.',
+        ],
+        [
+          'What happens if I switch voice engines?',
+          'Nothing about your sessions or Actions changes. You can switch between Happier Voice, your own pipeline, and realtime providers you bring at any time in Voice settings.',
         ],
         [
           'Can I approve tool permissions by voice?',
@@ -995,7 +957,7 @@ export default {
         ],
         [
           'Can Voice see what is on my screen?',
-          'Only if you turn on Current UI context (developer preview, On demand or Automatic). Even then, it reads a short summary of the Happier window you are using, never the rest of your screen or other apps.',
+          'Only if you set Current UI context to On demand or Automatic. Even then, it reads a short summary of the Happier window you are using, never the rest of your screen or other apps.',
         ],
         [
           'How does Voice decide which machine runs my Voice agent?',
@@ -1014,20 +976,16 @@ export default {
           'Start a Voice conversation on your laptop and continue it on your phone. Continuation uses best-effort sync to retire the previous microphone (a disconnected device catches up as soon as it reconnects).',
         ],
         [
-          'Does Happier support an iOS Lock Screen Voice Live Activity?',
-          'Not yet, a dedicated iOS Voice Live Activity and lock-screen Voice controls are deferred. On Android, Happier shows an ongoing microphone foreground notification that opens Happier when tapped.',
+          'Does Voice show controls outside the app on my phone?',
+          'On Android, Happier shows an ongoing microphone notification that opens Happier when tapped. On iOS, Voice has no Lock Screen controls or Live Activity.',
         ],
         [
           'What does Voice send to cloud speech providers?',
-          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Realtime audio goes directly from your device to the provider without crossing Happier\'s relay, and each provider shows where your voice goes in Settings. For no cloud audio at all, use fully local speech.',
+          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. With a realtime provider you bring, audio goes directly from your device to the provider without crossing Happier\'s relay, and each provider shows where your voice goes in Settings. For no cloud audio at all, use fully local speech.',
         ],
         [
           'Can teams or admins turn Voice off, or use their own keys on any plan?',
           'Yes. Admins can disable Voice on managed desktops and CLIs through organization policy, and self-hosters have a server feature switch. Your own voice keys and local voice work on every plan.',
-        ],
-        [
-          'How do I try the new 0.3 Voice features?',
-          'Join the 0.3 alpha waitlist for early access to OpenAI Realtime, Grok Voice, Codex Live, and Current UI context.',
         ],
       ],
     },

@@ -17,7 +17,7 @@ $('[data-hero-actions]').innerHTML = `${purchasesLive ? '<a class="btn btn--soli
 
 /* ── Promises (0.2 OPEN_PROMISES; teams are live in 0.3) ── */
 const PROMISES = [
-  ['Every feature is free, everywhere.', 'Every agent, every client, voice with your own key, automations, plugins, teams. Paying never changes what Happier can do.'],
+  ['We never sell permission to use software.', 'Every feature is MIT-licensed and works on your own machines. When you let Happier Cloud run things for you (longer history, always-on connections and monitoring, Happier Voice, or a dedicated Home), you pay only for the infrastructure Happier operates. Every one has an equal path you can run yourself.'],
   ['No “Enterprise” edition holding features back.', 'Teams, automations, end-to-end encryption and self-hosting are all in the same MIT-licensed product. There is no open-core tier where the parts companies need wait behind a sales call.'],
   ['Self-hosting is the whole product.', 'The same code, with limits you choose and no licence key. If you run it, it’s yours.'],
   ['Happier Cloud stays free.', 'End-to-end encrypted sync between your machines and your phone, at no cost.'],
@@ -86,7 +86,7 @@ function renderMoney() {
   const host = $('[data-money]'); const line = $('[data-money-line]');
   if (!finances) return;
   $('#money').hidden = false;
-  $('[data-hero-lede]').textContent = 'Happier is MIT-licensed, and every feature works on your own server and on ours, at no cost. Here is how it stays that way, how it’s funded and where the money goes. I publish the numbers early each month.';
+  $('[data-hero-lede]').textContent = 'Happier is MIT-licensed and never sells permission to use software. Every feature works on your own machines, and when you want Happier Cloud to run things for you, you pay only for what Happier operates. Here is how it stays that way, how it’s funded and where the money goes. I publish the numbers early each month.';
   const F = finances; const cur = F.currency;
   line.textContent = `Up to ${dayLong(F.asOf)}, in ${currencyName(cur)}. ${F.scope}${/[.!?]$/.test(F.scope) ? '' : '.'} ${LEAD}`;
   const shown = F.months.slice(-COLUMNS); const future = [];
