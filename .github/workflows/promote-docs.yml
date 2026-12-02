@@ -404,14 +404,9 @@ jobs:
           CANDIDATE_SHA: ${{ needs.resolve_source.outputs.candidate_sha }}
         working-directory: apps/docs
         run: |
-          set -euo pipefail
-          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
-            npx --yes wrangler@4 deploy --message "promote $CANDIDATE_SHA"
-          elif [ "$DEPLOY_ENVIRONMENT" = next ]; then
-            npx --yes wrangler@4 deploy --env next --message "promote $CANDIDATE_SHA"
-          else
-            npx --yes wrangler@4 versions upload --preview-alias preview --message "promote $CANDIDATE_SHA"
-          fi
+          bash ../../scripts/pipeline/cloudflare/publish-worker.sh \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --release-sha "$CANDIDATE_SHA"
       - name: Cloudflare note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
