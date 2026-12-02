@@ -8,7 +8,11 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DatabaseDescriptorV1, DatabaseManualTargetV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases';
+import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
 import { openManualDatabaseConnection } from './connection.js';
+import { createManualDatabaseTargets } from './manualTargets.js';
 import { createDatabaseConnectionResourceRuntime } from './resources.js';
 
 const directories: string[] = [];
@@ -141,6 +145,85 @@ describe('database connection Resource', () => {
         expect(await producer.invoke!(read, { signal: new AbortController().signal }))
             .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
         expect(sessions).toHaveLength(2);
+    });
+
+    // SECURITY-1202-B31: the fresh session after an ended one goes back through the manual
+    // target owner for the same requester, so revocation applies at that reopen.
+    it('reopens an ended session only through the same requester admission and its current Saved Secret', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-reopen-')); directories.push(directory);
+        const path = join(directory, 'selected.sqlite');
+        const db = openSqliteDatabaseSync(path);
+        db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('held');"); db.close();
+        // Daemon KV and Saved Secret reads are the system boundaries; target admission stays real.
+        const rows = new Map<string, JsonValue>();
+        const storage: Pick<StorageScopeService, 'get' | 'set' | 'delete' | 'list'> = {
+            async get<T extends JsonValue = JsonValue>(key: string) { return (rows.get(key) ?? null) as T | null; },
+            async set(key, value) { rows.set(key, value); },
+            async delete(key) { rows.delete(key); },
+            async list(options) { return { items: [...rows.keys()].filter(key => key.startsWith(options?.prefix ?? '')).map(key => ({ key })) }; },
+        };
+        let secretRevoked = false;
+        const secretReads: string[] = [];
+        const secrets = { async readSavedSecret(ref: string) {
+            secretReads.push(ref);
+            if (secretRevoked) throw new PluginError({ code: 'saved_secret_unavailable' });
+            return pathToFileURL(path).toString();
+        } };
+        const chosenMachine = { machineId: 'machine', installationId: 'installation' };
+        const owner = createManualDatabaseTargets({ storage, identity: { requesterAccount: { accountId: 'alice' }, chosenMachine } });
+        await owner.connect({ scope: { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
+            workspace: target.workspace }, savedSecretId: target.savedSecretId, label: 'Selected database', secrets });
+        const sessions: Awaited<ReturnType<typeof openManualDatabaseConnection>>[] = [];
+        const reopenIdentities: unknown[] = [];
+        const runtime = createDatabaseConnectionResourceRuntime({
+            async resolve(context) {
+                reopenIdentities.push({ requesterAccount: context.requesterAccount, secrets: context.secrets });
+                // The manifest's manual branch, through the real target owner.
+                const resolved = await createManualDatabaseTargets({ storage: context.daemonStorage, identity: context })
+                    .resolve({ input: context.input, access: 'read', requester: resolveDatabaseRequesterKindV1(context),
+                        secrets: context.secrets, signal: context.signal });
+                sessions.push(resolved.connection as Awaited<ReturnType<typeof openManualDatabaseConnection>>);
+                return resolved;
+            },
+        });
+        const controller = new AbortController();
+        const requesterAccount = { accountId: 'alice' };
+        const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
+            context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } },
+            requesterAccount, secrets, chosenMachine, agentCaller: false, authority: 'present_user',
+            daemonStorage: storage,
+            resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+            readAction: unavailable, observeAction: unavailable };
+        const producer = await runtime.createProducer!(options);
+        const read = { operation: 'statement.run' as const, target, mode: 'read' as const,
+            statement: { sql: 'SELECT label FROM selected', parameters: [] } };
+        try {
+            expect(await producer.invoke!(read, { signal: controller.signal })).toMatchObject({ result: { ok: true } });
+            // A revoked Saved Secret refuses the reopen; no statement runs on any session.
+            await sessions[0]!.close();
+            secretRevoked = true;
+            expect(await producer.invoke!(read, { signal: controller.signal }))
+                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+            expect(sessions).toHaveLength(1);
+            // Removing the stored target refuses at the owner before the Saved Secret is read again.
+            secretRevoked = false;
+            const readsBeforeForget = secretReads.length;
+            const [key] = [...rows.keys()];
+            rows.delete(key!);
+            expect(await producer.invoke!(read, { signal: controller.signal }))
+                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+            expect({ sessions: sessions.length, secretReads: secretReads.length }).toEqual({ sessions: 1, secretReads: readsBeforeForget });
+            // Restored, the next demand reopens for the same requester and Saved Secret port.
+            await owner.connect({ scope: { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
+                workspace: target.workspace }, savedSecretId: target.savedSecretId, label: 'Selected database', secrets });
+            expect(await producer.invoke!(read, { signal: controller.signal }))
+                .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'held' }] }] }] } });
+            expect(sessions).toHaveLength(2);
+            for (const identity of reopenIdentities) {
+                expect((identity as { requesterAccount: unknown }).requesterAccount).toBe(requesterAccount);
+                expect((identity as { secrets: unknown }).secrets).toBe(secrets);
+            }
+        } finally { controller.abort(); await producer.dispose(); }
     });
 
     it('resolves and acquires once, holds real SQLite reads, and publishes only the changed target', async () => {

@@ -255,4 +255,88 @@ describe('Home relay Machine admission refusal cause', () => {
       });
     });
   });
+
+  // SECURITY-1202-B31: a control drawn inside another plugin's mount sends only the
+  // contributor's qualified Action and its Machine. Home admits the requester's own
+  // Machine access and signs the contributor; no mount, enclosing plugin or custodian
+  // authority reaches the request.
+  it('mints a foreign-mounted contributor Action only for its requester with Machine access, naming the contributor', async () => {
+    const { custodian, requester, machine, token } = await fixture();
+    const contributorActionId = 'happier.telemetry/actions/issues/resolve';
+    const newAccount = async () => {
+      const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const person = await auth.createToken(account.id, undefined, {
+        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+      });
+      const agent = await auth.createToken(account.id, undefined, {
+        signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+      });
+      return { account, person, agent };
+    };
+    const outsider = await newAccount();
+    // A member of the custodian's Team with no Machine grant.
+    const teamMember = await newAccount();
+    const team = await db.team.create({ data: { name: 'Custodian Team' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: custodian.id, role: 'owner' },
+      { teamId: team.id, accountId: teamMember.account.id, role: 'member' },
+    ] });
+    // A Guest of a Session that runs on this Machine.
+    const guest = await newAccount();
+    const session = await db.session.create({ data: { tag: 'guest-shared', accountId: custodian.id,
+      encryptionMode: 'plain', metadata: JSON.stringify({ machineId: machine.id }) } });
+    await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account',
+      accountId: guest.account.id, createdByAccountId: custodian.id, accessLevel: 'edit' } });
+    try { await withApp(async (app) => {
+      const authorize = (bearer: string) => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { v: 1, machineId: machine.id, envelope: {
+          v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+          input: { action: parseQualifiedPluginActionId(contributorActionId), input: { issueId: 'issue-1' } },
+        } },
+      });
+      for (const [who, bearer] of [
+        ['owner without grant', token], ['another Account', outsider.person], ['agent of another Account', outsider.agent],
+        ['Team member without Machine access', teamMember.person], ['agent of that Team member', teamMember.agent],
+        ['Session Guest', guest.person], ['agent of that Guest', guest.agent],
+      ] as const) {
+        const refused = await authorize(bearer);
+        expect(refused.statusCode, who).toBe(409);
+        expect(refused.json(), who).toMatchObject({ code: 'target_unavailable' });
+      }
+
+      // Use does not become the contributor's required role because a control is drawn elsewhere.
+      const used = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+        actorAccountId: custodian.id, machineId: machine.id,
+        principal: { kind: 'account', accountId: teamMember.account.id }, level: 'view',
+      }));
+      expect(used.kind).toBe('saved');
+      const useOnly = await authorize(teamMember.person);
+      expect(useOnly.statusCode).toBe(403);
+      expect(useOnly.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+
+      const granted = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+        actorAccountId: custodian.id, machineId: machine.id,
+        principal: { kind: 'account', accountId: requester.id }, level: 'admin',
+      }));
+      expect(granted.kind).toBe('saved');
+      // Another Account's grant does not widen the refused requesters.
+      expect((await authorize(outsider.person)).statusCode).toBe(409);
+      const admitted = await authorize(token);
+      expect(admitted.statusCode, admitted.body).toBe(200);
+      expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+        actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: contributorActionId,
+        accountId: requester.id, custodianAccountId: custodian.id, machineId: machine.id,
+        installationId: machine.installationId, admittedMachineRole: 'manage',
+      });
+    }); } finally {
+      // The shared afterEach removes Machines and Accounts; these rows reference them.
+      await db.sessionGrant.deleteMany();
+      await db.session.deleteMany();
+      await db.teamMembership.deleteMany();
+      await db.team.deleteMany();
+    }
+  });
 });

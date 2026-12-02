@@ -1167,12 +1167,16 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
     const statements = ['CREATE ROLE fixture_reader LOGIN', 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_reader'];
     const preview = DatabaseReadAccessSetupResultV1Schema.parse({ ok: true, status: 'review', role: 'fixture_reader', statements });
     let received: unknown;
+    let receivedAuthority: unknown;
     let refusePreview = true;
     const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
         serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: boundaryMachineId, installationId,
         actionId: 'action.invoke', tokenEpoch: 0,
         execute(value, context) {
             const action = ActionInvokeInputSchema.parse(value);
+            receivedAuthority = { caller: context.invocation.caller, pluginInvocation: context.pluginInvocation,
+                contributedActionId: context.authorization.binding.contributedActionId,
+                requester: context.authorization.binding.accountId };
             received = { action: action.action, input: DatabaseReadAccessCreateInputV1Schema.parse(action.input),
                 occurrenceId: action.expectedContributorOccurrenceId, target: context.target,
                 installationId: context.authorization.binding.installationId, authority: context.invocation.authority };
@@ -1290,6 +1294,10 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
         if (mount === 'foreign' || mount === 'foreign cold') {
             await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, result: preview })));
             assertSignedTarget();
+            // SECURITY-1202-B31: the enclosing plugin lends no caller authority or mount binding.
+            // Home signs the contributor for the present requester.
+            expect(receivedAuthority).toEqual({ caller: { kind: 'host' }, pluginInvocation: undefined,
+                contributedActionId: formatQualifiedPluginActionId({ pluginId, localId }), requester: lifetime.scope.accountId });
         } else {
             await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 ok: false, errorCode: 'contributed_action_unavailable',
