@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
+import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { createQualifiedQuotaTestHarness, quotaTestResponse, quotaTestSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -75,6 +77,61 @@ describe('qualified quota current credential organization', () => {
         const context = boundary.context(ref); const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
         store.loadQualifiedQuotaSnapshotOnce(key, context); await flush(key);
         expect(store.getQualifiedQuotaSnapshotEntry(key).snapshot).toBeNull();
+    });
+
+    it('reads the observed plan when an organization-only credential reopens stale quota', async () => {
+        installUsageDescriptor(false, 'vercel');
+        providerAccountId = null;
+        storage.getState().applyProfile(profile('org-a', undefined, null));
+        const teamSubject = buildQualifiedConnectedAccountLocalSubjectId(ref);
+        function teamRecordId(org: string) {
+            return buildProviderAccountUsageRecordId({
+                providerId: 'vercel', accountSubjectId: teamSubject, subjectKind: 'unknown',
+                quotaScope: 'organization', quotaScopeId: org,
+            });
+        }
+        function teamQuota(planLabel: string | null, fetchedAt: number, org = 'org-a') {
+            const response = quotaTestResponse({
+                ...snapshot, providerId: 'vercel', activeAccountId: teamSubject,
+                fetchedAt, providerOrganizationId: org, planLabel,
+            });
+            return Response.json({
+                ...response, sourceResolution: { ...response.sourceResolution, recordId: teamRecordId(org) },
+            });
+        }
+
+        const context = boundary.context(ref);
+        const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
+        boundary.read.mockImplementationOnce(async () => teamQuota(null, Date.now() - 120_000));
+        const closeFirst = store.retainQualifiedQuotaSnapshotPolling(key, context);
+        await flush(key);
+        expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({
+            snapshot: { planLabel: null, providerOrganizationId: 'org-a' }, usageRecordId: teamRecordId('org-a'),
+        });
+        closeFirst();
+
+        boundary.read.mockImplementationOnce(async () => teamQuota('Pro', Date.now()));
+        const closeReturning = store.retainQualifiedQuotaSnapshotPolling(key, context);
+        await flush(key);
+        expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({
+            snapshot: { planLabel: 'Pro', providerOrganizationId: 'org-a' }, usageRecordId: teamRecordId('org-a'),
+        });
+        expect(boundary.read).toHaveBeenCalledTimes(2);
+        closeReturning();
+
+        const requestsBeforeWarm = boundary.requests.length;
+        const closeWarm = store.retainQualifiedQuotaSnapshotPolling(key, context);
+        try {
+            await flush(key);
+            expect(store.getQualifiedQuotaSnapshotEntry(key).snapshot?.planLabel).toBe('Pro');
+            expect(boundary.requests.slice(requestsBeforeWarm).filter(({ path }) => path.startsWith('/v4/connect/qualified/'))).toEqual([]);
+
+            boundary.read.mockImplementationOnce(async () => teamQuota('Pro', Date.now(), 'org-b'));
+            await store.reloadQualifiedQuotaSnapshotAfterRecovery(context);
+            expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({ snapshot: null, usageRecordId: null });
+        } finally {
+            closeWarm();
+        }
     });
 
     it('retains verified data on credential transport failure and same-organization rotation, but clears changed context before a quota failure', async () => {

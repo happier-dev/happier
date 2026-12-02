@@ -282,8 +282,8 @@ async function runLoad(
         try {
             let currentIdentity: ProviderAccountUsageOrganizationContext | null = null;
             const usageIdentity = getConnectedServiceUsageIdentity(context.ref.service) ?? undefined;
-            const requiresOrganization = usageIdentity?.requiredContext === 'organization'
-                || Boolean(entry.snapshot?.providerOrganizationId);
+            const requiresAccountAndOrganization = usageIdentity?.requiredContext === 'organization';
+            const requiresOrganization = requiresAccountAndOrganization || Boolean(entry.snapshot?.providerOrganizationId);
             if (requiresOrganization || credentialMutation) {
                 currentIdentity = await readQualifiedConnectedAccountQuotaCredentialContext(context);
                 if (!isCurrent()) return null;
@@ -306,8 +306,9 @@ async function runLoad(
                 }
                 return entry.snapshot;
             }
-            const read = requiresOrganization && (!currentIdentity?.providerAccountId || !currentIdentity.providerOrganizationId)
-                ? null : await readQualifiedConnectedAccountQuota(context, recordId);
+            const missingRequiredIdentity = requiresOrganization && (!currentIdentity?.providerOrganizationId
+                || (requiresAccountAndOrganization && !currentIdentity.providerAccountId));
+            const read = missingRequiredIdentity ? null : await readQualifiedConnectedAccountQuota(context, recordId);
             if (!isCurrent()) return null;
             let snapshot = read?.snapshot ?? null;
             if (snapshot?.providerOrganizationId && !requiresOrganization) {
