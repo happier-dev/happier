@@ -2,7 +2,9 @@ import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/m
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountPortableRuntime, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { RAILWAY_API, RAILWAY_PROJECT_KEY } from '@happier-dev/railway-api';
+import {
+  createRailwayGraphqlClient, RailwayNativeError, readRailwayAccountOrWorkspace, RAILWAY_PROJECT_KEY,
+} from '@happier-dev/railway-api';
 import { ACCOUNT_PURPOSE, ORIGINS } from './requestAuth.js';
 import { railwayOAuthMode, railwayOAuthStatus, refreshRailwayOAuth, revokeRailwayOAuth } from './oauth.js';
 
@@ -14,22 +16,33 @@ export const ACCOUNT_ID = 'railway-account';
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const account = createMachineProvisionerApiKeyAccount({
-  name: 'Railway', keyDescription: 'a personal Railway Account API token created with No workspace, not a workspace or project token', codePrefix: 'railway',
+  name: 'Railway', keyDescription: 'a Railway account or workspace API token', codePrefix: 'railway',
   purpose: ACCOUNT_PURPOSE,
+  methods: ['POST'],
   headers: ORIGINS.map(origin => ({ origin, headerName: 'authorization', scheme: 'bearer' as const })),
   probe: {
-    request: { url: RAILWAY_API, method: 'POST', headers: { 'content-type': 'application/json' },
-      body: new TextEncoder().encode(JSON.stringify({ query: 'query { me { id name email } }' })) },
-    read(value) {
-      if (!object(value)) return undefined;
-      if ('errors' in value && (!Array.isArray(value.errors) || value.errors.length > 0)) {
-        const denied = Array.isArray(value.errors) && value.errors.some(error => object(error)
-          && (object(error.extensions) && ['UNAUTHENTICATED', 'FORBIDDEN'].includes(String(error.extensions.code))
-            || typeof error.message === 'string' && /^(?:not authorized|unauthorized|invalid token)[.!]?$/iu.test(error.message.trim())));
-        return denied ? { status: 'rejected', diagnostic: { code: 'railway_invalid_token', severity: 'error',
-          message: 'Railway refused this token. Use a personal Railway Account API token created with No workspace, not a workspace or project token.' } } : undefined;
+    async verify(request, signal) {
+      const graphql = createRailwayGraphqlClient(request, signal);
+      let scope;
+      try {
+        scope = await readRailwayAccountOrWorkspace(graphql, 'query { me { id name email } }');
+      } catch (error) {
+        if (error instanceof RailwayNativeError && (error.code === 'credential_unavailable'
+          || error.code === 'railway_graphql_access_denied'
+          || error.nativeErrorCode === 'UNAUTHENTICATED' || error.nativeErrorCode === 'FORBIDDEN')) {
+          return { status: 'rejected', diagnostic: { code: 'railway_invalid_token', severity: 'error',
+            message: 'Railway refused this token. Use a Railway account or workspace API token.' } };
+        }
+        if (error instanceof RailwayNativeError && error.code === 'railway_invalid_response') return undefined;
+        throw error;
       }
-      const me = object(value.data) ? value.data.me : undefined;
+      if (scope.kind === 'workspace') {
+        const [workspace] = scope.workspaces;
+        if (scope.workspaces.length !== 1 || !workspace) return undefined;
+        return { status: 'connected', displayName: workspace.name,
+          providerIdentity: { accountId: null, email: null, organizationId: workspace.id }, scopes: [] };
+      }
+      const me = scope.data.me;
       if (!object(me) || typeof me.id !== 'string' || !me.id.trim()
         || me.name !== null && typeof me.name !== 'string'
         || me.email !== null && (typeof me.email !== 'string' || !me.email.trim())) return undefined;

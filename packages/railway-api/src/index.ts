@@ -1,4 +1,4 @@
-export { createRailwayProjectOperations, RAILWAY_PROJECT_KEY } from './projectOperations.js';
+export { createRailwayProjectOperations, readRailwayAccountOrWorkspace, RAILWAY_PROJECT_KEY } from './projectOperations.js';
 export {
   createRailwayGraphqlClient,
   NativeError as RailwayNativeError,

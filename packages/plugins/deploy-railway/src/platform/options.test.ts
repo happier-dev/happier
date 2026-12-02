@@ -138,6 +138,20 @@ it('lists token projects across workspaces and resumes the selected workspace pa
   }, null);
 });
 
+it('offers the granted workspace and its projects for a Railway workspace token', () => withOptions((query, variables) => {
+  if (query.includes('me { workspaces')) {
+    return Response.json({ errors: [{ message: 'Not Authorized', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+  }
+  if (query.includes('apiToken {')) return { apiToken: { workspaces: [{ id: 'workspace-one', name: 'Team workspace' }] } };
+  expect(query).toContain('projects(');
+  expect(variables).toMatchObject({ workspaceId: 'workspace-one' });
+  return { projects: { pageInfo: { endCursor: null, hasNextPage: false }, edges: [{ node: { id: projectId, name: 'Backend project' } }] } };
+}, async read => {
+  await expect(read('workspaceId', { ...draft, providerEnvironment: { selection: { kind: 'newProject' } } }, undefined, true))
+    .resolves.toMatchObject({ options: [{ value: 'workspace-one', label: 'Team workspace' }] });
+  await expect(read('providerAccountId', draft)).resolves.toMatchObject({ options: [{ value: projectId, label: 'Backend project' }] });
+}, null));
+
 it('retains the vendor failure and retry when staging a new Railway project', () => withOptions((query, variables) => {
   expect(query).toBe('query { me { workspaces { id name } } }');
   expect(variables).toEqual({});

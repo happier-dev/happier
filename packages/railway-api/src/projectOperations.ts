@@ -115,6 +115,23 @@ function child(value: unknown, field: string): unknown {
     : undefined;
 }
 
+/** Only Railway's explicit denial of the personal query selects the workspace-token query. */
+export async function readRailwayAccountOrWorkspace(
+  graphql: ReturnType<typeof createRailwayGraphqlClient>,
+  accountQuery: string,
+) {
+  try {
+    return { kind: 'account' as const, data: await graphql(accountQuery, {}) };
+  } catch (error) {
+    if (!(error instanceof NativeError) || error.code !== 'railway_graphql_access_denied'
+      || error.nativeErrorCode !== 'INTERNAL_SERVER_ERROR') throw error;
+  }
+  const data = await graphql('query { apiToken { workspaces { id name } } }', {});
+  const parsed = choices.safeParse(child(data.apiToken, 'workspaces'));
+  if (!parsed.success) throw new NativeError('railway_invalid_response');
+  return { kind: 'workspace' as const, workspaces: parsed.data };
+}
+
 function requireTemplateIdentity(value: unknown) {
   const parsed = templateIdentity.safeParse(value);
   if (!parsed.success) throw new NativeError('railway_invalid_response');
@@ -189,14 +206,18 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
   }
 
   async function listGrantedWorkspaces() {
-    const data = await graphql('query { me { workspaces { id name } } }', {});
+    const scope = await readRailwayAccountOrWorkspace(graphql, 'query { me { workspaces { id name } } }');
+    if (scope.kind === 'workspace') return scope.workspaces;
+    const { data } = scope;
     const parsed = choices.safeParse(child(data.me, 'workspaces'));
     if (!parsed.success) throw new NativeError('railway_invalid_response');
     return parsed.data;
   }
 
   async function readWorkspaceChoices() {
-    const data = await graphql('query { me { workspaces { id name } } externalWorkspaces { id name } }', {});
+    const scope = await readRailwayAccountOrWorkspace(graphql, 'query { me { workspaces { id name } } externalWorkspaces { id name } }');
+    if (scope.kind === 'workspace') return scope.workspaces;
+    const { data } = scope;
     const memberWorkspaces = choices.safeParse(child(data.me, 'workspaces'));
     const sharedWorkspaces = choices.safeParse(data.externalWorkspaces);
     if (!memberWorkspaces.success || !sharedWorkspaces.success) throw new NativeError('railway_invalid_response');

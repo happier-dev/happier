@@ -26,6 +26,9 @@ export type MachineProvisionerApiKeyAccountDefinition = Readonly<{
     read: (value: unknown, context: ProbeContext) => ProbeResult | undefined;
     /** For documented vendor refusals such as Boat key permissions. Never echo response text. */
     rejection?: (status: number, value: unknown) => Extract<ProbeResult, { status: 'rejected' }> | undefined;
+  }> | Readonly<{
+    /** A native client can own multi-request verification through the attempt's bound HTTP adapter. */
+    verify: (request: typeof fetch, signal: AbortSignal) => Promise<ProbeResult | undefined>;
   }>;
 }>;
 
@@ -59,6 +62,7 @@ export function createMachineProvisionerApiKeyAccount(definition: MachineProvisi
   const refused = () => ({ status: 'rejected' as const,
     diagnostic: diagnostic('invalid_token', `${definition.name} refused this key. Use ${definition.keyDescription}. Check that it has access to this account or team.`) });
   const unavailable = (error: unknown, httpStatus?: number) => ({ status: 'unavailable' as const,
+    ...(httpStatus === 429 ? { failureClass: 'rateLimit' as const } : {}),
     diagnostic: { ...diagnostic('unavailable', `${definition.name} could not be reached or is temporarily unavailable. Try connecting again.`),
       details: { failureCause: projectActionFailureCauseV1(error, 'machine.account.probe'),
         ...(httpStatus === undefined ? {} : { httpStatus }) } } });
@@ -67,8 +71,30 @@ export function createMachineProvisionerApiKeyAccount(definition: MachineProvisi
   const storageUnavailable = () => ({ status: 'unavailable' as const,
     diagnostic: diagnostic('credential_storage_unavailable', `The ${definition.name} key could not be saved or read. Try connecting again.`) });
 
+  const nativeFetch = (context: Parameters<typeof createMachineProvisionerFetch>[0], credential?: string | Readonly<Record<string, string>>) =>
+    createMachineProvisionerFetchWithBinding(context, definition.methods, url => {
+      const binding = definition.headers.find(header => header.origin === url.origin);
+      if (!binding) throw new PluginError({ code: 'credential_unavailable' });
+      return {
+        purpose: definition.purpose, headerName: binding.headerName.toLowerCase(),
+        credential: typeof credential === 'string' ? { [binding.headerName]: authorization(binding, credential) } : credential,
+      };
+    });
+
   async function probe(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, signal: AbortSignal): Promise<ProbeResult> {
     signal.throwIfAborted();
+    if ('verify' in definition.probe) {
+      try {
+        const request = nativeFetch({ services: context.services, signal }, token);
+        const result = await definition.probe.verify(request, signal);
+        signal.throwIfAborted();
+        return result ?? unexpected();
+      } catch (error) {
+        signal.throwIfAborted();
+        const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
+        return unavailable(error, status);
+      }
+    }
     const request = typeof definition.probe.request === 'function' ? definition.probe.request(context) : definition.probe.request;
     if ('status' in request) return request;
     const binding = definition.headers.find(header => header.origin === new URL(request.url).origin);
@@ -86,10 +112,7 @@ export function createMachineProvisionerApiKeyAccount(definition: MachineProvisi
     const rejection = definition.probe.rejection?.(response.status, value);
     if (rejection) return rejection;
     if (response.status === 401 || response.status === 403) return refused();
-    if (response.status === 429 || response.status >= 500) return {
-      ...unavailable({ status: response.status }, response.status),
-      ...(response.status === 429 ? { failureClass: 'rateLimit' as const } : {}),
-    };
+    if (response.status === 429 || response.status >= 500) return unavailable({ status: response.status }, response.status);
     if (response.status !== 200 || value === undefined) return unexpected();
     return definition.probe.read(value, context) ?? unexpected();
   }
@@ -149,13 +172,6 @@ export function createMachineProvisionerApiKeyAccount(definition: MachineProvisi
   };
   return {
     runtime, portableRuntime: { authentication: runtime.authentication, materialize: runtime.materialize },
-    nativeFetch: (context, credential) => createMachineProvisionerFetchWithBinding(context, definition.methods, url => {
-      const binding = definition.headers.find(header => header.origin === url.origin);
-      if (!binding) throw new PluginError({ code: 'credential_unavailable' });
-      return {
-        purpose: definition.purpose, headerName: binding.headerName.toLowerCase(),
-        credential: typeof credential === 'string' ? { [binding.headerName]: authorization(binding, credential) } : credential,
-      };
-    }),
+    nativeFetch,
   };
 }
