@@ -18,7 +18,7 @@ process lifecycle.
 | --- | --- | --- |
 | Ephemeral | `storage.ephemeral` | Invocation-local scratch state. Do not rely on it after the handler returns. |
 | Daemon session | `storage.daemonSession` | Plugin data scoped to the current daemon/session runtime context. |
-| Daemon | `storage.daemon` | Manifest-declared daemon database storage for local machine data. |
+| Daemon | `storage.daemon` | Plugin key-value data and manifest-declared databases on the local Machine. |
 | Account | `storage.account` | Account Data, present only when `storage.account` is admitted and currently available. |
 
 There is no separate "synced storage" service. Account storage is the portable
@@ -32,6 +32,11 @@ runtime scope that provided them.
 and serializable inside their scope, but they do not expose per-key compare and
 swap. Use narrow keys and version your own values when you may need to migrate
 them.
+
+In unreleased 0.3 development builds, `storage.daemon.getMany(keys, { signal })`
+reads the selected keys from one daemon snapshot. Results follow the input order.
+Missing keys return `null`, matching the single-key read. Load matching SDK,
+daemon and runner builds to use this method.
 
 ## Account key-value storage
 

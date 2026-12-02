@@ -11463,6 +11463,11 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the daemon plugin KV scope accepts `getMany` to read exact
+keys from one snapshot. The runner forwards the selection to the same daemon
+owner in one request. Use matching SDK, daemon and runner builds for this method.
+Existing Workbench dismissals use their stored keys and require no migration.
+
 Unreleased 0.3 E2EE quota routes carry an opaque Home admission witness in the
 closed provider broker V4 grant. Use matching Home and daemon builds on this
 cut. The broker calls Home for each read and receives the admitted source

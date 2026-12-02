@@ -26,16 +26,26 @@ const logger = { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} }
 
 function createDismissalStorageFixture() {
     const entries = new Map<string, JsonValue>();
+    let snapshots = 0;
     const storage: StorageScopeService = {
-        async get<T extends JsonValue = JsonValue>(key: string) { return (entries.get(key) ?? null) as T | null; },
+        async get<T extends JsonValue = JsonValue>(key: string) {
+            snapshots++;
+            return (entries.get(key) ?? null) as T | null;
+        },
         async set(key, value) { entries.set(key, value); },
         async delete(key) { entries.delete(key); },
         async list() { return { items: [...entries.keys()].map(key => ({ key })) }; },
         consistency() { return { kind: 'authoritativeSerializable' }; },
         async transaction(run) { return run(storage); },
     };
-    return { entries, storage: {
-            daemon: { ...storage, async database(): Promise<never> { throw new Error('No daemon database requested'); } },
+    return { entries, snapshots: () => snapshots, storage: {
+            daemon: { ...storage,
+                async getMany<T extends JsonValue = JsonValue>(keys: readonly string[]) {
+                    snapshots++;
+                    return keys.map(key => (entries.get(key) ?? null) as T | null);
+                },
+                async database(): Promise<never> { throw new Error('No daemon database requested'); },
+            },
             daemonSession: storage, ephemeral: storage,
         } };
 }
@@ -107,33 +117,52 @@ describe('selected native finding identity', () => {
         } finally { await producer?.dispose(); await kit.dispose(); await native.dispose(); }
     });
 
-    it('retains only an explicit dismissal across separate samples and isolates the requesting Account', async () => {
-        const native = await createNativeFindingFixture();
-        const { entries, storage } = createDismissalStorageFixture();
+    it('reads one dismissal snapshot for 50 findings and keeps dismissals scoped to the requester and target', async () => {
+        const native = await createNativeFindingFixture(50);
+        const { entries, snapshots, storage } = createDismissalStorageFixture();
         const admit = async () => {};
-        const runtime = createDatabaseRuntime({ resolve: native.resolve, admit });
+        let changedSize: string | undefined;
+        const runtime = createDatabaseRuntime({ admit, async resolve() {
+            const { descriptor, connection } = await native.resolve();
+            return { descriptor, connection: { ...connection, async execute(...args: Parameters<typeof connection.execute>) {
+                const result = await connection.execute(...args);
+                if (!changedSize || !result.ok || result.operation !== 'stats.read'
+                    || result.observation.status !== 'available' || result.observation.group !== 'tables') return result;
+                const size = { bytes: changedSize, measurement: 'page_allocation' as const };
+                return { ...result, observation: { ...result.observation, data: result.observation.data.map(row =>
+                    row.relation.name === 'first' ? { ...row, size } : row) } };
+            } } };
+        } });
         const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger, storage } });
         const alice = { ...invocation, requesterAccount: { accountId: 'alice' }, authority: 'present_user' as const };
         const bob = { ...alice, requesterAccount: { accountId: 'bob' } };
-        const input = { target, request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } };
+        const input = { target, request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 50 } } } };
         const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
         const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
-        async function list(caller: typeof alice) {
-            const result = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, input, caller));
+        async function list(caller: typeof alice, selectedTarget = target) {
+            const result = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, { ...input, target: selectedTarget }, caller));
             if (!result.ok) throw new Error(result.code);
             return result.findings;
         }
         try {
             const first = await list(alice);
-            expect(first).toHaveLength(2);
+            expect(first).toHaveLength(50);
+            expect(snapshots()).toBe(1);
             expect(entries.size).toBe(0);
             expect(first[0]).toMatchObject({ dismissalKey: expect.any(String) });
             await expect(kit.invokeAction(dismissId, { target, dismissalKey: first[0]!.dismissalKey! }, alice))
                 .resolves.toEqual({ ok: true });
             expect(await list(alice)).toEqual(first.slice(1));
             expect(await list(bob)).toMatchObject(first.map(({ recordKey }) => ({ recordKey })));
+            expect(await list(alice, { ...target, savedSecretId: 'other-target' })).toEqual(first);
+            changedSize = '2048';
+            const changed = await list(alice);
+            expect(changed).toHaveLength(50);
+            expect(changed[0]?.recordKey).toBe(first[0]?.recordKey);
+            expect(changed[0]?.dismissalKey).not.toBe(first[0]?.dismissalKey);
+            expect(snapshots()).toBe(5);
             expect([...entries.values()]).toEqual([true]);
         } finally { await kit.dispose(); await native.dispose(); }
     });

@@ -36,10 +36,14 @@ export interface PluginStorageOwnerScope {
     listKeys(): Promise<readonly string[]>;
 }
 
+type FileStorageOwnerScope = PluginStorageOwnerScope & {
+    getMany<T = unknown>(keys: readonly string[]): Promise<readonly (T | null)[]>;
+};
+
 export interface PluginStorageOwner {
     readonly ephemeral: PluginStorageOwnerScope;
     readonly daemonSession: PluginStorageOwnerScope;
-    readonly daemon: PluginStorageOwnerScope;
+    readonly daemon: FileStorageOwnerScope;
 }
 
 type AtomicStorageUpdate = <T>(
@@ -289,7 +293,7 @@ export function createPluginEphemeralStorageScope(): PluginStorageOwnerScope {
     return createMemoryScope();
 }
 
-function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorageSnapshot>): PluginStorageOwnerScope {
+function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorageSnapshot>): FileStorageOwnerScope {
     const parseValues = (raw: string) => parseStorageFile(JSON.parse(raw) as unknown, filePath).values;
     async function readValues(useSnapshot = true): Promise<JsonObject> {
         try {
@@ -350,12 +354,18 @@ function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorage
         });
     }
 
-    const scope: PluginStorageOwnerScope = Object.freeze({
+    function readKey<T>(values: JsonObject, key: string): T | null {
+        return Object.prototype.hasOwnProperty.call(values, key) ? cloneJsonValue(values[key] as T) : null;
+    }
+
+    const scope: FileStorageOwnerScope = Object.freeze({
         async get<T = unknown>(key: string): Promise<T | null> {
+            return readKey<T>(await readValues(), key);
+        },
+        async getMany<T = unknown>(keys: readonly string[]): Promise<readonly (T | null)[]> {
+            if (keys.length === 0) return [];
             const values = await readValues();
-            return Object.prototype.hasOwnProperty.call(values, key)
-                ? cloneJsonValue(values[key] as T)
-                : null;
+            return keys.map(key => readKey<T>(values, key));
         },
         async set(key: string, value: unknown): Promise<void> {
             await mutateValues((values) => {
@@ -505,20 +515,23 @@ export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams)
     });
 }
 
+function assertPublicStorageKey(key: string): void {
+    if (key.startsWith(PLUGIN_HOST_STORAGE_KEY_PREFIX)) {
+        throw new PluginContextServiceError(
+            'plugin_storage_reserved_key',
+            `Plugin storage key '${key}' is reserved for the host`,
+        );
+    }
+}
+
 function createStableStorageScope(params: Readonly<{
     scope: PluginStorageOwnerScope;
     consistency: StorageConsistency;
     signal: AbortSignal;
-    isOccurrenceCurrent: () => boolean;
+    assertUsable: (signal?: AbortSignal) => void;
 }>): StorageScopeService {
     const scopeIdentity = Object.freeze({});
-    const assertUsable = (signal?: AbortSignal): void => {
-        throwIfAborted(params.signal);
-        throwIfAborted(signal);
-        if (!params.isOccurrenceCurrent()) {
-            throw new PluginContextServiceError('plugin_generation_stale', 'Plugin storage invocation generation is stale');
-        }
-    };
+    const { assertUsable } = params;
     const assertMutationNotReentrant = (): void => {
         if (pluginStorageTransactionContext.getStore()?.has(scopeIdentity)) {
             throw new PluginContextServiceError(
@@ -535,14 +548,7 @@ function createStableStorageScope(params: Readonly<{
             );
         }
     };
-    const assertPublicKey = (key: string): void => {
-        if (key.startsWith(PLUGIN_HOST_STORAGE_KEY_PREFIX)) {
-            throw new PluginContextServiceError(
-                'plugin_storage_reserved_key',
-                `Plugin storage key '${key}' is reserved for the host`,
-            );
-        }
-    };
+    const assertPublicKey = assertPublicStorageKey;
     const publicTransaction = (transaction: StorageTransaction): StorageTransaction => Object.freeze({
         async get<T extends JsonValue = JsonValue>(key: string, options?: { signal?: AbortSignal }): Promise<T | null> {
             assertPublicKey(key);
@@ -639,6 +645,13 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
 }>): StorageService {
     const storage = createPluginStorageOwner(params);
     const authoritative = Object.freeze({ kind: 'authoritativeSerializable' as const });
+    const assertUsable = (signal?: AbortSignal): void => {
+        throwIfAborted(params.signal);
+        throwIfAborted(signal);
+        if (!params.isOccurrenceCurrent()) {
+            throw new PluginContextServiceError('plugin_generation_stale', 'Plugin storage invocation generation is stale');
+        }
+    };
     const account = params.accountStorage?.bind({
         pluginId: params.pluginId,
         occurrenceId: params.occurrenceId,
@@ -650,7 +663,7 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
         scope: storage.daemon,
         consistency: authoritative,
         signal: params.signal,
-        isOccurrenceCurrent: params.isOccurrenceCurrent,
+        assertUsable,
     });
     const daemonDatabase = params.daemonDatabase?.bind({
         pluginId: params.pluginId,
@@ -660,11 +673,17 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
     }) ?? createUnavailablePluginDaemonDatabaseService('daemon_database_unavailable');
     const daemon: DaemonDatabaseStorageScope = Object.freeze({
         ...daemonKv,
+        async getMany<T extends JsonValue = JsonValue>(keys: readonly string[], options?: { signal?: AbortSignal }) {
+            const selected = [...keys];
+            selected.forEach(assertPublicStorageKey);
+            assertUsable(options?.signal);
+            return await storage.daemon.getMany<T>(selected);
+        },
         database: daemonDatabase.database,
     });
     return Object.freeze({
-        ephemeral: createStableStorageScope({ scope: storage.ephemeral, consistency: authoritative, signal: params.signal, isOccurrenceCurrent: params.isOccurrenceCurrent }),
-        daemonSession: createStableStorageScope({ scope: storage.daemonSession, consistency: authoritative, signal: params.signal, isOccurrenceCurrent: params.isOccurrenceCurrent }),
+        ephemeral: createStableStorageScope({ scope: storage.ephemeral, consistency: authoritative, signal: params.signal, assertUsable }),
+        daemonSession: createStableStorageScope({ scope: storage.daemonSession, consistency: authoritative, signal: params.signal, assertUsable }),
         daemon,
         ...(account ? { account } : {}),
     });

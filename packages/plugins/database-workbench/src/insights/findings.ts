@@ -26,9 +26,9 @@ type FindingRow = Readonly<{ recordKey: string; summary: Summary;
     normalizedShape?: string; omittedTextReason?: string; activity?: DatabaseFindingV1['activity'] }>;
 type StatsResult = Extract<DatabaseOperationResultV1, { operation: 'stats.read' }> | Extract<DatabaseOperationResultV1, { ok: false }>;
 
-function dismissalStorageKey(accountId: string, target: DatabaseFindingsListInputV1['target'], evidenceKey: string): string {
+function dismissalStorageKey(accountId: string, targetKey: string, evidenceKey: string): string {
     return `finding-dismissal/${computeCanonicalDomainSeparatedDigest('happier.database.finding-dismissal.v1', [
-        accountId, workbenchTargetKey(target), evidenceKey,
+        accountId, targetKey, evidenceKey,
     ])}`;
 }
 
@@ -201,19 +201,23 @@ export function createDatabaseInsightProducers(options: Readonly<{
             const result = await read(input, context);
             if (!result.ok) return result;
             const accountId = context.requesterAccount?.accountId;
-            const projected = await Promise.all(result.rows.map(async row => {
-                const { recordKey, summary, object } = row;
-                const entry = { recordKey, summary, ...(object === undefined ? {} : { object }) };
-                if (!accountId) return entry;
+            const entry = ({ recordKey, summary, object }: FindingRow) => ({
+                recordKey, summary, ...(object === undefined ? {} : { object }),
+            });
+            if (!accountId || result.rows.length === 0) {
+                return { ok: true, observation: result.observation, findings: result.rows.map(entry) };
+            }
+            const targetKey = workbenchTargetKey(input.target);
+            const projected = result.rows.map(row => {
                 // Observation events have distinct identities even when the visible evidence is equal.
                 const dismissalKey = computeCanonicalDomainSeparatedDigest('happier.database.finding-content.v1', [
                     result.stats.intervalBasis.bindingKey, result.stats.group, createCanonicalJsonSigningInput(row),
                 ]);
-                const key = dismissalStorageKey(accountId, input.target, dismissalKey);
-                const dismissed = await context.services.storage.daemon.get(key, { signal: context.signal });
-                return dismissed === true ? null : { ...entry, dismissalKey };
-            }));
-            return { ok: true, observation: result.observation, findings: projected.filter(entry => entry !== null) };
+                return { ...entry(row), dismissalKey };
+            });
+            const keys = projected.map(({ dismissalKey }) => dismissalStorageKey(accountId, targetKey, dismissalKey));
+            const dismissed = await context.services.storage.daemon.getMany(keys, { signal: context.signal });
+            return { ok: true, observation: result.observation, findings: projected.filter((_, index) => dismissed[index] !== true) };
         },
         readFinding,
         async readInsightSource(input, context) {
@@ -237,7 +241,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             const accountId = context.requesterAccount?.accountId;
             if (!accountId) throw new PluginError({ code: 'plugin_service_unavailable' });
             await options.admit({ input: { operation: 'describe', target }, context, access: 'read' });
-            await context.services.storage.daemon.set(dismissalStorageKey(accountId, target, dismissalKey), true, { signal: context.signal });
+            await context.services.storage.daemon.set(dismissalStorageKey(accountId, workbenchTargetKey(target), dismissalKey), true, { signal: context.signal });
             return { ok: true };
         },
         async buildInsightBrief(input, context) {

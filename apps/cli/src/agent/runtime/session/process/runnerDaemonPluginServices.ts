@@ -1160,6 +1160,14 @@ export async function prepareRunnerDaemonPluginServices(
     // second SQLite owner across this process boundary.
     const daemonStorage: DaemonDatabaseStorageScope = Object.freeze({
         ...createStorageScope('daemon'),
+        async getMany<T extends JsonValue = JsonValue>(keys: readonly string[], options?: { signal?: AbortSignal }) {
+            assertAvailable('storage');
+            return await dispatch<readonly (T | null)[]>({
+                kind: 'plugin_storage.get_many_v1',
+                ...requestBase(),
+                keys: [...keys],
+            }, options?.signal ? { signal: options.signal } : undefined);
+        },
         async database(): Promise<never> {
             assertAvailable('storage');
             throw new PluginError({

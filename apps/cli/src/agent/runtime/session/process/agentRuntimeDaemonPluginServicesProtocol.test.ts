@@ -48,6 +48,7 @@ const retainedRunnerOperationClassification = [
             'plugin_services.close_v1',
             'plugin_logger.write_v1',
             'plugin_storage.get_v1',
+            'plugin_storage.get_many_v1',
             'plugin_storage.set_v1',
             'plugin_storage.delete_v1',
             'plugin_storage.list_v1',

@@ -166,6 +166,7 @@ function daemonStorageScope(code?: string, diagnostic?: PluginServiceUnavailable
     const fail = unavailableMethod('storage', code, diagnostic);
     return Object.freeze({
         ...scope,
+        getMany: fail,
         database: fail,
     });
 }

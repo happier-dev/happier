@@ -43,6 +43,8 @@ import {
     resolveNativeExecutableForHost,
 } from '@/plugins/runtime/invocation/services/exec';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
 import { createPublicAcpManagedDependencies, createPublicAcpSystemTools, resolveAcpTransportLaunch } from '@/agent/acp/runtime/launch/acpTransportLaunch';
 import {
     createPluginInvocationServicesFromDescriptors,
@@ -363,6 +365,9 @@ it('delivers admitted download bytes through the runner bridge and preserves cus
 function unavailableDaemonDatabaseScope(scope: StorageScopeService): DaemonDatabaseStorageScope {
     return Object.freeze({
         ...scope,
+        async getMany(): Promise<never> {
+            throw new Error('daemon snapshot reads were not expected by this runner service fixture');
+        },
         async database(): Promise<never> {
             throw new Error('daemon database was not expected by this runner service fixture');
         },
@@ -459,6 +464,36 @@ function isWireRecord(
 }
 
 describe('runner daemon PluginServices host', () => {
+    it('serves exact daemon KV snapshot reads from the runner through the bound store', async () => withTempDir('runner-daemon-kv-', async happyHomeDir => {
+        const unavailable = createUnavailablePluginServices();
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            const storage = createStablePluginStorageService({
+                paths, pluginId: 'fixture.plugin', occurrenceId: 'generation-1', signal, isOccurrenceCurrent: () => true,
+            });
+            const services = { ...unavailable, storage, availability: (id: PluginServiceId) => id === 'storage'
+                ? { status: 'available' as const } : unavailable.availability(id) };
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1',
+                signal: new AbortController().signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            await services.storage.daemon.set('dismissed', true);
+            await expect(services.storage.daemon.getMany(['neighbor', 'dismissed', 'dismissed'])).resolves.toEqual([null, true, true]);
+            await expect(services.storage.daemon.getMany(['@happier/reserved']))
+                .rejects.toMatchObject({ code: 'plugin_storage_reserved_key' });
+        } finally { await host.dispose(); }
+    }));
+
     it('keeps saved-secret reads, inline intent and shared-save refusal in captured Account custody', async () => {
         let nativeReads = 0;
         const source = await createSecretSourceHostFixture({ runtime: { async acquire() {

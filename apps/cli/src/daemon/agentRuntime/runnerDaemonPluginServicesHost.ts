@@ -1435,6 +1435,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operationOptions,
                     ),
                 );
+            case 'plugin_storage.get_many_v1':
+                return result(operation, await services.storage.daemon.getMany(operation.keys, operationOptions));
             case 'plugin_storage.set_v1':
                 await storageScope(operation.scope).set(
                     operation.key,

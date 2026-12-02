@@ -15,11 +15,12 @@ const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected', engine: 's
     placement: { serverId: 'server', accountId: 'alice', machineId: 'machine', installationId: 'installation' } };
 export const invocation = { chosenMachine: { machineId: 'machine', installationId: 'installation' } };
 
-export async function createNativeFindingFixture() {
+export async function createNativeFindingFixture(tableCount = 2) {
     const directory = await mkdtemp(join(tmpdir(), 'dbw-findings-'));
     const path = join(directory, 'selected.sqlite');
     const db = openSqliteDatabaseSync(path);
     db.exec('CREATE TABLE first(id INTEGER); CREATE TABLE second(id INTEGER); CREATE INDEX first_a ON first(id); CREATE INDEX first_b ON first(id)');
+    for (let index = 2; index < tableCount; index++) db.exec(`CREATE TABLE fixture_${index}(id INTEGER)`);
     db.close();
     let sqlReads = 0;
     const resolve = async () => {

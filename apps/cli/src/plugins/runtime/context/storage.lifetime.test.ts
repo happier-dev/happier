@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -11,7 +11,43 @@ import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { createDaemonPluginSecretCustodyRouter, createDeclaredPluginSecretsService } from './secrets';
 import { createPluginStorageOwner, createStablePluginStorageService } from './storage';
 
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, stat: vi.fn(actual.stat) };
+});
+
 describe('daemon storage read cost', () => {
+    it('checks one snapshot for 50 exact keys and observes a replaced dismissal file', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-storage-selection-'));
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const pluginId = 'acme.plugin';
+        const file = join(paths.storageDir, pluginId, 'daemon.v1.json');
+        const storage = createStablePluginStorageService({
+            paths, pluginId, occurrenceId: 'selection', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        }).daemon;
+        const keys = Array.from({ length: 49 }, (_, index) => `finding/target/content-${index}`).concat('constructor');
+        const replace = async (dismissed: string) => await writeJsonAtomic(file, {
+            t: 'happier_plugin_storage_scope_v1',
+            values: { [dismissed]: true, 'finding/other-target/content-0': true },
+        });
+        const statSelection = () => vi.mocked(stat).mock.calls.filter(([path]) => path === file).length;
+        try {
+            await replace(keys[0]!);
+            vi.mocked(stat).mockClear();
+            expect(await storage.getMany(keys)).toEqual(keys.map((_, index) => index === 0 ? true : null));
+            expect(statSelection()).toBe(1);
+            await replace(keys[1]!);
+            expect(await storage.getMany(keys)).toEqual(keys.map((_, index) => index === 1 ? true : null));
+            expect(statSelection()).toBe(2);
+            await expect(storage.getMany(['finding/target/content-1', '@happier/private']))
+                .rejects.toMatchObject({ code: 'plugin_storage_reserved_key' });
+            expect(await storage.getMany([])).toEqual([]);
+            expect(statSelection()).toBe(2);
+        } finally {
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('parses one unchanged file across invocation readers and observes an external atomic replacement', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-storage-read-'));
         const paths = resolvePluginStorePaths({ happyHomeDir });

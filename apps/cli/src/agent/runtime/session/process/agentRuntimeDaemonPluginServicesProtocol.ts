@@ -631,6 +631,12 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         key: BoundedIdSchema,
     })),
     lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_storage.get_many_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        keys: z.array(BoundedIdSchema),
+    })),
+    lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_storage.set_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
