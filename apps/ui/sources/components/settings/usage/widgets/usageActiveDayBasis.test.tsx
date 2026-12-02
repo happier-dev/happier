@@ -97,7 +97,7 @@ it('keeps the Recap caption to its name and measure when tokens were added up fr
   const calendar = slice.howYouWork!.agentCalendar!;
   const partsSlice = { ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: { ...calendar,
     periodSummary: { ...calendar.periodSummary, totals: { ...calendar.periodSummary.totals, tokensFromParts: true as const } } } } };
-  const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} slice={partsSlice} model={{ ...props.model, slice: partsSlice }} id="usage_recap" />} />);
+  const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} slice={partsSlice} id="usage_recap" />} />);
   const caption = screen.findByType(WidgetFrame).props.source;
   expect(caption).toContain(t('usage.board.charts.activeBasis_tokens'));
   expect(caption).not.toContain(t('usage.board.page.tokensFromParts'));

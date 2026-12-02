@@ -151,7 +151,8 @@ function normalizeScopedUsageIdentityFields(row: ScopedUsageIdentityFields, read
 function normalizeScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(
     row: Row, readSubject: typeof readNativeSubject,
 ): Omit<Row, keyof ScopedUsageIdentityFields> & AdmittedScopedUsageIdentityFields {
-    return { ...row, ...normalizeScopedUsageIdentityFields(row, readSubject) };
+    const { agentId, metadata, accountingEvidence, ...remaining } = row;
+    return { ...remaining, ...normalizeScopedUsageIdentityFields({ agentId, metadata, accountingEvidence }, readSubject) };
 }
 
 /** Normalize historical identity and coverage without token or monetary row bodies. */

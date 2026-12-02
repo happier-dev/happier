@@ -162,11 +162,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
         let credentialReads = 0;
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
             const response = await observeTransactions(tx => {
-                const findUnique = tx.serviceAccountToken.findUnique.bind(tx.serviceAccountToken);
-                tx.serviceAccountToken.findUnique = ((args: Parameters<typeof findUnique>[0]) => {
-                    credentialReads++;
-                    return findUnique(args);
-                }) as typeof tx.serviceAccountToken.findUnique;
+                const delegate = tx.serviceAccountToken;
+                delegate.findUnique = new Proxy(delegate.findUnique, {
+                    apply(target, _receiver, args) {
+                        credentialReads++;
+                        return Reflect.apply(target, delegate, args);
+                    },
+                });
             }, () => app.inject({ method: "POST", url: route, headers, payload }));
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ success: true, source: { status: "linked" } });

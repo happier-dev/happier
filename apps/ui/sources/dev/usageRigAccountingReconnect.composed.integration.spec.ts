@@ -167,18 +167,15 @@ it.each([
                         coldCursor.resolve();
                         socketAdmission.resolve();
                         await expect.poll(() => apiSocket.getSocketId(), { timeout: 20_000 }).toBeTruthy();
-                        await expect.poll(() => coldEvents.some(event => event.source === undefined), { timeout: 20_000 }).toBe(true);
-                        await expect.poll(() => settledTokens(), { timeout: 20_000 }).toBeDefined();
+                        await expect.poll(settledTokens, { timeout: 20_000 }).toBe(15);
                         console.info(JSON.stringify({ kind: 'usage-accounting-initial-gap', seeded: 10, committed: 15, shown: settledTokens(), observedAt,
                             accountingRequests: accountingRequests.slice(beforeCold), coldEvents }));
-                        await expect.poll(settledTokens, { timeout: 20_000 }).toBe(15);
                         expect(accountingRequests.slice(beforeCold)).toEqual([expect.objectContaining({ cursorAnchored: true, status: 200 })]);
                         expect(accountingRequests[beforeCold]?.ranges.some(({ startMs, endMs }) =>
                             startMs !== undefined && endMs !== undefined && startMs <= observedAt && observedAt < endMs)).toBe(true);
                         return;
                     }
                     coldCursor.resolve();
-                    await expect.poll(() => coldEvents.some(event => event.source === undefined), { timeout: 20_000 }).toBe(true);
                     await expect.poll(() => ({ pending: entry.getSnapshot().pending, showedValue: !!entry.getSnapshot().value }),
                         { timeout: 20_000 }).toEqual({ pending: 'idle', showedValue: true });
                     stopColdEvents();

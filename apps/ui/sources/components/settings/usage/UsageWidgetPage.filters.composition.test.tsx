@@ -3639,9 +3639,10 @@ describe('Usage tab read budgets', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         publishAppliedActiveServerRuntimeAvailability(true);
         const surface: WidgetSurfaceRefV1 = { ...scope, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId } };
-        const { flattenWidgetLayoutWidgetsV1 } = await import('@happier-dev/protocol/widgets');
+        const { flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema } = await import('@happier-dev/protocol/widgets');
         const costs = createUsageWidgetPresets().find(preset => preset.id === layoutId)!;
-        const costCard = flattenWidgetLayoutWidgetsV1(costs.items).find(({ instance }) => instance.definition.id === 'usage_cost_facts')!;
+        const costCard = flattenWidgetLayoutWidgetsV1(WidgetLayoutItemsV1Schema.parse(costs.items)).find(({ instance }) =>
+            instance.definition.kind === 'builtin' && instance.definition.id === 'usage_cost_facts')!;
         const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: Array.from({ length: visibleCards }, (_, index) => ({
             ...costCard, instance: { ...costCard.instance, id: `cost-card-${index}` },
         })) });
