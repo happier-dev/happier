@@ -58,17 +58,6 @@ type HomeDeploymentReceiptCompletion = Readonly<{
 }>;
 
 /**
- * Observers of the content-free Account-change wake this owner already receives
- * on each Home socket.
- *
- * This is an observation seam over the existing wake, not a second
- * synchronization system: visible observers may demand the incumbent Home
- * connection, but start no cursor and replay no domain events. It promises no
- * delivery or ordering beyond the wake itself.
- * Account-scoped projections that are fully reconstructible (Home governance,
- * Teams, Follow preferences) use it to invalidate the exact Home and refetch.
- */
-/**
  * A focused Home's Artifact socket push precedes its classified `/v2/changes`
  * feed page, which carries exact `artifactKinds`. Consumers that classify by
  * Artifact kind wait for that feed page instead of firing on the raw socket push.
@@ -82,6 +71,17 @@ export function isArtifactWakeAwaitingClassifiedFeed(
         && event.changeKinds[0] === 'artifact';
 }
 
+/**
+ * Observers of the content-free Account-change wake this owner already receives
+ * on each Home socket.
+ *
+ * This is an observation seam over the existing wake, not a second
+ * synchronization system: visible observers may demand the incumbent Home
+ * connection, but start no cursor and replay no domain events. It promises no
+ * delivery or ordering beyond the wake itself.
+ * Account-scoped projections that are fully reconstructible (Home governance,
+ * Teams, Follow preferences) use it to invalidate the exact Home and refetch.
+ */
 export type HomeAccountChangeEvent = Readonly<{
     serverId: string;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */

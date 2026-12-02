@@ -7,8 +7,7 @@ import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelecto
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
-import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { accountChangeKindsAffectWorkflowTriggers } from '@/sync/runtime/orchestration/changesPlanner';
+import { readHomeAccountReadRevision, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 
@@ -33,6 +32,8 @@ type SharedAttachedEntry = {
         controller: AbortController;
         subscribers: number;
         forceRefresh: boolean;
+        readRevision: number;
+        changeSignal: object | number;
     } | null;
     listeners: Set<(page: AttachedTriggerPage) => void>;
 };
@@ -46,10 +47,7 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
         sharedAttachedPagesByLifetime.set(lifetime, byQuery);
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
-            if (isArtifactWakeAwaitingClassifiedFeed(event)
-                || event.workflowTriggersAffect === false
-                || (event.workflowTriggersAffect === undefined && event.changeKinds !== undefined
-                    && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))) return;
+            if (event.workflowTriggersAffect === false) return;
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (!entries) return;
             for (const entry of entries.values()) entry.stale = true;
@@ -219,10 +217,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, accountLifetime.scope.serverId)) return;
             // Consume the producer's admitted source/definition decision, including mixed pages.
-            if (isArtifactWakeAwaitingClassifiedFeed(event)
-                || event.workflowTriggersAffect === false
-                || (event.workflowTriggersAffect === undefined && event.changeKinds !== undefined
-                    && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))) return;
+            if (event.workflowTriggersAffect === false) return;
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
         const retirement = accountLifetime.onRetire(unsubscribe);
@@ -278,8 +273,12 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
         if (sharedEntry && cursor === undefined) {
+            const currentReadRevision = readHomeAccountReadRevision((sharedLifetime ?? lifetime).scope.serverId);
             const forceRefresh = attempt.revision > 0 || (shareAttachedPage && sharedEntry.stale);
-            if (sharedEntry.inFlight && (!forceRefresh || sharedEntry.inFlight.forceRefresh)) {
+            if (sharedEntry.inFlight
+                && sharedEntry.inFlight.readRevision === currentReadRevision
+                && sharedEntry.inFlight.changeSignal === changeSignal
+                && (!forceRefresh || sharedEntry.inFlight.forceRefresh)) {
                 joinedInFlight = sharedEntry.inFlight;
                 joinedInFlight.subscribers += 1;
                 readPromise = joinedInFlight.promise;
@@ -289,6 +288,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                     controller: sharedController,
                     subscribers: 1,
                     forceRefresh,
+                    readRevision: currentReadRevision,
+                    changeSignal,
                     promise: listWorkflowTriggerPage(pageRequest, { signal: sharedController.signal, context, accountLifetime: sharedLifetime ?? lifetime, retainFocusedSettlement }),
                 };
                 sharedEntry.inFlight = inFlight;

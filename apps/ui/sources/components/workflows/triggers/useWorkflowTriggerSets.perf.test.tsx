@@ -45,7 +45,8 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         workflowTriggerSetIdsByQuery: {},
         workflowTriggerSetsById: {},
         workflowTriggerChanges: { version: 0, byQuery: {}, managedRestatements: {} },
-        selectFocusedAccountTriggerRevision: () => 1,
+        focusedTriggerRevision: 1,
+        selectFocusedAccountTriggerRevision: (state: { focusedTriggerRevision: number }) => state.focusedTriggerRevision,
         hasSettledFocusedAccountTriggerRead: () => mocks.settledFocusedRead,
     }));
     return { storage: store, getStorage: () => store };
@@ -59,6 +60,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
     };
 });
 
+const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
 
 function createLifetime(serverId: string, accountId: string): ServerAccountScopeLifetime {
@@ -375,7 +377,58 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         activeLifetime.retire();
     });
 
-    it('does not mark warm attachedPage stale on pre-feed Artifact pushes or classified non-trigger changeKinds (W8-FIN-02)', async () => {
+    it('does not join a pre-invalidation in-flight walk when a trigger invalidation arrives mid-walk (SEC63 M1)', async () => {
+        const activeLifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = activeLifetime;
+        mocks.settledFocusedRead = false;
+        getStorage().setState({ focusedTriggerRevision: 1 });
+
+        let firstSignal: AbortSignal | undefined;
+        let resolveFirst!: (value: unknown) => void;
+        let resolveSecond!: (value: unknown) => void;
+        let callIndex = 0;
+        mocks.listWorkflowTriggerPage.mockImplementation((_req: unknown, opts?: { signal?: AbortSignal }) => {
+            callIndex += 1;
+            const currentCall = callIndex;
+            if (currentCall === 1) {
+                firstSignal = opts?.signal;
+                return new Promise((resolve, reject) => {
+                    opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                    resolveFirst = resolve;
+                });
+            }
+            return new Promise((resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                resolveSecond = resolve;
+            });
+        });
+
+        const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(firstSignal?.aborted).toBe(false);
+
+        // An invalidation arrives while Walk 1 is still in flight.
+        await React.act(async () => {
+            getStorage().setState({ focusedTriggerRevision: 2 });
+        });
+        await flushHookEffects({ cycles: 2 });
+
+        // Must NOT join the pre-invalidation walk; must start Walk 2 and abort Walk 1 on the deferred tick.
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(2);
+        expect(firstSignal?.aborted).toBe(true);
+
+        resolveFirst({ sets: [] });
+        resolveSecond({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+        expect(hook.getCurrent().status).toBe('ready');
+
+        await hook.unmount();
+        getStorage().setState({ focusedTriggerRevision: 1 });
+        activeLifetime.retire();
+    });
+
+    it('does not mark warm attachedPage stale when producer marks workflowTriggersAffect false (W8-FIN-02)', async () => {
         const lifetime = createLifetime('home-1', 'acc-1');
         mocks.activeLifetime = lifetime;
         mocks.listWorkflowTriggerPage.mockResolvedValue({ sets: [], attached: [], nextCursor: null, skippedNotSharedCount: 1 });
@@ -386,11 +439,11 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
         await first.unmount();
 
-        // Pre-feed Artifact push (awaiting classified feed) and non-trigger classified kinds must not stale the entry.
+        // Producer-decided workflowTriggersAffect: false (e.g. pre-feed Artifact push or non-trigger kinds) must not stale.
         for (const listener of [...mocks.homeAccountChangeListeners]) {
-            listener({ serverId: 'home-1', source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
-            listener({ serverId: 'home-1', changeKinds: ['session'] });
-            listener({ serverId: 'home-1', changeKinds: ['machine'] });
+            listener({ serverId: 'home-1', source: 'socket', changesCatchUp: true, changeKinds: ['artifact'], workflowTriggersAffect: false });
+            listener({ serverId: 'home-1', changeKinds: ['session'], workflowTriggersAffect: false });
+            listener({ serverId: 'home-1', changeKinds: ['machine'], workflowTriggersAffect: false });
         }
 
         const second = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
