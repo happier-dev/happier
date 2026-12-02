@@ -47,6 +47,7 @@ const { publishMachineInventoryForTest } =
   await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { t: translate } = await import('@/text');
+const { DeploymentApprovalReviewV1Schema } = await import('@happier-dev/protocol/deployments/deploymentReviewV1');
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
@@ -878,6 +879,95 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
       await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
         .toEqual(['deployments.deploy']));
+      expect(deployed).toEqual([]);
+      await act(async () => frame().press());
+      await settle(() => expect(deployed).toHaveLength(1));
+      await settle(() => expect(frame().step).toBe('deploying'));
+      // One review: nothing opened a dialog over the wizard for it.
+      expect(modalShow.mock.calls.length).toBe(shownBefore);
+      await screen.unmount();
+    } finally { modalShow.mockRestore(); standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it.each(['machineReview', 'several'] as const)('the inline ask names every new fact and opens a Machine review by default (SEC-BATCH-7 L1/L2: %s)', async variant => {
+    const serverId = await homes.addHome({ name: 'Deploy review', serverUrl: `https://draft-steps-deploy-facts-${variant}.test`,
+      accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const deployed: unknown[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    const { Modal } = await import('@/modal');
+    const modalShow = vi.spyOn(Modal, 'show');
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+              DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      // The controller carries Deploy's review back to the press that asked for it (its steps and technical details).
+      const actions = { ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: variant === 'machineReview' ? { actionId: 'deployments.deploy', actionArgs: input,
+              deploymentReview: DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+                environment: { id: 'created-environment', name: 'Production' },
+                revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: 'runtime',
+                services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
+                  healthcheck: 'configured', ports: [], mounts: [] }],
+                risks: [{ kind: 'privileged', service: 'web' }],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) }
+              : { actionId: 'deployments.deploy', actionArgs: input, teamCredentialSources: [{ teamId: 'team' }],
+                hostReviewedChildren: { children: [{ action: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
+                  role: 'deploy.source', input: { machineId: 'elsewhere', projectSourceId: 'created-project' } }] } },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          deployed.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        },
+      } as typeof real;
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+      const shownBefore = modalShow.mock.calls.length;
+      await act(async () => { void frame().press(); });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      if (variant === 'machineReview') {
+        // What the press answers (services, risks, ports) stands open under the line, without a press on Technical details.
+        expect(frame().status).toBe(translate('newApp.deploy.askMachineReview'));
+        expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId)).toEqual(['deployments.deploy']);
+      } else {
+        // Each fact by name, never the generic line.
+        const status = frame().status ?? '';
+        expect(status.startsWith(translate('newApp.deploy.askTeamCredential'))).toBe(true);
+        expect(status).toContain(translate('newApp.deploy.askOtherMachine', { machine: translate('approvals.machineNotKnown') }));
+        expect(status).not.toContain(translate('newApp.deploy.askOther'));
+        expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
+      }
       expect(deployed).toEqual([]);
       await act(async () => frame().press());
       await settle(() => expect(deployed).toHaveLength(1));

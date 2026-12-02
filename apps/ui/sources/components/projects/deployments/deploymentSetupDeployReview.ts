@@ -67,79 +67,68 @@ export function setupShowedDeployReview(
   request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
   shown: DeploySetupFacts,
 ): boolean {
-  return readDeployReviewNews(request, shown) === null;
+  return readDeployReviewNews(request, shown).length === 0;
 }
 
 /**
- * What the carried review names that Setup did not show, by the same rule as {@link setupShowedDeployReview}: null when
- * Setup showed everything, the provider notice when that is the new fact, and `other` for any other new fact. The inline
- * ask says it in one line (R7 #2); the decision to ask is this rule's alone.
+ * One fact the carried review names that Setup did not show. `other` is only what this reader cannot attribute (another
+ * Action, another Environment or link, a preview key or review shape it does not know).
  */
-export type DeployReviewNews = Readonly<{ kind: 'providerNotice'; notice: string }> | Readonly<{ kind: 'other' }>;
+export type DeployReviewFact =
+  | Readonly<{ kind: 'other' }>
+  | Readonly<{ kind: 'teamCredential' }>
+  | Readonly<{ kind: 'otherMachine'; machineIds: readonly string[] }>
+  | Readonly<{ kind: 'machineReview' }>
+  | Readonly<{ kind: 'controller'; machineId: string }>
+  | Readonly<{ kind: 'delivery' }>
+  | Readonly<{ kind: 'repositoryAccess' }>
+  | Readonly<{ kind: 'providerNotice'; notice: string }>
+  | Readonly<{ kind: 'productionBranch' }>;
 
-const OTHER_NEWS: DeployReviewNews = { kind: 'other' };
-
+/**
+ * Every fact the carried review names that Setup did not show, by the same rule as {@link setupShowedDeployReview}:
+ * empty when Setup showed everything. The inline ask names each one (R7 #2, SEC-BATCH-7 L1/L2); the decision to ask is
+ * this rule's alone (asks exactly when the list is not empty).
+ */
 export function readDeployReviewNews(
   request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
   shown: DeploySetupFacts,
-): DeployReviewNews | null {
-  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return OTHER_NEWS;
+): readonly DeployReviewFact[] {
+  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return [{ kind: 'other' }];
   const input = readRecord(request.input);
-  if (
-    input.environmentId !== shown.environmentId ||
-    input.targetLinkId !== shown.targetLinkId
-  )
-    return OTHER_NEWS;
+  if (input.environmentId !== shown.environmentId || input.targetLinkId !== shown.targetLinkId) return [{ kind: 'other' }];
   const preview = readRecord(request.preview);
-  if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return OTHER_NEWS;
-  if (
-    Array.isArray(preview.teamCredentialSources) &&
-    preview.teamCredentialSources.length > 0
-  )
-    return OTHER_NEWS;
+  if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return [{ kind: 'other' }];
+  const facts: DeployReviewFact[] = [];
+  if (Array.isArray(preview.teamCredentialSources) && preview.teamCredentialSources.length > 0) {
+    facts.push({ kind: 'teamCredential' });
+  }
   const steps = readApprovalIncludedSteps(request.preview);
-  if (preview.hostReviewedChildren !== undefined && steps.length === 0)
-    return OTHER_NEWS;
-  if (
-    steps.some(
-      (step) =>
-        step.machineIds !== null &&
-        step.machineIds.some((id) => id !== shown.machineId),
-    )
-  )
-    return OTHER_NEWS;
-  if (preview.deploymentReview === undefined) return null;
+  if (preview.hostReviewedChildren !== undefined && steps.length === 0) return [...facts, { kind: 'other' }];
+  const elsewhere = [...new Set(steps.flatMap(step => step.machineIds ?? []).filter(id => id !== shown.machineId))];
+  if (elsewhere.length > 0) facts.push({ kind: 'otherMachine', machineIds: elsewhere });
+  if (preview.deploymentReview === undefined) return facts;
   // A Machine's own review (services, risks, storage, ports) comes from inspecting what Create made: always new.
-  if (
-    DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success
-  )
-    return OTHER_NEWS;
-  const platform = PlatformDeployReviewSchema.safeParse(
-    preview.deploymentReview,
-  );
-  if (!platform.success) return OTHER_NEWS;
+  if (DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success) {
+    return [...facts, { kind: 'machineReview' }];
+  }
+  const platform = PlatformDeployReviewSchema.safeParse(preview.deploymentReview);
+  if (!platform.success) return [...facts, { kind: 'other' }];
   const review = platform.data;
-  if (review.controllerMachineId !== shown.machineId) return OTHER_NEWS;
-  if (
-    shown.sourceMethod !== undefined &&
-    review.sourceMethod !== undefined &&
-    review.sourceMethod !== shown.sourceMethod
-  )
-    return OTHER_NEWS;
-  if (
-    review.platform.repositoryAccess &&
-    review.platform.repositoryAccess.status !== 'ready'
-  )
-    return OTHER_NEWS;
+  if (review.controllerMachineId !== shown.machineId) facts.push({ kind: 'controller', machineId: review.controllerMachineId });
+  if (shown.sourceMethod !== undefined && review.sourceMethod !== undefined && review.sourceMethod !== shown.sourceMethod) {
+    facts.push({ kind: 'delivery' });
+  }
+  if (review.platform.repositoryAccess && review.platform.repositoryAccess.status !== 'ready') {
+    facts.push({ kind: 'repositoryAccess' });
+  }
   const native = review.platform.preparedNative;
-  if (native?.reviewNotice && native.reviewNotice !== shown.renderedProviderNotice)
-    return { kind: 'providerNotice', notice: native.reviewNotice };
+  if (native?.reviewNotice && native.reviewNotice !== shown.renderedProviderNotice) {
+    facts.push({ kind: 'providerNotice', notice: native.reviewNotice });
+  }
   const branch = native?.productionBranchOutcome;
-  if (
-    branch &&
-    (branch.status !== 'set' ||
-      (shown.ref !== null && branch.branch !== shown.ref))
-  )
-    return OTHER_NEWS;
-  return null;
+  if (branch && (branch.status !== 'set' || (shown.ref !== null && branch.branch !== shown.ref))) {
+    facts.push({ kind: 'productionBranch' });
+  }
+  return facts;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import {
   readDeployReviewNews,
@@ -84,6 +85,16 @@ function platformPreview(
     ...overrides.preview,
   };
 }
+const REPOSITORY = { kind: 'github', deployment: 'https://github.com', repository: 'hapier-qa/field-guide-site' };
+/** A Machine target's inspected review (deploymentReviewV1), as a Compose deploy carries it. */
+const machineReview = () => DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+  environment: { id: 'env-1', name: 'Production' },
+  revision: { kind: 'stored', contentRevision: 2, composeDigest: `sha256:${'c'.repeat(64)}` },
+  machineId: 'builder',
+  services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null },
+    restartPolicy: 'unless-stopped', healthcheck: 'configured', ports: [], mounts: [] }],
+  risks: [{ kind: 'privileged', service: 'web' }],
+  target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
 const ask = (preview: unknown, actionInput: unknown = input) =>
   setupShowedDeployReview(
     { actionId: 'deployments.deploy', input: actionInput, preview },
@@ -103,15 +114,35 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     expect(setupShowedDeployReview(request(`${notice} New provider conditions apply.`), shown)).toBe(false);
   });
 
-  it('names what Setup did not show, so the inline ask can say it in one line (R7 #2)', () => {
+  it('names every fact Setup did not show, so the inline ask can say each one (R7 #2, SEC-BATCH-7 L1/L2)', () => {
     const notice = 'Uploads build on the controller using the pinned toolchain.';
-    const withNotice = platformPreview({ platform: { preparedNative: { projectName: 'field-guide-site', reviewNotice: notice } } });
     const read = (preview: unknown, shown: DeploySetupFacts = SHOWN) =>
       readDeployReviewNews({ actionId: 'deployments.deploy', input, preview }, shown);
-    expect(read(withNotice)).toEqual({ kind: 'providerNotice', notice });
-    expect(read(withNotice, { ...SHOWN, renderedProviderNotice: notice })).toBeNull();
-    expect(read(platformPreview({ review: { controllerMachineId: 'other' } }))).toEqual({ kind: 'other' });
-    expect(read(platformPreview())).toBeNull();
+    const withNotice = platformPreview({ platform: { preparedNative: { projectName: 'field-guide-site', reviewNotice: notice } } });
+    expect(read(withNotice)).toEqual([{ kind: 'providerNotice', notice }]);
+    expect(read(withNotice, { ...SHOWN, renderedProviderNotice: notice })).toEqual([]);
+    expect(read(platformPreview())).toEqual([]);
+    // A new notice no longer hides a kept production branch, missing Git access or a step on another Machine.
+    const several = platformPreview({
+      stepMachineId: 'elsewhere',
+      platform: {
+        repositoryAccess: { status: 'needsGitAccess', repository: REPOSITORY },
+        preparedNative: { projectName: 'field-guide-site', reviewNotice: notice,
+          productionBranchOutcome: { status: 'set', branch: 'release' } },
+      },
+    });
+    expect(read(several)).toEqual([
+      { kind: 'otherMachine', machineIds: ['elsewhere'] },
+      { kind: 'repositoryAccess' },
+      { kind: 'providerNotice', notice },
+      { kind: 'productionBranch' },
+    ]);
+    expect(read(platformPreview({ review: { controllerMachineId: 'other' } }))).toEqual([{ kind: 'controller', machineId: 'other' }]);
+    // A Machine's own inspected review (services, risks, ports) is its own fact.
+    expect(read({ actionId: 'deployments.deploy', actionArgs: input, deploymentReview: machineReview() }).map(fact => fact.kind))
+      .toEqual(['machineReview']);
+    // Only what this reader cannot attribute stays generic.
+    expect(read({ ...platformPreview(), unknownFact: true })).toEqual([{ kind: 'other' }]);
   });
 
   it('Setup’s press answers a platform deploy whose every fact was on Setup: the link it made, its Machine, delivery and branch', () => {
@@ -184,11 +215,7 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
           platform: {
             repositoryAccess: {
               status: 'needsGitAccess',
-              repository: {
-                provider: 'github',
-                owner: 'hapier-qa',
-                name: 'field-guide-site',
-              },
+              repository: REPOSITORY,
             },
           },
         }),
@@ -209,19 +236,7 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
 
   it('a Machine’s inspected review (services, risks) is always new; another Action never counts', () => {
     expect(
-      ask({
-        deploymentReview: {
-          health: { kind: 'none' },
-          inspection: 'complete',
-          services: [],
-          risks: [{ kind: 'privileged', service: 'web' }],
-          target: {
-            engine: 'native',
-            requiresAwakeComputerAndDockerDesktop: false,
-            domains: 'notDetermined',
-          },
-        },
-      }),
+      ask({ deploymentReview: machineReview() }),
     ).toBe(false);
     expect(
       setupShowedDeployReview(

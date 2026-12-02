@@ -39,7 +39,7 @@ import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
-import { readDeployReviewNews, type DeployReviewNews } from './deploymentSetupDeployReview';
+import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentName } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
@@ -214,6 +214,36 @@ async function deployCreatedEnvironment(input: Readonly<{
   }
 }
 
+/**
+ * The inline ask's one line (SEC-BATCH-7 L1/L2): each fact Setup did not show, in the person's words, consequences first
+ * and the provider's own notice last. A lone notice reads "<platform> · <notice>"; only a review with nothing this
+ * reader can name says to check the details.
+ */
+function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly<{
+  platform: string | null; branch: string | null; machineName: (machineId: string) => string;
+}>): Readonly<{ title: string; reason: string | null }> {
+  const named = facts.flatMap((fact): string[] => {
+    switch (fact.kind) {
+      case 'teamCredential': return [t('newApp.deploy.askTeamCredential')];
+      case 'otherMachine': return [t('newApp.deploy.askOtherMachine', { machine: fact.machineIds.map(context.machineName).join(', ') })];
+      case 'controller': return [t('newApp.deploy.askController', { machine: context.machineName(fact.machineId) })];
+      case 'delivery': return [t('newApp.deploy.askDelivery')];
+      case 'repositoryAccess': return [t('newApp.deploy.askRepositoryAccess')];
+      case 'productionBranch': return [context.branch ? t('newApp.deploy.askBranch', { branch: context.branch })
+        : t('newApp.deploy.askBranchUnconfirmed')];
+      case 'machineReview': return [t('newApp.deploy.askMachineReview')];
+      case 'providerNotice': case 'other': return [];
+    }
+  });
+  const notice = facts.find(fact => fact.kind === 'providerNotice')?.notice ?? null;
+  if (named.length === 0) {
+    return notice ? { title: context.platform ?? t('projects.deployments.platformLink.platform'), reason: notice }
+      : { title: t('newApp.deploy.askOther'), reason: null };
+  }
+  const rest = [...named.slice(1), ...(notice ? [notice] : [])];
+  return { title: named[0]!, reason: rest.length > 0 ? rest.join(' · ') : null };
+}
+
 const DEFAULT_COMPOSE_PATH = 'compose.yaml';
 /** The own-server target is the catalog's own identity, so a suggested `targetId` resolves to the Machine card as is. */
 const OWN_SERVER_TARGET = OWN_SERVER_DEPLOYMENT_TARGET_V1.id;
@@ -328,14 +358,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A fresh Machine's setup questions open behind Setup's one-line prerequisite (lab deploy-target-step r4/r5).
     const [hostSetupOpen, setHostSetupOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
-    // When Deploy's carried review must ask (R7 #2): what is new, said in one line; its facts wait behind Details.
-    const [deployAsk, setDeployAsk] = React.useState<Readonly<{ news: DeployReviewNews | { kind: 'existingEnvironment' };
+    // When Deploy's carried review must ask (R7 #2): every fact Setup did not show, named in one line (SEC-BATCH-7 L1/L2);
+    // Use <Environment> asks because that Environment's own settings were never on Setup.
+    const [deployAsk, setDeployAsk] = React.useState<Readonly<{ facts: readonly DeployReviewFact[]; existing: boolean;
       environmentId: string }> | null>(null);
     const [deployAskOpen, setDeployAskOpen] = React.useState(false);
     // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
     const [placeStop, setPlaceStop] = React.useState<string | null>(null);
     const askEnvironment = useEnvironmentName(props.lifetime?.scope.serverId ?? null,
-      deployAsk?.news.kind === 'existingEnvironment' ? deployAsk.environmentId : null);
+      deployAsk?.existing ? deployAsk.environmentId : null);
     const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{
       environmentId: string;
@@ -766,10 +797,11 @@ export const DeploymentEnvironmentDraft = React.memo(
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
             confirm: (request) => {
-              const news = readDeployReviewNews(request, setupFacts);
-              if (news === null) return Promise.resolve(true);
-              setDeployAsk({ news, environmentId: createdEnvironment.environmentId });
-              setDeployAskOpen(false);
+              const facts = readDeployReviewNews(request, setupFacts);
+              if (facts.length === 0) return Promise.resolve(true);
+              setDeployAsk({ facts, existing: false, environmentId: createdEnvironment.environmentId });
+              // A Machine's inspected review (services, risks, ports) is what the press answers: it stands open.
+              setDeployAskOpen(facts.some(fact => fact.kind === 'machineReview'));
               return confirmFromPress(request);
             },
             onDispatch: () => {
@@ -834,7 +866,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           // That Environment's own ref, controller, delivery and credential were never on Setup: its review always asks in
           // place, as the after-Create review did before R6 D4 (SEC-BATCH-6 M1).
           confirm: (request) => {
-            setDeployAsk({ news: { kind: 'existingEnvironment' }, environmentId: existing.environmentId });
+            setDeployAsk({ facts: [], existing: true, environmentId: existing.environmentId });
             setDeployAskOpen(false);
             return confirmFromPress(request);
           },
@@ -1055,12 +1087,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       : source?.repository?.provider.displayName ?? null;
     const sourceIsRepository = source?.repository != null;
     // When Deploy's carried review asks (R7 #2): one line in the person's words naming what is new; the press answers it.
-    const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.news.kind === 'providerNotice'
-      ? { title: runsOnTitle ?? t('projects.deployments.platformLink.platform'), reason: deployAsk.news.notice }
-      : deployAsk.news.kind === 'existingEnvironment'
-        ? { title: askEnvironment.name ?? t('projects.deployments.platformLink.anotherEnvironment'),
-          reason: t('newApp.deploy.askExisting', { what: resultWhat }) }
-        : { title: t('newApp.deploy.askOther'), reason: null } : null;
+    const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.existing
+      ? { title: askEnvironment.name ?? t('projects.deployments.platformLink.anotherEnvironment'),
+        reason: t('newApp.deploy.askExisting', { what: resultWhat }) }
+      : describeDeployAsk(deployAsk.facts, { platform: runsOnTitle, branch: branch ?? null, machineName }) : null;
     const footerStatus = deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
       : draftStep !== 'configure' ? null
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
