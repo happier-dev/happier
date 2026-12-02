@@ -2,10 +2,10 @@
 
 This page describes an explicitly authorized release operation only. Its immutable source/output identities and publication checks must not be imported into feature implementation, review, or QA: those validate the current moving source and existing development stack without creating or installing a separate release representation.
 
-This repo uses a simple three-branch model:
+Releases flow from development to stable:
 
 - `dev` is the integration branch where changes land first (default branch; can be unstable).
-- `preview` is the release candidate branch used for preview builds/deploys.
+- `preview` is retired and receives no updates. Its branch, identities, and retained release plumbing remain for a possible future return.
 - `main` is the stable/production release branch.
 - `deploy/**` branches are managed by automation for deployments (do not push to these manually).
 
@@ -122,7 +122,17 @@ post-release synchronization back into the development line opts in to keeping
 newer development commits that already contain the candidate; it still rejects
 divergent history.
 
-### Preview release (v0.3 → preview)
+### Active release flow: dev → stable
+
+Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. The alpha channel on 0.3 is unchanged.
+
+Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
+
+npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
+
+The sections below preserve the previous preview topology and recovery context. Their preview publication instructions are inactive while the catalog marks preview retired; they are not an exception to release admission. A final notice-bearing preview release or pinned mobile OTA requires a separate release-owner decision because ordinary retirement admission refuses preview. Local source changes do not establish that either has shipped.
+
+### Historical preview release (v0.3 → preview)
 
 The 0.3 development source and hosted workflow-control ref are `v0.3`.
 Historical confirmation phrases such as `release dev to preview` name the
@@ -161,7 +171,7 @@ When you want to publish/deploy a new preview build:
 6. After post-promotion verification, the workflow advances its pre-promotion
    snapshots of open `stage:source` and `stage:dev` issues to `stage:preview`.
 
-### Production release (preview → main)
+### Historical production release (preview → main)
 
 When you want to ship what’s currently in `preview` to production:
 
@@ -180,7 +190,7 @@ Notes:
   snapshotted `stage:source` and `stage:dev` issues to `stage:stable`; it does
   not claim that unrelated preview-only corrections were included.
 
-### Combined preview and production release (dev → both)
+### Historical combined preview and production release (dev → both)
 
 When the same approved source must ship to both channels without a second
 operator cycle, use the private conductor target `preview-and-production`.
@@ -1023,16 +1033,30 @@ permission to dispatch and observe the deploy run.
 
 The deploy job (`scripts/pipeline/deploy/deploy-hosted-images.mjs`) updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API
-before worker. It refuses applications still configured with a Git source. API
-and worker requests are sequential, not an atomic rollout; inspect Dokploy
-completion before retrying or rolling back a partially successful deployment.
+before worker. It refuses applications still configured with a Git source. API and worker deployments
+are sequential: each waits for Swarm convergence on the requested image and every
+replica's container health check before the next deployment starts. A paused or
+rolled-back update fails the deploy run. The existing deploy job timeout bounds
+a rollout that remains pending; there is no separate retry budget.
+
+Rollout observation uses Dokploy v0.30.10's `docker.getConfig` (service, task and
+container inspect) and `docker.getServiceContainersByAppName`, including the
+application's remote `serverId`. The existing API key must have `docker.read`.
+Every selected server application needs a replicated service with at least one
+replica, a configured health interval or update monitor for observation cadence,
+and a readable, passing container health check. Missing permissions or a container
+on a Swarm node the Dokploy API cannot inspect fails visibly; configure that read
+path before retrying. These checks confirm API and worker containers; the public
+API revision check remains a separate loaded-endpoint observation. UI deployment
+still confirms trigger acceptance. Inspect Dokploy before retrying or rolling back
+a partially successful deployment.
 Production fails when Dokploy is unconfigured; preview with no applications
 skips with a notice. Direct pushes to server/UI deploy refs and the webhook CLI
 no longer deploy server or UI; the webhook path is not a fallback.
 
 Configure in the `production` / `preview` GitHub environments: `DOKPLOY_API_URL`
-(instance origin), secret `DOKPLOY_API_KEY` (application read, update and deploy
-permissions), `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_APPLICATION_ID`, and
+(instance origin), secret `DOKPLOY_API_KEY` (application read, update, deploy
+and `docker.read` permissions), `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_APPLICATION_ID`, and
 `HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL` (written to the UI
 as `HAPPIER_WEBAPP_SERVER_URL`; an absent production URL fails instead of
 selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
