@@ -102,7 +102,7 @@ test('two-phase desktop preparation uses the existing same-run candidate without
   for (const field of ['source-sha', 'environment', 'ui-version', 'build-version']) assert.match(materialize.run, new RegExp(`--expected-${field}`));
 });
 
-test('OTA preparation is consumed once and native credential-bearing builds remain behind promotion', () => {
+test('native builds start after candidate validation while publication retains artifact verification', () => {
   const dev = workflow('publish-ui-mobile-dev');
   for (const input of ['preparation_only', 'use_prepared']) assert.equal(dev.on.workflow_call.inputs[input]?.default, false);
   assert.match(dev.jobs.prepare_ota.if, /!inputs.use_prepared/);
@@ -114,9 +114,17 @@ test('OTA preparation is consumed once and native credential-bearing builds rema
   for (const name of ['Prepare Android OTA artifact without credentials', 'Prepare iOS OTA artifact without credentials', 'Upload prepared OTA artifacts', 'Upload release notes assets']) {
     assert.match(ui.jobs.validate_candidate.steps.find((step) => step.name === name).if, /!inputs.use_prepared/);
   }
-  for (const name of ['mobile_native', 'mobile_apk_release']) assert.deepEqual(ui.jobs[name].needs, ['promote']);
+  for (const name of ['mobile_native', 'mobile_apk_release', 'desktop']) {
+    assert.ok(ui.jobs[name].needs.includes('validate_candidate'));
+    assert.ok(ui.jobs[name].needs.includes('apply_bump'));
+    assert.ok(!prerequisites(ui.jobs, name).has('promote'), `${name} must overlap web and OTA publication`);
+    assert.match(ui.jobs[name].if, /needs.validate_candidate.result == 'success'/);
+  }
   assert.match(ui.jobs.desktop.if, /needs.validate_candidate.result == 'success'/);
-  assert.match(ui.jobs.desktop.if, /needs.promote.result == 'success'/);
   assert.equal(ui.jobs.desktop.with.preparation_only, '${{ inputs.preparation_only }}');
   assert.equal(ui.jobs.desktop.with.use_prepared, '${{ inputs.use_prepared }}');
+  const desktop = workflow('build-tauri');
+  assert.ok(desktop.jobs.publish_stable_release.needs.includes('desktop_setup'));
+  assert.ok(desktop.jobs.promote_stable_feed.needs.includes('publish_stable_release'));
+  assert.ok(desktop.jobs.publish_stable_release.needs.includes('prepare_assets'));
 });
