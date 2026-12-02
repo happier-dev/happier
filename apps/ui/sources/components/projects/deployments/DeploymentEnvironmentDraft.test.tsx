@@ -1728,7 +1728,8 @@ describe('Environment draft Machine Home', () => {
         contentArtifactId: 'existing-environment-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
       const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
       if (repeat) {
-        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+          DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
         const { t } = await import('@/text');
         const name = t('newApp.deploy.defaultEnvironmentName');
         const content = { ...createDeploymentEnvironmentDetailV1().content, name,
@@ -1736,8 +1737,39 @@ describe('Environment draft Machine Home', () => {
             ? { intendedPlatform: { pluginId, localId: repeat === 'unlinked' ? 'beta' : 'alpha' } } : {}) };
         await account.createArtifactDocument({ artifactId: existing.contentArtifactId,
           header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name }, body: JSON.stringify(content) });
+        const targetLinks: ReturnType<typeof createDeploymentTargetLinkHeaderV1>[] = [];
+        if (repeat === 'useExisting') {
+          const target = createDeploymentTargetLinkHeaderV1({ id: 'existing-link', environmentId: existing.id,
+            source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } }, targetKind: 'beta', machines: [], members: [],
+            activeDeploymentId: 'serving-deploy', contentArtifactId: 'existing-link-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
+          const platform = {
+            credentialPrincipal: { kind: 'account', accountId: 'alice', purpose: { consumer: { pluginId, localId: 'beta' }, purpose: 'manage' },
+              target: { kind: 'account', account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } } },
+            providerIdentity: { providerAccountId: 'organization', providerResourceId: 'beta-west', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+          } as const;
+          await account.createArtifactDocument({ artifactId: target.contentArtifactId,
+            header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }, body: JSON.stringify(platform) });
+          targetLinks.push(target);
+          const serving = createDeploymentReceiptHeaderV1({ id: 'serving-deploy', targetLinkId: target.id,
+            environmentId: existing.id, state: 'succeeded', contentArtifactId: 'serving-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
+          const cancelled = createDeploymentReceiptHeaderV1({ id: 'existing-deploy', targetLinkId: target.id,
+            environmentId: existing.id, state: 'cancelled', contentArtifactId: null });
+          await account.createArtifactDocument({ artifactId: 'serving-content',
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Previous release' },
+            body: JSON.stringify({ sourceIntent: { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 3, sha: 'a'.repeat(40) },
+              sourceMethod: 'gitIntegration', machines: [], images: [], machineResults: [], steps: [], platform: {
+                ...platform, targetLinkRevision: target.revision,
+                observation: { v: 1, state: 'succeeded', observedAtMs: 2000, urls: ['https://previous-release.vercel.app'] },
+              } }),
+          });
+          homes.answer(serverId, `GET /v1/deployments/environments/${existing.id}/deployments`, {
+            body: { ok: true, items: [cancelled, serving], nextCursor: null },
+          });
+          homes.answer(serverId, `GET /v1/deployments/receipts/${serving.id}`, { body: { ok: true, deployment: serving } });
+        }
         homes.answer(serverId, 'GET /v1/deployments/environments/existing-environment', {
-          body: { ok: true, environment: existing, targetLinks: [] },
+          body: { ok: true, environment: existing, targetLinks },
         });
       }
       const runtimeTargetLinks = existing.runtimeTargetLinkId && repeat ? [createDeploymentTargetLinkHeaderV1({
@@ -1877,6 +1909,10 @@ describe('Environment draft Machine Home', () => {
           attempts.push('deploy');
           return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } } as typeof realActions : continuation === 'useExisting' ? { ...realActions,
+        checkPlatformTarget: async () => ({ kind: 'alreadyLinked' as const, association: {
+          ok: false as const, error: 'provider_scope_already_linked' as const, targetLinkId: 'existing-link',
+          environment: { serverId: existing.serverId, projectSourceId: 'source-app', environmentId: existing.id },
+        } }),
         deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
           const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
             preview: { hostReviewedChildren: { children: [{ action: { pluginId, localId: 'beta' }, role: 'deploy.source',
@@ -1884,7 +1920,7 @@ describe('Environment draft Machine Home', () => {
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
           if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
           deployedExisting.push(input);
-          return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'existing-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+          return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'existing-deploy', deploymentRevision: 1, state: 'cancelled' as const };
         } } as typeof realActions : realActions;
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
@@ -1923,7 +1959,7 @@ describe('Environment draft Machine Home', () => {
       const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
       const mode = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
       await settle(() => expect(mode(), screen.getTextContent()).toBeDefined());
-      await act(async () => mode()!.props.onChange('create'));
+      if (continuation !== 'useExisting') await act(async () => mode()!.props.onChange('create'));
       if (reviewNotice) {
         const delivery = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.draft.delivery');
         expect(delivery).toBeDefined();
@@ -1935,10 +1971,12 @@ describe('Environment draft Machine Home', () => {
         account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } }, null));
       const patch = async (value: Record<string, unknown>) => act(async () => screen.findAllByType(ActionInputFields)[0]!.props.onPatch(value));
       await patch({ providerAccountId: 'organization' });
-      await patch({ resourceName: 'taken-project' });
+      await patch(continuation === 'useExisting' ? { beta: 'beta-west' } : { resourceName: 'taken-project' });
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
-      await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
-      expect(frame().waitingFor).toBeNull();
+      if (continuation !== 'useExisting') {
+        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+        expect(frame().waitingFor).toBeNull();
+      }
       if (reviewNotice) {
         expect(screen.getTextContent()).not.toContain(imagePin);
         await screen.pressByTestIdAsync('project-deployments.draft.result.details');
@@ -1947,8 +1985,8 @@ describe('Environment draft Machine Home', () => {
         const shown = screen.getTextContent().replaceAll('\u200b', '');
         expect(shown).toContain(imagePin.replace(/sha256:([0-9a-f]{12})[0-9a-f]+/u, 'sha256:$1…'));
         expect(shown).not.toContain(imagePin);
-        const { FieldValue } = await import('@/components/ui/lists/FieldRow');
-        expect(screen.findAllByType(FieldValue).some(node => node.props.copyValue === imagePin)).toBe(true);
+        const { CopyIconButton } = await import('@/components/ui/copy/CopyIconButton');
+        expect(screen.findAllByType(CopyIconButton).filter(node => node.props.text === imagePin)).toHaveLength(1);
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
@@ -1964,13 +2002,13 @@ describe('Environment draft Machine Home', () => {
       if (continuation === 'useExisting') {
         // Use <Environment> deploys an Environment whose ref, controller, delivery and credential Setup never showed: its
         // carried review always asks in place, and only the next press deploys (SEC-BATCH-6 M1).
-        const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
         const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
-        await act(async () => screen.findAllByType(DeploymentPlatformTargetEditor)[0]!.props.onUseExistingEnvironment!({
-          environment: { serverId: existing.serverId, projectSourceId: 'source-app', environmentId: 'existing-environment' },
-          targetLinkId: 'existing-link' }));
+        const stop = 'project-deployments.platform.duplicate';
+        await settle(() => expect(screen.findByTestId(stop)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${stop}.use`);
         // It asks in one line: that Environment deploys with its own settings; the facts wait behind Details (R7 #2).
         await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+        expect(screen.findByTestId(stop)).toBeNull();
         const ask = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
           .find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
         expect(ask.props.reason).toBeTruthy();
@@ -1984,6 +2022,11 @@ describe('Environment draft Machine Home', () => {
         await act(async () => frame().press());
         await settle(() => expect(deployedExisting).toEqual([expect.objectContaining({ environmentId: 'existing-environment',
           targetLinkId: 'existing-link' })]));
+        await settle(() => expect(frame().handoff).toEqual({ phase: 'cancelled', address: 'previous-release.vercel.app' }));
+        expect(screen.findByTestId('newApp.deploy.live.cancelled')).not.toBeNull();
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        expect(screen.findAllByType(ItemGroup).find(node => node.props.testID === 'project-deployments.draft.handoff.card')
+          ?.props.surface).toBe('none');
         expect(creates).toBe(0);
         expect(links).toBe(0);
         await screen.unmount();
@@ -2162,7 +2205,7 @@ describe('Environment draft Machine Home', () => {
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, repeat);
   });
 
-  it('Use <Environment> on an already-linked resource asks its carried Deploy review in place before deploying (SEC-BATCH-6 M1)', async () => {
+  it('asks before redeploying an already-linked resource and keeps the previous Vercel release visible after cancellation', async () => {
     await refusePlatformCreateAfterSave('draft-platform-use-existing',
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'useExisting');
   });
