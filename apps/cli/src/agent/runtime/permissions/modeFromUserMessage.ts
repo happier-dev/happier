@@ -1,12 +1,13 @@
-import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PermissionMode } from '@/api/types';
 
-import { normalizePermissionModeToIntent } from './modeCanonical';
+import { admitSessionPermissionMode, normalizePermissionModeToIntent } from './modeCanonical';
 
 export function resolvePermissionModeForQueueingUserMessage(opts: {
   currentPermissionMode: PermissionMode | undefined;
   messagePermissionModeRaw: unknown;
+  callerInputConstraints?: CallerInputConstraintsV1;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
 }): { ok: true; currentPermissionMode: PermissionMode | undefined; queuePermissionMode: PermissionMode; didChange: boolean }
   | { ok: false; reason: 'permission_mode_not_granted' } {
@@ -16,12 +17,13 @@ export function resolvePermissionModeForQueueingUserMessage(opts: {
   const requestedMode = normalizePermissionModeToIntent(opts.messagePermissionModeRaw) ?? baseline ?? 'default';
   // Resolve once at queue admission, before choosing new-turn or steer delivery.
   // Runtime configuration and replacement consume this admitted effective mode.
-  const authority = opts.causalPermissionAuthority;
-  const effective = authority ? resolveEffectivePermissionMode({
-    currentMode: requestedMode, admittedPermissionCeiling: authority.admittedPermissionCeiling,
-  }) : null;
-  if (effective && !effective.ok) return { ok: false, reason: 'permission_mode_not_granted' };
-  const queuePermissionMode = effective?.ok ? effective.effectiveMode : requestedMode;
+  const admitted = admitSessionPermissionMode({
+    mode: requestedMode,
+    callerInputConstraints: opts.callerInputConstraints,
+    causalPermissionAuthority: opts.causalPermissionAuthority,
+  });
+  if (!admitted.ok) return admitted;
+  const queuePermissionMode = admitted.mode;
   return {
     ok: true,
     currentPermissionMode: baseline,

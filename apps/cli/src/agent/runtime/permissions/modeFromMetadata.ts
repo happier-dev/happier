@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/agents';
 import type { SessionModelSelectionIntentV1, SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { admitSessionPermissionMode } from './modeCanonical';
 
 /** "default" clears an override unless the Agent advertises that concrete mode. */
 export function resolveSessionModeOverrideValue(
@@ -24,7 +25,8 @@ export function resolvePermissionIntentFromMetadataSnapshot(opts: {
   if (!resolved) return null;
   // Defensive: keep cli PermissionMode as the runtime gate until the schema is narrowed.
   if (!isPermissionMode(resolved.intent)) return null;
-  return { intent: resolved.intent, updatedAt: resolved.updatedAt };
+  const admitted = admitSessionPermissionMode({ mode: resolved.intent });
+  return admitted.ok ? { intent: admitted.mode, updatedAt: resolved.updatedAt } : null;
 }
 
 export function resolveSessionModeOverrideFromMetadataSnapshot(opts: {

@@ -259,17 +259,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         reason,
       });
     };
-    const requestedPermissionMode = normalizePermissionModeToIntent(message.meta?.permissionMode)
-      ?? opts.getCurrentPermissionMode() ?? 'default';
-    if (message.callerInputConstraints && !isPermissionModeGrantedV1(message.callerInputConstraints, requestedPermissionMode)) {
-      rejectCallerInput('permission_mode_not_granted');
-      return true;
-    }
-
     const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored');
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: message.meta?.permissionMode,
+      callerInputConstraints: message.callerInputConstraints,
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
     });
 
