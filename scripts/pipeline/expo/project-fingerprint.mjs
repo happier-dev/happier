@@ -11,9 +11,9 @@ import { parseExpoFingerprintFromCommandOutput } from './parse-json-from-command
 /**
  * Native builds and OTA preparation use the installed Expo fingerprint implementation,
  * without EAS server environment acquisition. Profile inputs win in both paths.
- * @param {{ uiDir: string; platform: string; profile: string; env: Record<string, string>; packageManager?: 'pnpm' | 'yarn'; capture: (cmd: string, args: string[], extra: { cwd: string; env: Record<string, string> }) => string | Promise<string> }} input
+ * @param {{ uiDir: string; platform: string; profile: string; env: Record<string, string>; packageManager?: 'pnpm' | 'yarn'; purpose?: 'runtime' | 'native-comparison'; capture: (cmd: string, args: string[], extra: { cwd: string; env: Record<string, string> }) => string | Promise<string> }} input
  */
-export async function generateProjectFingerprintHash({ uiDir, platform, profile, env, capture, packageManager = 'pnpm' }) {
+export async function generateProjectFingerprintHash({ uiDir, platform, profile, env, capture, purpose = 'runtime', packageManager = 'pnpm' }) {
   /** @type {Record<string, string>} */
   const fingerprintEnv = {
     ...env,
@@ -26,11 +26,20 @@ export async function generateProjectFingerprintHash({ uiDir, platform, profile,
   const fingerprintArgs = packageManager === 'pnpm' ? ['exec', 'fingerprint'] : ['--silent', 'fingerprint'];
   const raw = await capture(packageManager, [...fingerprintArgs, 'fingerprint:generate', '--platform', platform], { cwd: uiDir, env: fingerprintEnv });
   if (!raw.trim()) return '';
-  return createCanonicalFingerprintFromExpoFingerprint(parseExpoFingerprintFromCommandOutput(raw, `Expo fingerprint (${platform})`)).hash;
+  const fingerprint = parseExpoFingerprintFromCommandOutput(raw, `Expo fingerprint (${platform})`);
+  if (purpose === 'native-comparison') {
+    // Expo 0.15+ labels the entire app-config require graph expoConfigPlugins.
+    // Resolved config, external assets, autolinking and native outputs remain inputs.
+    fingerprint.sources = fingerprint.sources.filter((source) => !(
+      source.type === 'file' && source.reasons?.length &&
+      source.reasons.every((reason) => reason === 'expoConfigPlugins')
+    ));
+  }
+  return createCanonicalFingerprintFromExpoFingerprint(fingerprint, { includeBareNativeDirs: purpose === 'native-comparison' }).hash;
 }
 
 /**
- * Native compatibility is compared once from the canonical Expo fingerprints.
+ * Native compatibility is compared once from the comparison-only Expo fingerprints.
  * @param {{ baseFingerprint: string; currentFingerprint: string; baseRuntimeVersion: string; currentRuntimeVersion: string }} input
  */
 export function compareMobileNativeRuntime({ baseFingerprint, currentFingerprint, baseRuntimeVersion, currentRuntimeVersion }) {
@@ -84,7 +93,7 @@ export async function compareMobileNativeRuntimeRefs({ repositoryRoot, head, bas
       const source = sources.get(sha);
       if (!source.fingerprints.has(platform)) {
         source.fingerprints.set(platform, await generateProjectFingerprintHash({
-          uiDir: source.uiDir, platform, profile: 'production', packageManager: source.packageManager,
+          uiDir: source.uiDir, platform, profile: 'production', purpose: 'native-comparison', packageManager: source.packageManager,
           env: { ...env, APP_ENV: 'production', NODE_ENV: 'production' }, capture,
         }));
       }

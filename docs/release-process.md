@@ -947,6 +947,10 @@ only that runtime.
 
 Source CI compares canonical production iOS and Android fingerprints using independent
 base/head dependency installations and the current normalization on both sources.
+The bump comparison excludes files sourced only from the app-config require graph
+(Expo’s `expoConfigPlugins` reason), while retaining resolved Expo config, native
+directories, autolinking, external native assets and build inputs. Runtime hashes
+used for OTA and native builds keep their existing normalization unchanged.
 A native fingerprint change without a fixed runtime bump fails with
 `NATIVE_RUNTIME_BUMP_REQUIRED`. Release labels and build counters are excluded from
 native compatibility. Unchanged native inputs and runtime require OTA only; changing

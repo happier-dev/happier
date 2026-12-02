@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareMobileNativeRuntime } from './project-fingerprint.mjs';
+import { generateProjectFingerprintHash, compareMobileNativeRuntime } from './project-fingerprint.mjs';
 
 test('native fingerprint changes require a fixed runtime bump; JS-only changes do not require a store build', () => {
   const baseline = { baseFingerprint: 'native-a', baseRuntimeVersion: 'runtime-a' };
@@ -59,8 +59,39 @@ test('source CI requires the real native fingerprint/runtime comparison', async 
   const job = workflow.jobs['native-runtime-policy'];
   assert.ok(workflow.jobs.ci_summary.needs.includes('native-runtime-policy'));
   assert.ok(workflow.jobs.gate.needs.includes('native-runtime-policy'));
-  assert.match(JSON.stringify(workflow.jobs.gate.steps), /'native-runtime-policy': 'run_ui'/);
+  assert.match(JSON.stringify(workflow.jobs.gate.steps), /'native-runtime-policy': 'run_mobile_native'/);
   assert.match(JSON.stringify(job.steps), /check-native-runtime.mjs --base-dir/);
   assert.equal(job.steps.filter((step) => step.uses?.startsWith('actions\/checkout@')).length, 2);
   assert.ok(job.steps.some((step) => step.name === 'Install baseline native inputs independently'));
 });
+// Expo 0.15.4 labels the complete config require graph expoConfigPlugins.
+// Substitute only the external Expo CLI, leaving comparison and hashing real.
+for (const change of ['releaseRings', 'configDependency', 'nativeModule', 'expoConfig', 'nativeDir', 'pluginOutput', 'gradle', 'podfile', 'sharedNativeInput']) {
+  test(`native comparison classifies ${change} without changing runtime fingerprints`, async () => {
+    const sources = [
+      { type: 'file', filePath: '../../packages/release-runtime/releaseRings.cjs', reasons: ['expoConfigPlugins'], hash: 'rings-a' },
+      { type: 'file', filePath: '../../node_modules/semver/index.js', reasons: ['expoConfigPlugins'], hash: 'js-a' },
+      { type: 'contents', id: 'expoAutolinkingConfig:android', reasons: ['expoAutolinkingAndroid'], hash: 'module-v1' },
+      { type: 'contents', id: 'expoConfig', reasons: ['expoConfig'], hash: 'permissions-a' },
+      { type: 'dir', filePath: 'android', reasons: ['bareNativeDir'], hash: 'native-a' },
+      { type: 'file', filePath: 'ios/plugin-output.plist', reasons: ['bareNativeDir'], hash: 'plugin-a' },
+      { type: 'file', filePath: 'android/build.gradle', reasons: ['bareNativeDir'], hash: 'gradle-a' },
+      { type: 'file', filePath: 'ios/Podfile', reasons: ['bareNativeDir'], hash: 'pods-a' },
+      { type: 'file', filePath: 'native-input.js', reasons: ['expoConfigPlugins', 'additional'], hash: 'shared-a' },
+    ];
+    const changed = structuredClone(sources);
+    changed[['releaseRings', 'configDependency', 'nativeModule', 'expoConfig', 'nativeDir', 'pluginOutput', 'gradle', 'podfile', 'sharedNativeInput'].indexOf(change)].hash += '-changed';
+    const hash = (inputs, purpose) => generateProjectFingerprintHash({
+      uiDir: new URL('../../../apps/ui', import.meta.url).pathname, platform: 'android', profile: 'production', env: {}, purpose,
+      capture: () => JSON.stringify({ hash: 'a'.repeat(40), sources: inputs }),
+    });
+    const baseline = { baseFingerprint: await hash(sources, 'native-comparison'), baseRuntimeVersion: 'runtime-a', currentRuntimeVersion: 'runtime-a' };
+    const currentFingerprint = await hash(changed, 'native-comparison');
+    if (['releaseRings', 'configDependency'].includes(change)) {
+      assert.equal(compareMobileNativeRuntime({ ...baseline, currentFingerprint }).storeBuildRequired, false);
+      assert.notEqual(await hash(sources), await hash(changed), 'runtime fingerprint must keep config evaluation sources');
+    } else {
+      assert.throws(() => compareMobileNativeRuntime({ ...baseline, currentFingerprint }), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });
+    }
+  });
+}
