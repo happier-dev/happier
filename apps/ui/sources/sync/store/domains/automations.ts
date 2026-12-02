@@ -100,7 +100,7 @@ function reconcileTriggerTargetMemberships(
 }
 
 const EMPTY_TRIGGER_SETS: readonly WorkflowTriggerSetV1[] = [];
-type FocusedAccountTriggerRead = Readonly<{ lifetime: ServerAccountScopeLifetime; revision: object }>;
+type FocusedAccountTriggerRead = Readonly<{ lifetime: ServerAccountScopeLifetime; revision: object; wake?: object }>;
 type FocusedAccountTriggerCensus = Readonly<{ wake?: object; settled?: FocusedAccountTriggerRead }>;
 type FocusedAccountDetailCensus = Readonly<{ scope: ServerAccountScope; revision: object }>;
 export type ApplyAutomationsOptions = Readonly<{ includePrivateDefinitions?: boolean }>;
@@ -546,7 +546,8 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 if (census && !census.settled) return state;
                 return { ...state, focusedAccountTriggerCensus: { wake: census?.wake } };
             });
-            return { lifetime, revision: selectFocusedAccountTriggerRevision(get()) };
+            const current = get();
+            return { lifetime, revision: selectFocusedAccountTriggerRevision(current), wake: current.focusedAccountTriggerCensus?.wake };
         },
         invalidateFocusedAccountTriggerRead: () => set(state => state.focusedAccountTriggerCensus === null && state.focusedAccountDetailCensus === null ? state
             : { ...state, focusedAccountTriggerCensus: state.focusedAccountTriggerCensus === null ? null : { wake: {} }, focusedAccountDetailCensus: null }),
@@ -555,15 +556,31 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 if (!state.profileScope) return state;
                 const facts = mergeTriggerSets(state.workflowTriggerSetsById, sets, state.profileScope, triggerReceiptOrdering);
                 const observedIds = sets.map((value) => value.automationId);
+                const observedIdSet = new Set(observedIds);
                 const ids = observedIds.filter(id => matchesTriggerTargetQuery(queryKey, facts[id]));
                 const previous = state.workflowTriggerSetIdsByQuery[queryKey];
                 const unchanged = previous !== undefined && ids.length === previous.length && ids.every((id, index) => previous[index] === id);
                 const windows = reconcileTriggerTargetMemberships(unchanged ? state.workflowTriggerSetIdsByQuery
-                    : { ...state.workflowTriggerSetIdsByQuery, [queryKey]: ids }, facts, new Set(observedIds));
+                    : { ...state.workflowTriggerSetIdsByQuery, [queryKey]: ids }, facts, observedIdSet);
                 const projectionChanged = facts !== state.workflowTriggerSetsById || windows !== state.workflowTriggerSetIdsByQuery;
                 const census = state.focusedAccountTriggerCensus;
+                const currentRevision = selectFocusedAccountTriggerRevision(state);
+                const focusedReadMatchesCurrent = Boolean(focusedAccountRead && (
+                    focusedAccountRead.revision === currentRevision
+                    || (focusedAccountRead.wake === census?.wake
+                        && state.focusedAccountDetailCensus !== null
+                        && state.focusedAccountDetailCensus.revision === currentRevision
+                        && Object.values(state.automations).every(row => {
+                            const opened = facts[row.id];
+                            return observedIdSet.has(row.id) && opened !== undefined
+                                && opened.revision === row.templateVersion
+                                && opened.enabled === row.enabled
+                                && (opened.scopeSessionId ?? null) === (row.scopeSessionId ?? null);
+                        }))
+                ));
                 const settled = queryKey !== 'account_all' ? census?.settled
-                    : focusedAccountRead && focusedAccountRead.revision === selectFocusedAccountTriggerRevision(state) ? focusedAccountRead
+                    : focusedReadMatchesCurrent
+                        ? { lifetime: focusedAccountRead!.lifetime, revision: currentRevision, wake: census?.wake }
                     : projectionChanged ? undefined : census?.settled;
                 if (!projectionChanged && settled === census?.settled) return state;
                 return {
@@ -617,9 +634,13 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     // Keep the last-known-good window while a fresh traversal
                     // is incomplete. Only the full terminal traversal can
                     // authoritatively retire a remotely deleted definition.
+                    // Private detail walks drain all pages to terminal completion; keeping
+                    // `automations` unchanged mid-walk avoids premature trigger-change wakes.
                     return commitAutomationRunWindows(state, {
                         ...state,
-                        automations: mergeAutomationDefinitions(state.automations, automations),
+                        automations: options?.includePrivateDefinitions === true
+                            ? state.automations
+                            : mergeAutomationDefinitions(state.automations, automations),
                         automationDefinitionNextCursor: nextCursor,
                         automationDefinitionWindowExtended: true,
                         automationDefinitionTraversal: { nextCursor, automations: freshPage },
@@ -702,7 +723,9 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 }
                 return commitAutomationRunWindows(state, {
                     ...state,
-                    automations: mergeAutomationDefinitions(state.automations, automations),
+                    automations: options?.includePrivateDefinitions === true
+                        ? state.automations
+                        : mergeAutomationDefinitions(state.automations, automations),
                     automationDefinitionNextCursor: nextCursor,
                     automationDefinitionWindowExtended: true,
                     automationDefinitionTraversal: {

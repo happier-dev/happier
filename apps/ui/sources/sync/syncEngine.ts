@@ -1687,6 +1687,10 @@ class Sync {
         if (!isEmbedWindowContext()) subscribeHomeAccountChange(event => {
             if (event.workflowTriggersAffect !== true
                 || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;
+            if (this.focusedAutomationWalkPaging) {
+                this.focusedAutomationWalkStale = true;
+                return;
+            }
             // An open catalog already publishes Automation revision changes with its summary projection.
             if (this.automationCatalogRequested() && event.changeKinds?.every(kind => kind === 'automation')) return;
             storage.getState().invalidateFocusedAccountTriggerRead();
@@ -9465,6 +9469,10 @@ class Sync {
             }
         }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
+        if (this.focusedAutomationWalkPaging) {
+            this.focusedAutomationWalkStale = true;
+            return;
+        }
         // A Run wake during a summary-only HTTP read requires the existing trailing
         // pass; coalescing it into that weaker read would silently lose freshness.
         if (coalesced && options?.summariesOnly) this.automationsSync.invalidateCoalesced();
@@ -9479,6 +9487,23 @@ class Sync {
             }
         }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
+        if (this.focusedAutomationWalkPaging && this.focusedAutomationWalkActivePromise) {
+            this.focusedAutomationWalkStale = true;
+            const activeWalk = this.focusedAutomationWalkActivePromise;
+            if (!signal) return activeWalk.then(() => undefined);
+            return new Promise<void>((resolve, reject) => {
+                if (signal.aborted) {
+                    reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                    return;
+                }
+                const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                signal.addEventListener('abort', onAbort, { once: true });
+                activeWalk.then(
+                    () => { signal.removeEventListener('abort', onAbort); resolve(); },
+                    error => { signal.removeEventListener('abort', onAbort); reject(error); },
+                );
+            });
+        }
         return this.automationsSync.invalidateAndAwait({ signal });
     }
 
@@ -9513,11 +9538,15 @@ class Sync {
         ServerAccountScopeLifetime,
         Readonly<{ promise: Promise<readonly AutomationDefinitionDetail[] | null>; forceRefresh: boolean }>
     >();
+    private focusedAutomationWalkPaging = false;
+    private focusedAutomationWalkStale = false;
+    private focusedAutomationWalkActivePromise: Promise<readonly AutomationDefinitionDetail[] | null> | null = null;
 
     /**
      * Single canonical walker for the focused Account's complete unfiltered Automation detail census.
      * Coalesces concurrent readers (including syncAutomations mid-walk) onto one `fetchAndApplyAutomations`
-     * traversal and drains remaining pages via `loadMoreAutomations`.
+     * traversal and drains remaining pages via `loadMoreAutomations`. If a trigger-affecting change
+     * arrives mid-walk, the current traversal finishes cleanly and runs one coalesced trailing walk.
      */
     public ensureCompleteFocusedAutomationDetails = async (
         lifetime: ServerAccountScopeLifetime,
@@ -9547,39 +9576,62 @@ class Sync {
         } else {
             const run = (async (): Promise<readonly AutomationDefinitionDetail[] | null> => {
                 const releaseDemand = retainAutomationDefinitionDetailsDemand(activeLifetime);
+                this.focusedAutomationWalkStale = false;
                 try {
                     const isStillCurrent = () => activeLifetime.isCurrent() && this.credentials === credentials;
-                    if (forceRefresh) {
-                        await this.automationsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
-                    } else if (this.automationsSync.hasPendingWork()) {
-                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
-                    } else if (this.automationsReadForCredentials !== credentials
-                        || (storage.getState().automationDefinitionNextCursor === null
-                            && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null)) {
-                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
-                    }
-                    if (!isStillCurrent()) return null;
-                    const needsPrivatePageOne = Object.values(storage.getState().automations).some(d => d.detail.kind === 'unloaded')
-                        || (storage.getState().automationDefinitionNextCursor === null
-                            && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null);
-                    if (needsPrivatePageOne) {
-                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
-                    }
-                    while (isStillCurrent()) {
-                        const nextCursor = storage.getState().automationDefinitionNextCursor;
-                        if (!nextCursor) break;
-                        const page = await this.loadMoreAutomations(nextCursor);
-                        if (!page.nextCursor) break;
-                    }
+                    let runTrailing = false;
+                    do {
+                        this.focusedAutomationWalkPaging = true;
+                        try {
+                            if (runTrailing || forceRefresh) {
+                                await this.automationsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
+                            } else if (this.automationsSync.hasPendingWork()) {
+                                await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                            } else if (this.automationsReadForCredentials !== credentials
+                                || (storage.getState().automationDefinitionNextCursor === null
+                                    && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null)) {
+                                await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                            }
+                            if (!isStillCurrent()) return null;
+                            const currentStore = storage.getState();
+                            const traversedRows = currentStore.automationDefinitionTraversal?.automations ?? currentStore.automations;
+                            const needsPrivatePageOne = Object.values(traversedRows).some(d => d.detail.kind === 'unloaded')
+                                || (currentStore.automationDefinitionNextCursor === null
+                                    && currentStore.readCompleteFocusedAutomationDetails(activeLifetime) === null);
+                            if (needsPrivatePageOne) {
+                                await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                            }
+                            while (isStillCurrent()) {
+                                const nextCursor = storage.getState().automationDefinitionNextCursor;
+                                if (!nextCursor) break;
+                                const page = await this.loadMoreAutomations(nextCursor);
+                                if (!page.nextCursor) break;
+                            }
+                        } finally {
+                            this.focusedAutomationWalkPaging = false;
+                        }
+                        if (!isStillCurrent()) return null;
+                        if (this.focusedAutomationWalkStale) {
+                            this.focusedAutomationWalkStale = false;
+                            runTrailing = true;
+                        } else {
+                            runTrailing = false;
+                        }
+                    } while (runTrailing);
                     if (!isStillCurrent()) return null;
                     return storage.getState().readCompleteFocusedAutomationDetails(activeLifetime);
                 } finally {
+                    this.focusedAutomationWalkPaging = false;
                     releaseDemand();
                 }
             })();
+            this.focusedAutomationWalkActivePromise = run;
             const entry = { promise: run, forceRefresh };
             this.focusedAutomationDetailsWalks.set(activeLifetime, entry);
             run.finally(() => {
+                if (this.focusedAutomationWalkActivePromise === run) {
+                    this.focusedAutomationWalkActivePromise = null;
+                }
                 if (this.focusedAutomationDetailsWalks.get(activeLifetime) === entry) {
                     this.focusedAutomationDetailsWalks.delete(activeLifetime);
                 }

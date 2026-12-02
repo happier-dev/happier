@@ -26,6 +26,7 @@ export type AttachedTriggerPage = Readonly<Omit<WorkflowAttachedTriggerPageV1, '
 
 type SharedAttachedEntry = {
     page: AttachedTriggerPage | undefined;
+    settled?: Readonly<{ changeSignal: object | number; pullRequestLinks?: SessionTriggerPullRequestLinksV1 }>;
     stale: boolean;
     inFlight: {
         promise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
@@ -50,7 +51,10 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
             if (event.workflowTriggersAffect === false) return;
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (!entries) return;
-            for (const entry of entries.values()) entry.stale = true;
+            for (const entry of entries.values()) {
+                entry.stale = true;
+                entry.settled = undefined;
+            }
         });
         lifetime.onRetire(() => {
             unsubscribe();
@@ -134,6 +138,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const retainFocusedSettlement = focused && context === undefined && queryKey === 'account_all';
     const shareInFlight = context === undefined && queryKey !== '';
     const shareAttachedPage = selected && shareInFlight;
+    const shareSettledRead = !selected && !health && !retainFocusedSettlement && focused && shareInFlight;
     // The semantic query, not a caller's object allocation, owns the read lifetime.
     const readRequest = React.useMemo(() => workflowTriggerRequestForQueryKey(queryKey), [queryKey]);
     const readDemanded = demanded && readRequest !== null;
@@ -252,6 +257,22 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             setState(current => current.identity === identity && current.status === 'ready' ? current : { identity, status: 'ready' });
             return;
         }
+        const publishSessionContext = (links: SessionTriggerPullRequestLinksV1 | undefined) => {
+            if (!('lifetimeSession' in readRequest)) return;
+            setSessionContext(current => {
+                const previous = current?.identity === identity ? current.pullRequestLinks : undefined;
+                const pullRequestLinks = retainDeep(previous, links ?? { status: 'unavailable', code: 'target_unavailable' } satisfies SessionTriggerPullRequestLinksV1);
+                return current?.identity === identity && pullRequestLinks === previous ? current : { identity, pullRequestLinks };
+            });
+        };
+        if (shareSettledRead && sharedEntry && cursor === undefined && attempt.revision === 0
+            && sharedEntry.settled !== undefined && !sharedEntry.stale && !sharedEntry.inFlight
+            && sharedEntry.settled.changeSignal === changeSignal) {
+            publishSessionContext(sharedEntry.settled.pullRequestLinks);
+            settledRead.current = inputs;
+            setState(current => current.identity === identity && current.status === 'ready' ? current : { identity, status: 'ready' });
+            return;
+        }
         const controller = new AbortController();
         const pending = { identity, controller };
         pendingRead.current = pending;
@@ -262,14 +283,6 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             ? current.status === 'ready' ? current : { ...current, status: 'loading' }
             : { identity, status: 'loading' });
         const pageRequest = selected && cursor ? { ...readRequest, cursor } : readRequest;
-        const publishSessionContext = (links: SessionTriggerPullRequestLinksV1 | undefined) => {
-            if (!('lifetimeSession' in readRequest)) return;
-            setSessionContext(current => {
-                const previous = current?.identity === identity ? current.pullRequestLinks : undefined;
-                const pullRequestLinks = retainDeep(previous, links ?? { status: 'unavailable', code: 'target_unavailable' } satisfies SessionTriggerPullRequestLinksV1);
-                return current?.identity === identity && pullRequestLinks === previous ? current : { identity, pullRequestLinks };
-            });
-        };
         let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
         if (sharedEntry && cursor === undefined) {
@@ -334,6 +347,9 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                     }
                 } else if (sharedEntry) {
                     sharedEntry.stale = false;
+                    if (shareSettledRead) {
+                        sharedEntry.settled = { changeSignal, pullRequestLinks: result.pullRequestLinks };
+                    }
                 }
                 publishSessionContext(result.pullRequestLinks);
                 settledRead.current = inputs;
@@ -366,7 +382,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             }
             if (pendingRead.current === pending) pendingRead.current = null;
         };
-    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, sharedLifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, queryKey]);
+    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, sharedLifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, shareSettledRead, queryKey]);
     // A settled failure stays actionable even while realtime reconnects. Home recovery
     // still retries the read automatically without turning its failed answer into loading.
     const homeSettling = useActiveHomeSettling() && !addressed;

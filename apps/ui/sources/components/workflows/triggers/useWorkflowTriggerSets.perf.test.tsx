@@ -452,4 +452,46 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         await second.unmount();
         lifetime.retire();
     });
+
+    it('reuses settled scopeSessionId read across demanded flicker and remount while idle, and refreshes on workflowTriggersAffect true (W8-FIN-02 W19)', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.listWorkflowTriggerPage.mockResolvedValue({
+            sets: [],
+            pullRequestLinks: { status: 'ready', links: [] },
+        });
+
+        const hook = await renderHook(
+            ({ demanded }: { demanded: boolean }) => useWorkflowTriggerSets({ lifetimeSession: { sessionId: 'sess-warm-1' } }, lifetime, { demanded }),
+            { initialProps: { demanded: true } },
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent().status).toBe('ready');
+
+        // Non-trigger wakes + demanded toggle false -> true while idle must issue 0 extra reads.
+        await React.act(async () => {
+            for (const listener of [...mocks.homeAccountChangeListeners]) {
+                listener({ serverId: 'home-1', changeKinds: ['session'], workflowTriggersAffect: false });
+                listener({ serverId: 'home-1', changeKinds: ['machine'], workflowTriggersAffect: false });
+            }
+        });
+        await hook.rerender({ demanded: false });
+        await flushHookEffects({ cycles: 2 });
+        await hook.rerender({ demanded: true });
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        // A real trigger-affecting wake must immediately re-read.
+        await React.act(async () => {
+            for (const listener of [...mocks.homeAccountChangeListeners]) {
+                listener({ serverId: 'home-1', changeKinds: ['automation'], workflowTriggersAffect: true });
+            }
+        });
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(2);
+
+        await hook.unmount();
+        lifetime.retire();
+    });
 });

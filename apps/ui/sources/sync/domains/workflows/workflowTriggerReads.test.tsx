@@ -926,4 +926,157 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await restored.dispose();
         }
     });
+
+    it('finishes in-flight multi-page account_all walk before running one coalesced trailing walk on mid-walk trigger changes, and ignores non-trigger wakes (W8-FIN-02 W19)', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        let generation = 1;
+        const page2Started = createDeferred<void>();
+        const page2Gate = createDeferred<void>();
+        let concurrentPage1DuringPage2 = false;
+        let page2InFlight = false;
+        const pageSequence: string[] = [];
+        home.answer(serverId, 'POST /v3/automations/query', {
+            select: async (input) => {
+                const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                    return { body: { automations: [], nextCursor: null } };
+                }
+                const cursor = typeof body.cursor === 'string' ? body.cursor : 'p1';
+                pageSequence.push(`${cursor}@g${generation}`);
+                if (cursor === 'p1') {
+                    if (page2InFlight) concurrentPage1DuringPage2 = true;
+                    return { body: { automations: [automation('walk-p1', generation)], nextCursor: 'p2' } };
+                }
+                if (cursor === 'p2') {
+                    if (generation === 1) {
+                        page2InFlight = true;
+                        page2Started.resolve();
+                        await page2Gate.promise;
+                        page2InFlight = false;
+                    }
+                    return { body: { automations: [automation('walk-p2', generation)], nextCursor: 'p3' } };
+                }
+                return { body: { automations: [automation('walk-p3', generation)], nextCursor: null } };
+            },
+        });
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request,
+        });
+        const { sync } = await import('@/sync/syncEngine');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        try {
+            // 1) Start walk 1; pause while p2 is in flight.
+            const walkPromise = sync.ensureCompleteFocusedAutomationDetails(lifetime);
+            await page2Started.promise;
+
+            // 2) Multiple mid-walk trigger-affecting changes + non-trigger wakes arrive during p2.
+            generation = 2;
+            const trailingRefresh = sync.refreshAutomations();
+            publishHomeAccountChange(serverId, ['walk-p1'], { feedPageConsumed: true, changeKinds: ['automation'] });
+            publishHomeAccountChange(serverId, ['sess-idle'], { feedPageConsumed: true, changeKinds: ['session'] });
+            publishHomeAccountChange(serverId, ['walk-p2'], { feedPageConsumed: true, changeKinds: ['automation'] });
+            await Promise.resolve();
+            await Promise.resolve();
+
+            // Must NOT restart from p1 concurrently while p2 is still paging!
+            expect(concurrentPage1DuringPage2).toBe(false);
+
+            // 3) Release p2 so walk 1 finishes p2 -> p3 cleanly, then runs exactly ONE trailing walk (p1 -> p2 -> p3).
+            page2Gate.resolve();
+            const result = await walkPromise;
+            await trailingRefresh;
+
+            expect(concurrentPage1DuringPage2).toBe(false);
+            expect(pageSequence).toEqual(['p1@g1', 'p2@g1', 'p3@g2', 'p1@g2', 'p2@g2', 'p3@g2']);
+            expect(result?.map(row => `${row.id}@${row.templateVersion}`).sort()).toEqual([
+                'walk-p1@2', 'walk-p2@2', 'walk-p3@2',
+            ]);
+        } finally {
+            page2Gate.resolve();
+            await restored.dispose();
+        }
+    });
+
+    it('keeps J5b scopeSessionId to 1 initial read and settles focused account_all without extra re-reads when account_all p1 applies mid-flight (W8-FIN-02 W19)', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        const sessionRow = { ...automation('sess-trigger-1'), scopeSessionId: 'sess-j5b' };
+        const accountRow = automation('acct-trigger-2');
+        const scopedGate = createDeferred<void>();
+        const scopedStarted = createDeferred<void>();
+        const page2Gate = createDeferred<void>();
+        const page2Started = createDeferred<void>();
+        let scopedCalls = 0;
+        let accountPage1Calls = 0;
+        home.answer(serverId, 'POST /v3/automations/query', {
+            select: async (input) => {
+                const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                    return { body: { automations: [], nextCursor: null } };
+                }
+                if (body.scopeSessionId === 'sess-j5b') {
+                    scopedCalls += 1;
+                    scopedStarted.resolve();
+                    await scopedGate.promise;
+                    return { body: { automations: [sessionRow], nextCursor: null } };
+                }
+                if (body.cursor === 'p2') {
+                    page2Started.resolve();
+                    await page2Gate.promise;
+                    return { body: { automations: [accountRow], nextCursor: null } };
+                }
+                accountPage1Calls += 1;
+                return { body: { automations: [sessionRow], nextCursor: 'p2' } };
+            },
+        });
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request,
+        });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        const hook = await renderHook(() => ({
+            scoped: useWorkflowTriggerSets({ lifetimeSession: { sessionId: 'sess-j5b' } }, lifetime),
+            account: useWorkflowTriggerSets({ scope: 'account_all' }, lifetime),
+        }));
+        try {
+            // Wait until account_all p1 has applied (so p2 starts) while scopeSessionId #1 is still in flight.
+            await scopedStarted.promise;
+            await page2Started.promise;
+            await act(async () => {
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+
+            // account_all p1 applying mid-walk must NOT abort/re-fire scopeSessionId!
+            expect(scopedCalls).toBe(1);
+
+            // Release scopeSessionId #1 first, then account_all p2.
+            scopedGate.resolve();
+            await waitForHomeGovernance(() => expect(hook.getCurrent().scoped.status).toBe('ready'));
+            page2Gate.resolve();
+            await waitForHomeGovernance(() => expect(hook.getCurrent().account.status).toBe('ready'));
+            await act(async () => {
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+
+            expect(scopedCalls).toBe(1);
+            expect(accountPage1Calls).toBe(1);
+            // Focused account_all census must be settled after its cold walk so re-demanding does not re-read artifacts.
+            expect(storage.getState().hasSettledFocusedAccountTriggerRead(lifetime)).toBe(true);
+        } finally {
+            scopedGate.resolve();
+            page2Gate.resolve();
+            await hook.unmount();
+            await restored.dispose();
+        }
+    });
 });
