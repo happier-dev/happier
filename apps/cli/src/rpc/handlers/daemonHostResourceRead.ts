@@ -153,6 +153,28 @@ export function createDaemonHostResourceRead(input: Readonly<{
             carryInitialContent = false): Promise<HostResourceWatchBinding> {
             if (reference.hostRead === 'database.connection' || reference.hostRead === 'telemetry.capture' || reference.hostRead === 'database.insightSource')
                 throw new PluginError({ code: 'plugin_resource_service_unavailable' });
+            const authorization = context?.callerInputAuthorization;
+            const requester = readRequesterAccountActionContext(authorization);
+            const original = readRetainedVerifiedExternalActionRequester(authorization);
+            const isAdmittedCurrent = async (): Promise<boolean> => {
+                if (signal.aborted || context?.signal.aborted) return false;
+                if (original && !await original.isCurrent()) return false;
+                if (requester && !await requester.isCurrent()) return false;
+                return true;
+            };
+            const initialDelivery = (initial: Readonly<{ bytes: Buffer; digest: `sha256:${string}` }>) => {
+                if (!carryInitialContent) return {};
+                let held: Buffer | undefined = initial.bytes;
+                const digest = initial.digest;
+                return {
+                    async readInitialContent() {
+                        const bytes = held;
+                        held = undefined;
+                        if (!bytes || !await isAdmittedCurrent() || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
+                        return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest };
+                    },
+                };
+            };
             if (reference.hostRead === 'deployments.health.edge') {
                 const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
                 const projection = lease?.registry.currentDomainEdgeObservation;
@@ -172,7 +194,8 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     ...(reference.input.domainIds ? { domainIds: reference.input.domainIds } : {}) });
                 try {
                     const initial = await readAdmitted(reference, machineId, context);
-                    return { digest: initial.digest, async dispose() { onChange.dispose(); await lease.release(); } };
+                    return { digest: initial.digest, ...initialDelivery(initial),
+                        async dispose() { onChange.dispose(); await lease.release(); } };
                 } catch (error) { onChange.dispose(); await lease.release(); throw error; }
             }
             const unavailable = (error: unknown) => {
@@ -181,15 +204,6 @@ export function createDaemonHostResourceRead(input: Readonly<{
             };
             const retire = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => error ? unavailable(error) : end();
             let subscription: Disposable | undefined;
-            const authorization = context?.callerInputAuthorization;
-            const requester = readRequesterAccountActionContext(authorization);
-            const original = readRetainedVerifiedExternalActionRequester(authorization);
-            const isAdmittedCurrent = async (): Promise<boolean> => {
-                if (signal.aborted || context?.signal.aborted) return false;
-                if (original && !await original.isCurrent()) return false;
-                if (requester && !await requester.isCurrent()) return false;
-                return true;
-            };
             const release = requester?.retain();
             const cancelled = () => retire();
             context?.signal.addEventListener('abort', cancelled, { once: true });
@@ -222,18 +236,9 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     }, accept(value) { subscription = value; } });
                 if (!subscription || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
                 const held = subscription;
-                let initialContent = carryInitialContent && reference.hostRead === 'machines.services.list' ? initial.bytes : undefined;
-                const digest = initial.digest;
                 return {
-                    digest,
-                    ...(initialContent ? {
-                        async readInitialContent() {
-                            const bytes = initialContent;
-                            initialContent = undefined;
-                            if (!bytes || !await isAdmittedCurrent() || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
-                            return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest };
-                        },
-                    } : {}),
+                    digest: initial.digest,
+                    ...(reference.hostRead === 'machines.services.list' ? initialDelivery(initial) : {}),
                     async dispose() {
                         context?.signal.removeEventListener('abort', cancelled);
                         try { await held.dispose(); } finally { await release?.(); }

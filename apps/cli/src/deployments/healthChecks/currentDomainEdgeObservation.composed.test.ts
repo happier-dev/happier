@@ -74,8 +74,11 @@ describe('current Domain edge through the installed Action and Resource watch', 
             let changed = (_digest: string) => {};
             const invalidated = new Promise<string>(resolve => { changed = resolve; });
             const errors: unknown[] = [];
-            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, changed, error => { errors.push(error); });
-            expect((await resource.read(reference, observer.machineId, context)).value)
+            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, changed, error => { errors.push(error); }, true);
+            const content = await watch.readInitialContent?.();
+            expect(content).toMatchObject({ digest: watch.digest, contentType: 'application/json' });
+            if (!content) throw new Error('Expected the admitted edge health baseline');
+            expect(JSON.parse(Buffer.from(content.bytesBase64, 'base64').toString('utf8')))
                 .toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
                     domainHealth: [{ domainId: domain.id, facts: { certificate: { state: 'expiresSoon', expiresAt: 3000 },
                         needsYou: { cause: 'certificate', vantage: 'outside' } } }] });

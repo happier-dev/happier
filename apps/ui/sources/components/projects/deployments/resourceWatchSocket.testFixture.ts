@@ -17,6 +17,7 @@ type ResourceWatch = {
 type ResourceWatchFixture = {
     actionId: string;
     digest(): string;
+    baseline?(): Extract<PluginUiResourceSubscriptionEventV1, { kind: 'pages' }>['pages'];
     holdOpen?: boolean;
     onOpen?(watch: ResourceWatch): void;
     onDisconnect?(): void;
@@ -41,8 +42,10 @@ export function installHostResourceWatchSocket(input: ResourceWatchFixture | Sel
             deliver?.({ requestId, selectedSocketId: 'daemon-socket' });
             const publish = (result: unknown) => deliver?.({ requestId, senderSocketId: 'daemon-socket', callId: 'a'.repeat(32),
                 params: { v: 1, actionId: watch.actionId, requestId: envelope.requestId, execution: { ok: true, result } } });
-            if (!watch.holdOpen) publish({ ok: true, subscriptionId, digest: watch.digest() });
             const publishEvent = (event: PluginUiResourceSubscriptionEventV1) => publish({ ok: true, status: 'event', event });
+            const baseline = watch.baseline?.();
+            if (baseline) publishEvent({ version: 1, subscriptionId, kind: 'pages', pages: baseline });
+            if (!watch.holdOpen) publish({ ok: true, subscriptionId, digest: watch.digest() });
             onDisconnect = watch.onDisconnect;
             return await new Promise(resolve => {
                 const refuse = (code: string) => resolve({ ok: false, errorCode: code, error: code });

@@ -375,7 +375,7 @@ it('shares current edge health between a three-Environment list and the selected
     let observation: typeof proof | null = proof;
     const content = () => {
         const bytes = Buffer.from(JSON.stringify({ ok: true, environmentId: detail.environment.id, targetLinkId: link.id, observation }));
-        return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
+        return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const };
     };
     const row = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account' }), installationId: 'installation' };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
@@ -402,9 +402,10 @@ it('shares current edge health between a three-Environment list and the selected
         return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true,
             result: { ok: true, resource: reference, contentType: 'application/json', ...content() } } } };
     } });
-    const socket = installHostResourceWatchSocket({ actionId, digest: () => content().digest, onOpen(watch) {
-        deliver = () => watch.invalidate(content().digest);
-    } });
+    const socket = installHostResourceWatchSocket({ actionId, digest: () => content().digest,
+        baseline: () => [{ contentType: 'application/json', ...content() }],
+        onOpen(watch) { deliver = () => watch.invalidate(content().digest); },
+    });
     let aggregate: DeploymentEnvironmentHealthAggregateV1 | undefined;
     const abort = new AbortController();
     const retirementCallbacks = new Set<() => void>();
@@ -433,7 +434,7 @@ it('shares current edge health between a three-Environment list and the selected
         expect(rowFacts.size).toBe(3);
         transport.observeEnvironmentHealth!(scope, detail, (_feed, value) => { aggregate = value; }, { signal: abort.signal });
         expect(aggregate).toBe(rowFacts.get(detail.environment.id));
-        expect(reads).toBe(1);
+        expect(reads).toBe(0);
         await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
         const healthy = deliver;
         observation = { ...proof, status: 'down', observedAtMs: 101 };
@@ -443,6 +444,7 @@ it('shares current edge health between a three-Environment list and the selected
             expect(aggregate).toBe(rowFacts.get(detail.environment.id));
         });
         expect(edgeStates.filter(state => state === 'down')).toHaveLength(1);
+        expect(reads).toBe(1);
         expect(deliver).toBe(healthy);
         observation = null;
         healthy?.();

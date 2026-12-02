@@ -6,6 +6,7 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createPluginContextualResourceReadClient } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient } from '@/components/plugins/surfaces/pluginSurfaceResourceWatch';
+import { usesAdmittedHostResourceBaseline } from '@/components/plugins/surfaces/daemonResourceWatch';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -60,7 +61,7 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
         return selected.entry;
     };
     const readAfterWatch = (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
-        || reference.hostRead === 'machines.services.list';
+        || usesAdmittedHostResourceBaseline(reference.hostRead);
     // Construction happens during render. Only committed mounts and subscriptions
     // retain an Account store or register its retirement.
     const retain = () => {

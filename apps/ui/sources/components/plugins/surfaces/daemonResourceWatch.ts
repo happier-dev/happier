@@ -4,7 +4,7 @@ import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
 import { bindPluginSurfaceResourceInput, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
 import { readPluginSurfaceHostApiFailureMetadata } from './createPluginSurfaceHostApi';
-import type { PluginUiReadAuthorityReferenceV1, PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiHostReadReferenceV1, PluginUiReadAuthorityReferenceV1, PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, subscribeToRuntimeActiveChange, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -23,6 +23,10 @@ export type PluginSurfaceResourceWatchTransport = Readonly<{
     close: typeof machinePluginUiResourceWatchClose;
     follow?: typeof machinePluginUiHostResourceFollow;
 }>;
+export function usesAdmittedHostResourceBaseline(hostRead: PluginUiHostReadReferenceV1['hostRead']): boolean {
+    return hostRead === 'machines.services.list' || hostRead === 'deployments.health.edge';
+}
+
 const RECONNECT_BACKOFF_MS = [250, 1_000, 2_500, 5_000] as const;
 type PluginSurfaceResourceDigest = Extract<PluginUiResourceSubscriptionEventV1, { kind: 'invalidated' }>['digest'];
 
@@ -431,13 +435,13 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     if (!admitted) {
                                         // The first stream can supply the finite baseline before its digest.
                                         // Re-established streams use the existing digest-based gap read.
-                                        if (!opened && resource.hostRead === 'machines.services.list' && event.kind === 'pages' && event.pages.length === 1) {
+                                        if (!opened && usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
                                             initialContent = event.pages[0];
                                         }
                                         return;
                                     }
                                     if (event.kind === 'invalidated') watch.lastDigest = event.digest;
-                                    if (resource.hostRead === 'machines.services.list' && event.kind === 'pages' && event.pages.length === 1) {
+                                    if (usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
                                         watch.lastDigest = event.pages[0]!.digest;
                                     }
                                     watch.deliver(event);
