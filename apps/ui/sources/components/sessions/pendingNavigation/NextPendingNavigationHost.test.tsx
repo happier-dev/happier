@@ -18,7 +18,7 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
-// React-test-renderer has no DOM; exercise the real modal host above its Radix platform leaf.
+// test-policy-boundary: React-test-renderer has no DOM; exercise the real modal host above its Radix platform leaf.
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 
 const homes = createHomeGovernanceHarness();
