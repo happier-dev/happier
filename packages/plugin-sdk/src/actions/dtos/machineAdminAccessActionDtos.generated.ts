@@ -11,7 +11,7 @@ export type MachineAdminAccessActionInputById = {
         expectedMetadataVersion: number;
         expectedAdminAccess: ActionDtoShape_b670a22aedced999;
         adminAccess: ActionDtoShape_b670a22aedced999;
-        comparison: 'field' | 'revision';
+        comparison: 'field' | 'initial' | 'revision';
         machineId: string;
         serverId?: string | undefined;
     };
