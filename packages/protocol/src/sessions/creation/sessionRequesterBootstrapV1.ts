@@ -4,6 +4,8 @@ import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/acti
 import { z } from '../../zodRuntimePolicy.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readSessionStopChildTargetV1 } from '../../actions/sessionSectionArchive.js';
@@ -323,7 +325,10 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
-}).check(z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined
+  telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
+}).check(z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
+  || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),
+z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined
   || (plaintext.authorization.binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
     && plaintext.authorization.binding.workflowActionOrigin !== undefined))));
 const ManagedCreationCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
@@ -602,7 +607,14 @@ export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKey
 export type TelemetryCollectorKeyPinV1 = Readonly<{
   environmentId: string;
   collector?: InstallationKeyPinV1;
+  environmentContent?: Readonly<{ reference: DeploymentArtifactContentReferenceV1; contentKey: Uint8Array | null }>;
 }>;
+
+/** Funnel and product comparisons are single-Environment collector reads. */
+export function readTelemetryEnvironmentContentV1(binding: ExternalActionExecutionAuthorizationV1['binding']) {
+  return binding.telemetryCollectorCodec === true
+    ? binding.deploymentTelemetryRead?.find(fact => fact.environmentContent !== undefined) : undefined;
+}
 
 /**
  * Home delivers the collector key for an Environment read. An E2EE reader seals
@@ -668,9 +680,16 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     || authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)
     throw new Error('managed_controller_codec_root_mismatch');
   assertCollectorKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
+  const environment = isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
+    ? readTelemetryEnvironmentContentV1(authorization.binding) : undefined;
+  const scoped = input.collectorKeyPins?.find(pin => pin.environmentId === environment?.environmentId)?.environmentContent;
+  if (environment && (!scoped || !sameStrictJsonValue(environment.environmentContent, scoped.reference)))
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable',
+      error: 'deployment_content_unavailable', effectAttempted: false });
   const plaintext = ManagedControllerCodecPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: { kind: 'managed_controller_codec' }, codec: { machineKey: encodeBase64(input.material.machineKey) },
+    ...(scoped?.contentKey ? { telemetryEnvironmentContentKey: encodeBase64(scoped.contentKey) } : {}),
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, requesterAccountContext: sealInstallationContext({ ...input, plaintext,
@@ -778,13 +797,17 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : plaintext.credentials;
 }
 
-/** No Account credentials or requester execution context can be recovered from this purpose. */
+/** The collector can recover its exact Environment Artifact key, with no Account credentials. */
 type ManagedControllerCodecMaterial = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
-export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation: true }>):
-  Readonly<{ material: ManagedControllerCodecMaterial; invocation?: ExternalActionRequesterInvocationV1;
-    machineSetupAppBlockIds?: string[] }> | null;
+type ManagedControllerOpenedActionCodec = Readonly<{
+  material: ManagedControllerCodecMaterial;
+  invocation?: ExternalActionRequesterInvocationV1;
+  machineSetupAppBlockIds?: string[];
+  telemetryEnvironmentContentKey?: Uint8Array;
+}>;
+export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
 export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'>): ManagedControllerCodecMaterial | null;
-export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation?: boolean }>) {
+export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation?: boolean }>): ManagedControllerOpenedActionCodec | ManagedControllerCodecMaterial | null {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   if (!parsed.success || !isManagedControllerCodecRootV1(parsed.data.binding)
     || parsed.data.binding.target.kind !== 'machine'
@@ -793,6 +816,7 @@ export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAcco
   if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_controller_codec')) return null;
   const material: ManagedControllerCodecMaterial = { type: 'dataKey', machineKey: decodeBase64(plaintext.codec.machineKey) };
   return input.includeInvocation ? { material,
+    ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
 }

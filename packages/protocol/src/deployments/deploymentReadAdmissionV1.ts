@@ -24,6 +24,7 @@ import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActio
 import { DatabaseAgentLevelV1Schema } from './deploymentEnvironmentDeployerV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTelemetryCapabilitiesV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 export { isDeploymentReadActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
 
 const references = { environmentId: id, deploymentId: id, targetLinkId: id, machineId: id, installationId: id };
@@ -41,6 +42,7 @@ export function readDeploymentTelemetryEnvironmentSourceV1(input: unknown) {
 /** Home's accepted metadata for the sealed collector Action. No Environment content crosses this carrier. */
 export const DeploymentTelemetryReadFactsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   environmentId: id, revision, capabilities: DeploymentTelemetryCapabilitiesV1Schema,
+  environmentContent: z.optional(DeploymentArtifactContentReferenceV1Schema),
   /** Only capture.status receives the assignment marker. The digest stays with the assignment owner. */
   assignmentStamped: z.optional(z.boolean()),
   clearApproval: z.optional(z.strictObject({

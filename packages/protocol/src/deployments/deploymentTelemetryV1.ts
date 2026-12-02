@@ -5,12 +5,28 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './depl
 
 /** Deliberate enrichment choices. Older bindings omit these and remain off. */
 export const DeploymentTelemetryCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
-    metrics: z.optional(z.boolean()), appLlmCost: z.optional(z.boolean()), exceptions: z.optional(z.boolean()),
+    metrics: z.optional(z.boolean()), appLlmCost: z.optional(z.boolean()), exceptions: z.optional(z.boolean()), events: z.optional(z.boolean()),
 }));
 export type DeploymentTelemetryCapabilitiesV1 = z.infer<typeof DeploymentTelemetryCapabilitiesV1Schema>;
 export function resolveDeploymentTelemetryCapabilitiesV1(value?: DeploymentTelemetryCapabilitiesV1) {
-    return { metrics: value?.metrics === true, appLlmCost: value?.appLlmCost === true, exceptions: value?.exceptions === true };
+    return { metrics: value?.metrics === true, appLlmCost: value?.appLlmCost === true, exceptions: value?.exceptions === true, events: value?.events === true };
 }
+
+export const DeploymentTelemetryFunnelStepV1Schema = lazyZodSchema(() => z.strictObject({
+    event: z.string().check(z.minLength(1)),
+    propertyFilter: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)),
+        value: z.union([z.string(), z.number(), z.boolean()]) })),
+}));
+export const DeploymentTelemetryFunnelStepsV1Schema = lazyZodSchema(() =>
+    z.array(DeploymentTelemetryFunnelStepV1Schema).check(z.minLength(2)));
+export const DeploymentTelemetryFunnelPatchV1Schema = lazyZodSchema(() => z.strictObject({
+    expectedRevision: z.number().check(z.int(), z.nonnegative()),
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+}));
+export const DeploymentTelemetryFunnelV1Schema = lazyZodSchema(() => z.strictObject({
+    revision: DeploymentRevisionV1Schema,
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+}));
 
 /** Private Environment content: the selected collector and the fingerprint of its installation key at selection. */
 export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,6 +49,7 @@ export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() =
 export type DeploymentEnvironmentTelemetrySetInputV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetInputV1Schema>;
 const telemetrySetSuccess = {
     ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema,
+    eventsPublicKey: z.optional(z.string().check(z.minLength(1))),
 };
 export const DeploymentEnvironmentTelemetrySetSuccessV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
     z.strictObject({ ...telemetrySetSuccess, state: z.literal('redeploy_required') }),
@@ -58,6 +75,8 @@ export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.stri
         capabilities: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
         /** The Team owning the Environment's Project; the collector's native issue writer shares new issues with it (D34). */
         teamId: z.optional(DeploymentIdentifierV1Schema),
+        eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
+        eventsAllowedOrigins: z.optional(z.array(z.string())),
     })),
 }));
 export type DeploymentTelemetryAssignmentsV1 = z.infer<typeof DeploymentTelemetryAssignmentsV1Schema>;

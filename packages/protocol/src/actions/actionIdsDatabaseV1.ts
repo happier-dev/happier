@@ -65,6 +65,14 @@ export const TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 = 'happier.teleme
 export const TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/transition' as const;
 export const TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/refresh' as const;
 
+export const TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/names/list' as const;
+export const TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/properties/list' as const;
+export const TELEMETRY_EVENTS_TREND_ACTION_ID_V1 = 'happier.telemetry/actions/events/trend' as const;
+export const TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1 = 'happier.telemetry/actions/events/breakdown' as const;
+export const TELEMETRY_EVENTS_LIVE_ACTION_ID_V1 = 'happier.telemetry/actions/events/live' as const;
+export const TELEMETRY_FUNNEL_READ_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/read' as const;
+export const TELEMETRY_FUNNEL_SET_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/set' as const;
+
 /** Collector-hosted Actions whose inputs name their Environment directly. */
 export function telemetryCollectorActionSourceV1(id: string): 'source' | 'environment' | 'metrics' | undefined {
     switch (id) {
@@ -80,6 +88,12 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'enviro
         case TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1:
             return 'source';
         case TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_TREND_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_LIVE_ACTION_ID_V1:
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
         case TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1:
             return 'environment';
         case TELEMETRY_METRICS_READ_ACTION_ID_V1:
@@ -130,6 +144,13 @@ export const DATABASE_ACTION_IDS_V1 = [
     TELEMETRY_METRICS_READ_ACTION_ID_V1,
     TELEMETRY_COSTS_READ_ACTION_ID_V1,
     TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1,
+    TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+    TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+    TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+    TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+    TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,

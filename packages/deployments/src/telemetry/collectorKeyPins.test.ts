@@ -45,6 +45,28 @@ const pin = {
 };
 
 describe('Environment collector key pins', () => {
+  it('uses the admitted Artifact revision and carries only its key without listing Environments', async () => {
+    const row = environment('pinned', pin);
+    const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row.header;
+    const reference = { contentArtifactId, contentHeaderVersion, contentBodyVersion };
+    const dataKey = new Uint8Array(32).fill(7);
+    const ports = {
+      listEnvironments: async () => { throw new Error('Unexpected Environment admission'); },
+      readArtifacts: async () => { throw new Error('Unexpected unscoped Artifact read'); },
+      readArtifactWithKey: async (id: string) => id === contentArtifactId
+        ? { ...row.artifact, encryptionMode: 'e2ee' as const, dataKey }
+        : null,
+    };
+    await expect(readTelemetryCollectorKeyPinsV1(['pinned'], ports, {
+      environmentId: 'pinned', environmentContent: reference,
+    })).resolves.toEqual([{ environmentId: 'pinned', collector: pin,
+      environmentContent: { reference, contentKey: dataKey } }]);
+    const refused = await readTelemetryCollectorKeyPinsV1(['pinned'], ports, {
+      environmentId: 'pinned', environmentContent: { ...reference, contentBodyVersion: contentBodyVersion + 1 },
+    }).catch(error => parseActionExecuteFailure(error));
+    expect(refused).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
+  });
+
   it('reads each admitted Environment pin from its private content, and reports an unbound one as absent', async () => {
     const rows = [environment('pinned', pin), environment('unbound')];
     const opened = new Map(

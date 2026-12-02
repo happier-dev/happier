@@ -1,6 +1,7 @@
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
   readDeploymentEnvironmentArtifactV1,
   type DeploymentArtifactDocumentV1,
@@ -15,6 +16,9 @@ export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
   readArtifacts(
     artifactIds: readonly string[],
   ): Promise<readonly (DeploymentArtifactDocumentV1 | null)[]>;
+  readArtifactWithKey?(artifactId: string): Promise<(DeploymentArtifactDocumentV1 & {
+    encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
+  }) | null>;
 }>;
 
 /**
@@ -25,6 +29,7 @@ export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
 export async function readTelemetryCollectorKeyPinsV1(
   environmentIds: readonly string[],
   ports: TelemetryCollectorKeyPinPortsV1,
+  admitted?: Readonly<{ environmentId: string; environmentContent?: DeploymentArtifactContentReferenceV1 }>,
 ): Promise<TelemetryCollectorKeyPinV1[]> {
   const unavailable = () =>
     createActionExecuteFailureError({
@@ -33,6 +38,15 @@ export async function readTelemetryCollectorKeyPinsV1(
       error: 'deployment_content_unavailable',
       effectAttempted: false,
     });
+  const reference = admitted?.environmentContent;
+  if (reference) {
+    const artifact = await ports.readArtifactWithKey?.(reference.contentArtifactId);
+    const opened = readDeploymentEnvironmentArtifactV1(reference, artifact ?? null);
+    if (!opened.ok || !artifact || (artifact.encryptionMode === 'e2ee') !== (artifact.dataKey !== null)) throw unavailable();
+    const collector = opened.content.telemetryCollector;
+    return [{ environmentId: admitted.environmentId, ...(collector ? { collector } : {}),
+      environmentContent: { reference, contentKey: artifact.dataKey } }];
+  }
   const headers = new Map(
     (await ports.listEnvironments(environmentIds)).map((header) => [
       header.id,

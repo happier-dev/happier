@@ -1,5 +1,5 @@
 /** @moduleRealm daemon */
-import type { DeploymentTelemetryAssignmentsV1, DeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import type { DeploymentTelemetryAssignmentsV1, DeploymentTelemetryCapabilitiesV1, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type {
     DatabaseAccessSummaryV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseTargetsListInputV1, DatabaseTargetsListResultV1,
 } from '../database/index.js';
@@ -78,6 +78,11 @@ export interface DeploymentDatabasesServiceV1 {
         capabilities: DeploymentTelemetryCapabilitiesV1;
         /** For capture.status, whether Home has stamped the collector assignment. */
         assignmentStamped?: boolean;
+        /** Opens the admitted Environment content with the requester's Artifact projection. */
+        readProductAnalytics?: () => Promise<Readonly<{
+            eventsEnabled: boolean;
+            funnel: ReturnType<typeof DeploymentTelemetryFunnelV1Schema.parse> | null;
+        }>>;
     }>>;
     /** Admits a destructive partition clear as the Environment manager; a read admission cannot authorize it. */
     admitTelemetryClear?(input: Readonly<{ serverId: string; environmentId: string }>): Promise<void>;

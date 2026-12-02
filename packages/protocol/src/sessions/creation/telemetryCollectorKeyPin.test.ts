@@ -3,7 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '../../actions/operations/actionIdsV1.js';
-import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 } from '../../actions/actionIdsDatabaseV1.js';
+import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '../../actions/actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { parseActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
@@ -75,6 +75,29 @@ function refusal(run: () => unknown) {
 }
 
 describe('Environment-pinned collector key at the codec sealing owner', () => {
+  it('carries only the exact admitted Artifact key to the pinned collector', () => {
+    const root = telemetryRoot('e2ee');
+    const reference = { contentArtifactId: 'environment-artifact', contentHeaderVersion: 1, contentBodyVersion: 2 };
+    const [environmentId] = environmentIds;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
+      deploymentReadAdmission: { actionId: ACTION_INVOKE_ACTION_ID_V1,
+        action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1),
+        telemetryCollector: { serverId: 'home', environmentIds: [environmentId] } },
+      deploymentTelemetryRead: [{ environmentId, revision: 1, capabilities: {}, environmentContent: reference }],
+    } });
+    const contentKey = new Uint8Array(32).fill(15);
+    const ports = { authorization, material, installationPublicKey: collector.publicKey, randomBytes: tweetnacl.randomBytes };
+    const [pin] = pinned(collector.publicKey);
+    const collectorKeyPins = [{ ...pin!, environmentContent: { reference, contentKey } }];
+    const sealed = sealManagedControllerActionCodecV1({ ...ports, collectorKeyPins });
+    const options = { authorization: sealed, machineId: 'collector', installationId: 'installation',
+      serverIdentityId: 'home', installationPrivateKey: collector.secretKey };
+    expect(openManagedControllerActionCodecV1({ ...options, includeInvocation: true })?.telemetryEnvironmentContentKey).toEqual(contentKey);
+    expect(openExternalActionRequesterAccountContextV1({ ...options, purpose: { kind: 'external_action' } })).toBeNull();
+    expect(() => sealManagedControllerActionCodecV1({ ...ports, collectorKeyPins: [{ ...pin!,
+      environmentContent: { reference: { ...reference, contentBodyVersion: 3 }, contentKey } }] })).toThrow();
+  });
+
   it('seals an E2EE reader request to the collector key its Environment content pins', () => {
     const authorization = telemetryRoot('e2ee');
     const sealed = sealManagedControllerActionCodecV1({

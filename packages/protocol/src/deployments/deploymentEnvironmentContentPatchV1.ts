@@ -8,6 +8,8 @@ import { DeploymentComposeDefinitionInputV1Schema, DeploymentIngressV1Schema,
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentBindingsPatchV1Schema } from './deploymentBindingPatchV1.js';
 
+import { DeploymentTelemetryFunnelPatchV1Schema } from './deploymentTelemetryV1.js';
+
 /** Content authoring operands share one schema and classification across admission and preparation. */
 export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.strictObject({
     ingress: z.optional(z.nullable(DeploymentIngressV1Schema)),
@@ -19,11 +21,12 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
     railpack: z.optional(DeploymentRailpackOverridesV1Schema),
     bindings: z.optional(DeploymentBindingsPatchV1Schema),
     retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
+    telemetryFunnel: z.optional(DeploymentTelemetryFunnelPatchV1Schema),
     previewTemplate: z.optional(z.nullable(DeploymentPreviewTemplateV1Schema)),
 }));
 
 /** These authored leaves travel only in the private invocation and prepared Artifact. */
-export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, railpack: true, bindings: true } as const;
+export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, railpack: true, bindings: true, telemetryFunnel: true } as const;
 
 type MetadataPatch<T extends object> = Omit<T, keyof typeof deploymentEnvironmentPrivateContentPatchFieldsV1 | 'ownServer'> & {
     ownServer?: T extends { ownServer?: infer Policy } ? Omit<NonNullable<Policy>, 'serviceExports' | 'migration'> : never;
