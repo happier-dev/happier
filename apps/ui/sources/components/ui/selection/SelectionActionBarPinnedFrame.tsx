@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, useHappierPageBarFrame, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,6 +10,8 @@ import { useLayerOverlayPortal } from '@/components/ui/popover/OverlayPortal';
 import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 /** The gap a pinned selection bar keeps above its page's last content. */
 const PINNED_GAP_PX = 12;
@@ -34,8 +36,58 @@ export function SelectionActionBarPinnedFrame(props: React.PropsWithChildren<Rea
     return <View testID={props.testID} pointerEvents="box-none" style={[styles.pinned, { bottom: props.bottom }]}>{props.children}</View>;
 }
 
-/** A bar seated in its page's flow stays there; while it claims the phone's bottom, its capsule takes the screen's slot. */
-export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Readonly<{ active: boolean; testID?: string }>>) {
+/**
+ * A bar seated in its page's flow stays there; while it claims the phone's bottom, its capsule takes the screen's slot.
+ * Moving between the two, the same capsule travels: it starts where it was and moves vertically into its new place
+ * (the standard motion; at once under reduced motion), with no entrance of its own (lab P1, owner 12-02).
+ */
+export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Readonly<{
+    active: boolean;
+    testID?: string;
+    /** The seat is on screen (a transcript's, above its composer), so the capsule travels to and from the slot. */
+    travels?: boolean;
+}>>) {
+    const reducedMotion = useReducedMotionPreference();
+    const travel = React.useRef(new Animated.Value(0)).current;
+    const placedTopRef = React.useRef<number | null>(null);
+    const travelFromRef = React.useRef<number | null>(null);
+    const placedActiveRef = React.useRef(props.active);
+    if (placedActiveRef.current !== props.active) {
+        placedActiveRef.current = props.active;
+        travelFromRef.current = placedTopRef.current;
+    }
+    const capsuleRef = React.useRef<View | null>(null);
+    const place = React.useCallback((y: number) => {
+        const from = travelFromRef.current;
+        travelFromRef.current = null;
+        placedTopRef.current = y;
+        if (from === null || reducedMotion || from === y) return;
+        travel.setValue(from - y);
+        Animated.timing(travel, {
+            toValue: 0,
+            duration: motionTokens.durationMs.base,
+            easing: motionTokens.easing.standard,
+            useNativeDriver: Platform.OS !== 'web',
+        }).start();
+    }, [reducedMotion, travel]);
+    // Each mount (the seat's, the slot's) reads its place as it attaches, before the first paint, so the capsule never
+    // shows at its new place before it travels there. Native reads it once laid out.
+    const attachCapsule = React.useCallback((node: View | null) => {
+        capsuleRef.current = node;
+        if (!node || Platform.OS !== 'web') return;
+        const top = (node as unknown as { getBoundingClientRect?: () => { top: number } }).getBoundingClientRect?.().top;
+        if (typeof top === 'number') place(top);
+    }, [place]);
+    const onCapsuleLayout = React.useCallback(() => {
+        if (Platform.OS === 'web') return;
+        capsuleRef.current?.measureInWindow((_x, y) => place(y));
+    }, [place]);
+    const capsule = props.travels === true ? (
+        <Animated.View ref={attachCapsule} onLayout={onCapsuleLayout} pointerEvents="box-none"
+            style={{ width: '100%', transform: [{ translateY: travel }] }}>
+            {props.children}
+        </Animated.View>
+    ) : props.children;
     const portal = useLayerOverlayPortal();
     const portalId = React.useId();
     const bottom = useSelectionActionBarPinnedBottom(props.active);
@@ -45,9 +97,9 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
         report(props.active ? bottom + HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX : 0);
     }, [bottom, props.active, report]);
     const content = props.active ? <SelectionActionBarPinnedFrame bottom={bottom}
-        testID={props.testID === undefined ? undefined : `${props.testID}:phone-slot`}>{props.children}</SelectionActionBarPinnedFrame> : null;
+        testID={props.testID === undefined ? undefined : `${props.testID}:phone-slot`}>{capsule}</SelectionActionBarPinnedFrame> : null;
     useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: props.active, content });
-    return props.active ? (portal ? null : content) : props.children;
+    return props.active ? (portal ? null : content) : capsule;
 }
 
 /**

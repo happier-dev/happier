@@ -389,6 +389,13 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const renderedChromeRef = React.useRef(renderedChrome);
     const progress = React.useRef(new Animated.Value(1)).current;
     const activeChromeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+    // A page bar folding the chrome away (a phone transcript's collapsed selection bar taking its slot) and giving it
+    // back: the bar slides down its own height and fades, and slides back up (lab P1, owner 12-02). `previous` carries
+    // the leaving bar; `foldIn` the returning one (1 = in place).
+    const foldMotionRef = React.useRef(false);
+    const foldIn = React.useRef(new Animated.Value(1)).current;
+    const chromeHeight = React.useRef(new Animated.Value(0)).current;
+    const previousPageBarFoldsRef = React.useRef<boolean | null>(null);
     // Latest desired chrome, tracked so the cross-fade completion always settles on
     // the freshest node even if the signature changed mid-transition.
     const latestResolvedChromeRef = React.useRef(resolvedChrome);
@@ -403,15 +410,20 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         activeChromeAnimationRef.current?.stop();
         activeChromeAnimationRef.current = null;
         (progress as Animated.Value & { stopAnimation?: () => void }).stopAnimation?.();
-    }, [progress]);
+        // An interrupted return lands in place rather than half faded.
+        foldIn.setValue(1);
+    }, [foldIn, progress]);
 
     const handleChromeLayout = React.useCallback((event: LayoutChangeEvent) => {
+        if (event.nativeEvent.layout.height > 0) chromeHeight.setValue(event.nativeEvent.layout.height);
         setBottomChromeHeight(event.nativeEvent.layout.height);
-    }, [setBottomChromeHeight]);
+    }, [chromeHeight, setBottomChromeHeight]);
 
     React.useLayoutEffect(() => {
         const currentRenderedState = renderedChromeRef.current;
         const currentRenderedChrome = currentRenderedState.current;
+        const foldChanged = previousPageBarFoldsRef.current !== null && previousPageBarFoldsRef.current !== pageBarFolds;
+        previousPageBarFoldsRef.current = pageBarFolds;
 
         if (presenter === 'system') {
             stopChromeAnimation();
@@ -451,11 +463,12 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             // most-repeated flows in the app. The bar now leaves the way it arrives — dissolving in
             // place — only faster, because attention is already moving on.
             stopChromeAnimation();
+            foldMotionRef.current = foldChanged && pageBarFolds;
             setRenderedChromeState({ current: null, previous: currentRenderedChrome });
             progress.setValue(0);
             const exitAnimation = Animated.timing(progress, {
                 toValue: 1,
-                duration: motionTokens.overlay.modal.exitMs,
+                duration: foldMotionRef.current ? motionTokens.durationMs.base : motionTokens.overlay.modal.exitMs,
                 easing: motionTokens.easing.standard,
                 useNativeDriver: Platform.OS !== 'web',
             });
@@ -478,6 +491,21 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             stopChromeAnimation();
             progress.setValue(1);
             setRenderedChromeState({ current: resolvedChrome, previous: null });
+            if (foldChanged && !pageBarFolds) {
+                // The folded bar comes back the way it left.
+                foldIn.setValue(0);
+                const enterAnimation = Animated.timing(foldIn, {
+                    toValue: 1,
+                    duration: motionTokens.durationMs.base,
+                    easing: motionTokens.easing.standard,
+                    useNativeDriver: Platform.OS !== 'web',
+                });
+                activeChromeAnimationRef.current = enterAnimation;
+                enterAnimation.start(({ finished }) => {
+                    if (activeChromeAnimationRef.current === enterAnimation) activeChromeAnimationRef.current = null;
+                    if (finished) foldIn.setValue(1);
+                });
+            }
             return;
         }
 
@@ -522,7 +550,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             progress.setValue(1);
             setRenderedChromeState({ current: latestResolvedChromeRef.current ?? resolvedChrome, previous: null });
         });
-    }, [presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
+    }, [foldIn, pageBarFolds, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
 
     React.useLayoutEffect(() => () => {
         stopChromeAnimation();
@@ -584,6 +612,12 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             inputRange: [0, 1],
             outputRange: [1, 0],
         }),
+        // Folded away by a page bar, it also slides down its own height.
+        ...(foldMotionRef.current ? { transform: [{ translateY: Animated.multiply(progress, chromeHeight) }] } : null),
+    } as const;
+    const foldInStyle = {
+        opacity: foldIn,
+        transform: [{ translateY: Animated.multiply(Animated.subtract(1, foldIn), chromeHeight) }],
     } as const;
 
     // Both the main and cockpit bars float over content as a pure overlay: the bar
@@ -618,7 +652,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         <View pointerEvents="box-none" style={wrapperStyle}>
             {currentChromeContent ? (
                 <View ref={currentChromeNodeRef} testID="mobile-bottom-chrome-bar" onLayout={handleChromeLayout} pointerEvents="box-none" style={currentStyle}>
-                    {currentChromeContent}
+                    <Animated.View pointerEvents="box-none" style={foldInStyle}>{currentChromeContent}</Animated.View>
                 </View>
             ) : null}
             {renderedChrome.previous ? (

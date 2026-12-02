@@ -129,6 +129,6 @@ export function SelectionActionBar({ placement = 'pinned', listType, ...props }:
         <View pointerEvents="box-none" onLayout={selectionPlacement.onContainerLayout} style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
     </HelpTextSideContext.Provider>;
     if (placement === 'inline') return content;
-    if (placement === 'seated') return <PhoneSelectionActionBarFrame active={claimsPhoneBottom}>{content}</PhoneSelectionActionBarFrame>;
+    if (placement === 'seated') return <PhoneSelectionActionBarFrame active={claimsPhoneBottom} travels={seatedOnPhone}>{content}</PhoneSelectionActionBarFrame>;
     return <SelectionActionBarPinnedFrame bottom={bottom}>{content}</SelectionActionBarPinnedFrame>;
 }

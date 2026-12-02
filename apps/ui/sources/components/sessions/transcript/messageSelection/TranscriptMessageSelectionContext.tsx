@@ -5,8 +5,6 @@ export type TranscriptMessageSelectionSnapshot = Readonly<{
     selectedIds: ReadonlySet<string>;
     selectionVersion: number;
     count: number;
-    /** A phone's "Hide composer": the composer and tab bar fold away and the bar takes the tab bar's slot. Ends with selection. */
-    composerCollapsed: boolean;
 }>;
 
 export type TranscriptMessageSelectionActions = Readonly<{
@@ -21,6 +19,11 @@ export type TranscriptMessageSelectionActions = Readonly<{
 
 type TranscriptMessageSelectionStore = TranscriptMessageSelectionActions & Readonly<{
     getSnapshot: () => TranscriptMessageSelectionSnapshot;
+    /**
+     * A phone's "Hide composer": the composer and tab bar fold away and the bar takes the tab bar's slot. Ends with
+     * selection. Read on its own, so folding re-renders only what draws the fold, never the selection's readers.
+     */
+    getComposerCollapsed: () => boolean;
     getRowSnapshot: (messageId: string) => string;
     subscribe: (listener: () => void) => () => void;
     updateEligibleIds: (eligibleMessageIdsInOrder: ReadonlyArray<string>) => void;
@@ -59,7 +62,6 @@ const INERT_SELECTION_SNAPSHOT: TranscriptMessageSelectionSnapshot = Object.free
     selectedIds: new Set<string>(),
     selectionVersion: 0,
     count: 0,
-    composerCollapsed: false,
 });
 
 function subscribeInertSelection(): () => void {
@@ -92,13 +94,12 @@ function normalizeIds(ids: ReadonlyArray<string>): string[] {
     return ids.map((id) => id.trim()).filter((id) => id.length > 0);
 }
 
-function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds' | 'selectionVersion' | 'composerCollapsed'>): TranscriptMessageSelectionSnapshot {
+function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds' | 'selectionVersion'>): TranscriptMessageSelectionSnapshot {
     return {
         isSelectionMode: state.isSelectionMode,
         selectedIds: state.selectedIds,
         selectionVersion: state.selectionVersion,
         count: state.selectedIds.size,
-        composerCollapsed: state.composerCollapsed,
     };
 }
 
@@ -111,7 +112,7 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
         selectedIds: new Set(),
         selectionVersion: 0,
         composerCollapsed: false,
-        snapshot: createSnapshot({ isSelectionMode: false, selectedIds: new Set(), selectionVersion: 0, composerCollapsed: false }),
+        snapshot: createSnapshot({ isSelectionMode: false, selectedIds: new Set(), selectionVersion: 0 }),
     };
 
     const emit = () => {
@@ -143,6 +144,7 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
 
     const store: TranscriptMessageSelectionStore = {
         getSnapshot: () => state.snapshot,
+        getComposerCollapsed: () => state.composerCollapsed,
         getRowSnapshot: (messageId: string) => `${state.isSelectionMode ? '1' : '0'}:${state.selectedIds.has(messageId) ? '1' : '0'}`,
         subscribe: (listener: () => void) => {
             listeners.add(listener);
@@ -194,7 +196,8 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             const next = collapsed && state.isSelectionMode;
             if (next === state.composerCollapsed) return;
             state.composerCollapsed = next;
-            emit();
+            // The selection itself is unchanged: its snapshot keeps its identity, so its readers skip this.
+            for (const listener of listeners) listener();
         },
     };
 
@@ -248,6 +251,20 @@ function useTranscriptSelectionStore(): TranscriptMessageSelectionStore {
 export function useTranscriptSelectionState(): TranscriptMessageSelectionSnapshot {
     const store = useTranscriptSelectionStore();
     return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}
+
+function getNotCollapsed(): boolean {
+    return false;
+}
+
+/** Whether a phone's composer is folded away for this selection (`setComposerCollapsed`). */
+export function useTranscriptSelectionComposerCollapsed(): boolean {
+    const store = React.useContext(TranscriptMessageSelectionContext);
+    return React.useSyncExternalStore(
+        store?.subscribe ?? subscribeInertSelection,
+        store?.getComposerCollapsed ?? getNotCollapsed,
+        store?.getComposerCollapsed ?? getNotCollapsed,
+    );
 }
 
 export function useOptionalTranscriptSelectionState(): TranscriptMessageSelectionSnapshot {

@@ -9,14 +9,24 @@ import {
     TranscriptMessageSelectionProvider,
     useTranscriptSelectionActions,
     useOptionalTranscriptSelectionState,
+    useTranscriptSelectionComposerCollapsed,
     useTranscriptSelectionRow,
     useTranscriptSelectionState,
 } from './TranscriptMessageSelectionContext';
+
+let snapshotReaderRenders = 0;
+/** A reader of the selection alone (the transcript list host): folding the composer must not re-render it. */
+const SnapshotReader = React.memo(function SnapshotReader() {
+    useTranscriptSelectionState();
+    snapshotReaderRenders += 1;
+    return null;
+});
 
 function SelectionHarness(props: { eligibleMessageIds: string[]; enabled?: boolean }) {
     return (
         <TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={props.eligibleMessageIds} enabled={props.enabled}>
             <SelectionProbe />
+            <SnapshotReader />
         </TranscriptMessageSelectionProvider>
     );
 }
@@ -41,6 +51,7 @@ function SelectionProbe() {
     const actions = useTranscriptSelectionActions();
     const rowA = useTranscriptSelectionRow('a');
     const rowB = useTranscriptSelectionRow('b');
+    const collapsed = useTranscriptSelectionComposerCollapsed();
 
     return (
         <ProbeRoot
@@ -49,7 +60,7 @@ function SelectionProbe() {
             selectedA={rowA.isSelected}
             selectedB={rowB.isSelected}
             version={state.selectionVersion}
-            collapsed={state.composerCollapsed}
+            collapsed={collapsed}
         >
             <ProbeButton testID="enter-a" onPress={() => actions.enter('a')} />
             <ProbeButton testID="collapse" onPress={() => actions.setComposerCollapsed(true)} />
@@ -87,9 +98,11 @@ describe('TranscriptMessageSelectionProvider', () => {
         expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: false, collapsed: false });
 
         await pressByTestId(screen, 'enter-a');
+        const readerRendersBeforeFold = snapshotReaderRenders;
         await pressByTestId(screen, 'collapse');
-        // Collapsing changes no row's selection.
+        // Collapsing changes no row's selection, and the selection's own readers do not re-render for it.
         expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, collapsed: true, version: 1 });
+        expect(snapshotReaderRenders).toBe(readerRendersBeforeFold);
         await pressByTestId(screen, 'expand');
         expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, collapsed: false });
 
