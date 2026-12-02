@@ -106,23 +106,39 @@ it('sends the approved SHA only and recovers retained receipt identity without a
 
 it('does not equate a successful arbitrary deploy command with serving the intended Worker', async () => {
   const h = fixture([build, { deployments: [{ id: 'traffic-1', versions: [{ version_id: 'version-old', percentage: 100 }] }] },
-    { builds: { arbitraryMapKey: { ...build, build_uuid: 'other-build' } } }]);
+    { builds: { 'version-old': { ...build, build_uuid: 'other-build' } } }]);
   expect(await entry.observeWorker(observed, h.context)).toMatchObject({ state: 'outcome_unknown', providerDeploymentId: 'build-1' });
   expect(h.request.mock.calls.map(([request]) => request.url)).toEqual([
     `${root}/builds/builds/build-1`, `${root}/workers/scripts/app/deployments`, `${root}/builds/builds?version_ids=version-old`,
   ]);
 });
 
-it('proves every traffic-bearing version by documented build association, not map keys or uniqueness', async () => {
+it('proves both traffic-bearing versions with one provider lookup', async () => {
   const h = fixture([build, { deployments: [{ id: 'traffic-1', versions: [
-    { version_id: 'version-a', percentage: 30 }, { version_id: 'version-b', percentage: 70 }, { version_id: 'inactive', percentage: 0 },
-  ] }] }, { builds: { unrelatedKey: { ...build, build_uuid: 'other-build' }, secondKey: build } }, { builds: { randomKey: build } }]);
+    { version_id: 'version-a', percentage: 29.99 }, { version_id: 'version-b', percentage: 70.01 },
+  ] }] }]);
+  const respond = h.request.getMockImplementation()!;
+  h.request.mockImplementation(request => {
+    const url = new URL(request.url);
+    if (!url.pathname.endsWith('/builds/builds')) return respond(request);
+    const versionIds = url.searchParams.get('version_ids')!.split(',');
+    return Promise.resolve({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      success: true, result: { builds: Object.fromEntries(versionIds.map(id => [id, build])) },
+    })) });
+  });
   expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(await entry.observeWorker(observed, h.context)))
     .toEqual({ v: 1, state: 'succeeded', providerDeploymentId: 'build-1', observedAtMs: 123 });
-  expect(h.request.mock.calls.map(([request]) => request.url).slice(2)).toEqual([
-    `${root}/builds/builds?version_ids=version-a`, `${root}/builds/builds?version_ids=version-b`, `${root}/workers/scripts/app/subdomain`,
-  ]);
-  expect(h.request).toHaveBeenCalledTimes(5);
+  const lookups = h.request.mock.calls.map(([request]) => new URL(request.url))
+    .filter(url => url.pathname.endsWith('/builds/builds'));
+  expect(lookups.map(url => url.searchParams.get('version_ids'))).toEqual(['version-a,version-b']);
+  expect(h.request).toHaveBeenCalledTimes(4);
+});
+
+it('keeps serving unconfirmed if a traffic-bearing version is missing from the response map', async () => {
+  const h = fixture([build, { deployments: [{ versions: [
+    { version_id: 'version-a', percentage: 30 }, { version_id: 'version-b', percentage: 70 },
+  ] }] }, { builds: { 'version-a': build, unrelated: build } }, { builds: { unrelated: build } }]);
+  expect(await entry.observeWorker(observed, h.context)).toMatchObject({ state: 'outcome_unknown' });
 });
 
 it.each(['fail', 'cancelled', 'terminated', 'skipped'] as const)('normalizes terminal %s without serving reads or invented success', async outcome => {
@@ -187,9 +203,9 @@ it('keeps a successful build unknown when serving evidence is unavailable instea
 it('does not re-enforce the provider traffic total with a competing floating-point equality guard', async () => {
   const h = fixture([build, { deployments: [{ id: 'traffic-1', versions: [
     { version_id: 'version-a', percentage: 0.01 }, { version_id: 'version-b', percentage: 64.04 }, { version_id: 'version-c', percentage: 35.95 },
-  ] }] }, ...Array.from({ length: 3 }, () => ({ builds: { arbitraryKey: build } }))]);
+  ] }] }, { builds: { 'version-a': build, 'version-b': build, 'version-c': build } }]);
   expect(await entry.observeWorker(observed, h.context)).toMatchObject({ state: 'succeeded' });
-  expect(h.request).toHaveBeenCalledTimes(6);
+  expect(h.request).toHaveBeenCalledTimes(4);
 });
 
 it('retains the canonical cancel phase when the native cancel response is lost', async () => {
@@ -198,64 +214,33 @@ it('retains the canonical cancel phase when the native cancel response is lost',
   expect(h.request).toHaveBeenCalledTimes(1);
 });
 
-it('overlaps per-version build lookups when observing split-traffic Worker serving state', async () => {
-  let releaseFirst!: () => void;
-  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
-  let buildLookupsStarted = 0;
-  let startedWhileHeld = 0;
-  const h = fixture([]);
-  h.request.mockImplementation(async (req: { url: string }) => {
-    const url = new URL(req.url);
-    if (url.pathname.endsWith('/builds/build-1')) {
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: build })) };
-    }
-    if (url.pathname.endsWith('/deployments')) {
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { deployments: [{ id: 'traffic-1', versions: [
-        { version_id: 'version-a', percentage: 34 }, { version_id: 'version-b', percentage: 33 }, { version_id: 'version-c', percentage: 33 },
-      ] }] } })) };
-    }
-    if (url.pathname.endsWith('/builds/builds')) {
-      buildLookupsStarted += 1;
-      if (url.searchParams.get('version_ids') === 'version-a') {
-        await firstGate;
-      }
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { builds: { k: build } } })) };
-    }
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { enabled: false } })) };
-  });
-  const pending = entry.observeWorker(observed, h.context);
-  await new Promise(resolve => setTimeout(resolve, 25));
-  startedWhileHeld = buildLookupsStarted;
-  releaseFirst();
-  expect(await pending).toMatchObject({ state: 'succeeded' });
-  expect(startedWhileHeld).toBe(3);
-});
-
-it('overlaps per-version build lookups when promoting a Git-built Worker across deployable versions', async () => {
+it('batches at the provider limit when promoting a Git-built Worker', async () => {
   const { createPluginHttpFixture, createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
   const pluginEntry = await import('../index.js');
   const { activateAccount } = await import('../accountRuntime.js');
-  let releaseFirst!: () => void;
-  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
-  let buildLookupsStarted = 0;
+  const versionIds = Array.from({ length: 21 }, (_, index) => `01234567-aaaa-4444-8888-${String(index + 1).padStart(12, '0')}`);
+  const selectedVersion = versionIds[20]!;
+  const lookups: string[][] = [];
   const http = createPluginHttpFixture({ async request(req) {
     const url = new URL(req.url);
     if (url.pathname.endsWith('/versions')) {
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
-        items: [{ id: 'ver-1' }, { id: 'ver-2' }, { id: 'ver-3' }],
+        items: versionIds.map(id => ({ id })),
       } })) };
     }
     if (url.pathname.endsWith('/builds/builds')) {
-      buildLookupsStarted += 1;
-      const vid = url.searchParams.get('version_ids');
-      if (vid === 'ver-1') await firstGate;
+      const requested = url.searchParams.get('version_ids')!.split(',');
+      lookups.push(requested);
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
-        builds: vid === 'ver-2' ? { k: { build_uuid: 'build-target' } } : {},
+        builds: requested.includes(selectedVersion) ? { [selectedVersion]: { build_uuid: 'build-target' } } : {},
       } })) };
     }
     if (url.pathname.endsWith('/deployments') && req.method === 'POST') {
+      expect(JSON.parse(new TextDecoder().decode(req.body))).toEqual({
+        strategy: 'percentage', versions: [{ version_id: selectedVersion, percentage: 100 }],
+      });
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
-        id: 'dep-1', strategy: 'percentage', versions: [{ version_id: 'ver-2', percentage: 100 }],
+        id: 'dep-1', strategy: 'percentage', versions: [{ version_id: selectedVersion, percentage: 100 }],
       } })) };
     }
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { enabled: false } })) };
@@ -263,7 +248,7 @@ it('overlaps per-version build lookups when promoting a Git-built Worker across 
   const kit = await createPluginTestkit({ manifest: pluginEntry.manifest, module: { ...pluginEntry, activateAccount }, services: { http } });
   const account = { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fixture' };
   try {
-    const pending = kit.invokeAction('workers-promote', {
+    await expect(kit.invokeAction('workers-promote', {
       v: 1, serverId: 'home', environmentId: 'env', expectedRevision: 1,
       targetLinkId: 'link', expectedTargetLinkRevision: 1,
       deploymentId: 'receipt', expectedDeploymentRevision: 1, actionOperationId: 'operation',
@@ -273,11 +258,7 @@ it('overlaps per-version build lookups when promoting a Git-built Worker across 
       providerIdentity: { providerAccountId: 'a'.repeat(32), providerResourceId: 'worker-tag', providerEnvironment: 'script:app' },
       providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'app' } },
       priorDeployment: { environmentId: 'env', deploymentId: 'dep-0', expectedRevision: 1, providerDeploymentId: 'build-target' },
-    });
-    await new Promise(resolve => setTimeout(resolve, 25));
-    const startedWhileHeld = buildLookupsStarted;
-    releaseFirst();
-    await expect(pending).resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: 'version:ver-2' });
-    expect(startedWhileHeld).toBe(3);
+    })).resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: `version:${selectedVersion}` });
+    expect(lookups.sort((a, b) => b.length - a.length)).toEqual([versionIds.slice(0, 20), [selectedVersion]]);
   } finally { await kit.dispose(); }
 });

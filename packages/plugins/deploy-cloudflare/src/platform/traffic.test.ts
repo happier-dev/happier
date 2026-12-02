@@ -66,7 +66,7 @@ it.each(['promote', 'rollback'] as const)('changes Worker traffic for %s to the 
     const result = path.endsWith('/scripts/selected-worker/subdomain') ? { enabled: true }
       : path.endsWith('/workers/subdomain') ? { subdomain: 'account-name' }
       : path.endsWith('/versions') ? { items: [{ id: 'native-version' }] }
-      : path.endsWith('/builds/builds') ? { builds: { association: { build_uuid: 'prior-native' } } }
+      : path.endsWith('/builds/builds') ? { builds: { 'native-version': { build_uuid: 'prior-native' } } }
         : { id: 'traffic-deployment', strategy: 'percentage', versions: [{ version_id: 'native-version', percentage: 100 }] };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
   } });
@@ -92,15 +92,16 @@ it('refuses a Worker build associated with several versions instead of guessing 
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    const result = new URL(request.url).pathname.endsWith('/versions') ? { items: [{ id: 'one' }, { id: 'two' }] }
-      : { builds: { association: { build_uuid: 'prior-native' } } };
+    const url = new URL(request.url);
+    const result = url.pathname.endsWith('/versions') ? { items: [{ id: 'one' }, { id: 'two' }] }
+      : { builds: Object.fromEntries(url.searchParams.get('version_ids')!.split(',').map(id => [id, { build_uuid: 'prior-native' }])) };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
     await expect(kit.invokeAction('workers-rollback', { ...input, providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'selected-worker' } } }))
       .rejects.toMatchObject({ code: 'deployment_conflict' });
-    expect(requests.every(request => request.method === 'GET')).toBe(true);
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
   } finally { await kit.dispose(); }
 });
 

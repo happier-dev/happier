@@ -87,21 +87,39 @@ export async function prepareWorker(input: Omit<WorkerSelection, 'triggerUuid'> 
 async function serving(input: WorkerObservation, buildId: string, context: WorkerContext): Promise<boolean> {
   const active = await servingWorkerVersions(input, context);
   if ('code' in active || active.length === 0) return false;
-  // One native version per documented query. Map keys are unspecified: consume
-  // associated values, without inventing a unique build→version relationship.
-  const results = await Promise.all(active.map(({ versionId }) =>
-    workerVersionHasBuild(input.providerIdentity.providerAccountId, versionId, buildId, context)));
-  return results.every(match => match === true);
+  const versionIds = active.map(({ versionId }) => versionId);
+  const matches = await readWorkerVersionsForBuild(input.providerIdentity.providerAccountId, versionIds, buildId, context);
+  return !('code' in matches) && versionIds.every(id => matches.includes(id));
 }
 
-/** The API map's keys are unspecified; a single-version query proves this association. */
-export async function workerVersionHasBuild(accountId: string, versionId: string, buildId: string, context: WorkerContext)
-  : Promise<boolean | DeploymentTargetRoleFailureV1> {
-  const associated = await request(context, accountId,
-    `/builds/builds?${new URLSearchParams({ version_ids: versionId })}`, 'observe');
-  if ('code' in associated) return associated;
-  if (!isObject(associated.value) || !isObject(associated.value.builds)) return failure('provider_response_invalid', 'observe');
-  return Object.values(associated.value.builds).some(value => isObject(value) && value.build_uuid === buildId);
+/** Cloudflare keys the response by version ID and accepts up to 20 IDs per read.
+ * https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#find-the-commit-for-a-deployed-version
+ */
+export async function readWorkerVersionsForBuild(accountId: string, versionIds: readonly string[], buildId: string, context: WorkerContext)
+  : Promise<readonly string[] | DeploymentTargetRoleFailureV1> {
+  const batchSize = 20;
+  const uniqueIds = [...new Set(versionIds)];
+  async function readBatch(ids: readonly string[]) {
+    const associated = await request(context, accountId,
+      `/builds/builds?${new URLSearchParams({ version_ids: ids.join(',') })}`, 'observe');
+    if ('code' in associated) return associated;
+    if (!isObject(associated.value) || !isObject(associated.value.builds)) return failure('provider_response_invalid', 'observe');
+    const builds = associated.value.builds;
+    return ids.filter(id => {
+      const build = builds[id];
+      return isObject(build) && build.build_uuid === buildId;
+    });
+  }
+  const reads: ReturnType<typeof readBatch>[] = [];
+  for (let start = 0; start < uniqueIds.length; start += batchSize) {
+    reads.push(readBatch(uniqueIds.slice(start, start + batchSize)));
+  }
+  const matches: string[] = [];
+  for (const batch of await Promise.all(reads)) {
+    if ('code' in batch) return batch;
+    matches.push(...batch);
+  }
+  return matches;
 }
 
 async function observation(value: unknown, input: WorkerObservation, context: WorkerContext, phase: Phase, expectedId?: string): Promise<Outcome> {

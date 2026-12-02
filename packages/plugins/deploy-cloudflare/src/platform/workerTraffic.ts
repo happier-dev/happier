@@ -3,7 +3,7 @@ import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetR
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { request, failure, type DeploymentContext } from './deploymentHttp.js';
-import { uploadedWorkerReference, uploadedWorkerVersion, workerVersionHasBuild, withWorkerAddress } from './workers.js';
+import { uploadedWorkerReference, uploadedWorkerVersion, readWorkerVersionsForBuild, withWorkerAddress } from './workers.js';
 import { isUploadedPreviewReference } from './previewDeploy.js';
 import { workersAddressCommon, workersIo, workersResult } from './workersActions.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type WorkerSelection } from './targetSelection.js';
@@ -11,7 +11,7 @@ import { cloudflareRoleSchema, type CloudflareRoleInput, type WorkerSelection } 
 type Outcome = DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1;
 
 /** A Git receipt names a Build, not a version. Resolve only a unique deployable version of that exact script.
- * Versions deployable=true ignores pagination; Builds' map keys are unspecified, so query each version separately.
+ * Versions deployable=true returns the deployable inventory without pagination.
  * Official Cloudflare versions.list, workers_builds.get_builds_by_version, deployments.create; inspected 2026-11-10.
  */
 async function changeTraffic(input: CloudflareRoleInput<DeploymentTargetRollbackInputV1, WorkerSelection>, context: DeploymentContext): Promise<Outcome> {
@@ -30,16 +30,10 @@ async function changeTraffic(input: CloudflareRoleInput<DeploymentTargetRollback
       if (!isObject(version) || typeof version.id !== 'string' || !version.id) return failure('provider_response_invalid', 'observe');
       versionIds.push(version.id);
     }
-    const matchesList = await Promise.all(versionIds.map(id => workerVersionHasBuild(accountId, id, priorId, context)));
-    for (let index = 0; index < versionIds.length; index += 1) {
-      const id = versionIds[index]!;
-      const matches = matchesList[index]!;
-      if (typeof matches !== 'boolean') return matches;
-      if (matches) {
-        if (versionId && versionId !== id) return failure('deployment_conflict', 'admission');
-        versionId = id;
-      }
-    }
+    const matches = await readWorkerVersionsForBuild(accountId, versionIds, priorId, context);
+    if ('code' in matches) return matches;
+    if (matches.length > 1) return failure('deployment_conflict', 'admission');
+    [versionId] = matches;
     if (!versionId) return failure('deployment_unavailable', 'admission');
   }
   const providerDeploymentId = uploadedWorkerReference(versionId);
