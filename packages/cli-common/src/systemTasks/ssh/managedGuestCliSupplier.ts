@@ -10,7 +10,8 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
-import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteManagedGuestCliInstallRootCommand, resolveRemoteFirstPartyInstallLayout, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
+import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteManagedGuestCliInstallRootCommand, resolveRemoteFirstPartyInstallLayout, resolveRemoteInstalledFirstPartyBinaryPath,
+  type RemoteFirstPartyPromotionMetadata } from './remoteFirstPartyInstallPath.js';
 import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownloadFirstPartyInstallPlan, resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
@@ -208,6 +209,7 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
   managedGuest?: boolean;
   archivePath?: string;
   archiveCacheDir?: string;
+  tracePromotion?: boolean;
 }>): RemoteSelfDownloadFirstPartyInstallPlan {
   const payload = input.guestCliPayload;
   const versionId = `local-${payload.sha256}`;
@@ -218,6 +220,7 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
       managedGuest: input.managedGuest ?? true,
       os: payload.target.os,
       expectedSha256: payload.sha256,
+      tracePromotion: input.tracePromotion,
       ...(input.archivePath ? { archivePath: input.archivePath } : {
         archive: { name: `happier-${payload.target.os}-${payload.target.arch}.tar.gz`, url: payload.url },
       }),
@@ -256,6 +259,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onPromote?(): void;
+  onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   cacheHomeArchive?: boolean;
   /** Existing file/exec transport; no Home HTTP client is required on the guest. */
   transferArchive?: (input: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => Promise<void>;
@@ -307,6 +311,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       input.signal?.throwIfAborted();
       plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload,
         channel: input.channel, remoteHomeDir: input.remoteHomeDir, archivePath,
+        tracePromotion: !!input.onPromotionBranch,
         ...(cacheStatus === 'cached' ? {} : { archiveCacheDir }) });
       // The install subshell owns extraction staging. Once it succeeds, retire
       // the upload in the same guest invocation without changing its exit status.
@@ -326,7 +331,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
     input.signal?.throwIfAborted();
     input.onPromote?.();
     const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir,
-      plan, runRemoteText: input.runRemoteText });
+      plan, runRemoteText: input.runRemoteText, onPromotionBranch: input.onPromotionBranch });
     if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`);
     cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };

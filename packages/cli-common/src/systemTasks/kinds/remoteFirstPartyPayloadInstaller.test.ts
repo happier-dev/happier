@@ -804,6 +804,87 @@ exec "${nativeRm}" "$@"
     }
   });
 
+  it.skipIf(process.platform === 'win32').each(['fresh', 'non-fresh', 'corrupt', 'tar-failure'] as const)(
+    'promotes a finalized local managed guest archive through real shell and file IO (%s)', async scenario => {
+      const home = await mkdtemp(join(tmpdir(), 'happier-managed-local-'));
+      const fixture = await createPayloadRootFixture();
+      const boots = join(home, 'installer-boots');
+      const extraction = join(home, 'extraction');
+      const tools = join(home, 'tools');
+      const installRoot = join(home, '.happier/cli');
+      try {
+        await writeFile(join(fixture.payloadRoot, 'package.json'), '{"name":"@happier-dev/cli","version":"0.3.0"}', { mode: 0o444 });
+        vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+        vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({
+          root: fixture.payloadRoot, identity: createHash('sha256').update(fixture.payloadRoot).digest('hex'),
+        }));
+        const tar = (await execFileAsync('/bin/sh', ['-c', 'command -v tar'])).stdout.trim();
+        await mkdir(tools);
+        if (scenario === 'non-fresh') await mkdir(join(installRoot, 'versions'), { recursive: true });
+        await writeFile(join(tools, 'tar'), [
+          '#!/bin/sh',
+          'printf "%s" "$4" > "$HOME/extraction"',
+          'find "$(dirname "$4")" -maxdepth 0 -perm 0700 -print > "$HOME/private-stage"',
+          scenario === 'tar-failure' ? 'mkdir "$4/partial"; chmod 555 "$4/partial"; exit 41' : 'exec "$HAPPIER_TEST_TAR" "$@"',
+        ].join('\n'), { mode: 0o755 });
+        const branches: string[] = [];
+        const install = installRemoteFirstPartyComponentPayload({
+          componentId: 'happier-cli', homeUrl: 'https://home.example.test', requireHomePayload: true,
+          guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' },
+          onPromotionBranch: ({ promotionBranch }) => branches.push(promotionBranch),
+        }, {
+          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+          runRemoteText: async ({ remoteCommand }) => {
+            try {
+              return { status: 0, ...await execFileAsync('/bin/sh', ['-c', remoteCommand], {
+                env: { ...process.env, HOME: home, PATH: `${tools}:${process.env.PATH}`, HAPPIER_TEST_TAR: tar, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots },
+              }) };
+            } catch (error) {
+              if (!(error instanceof Error) || !('stdout' in error) || !('stderr' in error)) throw error;
+              return { status: Number('code' in error ? error.code : 1), stdout: String(error.stdout), stderr: String(error.stderr) };
+            }
+          },
+          copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
+            const uploaded = join(home, remotePath, basename(localPath));
+            await cp(localPath, uploaded, { recursive: true });
+            if (scenario === 'corrupt') {
+              const [name] = await readdir(uploaded);
+              const handle = await open(join(uploaded, name), 'a');
+              try { await handle.write(Buffer.alloc(512)); } finally { await handle.close(); }
+            }
+          },
+          now: () => 123,
+        });
+        if (scenario === 'fresh' || scenario === 'non-fresh') {
+          await expect(install).resolves.toMatchObject({ versionId: 'local-stable-123' });
+          if (scenario === 'fresh') await expect(readFile(boots, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+          else expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n');
+          expect(await readlink(join(installRoot, 'current'))).toBe('versions/local-stable-123');
+          expect(await readFile(join(installRoot, 'current.version'), 'utf8')).toBe('local-stable-123\n');
+          expect(await readlink(join(home, '.happier/bin/happier'))).toBe('../cli/current/happier');
+          expect(await readFile(join(installRoot, 'current/public-release-ring.id'), 'utf8')).toBe('stable\n');
+          expect(await readFile(join(home, '.happier/default-cli-release-channel.json'), 'utf8')).toBe('{"releaseChannel":"stable"}\n');
+          expect((await readdir(installRoot)).sort()).toEqual(['current', 'current.version', 'versions']);
+          expect(branches).toEqual([scenario === 'fresh' ? 'shell' : 'embedded']);
+        } else {
+          await expect(install).rejects.toMatchObject({ code: 'remote_command_failed',
+            message: scenario === 'corrupt' ? expect.stringContaining('checksum verification failed') : expect.stringContaining('exit 41') });
+          expect(await readdir(installRoot)).toEqual([]);
+          await expect(readFile(boots, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(branches).toEqual([]);
+        }
+        if (scenario === 'corrupt') await expect(readFile(extraction, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        else {
+          expect(await readFile(extraction, 'utf8')).toMatch(`${installRoot}/bootstrap-extract.`);
+          expect((await readFile(join(home, 'private-stage'), 'utf8')).trim()).toBe(dirname(await readFile(extraction, 'utf8')));
+        }
+        expect(await readdir(join(home, '.happier/bootstrap-staging'))).toEqual([]);
+      } finally {
+        await fixture.cleanup();
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
   it('installs the same binary payload through native file and exec IO without an SSH identity', async () => {
     if (process.platform === 'win32') return;
     const home = await mkdtemp(join(tmpdir(), 'happier-native-home with spaces-'));

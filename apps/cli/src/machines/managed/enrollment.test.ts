@@ -390,7 +390,9 @@ describe('runManagedMachineEnrollment', () => {
         async exec(request) {
           requests.push(request);
           const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
-          if (request.command.includes('test -x ')) return { ...ok(), status: 'preparedCli' in scenario && scenario.preparedCli === 'present' ? 0 : 1 };
+          if (request.command.includes('test -x ') && request.command.includes('/opt/happier/cli-preview/current/happier')) {
+            return { ...ok(), status: 'preparedCli' in scenario && scenario.preparedCli === 'present' ? 0 : 1 };
+          }
           if (request.command.includes('managed_guest_cli_absent')) return ok('managed_guest_cli_absent\n');
           if (request.command.includes('uname -s') && !request.command.includes('uname -m')) return ok('Linux\n');
           if (request.command.includes('uname -m')) return ok('Linux\naarch64\n/home/bootstrap\n');

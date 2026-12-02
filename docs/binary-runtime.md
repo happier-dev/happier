@@ -521,7 +521,13 @@ Start/Resume; it does not add a boot service for an out-of-product reboot.
 
 The shared payload installer publishes preparation, archive creation, transfer
 and promotion through the existing installation operation. Native archive delivery
-reports confirmed bytes at its existing chunk boundaries. Remote self-download
+reports confirmed bytes at its existing chunk boundaries. Pinned Home archives
+and controller-uploaded archives share checksum verification before extraction.
+Managed POSIX installs extract under a private directory on the install
+filesystem and promote eligible fresh installs in the guest shell. The embedded
+CLI handles upgrades and other installs that need the full installer. The
+controller's Session launch promotion phase records `promotionBranch` as `shell`
+or `embedded` once the guest reaches that decision. Public-release self-download
 reports preparation and transfer because download and promotion share one remote
 command. Command failures retain a typed code, phase and exit facts without
 including native stdout or stderr. These changes are development-only and require

@@ -87,6 +87,17 @@ export type RemoteFirstPartyInstallLayout = Readonly<{
   binaryPath: string;
 }>;
 
+export type RemoteFirstPartyPromotionMetadata = Readonly<{ promotionBranch: 'shell' | 'embedded' }>;
+
+const PROMOTION_BRANCH_PREFIX = 'happier_promotion_branch=';
+
+export function readRemoteFirstPartyPromotionMetadata(stdout: string): RemoteFirstPartyPromotionMetadata | undefined {
+  for (const line of stdout.split(/\r?\n/u)) {
+    if (line === `${PROMOTION_BRANCH_PREFIX}shell`) return { promotionBranch: 'shell' };
+    if (line === `${PROMOTION_BRANCH_PREFIX}embedded`) return { promotionBranch: 'embedded' };
+  }
+}
+
 export function resolveRemoteFirstPartyInstallLayout(params: Readonly<{
   componentId: FirstPartyComponentId;
   channel?: string;
@@ -121,6 +132,7 @@ export function buildRemoteFirstPartyPromotionCommand(params: Readonly<{
   cliInstall?: Readonly<{ componentId: 'happier-cli' | 'happier-daemon'; channel: PublicReleaseRingId; versionId: string; managedGuest?: boolean }>;
   /** The caller created "$stage" with buildRemoteManagedGuestCliStagingCommand. */
   managedGuestStaged?: boolean;
+  tracePromotion?: boolean;
 }>): string {
   const payloadRootExpression = String(params.payloadRootExpression ?? '').trim();
   if (!payloadRootExpression) {
@@ -131,10 +143,14 @@ export function buildRemoteFirstPartyPromotionCommand(params: Readonly<{
     assertValidFirstPartyVersionId(params.cliInstall.versionId);
     const binary = `${payloadRootExpression}${layout.binaryPath.slice(layout.currentPath.length)}`;
     const managedGuest = params.cliInstall.managedGuest === true;
-    const fallback = `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)} ${managedGuest ? 'HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1 ' : ''}${binary} self __install-payload --component ${params.cliInstall.componentId} --payload-root ${payloadRootExpression} --version ${params.cliInstall.versionId} --channel ${params.cliInstall.channel}${managedGuest ? ' --managed-guest' : ''} || exit $?`;
+    const fallback = [
+      ...(params.tracePromotion ? [`printf '%s\\n' ${PROMOTION_BRANCH_PREFIX}embedded || :`] : []),
+      `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)} ${managedGuest ? 'HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1 ' : ''}${binary} self __install-payload --component ${params.cliInstall.componentId} --payload-root ${payloadRootExpression} --version ${params.cliInstall.versionId} --channel ${params.cliInstall.channel}${managedGuest ? ' --managed-guest' : ''} || exit $?`,
+    ].join('; ');
     const freshPromotion = managedGuest && params.managedGuestStaged && params.cliInstall.componentId === 'happier-cli'
       && layout.versionDir === `${layout.versionsDir}/${params.cliInstall.versionId}`
-      ? buildFreshManagedGuestCliPromotionCommand({ layout, payloadRootExpression, channel: params.cliInstall.channel, versionId: params.cliInstall.versionId })
+      ? buildFreshManagedGuestCliPromotionCommand({ layout, payloadRootExpression, channel: params.cliInstall.channel,
+        versionId: params.cliInstall.versionId, tracePromotion: params.tracePromotion })
       : null;
     return [
       'set -eu',
@@ -192,6 +208,7 @@ function buildFreshManagedGuestCliPromotionCommand(params: Readonly<{
   payloadRootExpression: string;
   channel: PublicReleaseRingId;
   versionId: string;
+  tracePromotion?: boolean;
 }>): string {
   const { layout, payloadRootExpression: payload, channel, versionId } = params;
   const componentId = 'happier-cli';
@@ -229,6 +246,7 @@ function buildFreshManagedGuestCliPromotionCommand(params: Readonly<{
     'absent() { test ! -e "$1" && test ! -L "$1"; }',
     `test ! -L ${quote(shimDir)} || exit 2`,
     ...absentPaths.map(path => `absent ${quote(path)} || exit 2`),
+    ...(params.tracePromotion ? [`printf '%s\\n' ${PROMOTION_BRANCH_PREFIX}shell || :`] : []),
     // Sealed source archives can have 0555 directories and 0444 files. Apply the same
     // published modes as the runtime installer, batching only entries that need a change.
     `find ${payload} \\( -type d ! -perm 0755 -exec chmod u=rwx,go=rx,a-s,a-t {} + \\) -o \\( -type f \\( -perm -100 -o -perm -010 -o -perm -001 \\) ! -perm 0755 -exec chmod 755 {} + \\) -o \\( -type f ! -perm -100 ! -perm -010 ! -perm -001 ! -perm 0644 -exec chmod 644 {} + \\) || exit 1`,

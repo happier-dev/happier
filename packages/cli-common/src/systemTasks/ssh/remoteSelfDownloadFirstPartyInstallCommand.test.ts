@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
-import { resolveRemoteFirstPartyInstallLayout } from './remoteFirstPartyInstallPath.js';
+import { readRemoteFirstPartyPromotionMetadata, resolveRemoteFirstPartyInstallLayout } from './remoteFirstPartyInstallPath.js';
+import { FIRST_PARTY_ACTIVATION_LOCK_TARGET } from '../../firstPartyRuntime/installLayoutContract.js';
 
 import {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
@@ -183,6 +184,7 @@ describe('remote self-download first-party installer command', () => {
         const install = async (home: string, versionId: string, managedGuest: boolean, options?: { os?: 'win32'; path?: string }) => {
           const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
             componentId: 'happier-cli', channel, versionId, archivePath, expectedSha256, managedGuest, os: options?.os ?? 'linux',
+            tracePromotion: true,
           });
           return run('/bin/sh', ['-c', `umask 027; ${command}`], { env: {
             ...process.env, HOME: home, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots, PATH: options?.path ?? process.env.PATH,
@@ -190,14 +192,16 @@ describe('remote self-download first-party installer command', () => {
         };
         const guest = join(root, 'guest with spaces');
         const reference = join(root, 'reference');
-        await install(guest, '1.2.3', true);
+        expect(readRemoteFirstPartyPromotionMetadata((await install(guest, '1.2.3', true)).stdout))
+          .toEqual({ promotionBranch: 'shell' });
         expect(await readdir(root)).not.toContain('boots');
         await install(reference, '1.2.3', false);
         expect(await contents(join(guest, '.happier'))).toEqual(await contents(join(reference, '.happier')));
         expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n');
 
         const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel, versionId: '1.2.4' });
-        await install(guest, '1.2.4', true);
+        expect(readRemoteFirstPartyPromotionMetadata((await install(guest, '1.2.4', true)).stdout))
+          .toEqual({ promotionBranch: 'embedded' });
         expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(2));
         expect(await readlink(layout.currentPath.replace('$HOME', guest))).toBe('versions/1.2.4');
         expect(await readlink(layout.previousPath.replace('$HOME', guest))).toBe('versions/1.2.3');
@@ -208,15 +212,34 @@ describe('remote self-download first-party installer command', () => {
           await mkdir(tools);
           const path = `${tools}:${process.env.PATH}`;
           const unsupported = join(root, 'unsupported');
-          await install(unsupported, '1.2.3', true, { os: 'win32' });
+          expect(readRemoteFirstPartyPromotionMetadata((await install(unsupported, '1.2.3', true, { os: 'win32' })).stdout))
+            .toEqual({ promotionBranch: 'embedded' });
           expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(3));
+
+          // Keep the activation lock busy during selection, then let the embedded
+          // installer acquire it through the real lock owner after the holder exits.
+          const busy = join(root, 'busy');
+          const activationLock = join(busy, '.happier', `${FIRST_PARTY_ACTIVATION_LOCK_TARGET}.lock`);
+          await mkdir(activationLock, { recursive: true });
+          const originalLauncher = await readFile(join(fixture.payloadRoot, 'happier'), 'utf8');
+          await writeFile(join(fixture.payloadRoot, 'happier'),
+            originalLauncher.replace('#!/bin/sh\n', `#!/bin/sh\nrmdir "$HOME/.happier/${FIRST_PARTY_ACTIVATION_LOCK_TARGET}.lock" || exit $?\n`));
+          const busyArchive = join(root, 'busy.tar.gz');
+          await run('tar', ['-czf', busyArchive, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
+          const busyCommand = buildRemoteSelfDownloadFirstPartyInstallCommand({
+            componentId: 'happier-cli', channel, versionId: '1.2.3', archivePath: busyArchive, managedGuest: true, os: 'linux',
+            expectedSha256: createHash('sha256').update(await readFile(busyArchive)).digest('hex'), tracePromotion: true,
+          });
+          const busyResult = await run('/bin/sh', ['-c', busyCommand], { env: { ...process.env, HOME: busy, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots } });
+          expect(readRemoteFirstPartyPromotionMetadata(busyResult.stdout)).toEqual({ promotionBranch: 'embedded' });
+          expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(4));
 
           // A verified archive whose extraction fails still releases private staging.
           await writeFile(join(tools, 'tar'), '#!/bin/sh\nmkdir "$4/partial" && chmod 555 "$4/partial"\nexit 41\n', { mode: 0o755 });
           const failed = join(root, 'failed');
           await expect(install(failed, '1.2.3', true, { path })).rejects.toMatchObject({ code: 41 });
           expect(await readdir(join(failed, '.happier/cli'))).toEqual([]);
-          expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(3));
+          expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(4));
         }
       } finally {
         await fixture.cleanup();

@@ -27,26 +27,26 @@ function resolveCacheEntry(identity: string | undefined, archiveFileName: string
   return join(root, `${identity}-${archiveFileName}`);
 }
 
-async function restoreCachedArchive(entry: string, stagedArchive: string): Promise<boolean> {
+async function restoreCachedArchive(entry: string, stagedArchive: string): Promise<string | undefined> {
   const cachedArchive = join(entry, 'payload.tar.gz');
   try {
     const info = await lstat(cachedArchive);
     if (info.isFile() && info.size > 0) {
       const expected = await readFile(join(entry, 'sha256'), 'utf8');
       await link(cachedArchive, stagedArchive);
-      if (await archiveDigest(stagedArchive) === expected) return true;
+      if (await archiveDigest(stagedArchive) === expected) return expected;
     }
     await rm(entry, { recursive: true, force: true });
   } catch { /* Missing or unusable cache entries can be regenerated. */ }
   await rm(stagedArchive, { force: true });
-  return false;
+  return undefined;
 }
 
-async function publishCachedArchive(entry: string, stagedArchive: string): Promise<void> {
+async function publishCachedArchive(entry: string, stagedArchive: string, sha256: string): Promise<void> {
   const temporary = await mkdtemp(join(dirname(entry), 'archive-'));
   try {
     await link(stagedArchive, join(temporary, 'payload.tar.gz'));
-    await writeFile(join(temporary, 'sha256'), await archiveDigest(stagedArchive), { mode: 0o600 });
+    await writeFile(join(temporary, 'sha256'), sha256, { mode: 0o600 });
     // Both files become visible together. A concurrent writer may already have
     // published a complete entry for the same finalized payload.
     await rename(temporary, entry);
@@ -79,29 +79,30 @@ async function listPayloadEntries(sourcePath: string, archivePath: string, entri
 export async function createScpReadyPayloadArchive(payloadRoot: string, identity?: string): Promise<Readonly<{
   archiveStageRoot: string;
   archiveFileName: string;
-  extractedPayloadDirName: string;
+  sha256: string;
   cleanup: () => Promise<void>;
 }>> {
   const archiveStageRoot = createHappierTempDir({ purpose: 'first-party-scp-archive' });
-  const extractedPayloadDirName = basename(payloadRoot);
-  const archiveFileName = `${extractedPayloadDirName}.tar.gz`;
+  const archiveFileName = `${basename(payloadRoot)}.tar.gz`;
 
   try {
     const stagedArchive = join(archiveStageRoot, archiveFileName);
     let cacheEntry: string | undefined;
     try { cacheEntry = resolveCacheEntry(identity, archiveFileName); }
     catch { /* Cache creation is optional; the independent SCP stage is ready. */ }
-    if (!cacheEntry || !await restoreCachedArchive(cacheEntry, stagedArchive)) {
+    let sha256 = cacheEntry ? await restoreCachedArchive(cacheEntry, stagedArchive) : undefined;
+    if (!sha256) {
       const cwd = dirname(payloadRoot);
       const entries: string[] = [];
       await listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), entries, new Set());
       await create({ cwd, file: stagedArchive, gzip: true, portable: true, follow: true, noDirRecurse: true, strict: true }, entries);
-      if (cacheEntry) await publishCachedArchive(cacheEntry, stagedArchive).catch(() => undefined);
+      sha256 = await archiveDigest(stagedArchive);
+      if (cacheEntry) await publishCachedArchive(cacheEntry, stagedArchive, sha256).catch(() => undefined);
     }
     return {
       archiveStageRoot,
       archiveFileName,
-      extractedPayloadDirName,
+      sha256,
       cleanup: async () => {
         await removeHappierTempDirAsync(archiveStageRoot);
       },

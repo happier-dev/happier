@@ -1,5 +1,4 @@
 import { access, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
 import { basename, join, posix } from 'node:path';
@@ -32,16 +31,18 @@ import {
 import { createScpReadyPayloadArchive } from './createScpReadyPayloadArchive.js';
 import type { SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 import {
-  buildRemoteFirstPartyPromotionCommand,
   normalizeRemoteFirstPartyHomeDir,
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   pruneRemoteFirstPartyVersions,
+  readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
   sanitizeRemoteFirstPartyPathSegment,
+  type RemoteFirstPartyPromotionMetadata,
 } from '../ssh/remoteFirstPartyInstallPath.js';
 import {
+  buildRemoteSelfDownloadFirstPartyInstallCommand,
   executeRemoteSelfDownloadFirstPartyInstallPlan,
   resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan,
@@ -222,7 +223,7 @@ export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGue
     const bytes = await readFile(join(archive.archiveStageRoot, archive.archiveFileName));
     return { identity, versionId, target, archive: {
       contentsBase64: bytes.toString('base64'),
-      sha256: createHash('sha256').update(bytes).digest('hex'),
+      sha256: archive.sha256,
     } };
   } finally { await archive.cleanup(); }
 }
@@ -275,6 +276,7 @@ export async function installRemoteFirstPartyComponentPayload(
   homeUrl?: string;
   signal?: AbortSignal;
   onPhase?(phase: 'prepare' | 'archive' | 'transfer' | 'promote'): void;
+  onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
 }>, 'ssh' | 'knownHostsMode'>,
   deps: RemoteFirstPartyPayloadInstallDeps,
 ): Promise<Readonly<{ binaryPath: string; versionId: string; source: string | null }>> {
@@ -312,6 +314,7 @@ export async function installRemoteFirstPartyComponentPayload(
       guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal,
       cacheHomeArchive: !!resolvedDeps.transferHomeArchive,
       onPromote: () => params.onPhase?.('promote'),
+      onPromotionBranch: params.onPromotionBranch,
       transferArchive: async ({ path, chunks }) => {
         if (resolvedDeps.transferHomeArchive) {
           await resolvedDeps.transferHomeArchive({ path, chunks, signal: params.signal });
@@ -431,15 +434,17 @@ export async function installRemoteFirstPartyComponentPayload(
         ...(params.signal ? { signal: params.signal } : {}),
       });
 
-      const remoteArchiveRoot = `${stageParent}/${sanitizeRemoteFirstPartyPathSegment(basename(scpReadyPayload.archiveStageRoot))}`;
-      const remoteArchivePath = `${remoteArchiveRoot}/${sanitizeRemoteFirstPartyPathSegment(scpReadyPayload.archiveFileName)}`;
-      const remoteExtractRoot = `${stageParent}/payload-extracted`;
-      const remotePayloadRoot = `${remoteExtractRoot}/${sanitizeRemoteFirstPartyPathSegment(scpReadyPayload.extractedPayloadDirName)}`;
-      const layout = resolveRemoteFirstPartyInstallLayout({
+      const remoteArchivePath = `${stageParent}/${basename(scpReadyPayload.archiveStageRoot)}/${scpReadyPayload.archiveFileName}`;
+      const installCommand = buildRemoteSelfDownloadFirstPartyInstallCommand({
         componentId: params.componentId,
         channel,
         versionId: prepared.versionId,
         remoteHomeDir,
+        os: target.os,
+        managedGuest: params.componentId === 'happier-cli' && params.requireHomePayload === true,
+        archivePath: remoteArchivePath,
+        expectedSha256: scpReadyPayload.sha256,
+        tracePromotion: !!params.onPromotionBranch,
       });
 
       params.onPhase?.('promote');
@@ -448,23 +453,18 @@ export async function installRemoteFirstPartyComponentPayload(
           'set -eu',
           `cleanup() { ${cleanupStagingCommand}; }`,
           'trap cleanup EXIT',
-          `rm -rf ${quoteRemotePathWithHomeExpansion(remoteExtractRoot)}`,
-          `mkdir -p ${quoteRemotePathWithHomeExpansion(remoteExtractRoot)}`,
-          `tar -xf ${quoteRemotePathWithHomeExpansion(remoteArchivePath)} -C ${quoteRemotePathWithHomeExpansion(remoteExtractRoot)}`,
-          buildRemoteFirstPartyPromotionCommand({
-            layout,
-            payloadRootExpression: quoteRemotePathWithHomeExpansion(remotePayloadRoot),
-            ...(params.componentId === 'happier-cli' || params.componentId === 'happier-daemon'
-              ? { cliInstall: { componentId: params.componentId, channel, versionId: prepared.versionId } }
-              : {}),
-          }),
+          // Keep the shared installer's extraction trap separate from upload cleanup.
+          `(${installCommand})`,
         ].join('; '),
         ...(params.signal ? { signal: params.signal } : {}),
       });
+      if (params.onPromotionBranch) {
+        const metadata = readRemoteFirstPartyPromotionMetadata(promotionResult.stdout);
+        if (metadata) params.onPromotionBranch(metadata);
+      }
       assertRemotePayloadCommandSucceeded(promotionResult, 'promotion');
-      // Finalized source CLI payloads prune after activation in self
-      // __install-payload. Retain the sweep for other installable payloads,
-      // including operator-provided and older archives.
+      // Finalized CLI payloads start from an empty version inventory in the
+      // shell path, or prune through the embedded installer on fallback.
       if (!archiveIdentity) await pruneRemoteVersions();
     } catch (error) {
       // Promotion's remote trap cannot clean a transfer that never reaches it.

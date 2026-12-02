@@ -1366,6 +1366,8 @@ describe('Session placement on a managed target (driver)', () => {
     });
 
     it.skipIf(process.platform === 'win32')('replaces the bundled CLI for a selected warm image even without deferred Setup or enrollment', async () => {
+        const timing = vi.spyOn(logger, 'infoFile');
+        onTestFinished(() => timing.mockRestore());
         const { guestHome, binaryPath } = await installableGuestCliPayload();
         await mkdir(join(binaryPath, '..'), { recursive: true });
         await writeFile(binaryPath, '#!/bin/sh\n# old-prepared-cli\nprintf \'%s\\n\' \'0.3.0-alpha.1\'\n');
@@ -1373,7 +1375,7 @@ describe('Session placement on a managed target (driver)', () => {
         const h = harness({ targetExec: async body => {
             const request = body as { argv: string[]; inputBase64?: string };
             if (request.argv[2]!.includes('uname -s')) return { ...guestExec(body), stdoutBase64: Buffer.from(`Linux\naarch64\n${guestHome}\n`).toString('base64') };
-            if (request.argv[2]!.includes('sha256sum')) return guestExec(body);
+            if (request.argv[2]!.includes('sha256sum') && request.argv[2]!.includes('happier-session-holder')) return guestExec(body);
             const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], { cwd: guestHome, env: { ...process.env, HOME: guestHome } });
             child.child.stdin?.on('error', () => {});
             child.child.stdin?.end(request.inputBase64 ? Buffer.from(request.inputBase64, 'base64') : '');
@@ -1413,6 +1415,9 @@ describe('Session placement on a managed target (driver)', () => {
                 operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
         expect(target.id).toBe(`managed:${row.id}`);
         expect(await readFile(binaryPath, 'utf8')).toContain('self __install-payload');
+        expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
+            phase: 'guest_happier_cli_promote', status: 'completed', promotionBranch: 'embedded', managedId: row.id,
+        }));
         expect(await target.exec(`${safeBashSingleQuote(binaryPath)} --version`, new AbortController().signal)).toMatchObject({ status: 0, stdout: '0.3.0-dev\n' });
         // Reopening an already-placed Session does not repeat finite startup work.
         await driver.openSessionTarget({ managedId: row.id, sessionId: 'holder-nonce', requesterAccountId: 'owner',
@@ -1435,7 +1440,7 @@ describe('Session placement on a managed target (driver)', () => {
         const h = harness({ targetExec: async body => {
             const request = body as { argv: string[]; inputBase64?: string };
             if (request.argv[2]!.includes('uname -s')) return { ...guestExec(body), stdoutBase64: Buffer.from(`Linux\naarch64\n${guestHome}\n`).toString('base64') };
-            if (request.argv[2]!.includes('sha256sum')) return guestExec(body);
+            if (request.argv[2]!.includes('sha256sum') && request.argv[2]!.includes('happier-session-holder')) return guestExec(body);
             if (request.argv[2]!.includes('effect-internal')) {
                 expect(await readFile(binaryPath, 'utf8')).toContain('self __install-payload');
                 const stdin = new PassThrough(), stdout = new PassThrough();

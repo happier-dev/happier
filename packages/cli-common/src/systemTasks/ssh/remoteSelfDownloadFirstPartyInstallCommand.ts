@@ -18,8 +18,10 @@ import {
   buildRemoteManagedGuestCliStagingCommand,
   normalizeRemoteFirstPartyHomeDir,
   pruneRemoteFirstPartyVersions,
+  readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
+  type RemoteFirstPartyPromotionMetadata,
 } from './remoteFirstPartyInstallPath.js';
 
 type RemoteInstallAsset = Readonly<{
@@ -41,11 +43,16 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   remoteHomeDir?: string;
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
   runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+  onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
 }>): Promise<Readonly<{ status: number; stdout: string; stderr: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   await prune();
   const result = await params.runRemoteText(params.plan.command);
+  if (params.onPromotionBranch) {
+    const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);
+    if (metadata) params.onPromotionBranch(metadata);
+  }
   if (result.status === 0) await prune();
   return result;
 }
@@ -90,6 +97,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
   os?: 'linux' | 'darwin' | 'win32';
   remoteHomeDir?: string;
   managedGuest?: boolean;
+  tracePromotion?: boolean;
 }> & (
   Readonly<{ archive: RemoteInstallAsset; archivePath?: never }>
   | Readonly<{ archivePath: string; archive?: never }>
@@ -119,7 +127,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
       `cleanup() { ${buildRemoteFirstPartyStagingCleanupCommand('"$stage"')}; }`,
       'trap cleanup EXIT',
     ]),
-    ...(params.archivePath !== undefined ? [`archive_path=${safeBashSingleQuote(params.archivePath)}`] : [
+    ...(params.archivePath !== undefined ? [`archive_path=${quoteRemotePathWithHomeExpansion(params.archivePath)}`] : [
       'archive_path="$stage/archive"',
       `download ${safeBashSingleQuote(params.archive.url)} "$archive_path" || exit $?`,
     ]),
@@ -142,6 +150,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
       layout,
       payloadRootExpression: '"$payload_root"',
       managedGuestStaged: managedGuestStaged && (params.os === 'linux' || params.os === 'darwin'),
+      tracePromotion: params.tracePromotion,
       ...(params.componentId === 'happier-cli' || params.componentId === 'happier-daemon'
         ? { cliInstall: { componentId: params.componentId, channel, versionId: params.versionId, managedGuest: params.managedGuest } }
         : {}),

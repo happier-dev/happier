@@ -22,7 +22,7 @@ import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/
 import { ManagedMachineBootstrapPromptV1Schema, type ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { parseSshTrustPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { buildRemoteHappierInvocationCommand, buildDedicatedDaemonInvocationCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
-import { resolveRemoteInstalledFirstPartyBinaryPath } from '../ssh/remoteFirstPartyInstallPath.js';
+import { resolveRemoteInstalledFirstPartyBinaryPath, type RemoteFirstPartyPromotionMetadata } from '../ssh/remoteFirstPartyInstallPath.js';
 import { installRemoteCli as installSharedRemoteCli } from '../ssh/installRemoteCli.js';
 import { prepareDedicatedDaemonBootstrap } from '../ssh/dedicatedDaemonBootstrap.js';
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
@@ -54,6 +54,7 @@ export type ManagedNativePayloadInstallation = Readonly<{
   exec: ManagedNativeBootstrapIO['exec']; putFile: ManagedNativeBootstrapIO['putFile'];
   bootstrapExec: ManagedNativeBootstrapIO['exec']; cleanupExec: ManagedNativeBootstrapIO['exec'];
   onPhase?(phase: 'prepare' | 'archive' | 'transfer' | 'promote'): void;
+  onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   onTransferProgress?(progress: Readonly<{ transferredBytes: number; totalBytes: number }>): void;
 }>;
 

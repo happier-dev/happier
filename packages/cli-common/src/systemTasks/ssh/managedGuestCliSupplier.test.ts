@@ -72,7 +72,12 @@ describe('managed guest CLI source supplier', () => {
           if (name !== 'curl' && name !== 'wget' && name !== 'tar') await symlink(join('/usr/bin', name), join(tools, name));
         }
       }
-      await writeFile(join(tools, 'tar'), `#!/bin/sh\nprintf '%s' "$4" > ${safeBashSingleQuote(extraction)}\nexec ${safeBashSingleQuote(actualTar)} "$@"\n`, { mode: 0o755 });
+      await writeFile(join(tools, 'tar'), [
+        '#!/bin/sh',
+        `printf '%s' "$4" > ${safeBashSingleQuote(extraction)}`,
+        'test "$(find "$(dirname "$4")" -maxdepth 0 -perm 0700 -print)" || exit 42',
+        `exec ${safeBashSingleQuote(actualTar)} "$@"`,
+      ].join('\n'), { mode: 0o755 });
       const boots = join(root, 'boots');
       const installBoots = async () => (await readFile(boots, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
       archive = new Uint8Array(await readFile(archivePath));
@@ -92,6 +97,7 @@ describe('managed guest CLI source supplier', () => {
       let phase: string | undefined;
       let phaseAtPromotion: string | undefined;
       const sshPhases: string[] = [];
+      const branches: string[] = [];
       let nativeInstallCommands = 0;
       const runRemoteText = async (command: string) => {
           if (transport === 'native') nativeInstallCommands++;
@@ -115,6 +121,7 @@ describe('managed guest CLI source supplier', () => {
           });
         },
         runRemoteText,
+        onPromotionBranch: ({ promotionBranch }) => branches.push(promotionBranch),
       }) : transport === 'slow-open-ssh' ? (() => {
         const operation = new AbortController();
         vi.mocked(transferOpenSshFile).mockImplementationOnce(async ({ localPath, remotePath }) => {
@@ -133,7 +140,8 @@ describe('managed guest CLI source supplier', () => {
         }).install({ requireHomePayload: true, homeUrl, guestCli });
       })() : installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', homeUrl, channel: 'stable',
         ...(readHome ? { requireHomePayload: true } : { guestCli }),
-        onPhase: value => { phase = value; } }, {
+        onPhase: value => { phase = value; },
+        onPromotionBranch: ({ promotionBranch }) => branches.push(promotionBranch) }, {
         resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
         runRemoteText: request => {
           if (request.remoteCommand.includes('tar -xf')) phaseAtPromotion = phase;
@@ -149,7 +157,8 @@ describe('managed guest CLI source supplier', () => {
         await exec(join(home, '.happier/cli/current/happier'), []);
         const installRoot = join(home, '.happier/cli');
         expect.soft(await installBoots()).toEqual([]);
-        expect.soft(await readFile(extraction, 'utf8')).toMatch(`${installRoot}/bootstrap-`);
+        expect(await readFile(extraction, 'utf8')).toMatch(`${installRoot}/bootstrap-extract.`);
+        if (transport !== 'slow-open-ssh') expect(branches).toEqual(['shell']);
         expect(await readlink(join(installRoot, 'current'))).toBe(`versions/local-${sha256}`);
         expect(await readlink(join(home, '.happier/bin/happier'))).toBe('../cli/current/happier');
         expect(await readFile(join(installRoot, 'current/public-release-ring.id'), 'utf8')).toBe('stable\n');
@@ -163,6 +172,7 @@ describe('managed guest CLI source supplier', () => {
         }
       } else {
         await expect(install).rejects.toMatchObject({ code: 'remote_command_failed' });
+        expect(branches).toEqual([]);
         await expect(access(join(home, '.happier/cli/current/happier'))).rejects.toThrow();
         await expect(access(extraction)).rejects.toThrow();
       }
@@ -190,14 +200,19 @@ describe('managed guest CLI source supplier', () => {
     const fixture = await createCliPayloadFixture();
     try {
       const archivePath = join(root, 'source.tar.gz');
+      const boots = join(root, 'installer-boots');
+      await writeFile(join(fixture.payloadRoot, 'package.json'), '{"name":"@happier-dev/cli","version":"0.3.0"}');
       await exec('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
       const archive = await readFile(archivePath);
       const digest = createHash('sha256').update(archive).digest('hex');
       let fetches = 0;
       let transferredBytes = 0;
+      const branches: string[] = [];
       const runRemoteText = async (command: string) => {
         try {
-          return { status: 0, ...await exec('/bin/sh', ['-c', command], { env: { ...process.env, HOME: root } }) };
+          return { status: 0, ...await exec('/bin/sh', ['-c', command], {
+            env: { ...process.env, HOME: root, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots },
+          }) };
         } catch (error) {
           if (!(error instanceof Error) || !('stdout' in error) || !('stderr' in error)) throw error;
           return { status: 1, stdout: String(error.stdout), stderr: String(error.stderr) };
@@ -206,6 +221,7 @@ describe('managed guest CLI source supplier', () => {
       const install = () => {
         const input = {
           homeUrl: 'https://home.example.test', channel: 'stable', os: 'linux', arch: 'x64', runRemoteText, cacheHomeArchive: true,
+          onPromotionBranch: ({ promotionBranch }: { promotionBranch: string }) => branches.push(promotionBranch),
           guestCli: GuestCliIdentityV1Schema.parse({ source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
             { target: { os: 'linux', arch: 'x64' }, sha256: digest, url: '/archive' },
           ] }),
@@ -219,12 +235,16 @@ describe('managed guest CLI source supplier', () => {
         return installManagedGuestCliViaRemoteDownload(input);
       };
       await install();
+      await expect(readFile(boots, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(branches).toEqual(['shell']);
       await install();
       expect({ fetches, transferredBytes }).toEqual({ fetches: 1, transferredBytes: archive.byteLength });
       const cachePath = join(root, '.happier/cli/bootstrap-archive-cache/current');
       await writeFile(cachePath, 'corrupt');
       await install();
       expect({ fetches, transferredBytes }).toEqual({ fetches: 2, transferredBytes: archive.byteLength * 2 });
+      expect(branches).toEqual(['shell', 'embedded', 'embedded']);
+      expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(2));
       expect(await readFile(cachePath)).toEqual(archive);
       await expect(readFile(join(root, '.happier/cli/current.version'), 'utf8')).resolves.toBe(`local-${digest}\n`);
     } finally {

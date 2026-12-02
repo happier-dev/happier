@@ -888,6 +888,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         phase: 'ssh.installCli', label: 'Installing Happier',
                     } });
                     let finishPhase: ReturnType<typeof startSessionLaunchPhase> | undefined;
+                    let promotionMetadata: Parameters<ReturnType<typeof startSessionLaunchPhase>>[1];
                     const installed = await installManagedNativePayload({
                         channel,
                         homeUrl: input.serverUrl, ...placed.platform, remoteHomeDir, dedicatedIdentity: false,
@@ -898,11 +899,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             finishPhase?.('completed');
                             finishPhase = startSessionLaunchPhase(`guest_happier_cli_${phase}`, phaseCorrelation);
                         },
+                        onPromotionBranch: metadata => { promotionMetadata = metadata; },
                     }).then(result => {
-                        finishPhase?.('completed');
+                        finishPhase?.('completed', promotionMetadata);
                         return result;
                     }, (error: unknown) => {
-                        finishPhase?.('failed');
+                        finishPhase?.('failed', promotionMetadata);
                         throw error;
                     });
                     setupBinaryPath = installed.binaryPath;

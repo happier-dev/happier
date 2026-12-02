@@ -17,7 +17,7 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
     requireHomePayload: true,
     homeUrl: input.homeUrl,
     guestCli: input.guestCli,
-    componentId: 'happier-cli', channel, signal, onPhase: input.onPhase,
+    componentId: 'happier-cli', channel, signal, onPhase: input.onPhase, onPromotionBranch: input.onPromotionBranch,
     ...(remoteHomeDir ? { remoteHomeDir } : {}),
   }, {
     resolveRemoteReleaseTarget: async () => ({ os, arch }),

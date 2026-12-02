@@ -4,11 +4,11 @@ type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; oper
 
 export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation) {
     const started = performance.now();
-    return (status: 'completed' | 'failed') => {
+    return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string>>) => {
         const durationMs = Math.round(performance.now() - started);
         try {
             logger.infoFile('[Session launch] Phase timing', {
-                ...correlation, phase, status, startedAtMs: Math.round(performance.timeOrigin + started), durationMs,
+                ...metadata, ...correlation, phase, status, startedAtMs: Math.round(performance.timeOrigin + started), durationMs,
             });
         } catch { /* Local diagnostics must not change launch custody. */ }
     };
