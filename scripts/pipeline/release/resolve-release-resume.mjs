@@ -455,7 +455,8 @@ export function resolveReleaseResume(input) {
   completed.npm = completedNpmAccepted && !expandedNpmIntegrityRequested;
   const validated = validateCandidateVersions({ channel: input.expected.channel, versions });
   if (!Object.values(validated.versions).some(Boolean)) {
-    throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
   }
   return { sourceSha: statusSourceSha, versions: validated.versions, requested, completed, uiExpoAction,
     ...(STANDARD_RELEASE_WORKFLOWS.has(input.expected.workflowPath)

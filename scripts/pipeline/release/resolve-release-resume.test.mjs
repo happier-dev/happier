@@ -105,6 +105,38 @@ function standardInput(surfaces = [], extra = {}) {
   };
 }
 
+test('resume without built candidates starts fresh for the same prepared operation', (t) => {
+  const operationId = 'rel_resumeports37';
+  const input = standardInput([{ id: 'deploy_ui', requested: true, state: 'failed', result: 'failed',
+    identity: { sourceSha: SOURCE_SHA, verified: false, deployWeb: true, expoAction: 'none', desktopMode: 'none' } }]);
+  assert.equal(resolveReleaseResume(input).versions.cli, '0.3.0-preview.73');
+  input.status.surfaces[0] = { id: 'cli-immutable-candidate', requested: true, state: 'failed', result: 'failed' };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-fresh-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const args = ['--mode', 'resolve'];
+  for (const [option, value] of Object.entries({ 'origin-run-json': input.originRun,
+    'artifacts-json': input.artifacts, 'status-json': input.status })) {
+    const file = path.join(root, `${option}.json`);
+    fs.writeFileSync(file, JSON.stringify(value));
+    args.push(`--${option}`, file);
+  }
+  const output = path.join(root, 'outputs');
+  args.push('--downloaded-digest', DIGEST, '--expected-repository', REPOSITORY,
+    '--expected-workflow', input.expected.workflowPath, '--expected-channel', 'preview',
+    '--expected-source-sha', SOURCE_SHA, '--expected-operation-id', operationId, '--github-output', output);
+  const child = spawnSync(process.execPath, [new URL('./resolve-release-resume.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+  assert.equal(outputs.source_sha, SOURCE_SHA);
+  for (const key of ['cli_version', 'stack_version', 'server_version', 'runner_version', 'ui_web_version']) assert.equal(outputs[key], '');
+  assert.equal(outputs.deploy_ui_requested, 'true');
+  assert.equal(outputs.deploy_ui_web_requested, 'true');
+  assert.equal(outputs.deploy_ui_complete, 'false');
+  assert.equal(outputs.npm_complete, 'false');
+  assert.equal(child.stderr.trim().split('\n').length, 1);
+  assert.match(child.stderr, /no.*candidates.*fresh run/i);
+});
+
 test('resume retains exact downstream completion, UI intent, Runner rolling state, and SDK integrity obligations', () => {
   const accepted = ['deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'docker', 'npm'].map((id) => ({
     id, requested: true, state: 'published', result: 'accepted',
