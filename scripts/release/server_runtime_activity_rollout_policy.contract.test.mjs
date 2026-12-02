@@ -306,7 +306,7 @@ test('candidate validates the would-be bump before any trusted source mutation j
   const localBump = candidateJob.indexOf('Apply trusted bump transform locally');
   const firstCandidateCommand = candidateJob.indexOf('Install dependencies');
 
-  assert.match(candidateJob, /needs:\s*\[release_actor_guard, resolve_source\]/);
+  for (const dependency of ['trusted_ref_guard', 'release_actor_guard', 'resolve_source']) assert.ok(parseYaml(workflow).jobs.validate_candidate.needs.includes(dependency), `candidate requires ${dependency}`);
   assert.ok(localBump >= 0 && firstCandidateCommand > localBump);
   assert.match(candidateJob, /--push\s+false/);
   assert.match(bumpJob, /needs:\s*\[[^\]]*validate_candidate[^\]]*\]/);
