@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
@@ -24,14 +25,17 @@ const signIns: readonly AccountSignIn[] = [
 const machineNames = { studio: 'Studio Mac' };
 
 export default function AccountDevicesDevScreen() {
+    const { scene } = useLocalSearchParams<{ scene?: string }>();
+    const refusal = scene === 'permission-refused';
     const [rows, setRows] = React.useState(signIns);
     const [showLegacy, setShowLegacy] = React.useState(true);
     return (
         <ItemList>
             <SettingsPageHeader title={t('settings.account')} alwaysShowTitle />
             <AccountDevicesSectionView
-                signIns={rows}
-                legacySignIns={showLegacy ? 'possible' : 'none'}
+                signIns={refusal ? null : rows}
+                loadFailure={refusal ? { cause: { code: 'present_user_required' } } : null}
+                legacySignIns={!refusal && showLegacy ? 'possible' : 'none'}
                 onSignOutLegacy={async () => {
                     const confirmed = await Modal.confirm(
                         t('settingsAccount.deviceSignIns.legacyConfirmTitle'),

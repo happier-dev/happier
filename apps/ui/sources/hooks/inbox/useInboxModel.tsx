@@ -207,8 +207,8 @@ function useCreateInboxModel(
     const friends = useInboxFriendRequests();
     const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const hasSignInNotices = storedAccountNotices.some(entry => entry.header.signInId && isOpenAccountNotice(entry.header));
-    const { signIns, failed: signInsFailed, ready: signInsReady, signOut } = useAccountSignIns(hasSignInNotices ? profileScope : null);
-    const signInsLoading = signInsReady && signIns === null && !signInsFailed;
+    const { signIns, loadFailure: signInsFailure, ready: signInsReady, signOut } = useAccountSignIns(hasSignInNotices ? profileScope : null);
+    const signInsLoading = signInsReady && signIns === null && !signInsFailure;
     const currentSignInId = signIns?.find(signIn => signIn.current)?.id;
     const signInMachineIds = React.useMemo(() => signIns?.flatMap(signIn => signIn.machineId ? [signIn.machineId] : []) ?? [], [signIns]);
     const signInMachineNames = useMachineDisplayNamesById(signInMachineIds, { serverId: profileScope?.serverId });

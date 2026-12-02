@@ -13,6 +13,7 @@ import {
 import {
     type AccountSecurityGetResponseV1,
 } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -37,6 +38,8 @@ import { createAccountSecurityActionClient } from '@/components/settings/account
 import { describeEmailPasswordFailure } from '@/components/account/auth/emailPassword/emailPasswordFormModel';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { AccountEmailPasswordSection } from '@/components/settings/account/AccountEmailPasswordSection';
+import { AccountDevicesSection } from '@/components/settings/account/AccountDevicesSection';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resetAccountSecurityProjectionStoreForTests } from '@/components/settings/account/accountSecurityProjectionStore';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -45,6 +48,7 @@ import { nativePasswordTranslations } from '@/text/translations/nativePasswordTr
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Desktop's native vault is read through the SDK on every admission. Mobile's
@@ -366,6 +370,28 @@ describe('default Account Security Action transport', () => {
         });
         return screen;
     }
+
+    it('shows the Home permission refusal for the device list', async () => {
+        const credentials = { token: createAccountTokenForTests('account-a') };
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-a' };
+        getStorage().setState({ profile: { ...getStorage().getState().profile, id: scope.accountId } });
+        const listRead = createDeferred<void>();
+        setRuntimeFetch(async (input, init) => {
+            if (new URL(String(input)).pathname !== ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
+                return await securityRequest(input, init);
+            }
+            listRead.resolve();
+            return Response.json({ error: 'present_user_required' }, { status: 403 });
+        });
+        screen = await renderScreen(React.createElement(AuthProvider, {
+            initialCredentials: credentials,
+            children: React.createElement(AccountDevicesSection, { scope, addDevice: null, onLogout: async () => {} }),
+        }));
+        await listRead.promise;
+        await vi.waitFor(() => expect(screen?.findAllByType(SurfaceStateCard)
+            .find(card => card.props.testID === 'settings-account-devices-unavailable')?.props.title)
+            .toBe(t('errors.permissionDenied')));
+    });
 
     it('allows mounted cancellation during Action credential admission without issuing a password write', async () => {
         const view = await openPasswordForm();

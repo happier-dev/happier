@@ -1,6 +1,7 @@
 import React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -14,12 +15,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { describeAccountSignIn } from './accountSignInPresentation';
-import { useAccountSignIns } from './useAccountSignIns';
+import { useAccountSignIns, type AccountSignInsLoadFailure } from './useAccountSignIns';
 
 const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
 type SignInList = readonly AccountSignIn[];
@@ -86,7 +88,7 @@ export type AccountDevicesSectionViewProps = Readonly<{
     legacySignIns: LegacySignInsStatus;
     onSignOutLegacy: () => Promise<void>;
     machineNames?: Readonly<Record<string, string>>;
-    failed?: boolean;
+    loadFailure?: AccountSignInsLoadFailure | null;
     homeServerIds?: readonly string[];
     onRetry?: () => Promise<void>;
     addDevice?: React.ReactNode;
@@ -98,7 +100,11 @@ export type AccountDevicesSectionViewProps = Readonly<{
 
 /** The same Account section renders in Settings and the development specimen. */
 export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps) {
-    const { signIns, legacySignIns, failed, homeServerIds, onRetry } = props;
+    const { signIns, legacySignIns, loadFailure, homeServerIds, onRetry } = props;
+    const failureCode = readActionErrorCodeV1(loadFailure?.cause);
+    const refusal = failureCode === 'present_user_required' ? t('errors.permissionDenied')
+        : failureCode === 'action_home_signed_out' ? t('connectionStatus.summary.signInAgain')
+            : null;
     const { theme } = useUnistyles();
     const [signingOutLegacy, signOutLegacy] = useHappyAction(props.onSignOutLegacy);
     const legacyTitle = t('settingsAccount.deviceSignIns.legacyTitle');
@@ -148,9 +154,12 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
                     )}
                 />
             )}
-            {failed ? (
+            {loadFailure ? (
                 <ItemLoadStateRows testID="settings-account-devices-unavailable" state={{
-                    kind: 'failed', reason: t('settingsAccount.deviceSignIns.loadFailed'), onRetry, homeServerIds,
+                    kind: 'failed',
+                    reason: refusal ?? resolveActionExecutionErrorMessage(loadFailure.cause,
+                        t('settingsAccount.deviceSignIns.loadFailed'), { closedCodesOnly: true }),
+                    ...(refusal ? {} : { onRetry, homeServerIds }),
                 }} />
             ) : signIns === null ? (
                 <ItemLoadStateRows
@@ -172,7 +181,7 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
     addDevice: React.ReactNode;
     onLogout: () => Promise<void>;
 }>) {
-    const { signIns, legacySignIns, failed, ready, refresh, signOut } = useAccountSignIns(scope);
+    const { signIns, legacySignIns, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope);
     const router = useRouter();
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
@@ -189,7 +198,7 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
                 legacySignIns={legacySignIns}
                 onSignOutLegacy={() => signOut(null, t('settingsAccount.deviceSignIns.legacyTitle'))}
                 machineNames={machineNames}
-                failed={failed}
+                loadFailure={loadFailure}
                 onRetry={refresh}
                 homeServerIds={homeServerIds}
                 addDevice={addDevice}

@@ -15,28 +15,33 @@ import { t } from '@/text';
 
 const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
 const signInKey = (signIn: AccountSignIn) => signIn.id;
+export type AccountSignInsLoadFailure = Readonly<{ cause: unknown }>;
 
 /** Account devices load when a mounted consumer needs them, and share the same confirmed sign-out. */
 export function useAccountSignIns(scope: AccountSettingsScope | null) {
     const { executeForPresentation, isCurrent, ready, getSignal } = useMountedActionExecution(scope);
     const scopeKey = scope ? accountSettingsScopeKeySuffix(scope) : null;
     const [snapshot, setSnapshot] = React.useState<Readonly<{ scopeKey: string | null; rows: readonly AccountSignIn[]; legacySignIns: LegacySignInsStatus }> | null>(null);
-    const [failedScopeKey, setFailedScopeKey] = React.useState<string | null>(null);
+    const [loadFailure, setLoadFailure] = React.useState<(AccountSignInsLoadFailure & { scopeKey: string | null }) | null>(null);
     const refresh = React.useCallback(async () => {
         try {
             const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
             if (!result) return;
-            const parsed = result.ok && AccountSignInsListOutputSchema.safeParse(result.result);
-            if (!parsed || !parsed.success) {
-                setFailedScopeKey(scopeKey);
+            if (!result.ok) {
+                setLoadFailure({ scopeKey, cause: result });
+                return;
+            }
+            const parsed = AccountSignInsListOutputSchema.safeParse(result.result);
+            if (!parsed.success) {
+                setLoadFailure({ scopeKey, cause: { code: 'invalid_response' } });
                 return;
             }
             const rows = parsed.data.signIns;
             setSnapshot(previous => ({ scopeKey, legacySignIns: parsed.data.legacySignIns, rows: retainKeyedRows(previous?.scopeKey === scopeKey
                 ? previous.rows : EMPTY_SIGN_INS, rows, signInKey) }));
-            setFailedScopeKey(null);
-        } catch {
-            if (isCurrent()) setFailedScopeKey(scopeKey);
+            setLoadFailure(null);
+        } catch (cause) {
+            if (isCurrent()) setLoadFailure({ scopeKey, cause });
         }
     }, [executeForPresentation, isCurrent, scopeKey]);
 
@@ -74,5 +79,5 @@ export function useAccountSignIns(scope: AccountSettingsScope | null) {
 
     const activeSnapshot = scopeKey && snapshot?.scopeKey === scopeKey ? snapshot : null;
     return { signIns: activeSnapshot?.rows ?? null, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
-        failed: scopeKey !== null && failedScopeKey === scopeKey, ready, refresh, signOut };
+        loadFailure: scopeKey !== null && loadFailure?.scopeKey === scopeKey ? loadFailure : null, ready, refresh, signOut };
 }
