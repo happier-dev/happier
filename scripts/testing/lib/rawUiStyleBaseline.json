@@ -1471,8 +1471,7 @@
   "apps/ui/sources/components/sessions/agentInput/components/agentInputChromeStyles.ts": {
     "borderRadius": 1,
     "fontSize": 1,
-    "gap": 1,
-    "paddingHorizontal": 1
+    "gap": 1
   },
   "apps/ui/sources/components/sessions/agentInput/definitions/AgentInputFolderChip.tsx": {
     "borderRadius": 2,
@@ -2293,10 +2292,6 @@
   },
   "apps/ui/sources/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome.tsx": {
     "borderRadius": 1
-  },
-  "apps/ui/sources/components/sessions/transcript/transcriptMarkdownTypography.ts": {
-    "fontSize": 1,
-    "lineHeight": 1
   },
   "apps/ui/sources/components/sessions/transcript/turns/toolCalls/ToolCallsGroupView.tsx": {
     "borderRadius": 1
@@ -3330,12 +3325,12 @@
   },
   "apps/ui/sources/components/ui/lists/Item.tsx": {
     "marginLeft": 2,
-    "marginRight": 4,
+    "marginRight": 3,
     "marginTop": 2,
     "paddingVertical": 8
   },
   "apps/ui/sources/components/ui/lists/ItemGroup.tsx": {
-    "marginHorizontal": 2,
+    "marginHorizontal": 1,
     "paddingBottom": 4,
     "paddingTop": 4
   },
@@ -4373,10 +4368,8 @@
     "paddingVertical": 1
   },
   "packages/plugin-ui/src/presentation/work/WorkSection.tsx": {
-    "gap": 4,
-    "paddingBottom": 3,
-    "paddingLeft": 1,
-    "paddingTop": 1
+    "gap": 2,
+    "paddingBottom": 1
   },
   "packages/plugin-ui/src/presentation/work/WorkUpdateCard.tsx": {
     "gap": 2,
