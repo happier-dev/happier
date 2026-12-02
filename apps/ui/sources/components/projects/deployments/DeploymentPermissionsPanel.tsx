@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { readPlatformResourceName, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
   DEPLOYMENT_ACTION_IDS_V1,
@@ -25,14 +26,19 @@ import { useActionPolicyWriter } from '@/components/settings/actions/useActionPo
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useSetting } from '@/sync/domains/state/storage';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
+import { databaseEngineTitle } from './databasePresentation';
 import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { ENVIRONMENT_APPROVAL_AUDIENCE, environmentApprovalScopes } from './environmentAgentApproval';
 import { DeploymentPlatformAccess } from './DeploymentPlatformAccess';
+import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
+import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
@@ -72,6 +78,8 @@ export const DeploymentPermissionsPanel = React.memo(
     const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
     const settingsScope = useAccountSettingsScope();
     const accountScope = props.lifetime?.scope ?? settingsScope;
+    const linkShareScope = selectActiveServerAccountScopeForServer(props.lifetime?.scope ?? null, environment.serverId)
+      ?? selectActiveServerAccountScopeForServer(settingsScope, environment.serverId);
     const source = useProjectSource(props.lifetime ?? null, environment.projectSourceId).source?.source ?? null;
     // Picking "Chosen people" before anyone is chosen opens the list locally; the first pick saves both.
     const [choosing, setChoosing] = React.useState(false);
@@ -129,6 +137,7 @@ export const DeploymentPermissionsPanel = React.memo(
           />
         </ItemGroup>
         <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null} />
+        <DeploymentTargetLinkSharing detail={props.detail} scope={linkShareScope} lifetime={props.lifetime ?? null} machineName={props.machineName} />
         <EnvironmentApprovals environment={environment} environmentName={props.detail.content.name} />
       </>
     );
@@ -257,4 +266,124 @@ function roleLabel(
     case 'manager':
       return t('projects.deployments.roleManager');
   }
+}
+
+function targetLinkDisplayName(
+  row: DeploymentEnvironmentReadDetailV1['targetLinks'][number],
+  content: DeploymentEnvironmentReadDetailV1['targetLinks'][number]['content'],
+  platformTitle: string | null,
+  environmentName: string,
+  machineName: (machineId: string) => string,
+): string {
+  const resource = readPlatformResourceName(content);
+  if (resource) return resource;
+  if (row.targetLink.role === 'data') {
+    if (content?.data) return databaseEngineTitle(content.data);
+    const providerResource = content?.providerIdentity?.providerResourceId?.trim();
+    if (providerResource) return providerResource;
+    if (platformTitle) return platformTitle;
+    return row.targetLink.targetKind;
+  }
+  if (row.targetLink.source.kind === 'host' && row.targetLink.machines.length > 0) {
+    return machineName(row.targetLink.machines[0]);
+  }
+  const providerResource = content?.providerIdentity?.providerResourceId?.trim();
+  if (providerResource) return providerResource;
+  return platformTitle ?? (environmentName || row.targetLink.targetKind);
+}
+
+/**
+ * Target-link Artifact sharing: lets an Environment manager grant (for example, a Guest group View)
+ * and revoke grants on each active Link's own Artifact through the shared DocumentShareSheet.
+ */
+function DeploymentTargetLinkSharing(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  scope: ServerAccountScope | null;
+  lifetime: ServerAccountScopeLifetime | null;
+  machineName: (machineId: string) => string;
+}>) {
+  const links = React.useMemo(
+    () => props.detail.targetLinks.filter(
+      (row) =>
+        row.targetLink.state !== 'detached'
+        && row.targetLink.detachedAtMs === undefined
+        && row.targetLink.deletedAtMs === undefined
+        && typeof row.targetLink.contentArtifactId === 'string'
+        && row.targetLink.contentArtifactId.length > 0,
+    ),
+    [props.detail.targetLinks],
+  );
+  if (!props.detail.environment.capabilities.manage || !props.scope || links.length === 0) return null;
+  return (
+    <DeploymentTargetLinkSharingRows
+      detail={props.detail}
+      scope={props.scope}
+      lifetime={props.lifetime}
+      links={links}
+      machineName={props.machineName}
+    />
+  );
+}
+
+function DeploymentTargetLinkSharingRows(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  scope: ServerAccountScope;
+  lifetime: ServerAccountScopeLifetime | null;
+  links: readonly DeploymentEnvironmentReadDetailV1['targetLinks'][number][];
+  machineName: (machineId: string) => string;
+}>) {
+  const dataTargets = React.useMemo(
+    () => props.links.filter((row) => row.targetLink.role === 'data'),
+    [props.links],
+  );
+  const { choices } = useDeploymentTargetLinkChoices({
+    lifetime: props.lifetime,
+    environmentId: props.detail.environment.id,
+    targets: dataTargets,
+    presented: dataTargets.length > 0,
+  });
+  const openedById = React.useMemo(
+    () => new Map(choices.rows.map((row) => [row.targetLink.id, row])),
+    [choices.rows],
+  );
+  const anyPlugin = React.useMemo(
+    () => props.links.some((row) => row.targetLink.source.kind === 'plugin'),
+    [props.links],
+  );
+  const platformTitle = useDeploymentPlatformTargetTitles(props.lifetime, anyPlugin);
+  const environmentName = props.detail.content.name;
+  const prefix = 'project-deployments.environment.permissions.targetLinks';
+  return (
+    <ItemGroup testID={prefix} title={t('common.share')}>
+      {props.links.map((row) => {
+        const content = row.content ?? openedById.get(row.targetLink.id)?.content;
+        const targetPlatform = row.targetLink.source.kind === 'plugin' ? platformTitle(row.targetLink.source) : null;
+        const name = targetLinkDisplayName(row, content, targetPlatform, environmentName, props.machineName);
+        const kindLabel = row.targetLink.role === 'data'
+          ? t('projects.deployments.services.columnDatabase')
+          : row.targetLink.source.kind === 'host'
+            ? t('projects.deployments.compose')
+            : targetPlatform ?? t('projects.deployments.platformLink.platform');
+        return (
+          <Item
+            key={row.targetLink.id}
+            testID={`${prefix}.${row.targetLink.id}.share`}
+            title={name}
+            subtitle={kindLabel}
+            detail={t('common.share')}
+            onPress={() => {
+              showDocumentShareSheet({
+                artifactId: row.targetLink.contentArtifactId,
+                kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                name,
+                kindLabel,
+                ...(environmentName && environmentName !== name ? { subtitle: environmentName } : {}),
+                scope: props.scope,
+              });
+            }}
+          />
+        );
+      })}
+    </ItemGroup>
+  );
 }
