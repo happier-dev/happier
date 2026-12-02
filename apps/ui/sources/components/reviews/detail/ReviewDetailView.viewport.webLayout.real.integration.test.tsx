@@ -4,7 +4,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { View, ScrollView } from 'react-native';
+import { Dimensions, View, ScrollView } from 'react-native';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -62,12 +62,24 @@ it.each([390, 1440])('keeps a large Changes comparison inside the physical page 
   }
 });
 
-it('holds the warm phone header and body in place when the review read supplies Submit', async () => {
+it.each([
+  { label: 'Submit arrives', settledPrimary: true },
+  { label: 'no primary arrives', settledPrimary: false },
+])('holds the warm phone header and body in place when the review read adds the subject fact and $label', async ({ settledPrimary }) => {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
   const viewport = { width: 390, height: 844 };
+  const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...Dimensions.get('window'), ...viewport });
   const action = { title: 'Submit review', testID: 'submit-review', onPress: vi.fn() };
+  const heldMeta = [
+    { key: 'round', text: 'Round 1' },
+    { key: 'started', text: 'Started 2d' },
+  ];
+  const settledMeta = [
+    { key: 'subject', text: 'Pull request' },
+    ...heldMeta,
+  ];
   function PhoneShell({ pending }: { pending: boolean }) {
     const [right, setRight] = React.useState<React.ReactNode>(null);
     React.useLayoutEffect(() => {
@@ -80,8 +92,8 @@ it('holds the warm phone header and body in place when the review read supplies 
       <NavigationTitleChromeProvider showsTitle>
         <View style={viewport}>
           <View style={{ width: 60, alignSelf: 'flex-end' }}>{right}</View>
-          <ReviewDetailView title="Private access and invoice totals" meta={[{ key: 'round', text: 'Round 1' }]}
-            menu={[]} glance={null} detailPending={pending} primaryAction={pending ? null : action}
+          <ReviewDetailView title="Private access and invoice totals" meta={pending ? heldMeta : settledMeta}
+            menu={[]} glance={null} detailPending={pending} primaryAction={pending || !settledPrimary ? null : action}
             rounds={[]} selectedRound={1} onSelectRound={() => {}} tabs={[{ id: 'findings' }]}
             activeTab="findings" onSelectTab={() => {}}>
             <View />
@@ -92,12 +104,20 @@ it('holds the warm phone header and body in place when the review read supplies 
   }
   const render = (pending: boolean) => act(async () => root!.render(<PhoneShell pending={pending} />));
   const measure = () => measureWebLayout(host!, { viewport, settle: replay => act(replay) });
-  await render(true);
-  expect(host.querySelector('[data-testid="submit-review"]')).toBeNull();
-  const held = (await measure()).rect('review-detail:header');
-  await render(false);
-  const settled = await measure();
-  expect(host.querySelector('[data-testid="review-detail:header"] [data-testid="submit-review"]')).not.toBeNull();
-  expect(settled.rect('review-detail:header').height).toBe(held.height);
-  expect(settled.rect('review-detail:header').bottom).toBe(held.bottom);
+  try {
+    await render(true);
+    expect(host.querySelector('[data-testid="submit-review"]')).toBeNull();
+    const held = (await measure()).rect('review-detail:header');
+    await render(false);
+    const settled = await measure();
+    if (settledPrimary) {
+      expect(host.querySelector('[data-testid="review-detail:header"] [data-testid="submit-review"]')).not.toBeNull();
+    } else {
+      expect(host.querySelector('[data-testid="review-detail:header"] [data-testid="submit-review"]')).toBeNull();
+    }
+    expect(settled.rect('review-detail:header').height).toBe(held.height);
+    expect(settled.rect('review-detail:header').bottom).toBe(held.bottom);
+  } finally {
+    dimensions.mockRestore();
+  }
 });

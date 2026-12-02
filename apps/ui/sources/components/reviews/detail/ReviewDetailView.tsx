@@ -250,7 +250,7 @@ function ReviewDetailHeader(props: Readonly<{
   const selectedHeader = props.selection?.present(selected);
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
-  return <PageHeader title={props.title} meta={props.meta}
+  return <PageHeader title={props.title} meta={props.meta} reserveNarrowMetaLines={2}
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
     menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}
