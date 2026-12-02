@@ -1,3 +1,5 @@
+import type { setTimeout as nodeSetTimeout } from 'node:timers';
+
 export type RemoteModeConfirmation = 'exit' | 'switch' | null;
 export type RemoteModeActionInProgress = 'exiting' | 'switching' | null;
 
@@ -121,7 +123,7 @@ export function createRemoteModeControlController(params: Readonly<{
     clearConfirmationTimeout();
     confirmationMode = mode;
     notify();
-    confirmationTimeout = setTimeout(() => {
+    confirmationTimeout = (setTimeout as typeof nodeSetTimeout)(() => {
       confirmationTimeout = null;
       resetConfirmation();
     }, CONFIRMATION_TIMEOUT_MS);
@@ -136,7 +138,7 @@ export function createRemoteModeControlController(params: Readonly<{
     confirmationMode = null;
     actionInProgress = mode;
     notify();
-    actionTimeout = setTimeout(() => {
+    actionTimeout = (setTimeout as typeof nodeSetTimeout)(() => {
       actionTimeout = null;
       void callback?.();
     }, ACTION_DELAY_MS);
