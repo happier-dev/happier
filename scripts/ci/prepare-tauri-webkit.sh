@@ -3,28 +3,21 @@ set -euo pipefail
 
 stage_dir=
 build_dir=
-cache_hit=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --stage-dir) stage_dir="$2"; shift 2 ;;
     --build-dir) build_dir="$2"; shift 2 ;;
-    --cache-hit) cache_hit="$2"; shift 2 ;;
     *) echo "Unknown WebKit SDK option: $1" >&2; exit 64 ;;
   esac
 done
-if [ -z "$stage_dir" ] || [ -z "$build_dir" ] || { [ "$cache_hit" != true ] && [ "$cache_hit" != false ]; }; then
-  echo 'Usage: prepare-tauri-webkit.sh --stage-dir PATH --build-dir PATH --cache-hit true|false' >&2
+if [ -z "$stage_dir" ] || [ -z "$build_dir" ]; then
+  echo 'Usage: prepare-tauri-webkit.sh --stage-dir PATH --build-dir PATH' >&2
   exit 64
 fi
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 validator="$repo_root/scripts/pipeline/tauri/linux-webkit-runtime.mjs"
-if [ "$cache_hit" = true ]; then
-  # A corrupt exact-key cache is a failed build, never a silent source rebuild.
-  node "$validator" --root "$stage_dir"
-  exit 0
-fi
 if [ -e "$build_dir" ] || [ -e "$stage_dir" ]; then
-  echo 'A WebKit cache miss requires fresh build and stage directories' >&2
+  echo 'A WebKit SDK build requires fresh build and stage directories' >&2
   exit 1
 fi
 mapfile -t recipe < <(node "$validator" --recipe)
@@ -50,5 +43,5 @@ cmake -S "$build_dir/source" -B "$build_dir/build" -GNinja \
 cmake --build "$build_dir/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 DESTDIR="$stage_dir" cmake --install "$build_dir/build"
 node "$validator" --root "$stage_dir"
-# Only this invocation's fresh workspace is removed; retain the validated cache tree.
+# Only this invocation's fresh workspace is removed; retain the validated SDK tree.
 rm -rf -- "$build_dir"
