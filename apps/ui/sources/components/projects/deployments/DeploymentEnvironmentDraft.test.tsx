@@ -1660,6 +1660,7 @@ describe('Environment draft Machine Home', () => {
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
+    const retryLink = refusal.code === 'railway_options_unavailable' && refusal.effectAttempted === false;
     const reviewNotice = continuation === 'providerNotice' ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
     const imagePin = `sha256:${'b1'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
@@ -1743,14 +1744,17 @@ describe('Environment draft Machine Home', () => {
       })] : [];
       homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true,
         items: repeat ? [existing] : [], runtimeTargetLinks, nextCursor: null, coverage: 'complete' } });
-      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: { ok: true,
-        environment: createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'source-app',
-          serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime',
-          ...(checkout || reviewNotice ? { runtimeTargetLinkId: 'railway-link' } : {}) }),
-        targetLinks: checkout || reviewNotice ? [createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: 'created-environment',
-          targetKind: 'beta', source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
-          machines: [], members: [], machineId: undefined, installationId: undefined,
-        })] : [] } });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { select: () => {
+        const linked = checkout || reviewNotice || (retryLink && links === 2);
+        return { body: { ok: true,
+          environment: createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'source-app',
+            serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime',
+            ...(linked ? { runtimeTargetLinkId: 'railway-link' } : {}) }),
+          targetLinks: linked ? [createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: 'created-environment',
+            targetKind: 'beta', source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
+            machines: [], members: [], machineId: undefined, installationId: undefined,
+          })] : [] } };
+      } });
       homes.answer(serverId, 'POST /v1/deployments/targets/list', {
         body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
       const { DeploymentTargetLinkCreateIntentInputV1Schema, DeploymentTargetLinkProviderIntentInputV1Schema,
@@ -1759,7 +1763,7 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.targets.link', tokenEpoch: 0, execute: raw => {
           links++;
-          if (refusal.effectAttempted === false) {
+          if (retryLink) {
             retriedLinkInputs.push(DeploymentTargetLinkCreateIntentInputV1Schema.parse(raw));
           }
           if (provisioned) {
@@ -1779,7 +1783,7 @@ describe('Environment draft Machine Home', () => {
               provisioned: true, provider: { providerIdentity: { providerResourceId: 'acknowledged-id' } } });
             return { ok: true, targetLinkId: 'linked', targetLinkRevision: 1, environmentId: 'created-environment', revision: 2 };
           }
-          return checkout || reviewNotice ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1,
+          return checkout || reviewNotice || (retryLink && links === 2) ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1,
             environmentId: 'created-environment', revision: 2, createdResourceName: 'acknowledged-service' }
             : { refused: true };
         },
@@ -1818,7 +1822,7 @@ describe('Environment draft Machine Home', () => {
         select: () => ({ body: { ok: true, items: admitted ? [pendingReceipt] : [], nextCursor: null } }),
       });
       const { projectDeploymentSourceCheckoutRequiredV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
-      if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
+      if (checkout || retryLink) await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime', installationId: 'runtime-installation', actionId: 'deployments.deploy', tokenEpoch: 0,
         deploymentSource: { id: 'source-app', revision: 3 },
         failure: result => readRecord(result).checkoutRequired === true ? {
@@ -1832,7 +1836,7 @@ describe('Environment draft Machine Home', () => {
         execute: async input => {
           expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
           attempts.push('deploy');
-          if (attempts.length === 1) return { checkoutRequired: true };
+          if (checkout && attempts.length === 1) return { checkoutRequired: true };
           if (holdDeploy) {
             await deploymentResult.promise;
             return { buildFailed: true };
@@ -2095,10 +2099,11 @@ describe('Environment draft Machine Home', () => {
         return line ? { title: line.title, description: line.reason, details: line.diagnosticDetail?.split('\n') } : undefined;
       },
         press: async testID => { await screen.pressByTestIdAsync(testID); } });
-      if (refusal.effectAttempted === false) {
-        await settle(() => expect(links).toBe(2));
+      if (retryLink) {
+        await settle(() => expect(attempts).toEqual(['deploy']));
         expect(retriedLinkInputs).toHaveLength(2);
         expect(retriedLinkInputs[1]).toEqual(retriedLinkInputs[0]);
+        expect(screen.findByTestId('project-deployments.draft.refused')).toBeNull();
         expect(saved).toHaveLength(0);
         expect(creates).toBe(1);
         await screen.unmount();
