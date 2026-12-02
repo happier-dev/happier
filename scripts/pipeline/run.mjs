@@ -45,6 +45,8 @@ import {
   normalizePublicReleaseChannel,
 } from './release/lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './release/lib/release-planning-remote-refs.mjs';
+import { shouldPublishUiWeb } from './release/lib/ui-release-selection.mjs';
+import { resolveUiWebCandidate } from './release/resolve-ui-web-candidate.mjs';
 import {
   resolvePublicReleaseValidationProfile,
 } from './release/public-release-contract.mjs';
@@ -4637,6 +4639,14 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             };
           };
 
+          if (!resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
+            deployTargets, uiExpoAction, desktopMode,
+            publishUiWeb: releaseProfile.id === 'hotfix' ? publishUiWeb : true,
+          }) && ['production', 'preview-and-production'].includes(deployEnvironment)) {
+            const source = plannedSource ?? await resolvePromotionSource();
+            resolveUiWebCandidate({ repoRoot, sourceSha: source.sha, environment: deployEnvironment, selected: true });
+          }
+
           if (jsonOutput) {
             const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
             const dispatchPlan = {
@@ -4792,6 +4802,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'preset',
               '--deploy-targets',
               deployTargets.join(','),
+              '--ui-expo-action',
+              uiExpoAction,
+              '--desktop-mode',
+              desktopMode,
+              '--publish-ui-web',
+              String(releaseProfile.id === 'hotfix' ? publishUiWeb : true),
               '--force-deploy',
               forceDeploy ? 'true' : 'false',
               '--changed-ui',
