@@ -62,6 +62,7 @@ import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, pre
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { ArtifactPublicAudienceV1ReadSchema, type ArtifactRevisionV1, type ArtifactStoredBodyRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { isArtifactHtmlHeaderV1, artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
@@ -1338,12 +1339,14 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     if (opened?.isDecrypted && opened.storageMode === 'e2ee' && params.prepareRecipientKeys !== false) {
         const key = artifactDataKeys.get(artifact.id);
         const census = params.recipientCensus;
-        // Ordinary keyholding reads carry the matching census; Source publication
-        // acquires that census through the selected Source's audience instead.
+        // A Project Source can locate many kinds of content. Only Project Setup
+        // publication prepares keys against the selected Source's audience.
         if (!key || key.envelope !== artifact.dataEncryptionKey || (!census && !params.projectSourceId)) {
             throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
         }
-        const accessApi = createArtifactAccessApi(params.credentials, params);
+        const sourcePublication = params.projectSourcePatch !== undefined || artifact.kindHint === PROJECT_SETUP_ARTIFACT_KIND_V1;
+        const accessApi = createArtifactAccessApi(params.credentials, sourcePublication ? params
+            : { ...params, projectSourceId: undefined, projectSourcePatch: undefined });
         await runArtifactRecipientKeyPreparationV1({ artifactId: artifact.id, dataKey: key.dataKey,
             provenanceDataKey: key.provenanceDataKey, openedProvenanceDataEncryptionKey: key.provenanceEnvelope,
             openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal,

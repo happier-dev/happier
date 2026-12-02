@@ -1,20 +1,26 @@
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 
 export async function readDesignWorkspaceImage(
-    fileSystem: Pick<FileSystemService, 'readFile'>,
-    input: Readonly<{ path: string; mime: string }>,
+    services: Pick<PluginInvocationContext['services'], 'fs' | 'worktreeEnvironment'>,
+    input: Readonly<{ path: string; mime: string; checkout?: { projectKey: string; workspace: WorkspaceAddressV1 } }>,
     signal?: AbortSignal,
 ): Promise<DesignPackageAssetV1> {
     if (!input.mime.startsWith('image/')) {
         throw new PluginError({ code: 'design_package_invalid', message: 'Design image imports require an image MIME type.' });
     }
-    const bytes = await fileSystem.readFile({ root: 'workspace', relativePath: input.path }, signal ? { signal } : undefined);
+    const bytes = input.checkout
+        ? (await services.worktreeEnvironment?.readFiles?.({ ...input.checkout, paths: [input.path] }))?.[0]
+        : await services.fs.readFile({ root: 'workspace', relativePath: input.path }, signal ? { signal } : undefined);
+    if (bytes === undefined) {
+        throw new PluginError({ code: 'design_source_unavailable', message: 'Select an image in a checkout available to this Project and Machine.' });
+    }
     return createDesignPackageAssetV1(input.mime, bytes);
 }
 

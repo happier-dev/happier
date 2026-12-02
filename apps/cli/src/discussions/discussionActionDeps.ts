@@ -160,6 +160,7 @@ export function createDiscussionActionDeps(options: Readonly<{
   }
   const serverId = options.serverId ?? configuration.activeServerId;
   const serverUrl = (options.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
+  const discussionHomeId = options.serverIdentityId ?? serverId;
 
   async function openKey(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
     if (!row.keyReadiness) throw new DiscussionRequestError('encryption_material_unavailable');
@@ -173,7 +174,7 @@ export function createDiscussionActionDeps(options: Readonly<{
     const opened = DiscussionMessageContentV1StoredSchema.safeParse(openPayload(cryptoContext(key), content));
     return DiscussionOpenedMessageV1Schema.parse({
       ...row, content: opened.success ? opened.data : null,
-      messageRef: createDiscussionMessageRefV1({ serverId, discussionId }, stored),
+      messageRef: createDiscussionMessageRefV1({ serverId: discussionHomeId, discussionId }, stored),
     });
   }
 

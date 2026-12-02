@@ -162,6 +162,15 @@ function discussionExecutor(deps: Pick<ActionExecutorDeps, 'discussionAction'> &
 }
 
 describe('Home Discussion resource transport', () => {
+  it('returns a portable Discussion message reference when replying through a local Home profile', async () => {
+    const result = await action({ serverIdentityId: 'srv_home' })({
+      actionId: 'discussion.reply',
+      input: { discussionId: 'discussion-1', content, replyTarget: { kind: 'message', messageId: 'parent' } },
+      context,
+    });
+    expect(result).toMatchObject({ message: { content, messageRef: { discussion: { serverId: 'srv_home', discussionId: 'discussion-1' } } } });
+  });
+
   it('opens an agent history read by its full Task reference and refuses an ambiguous address', async () => {
     const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', 'account-1') };
     const anchor = { kind: 'task', entry: anchorTask };

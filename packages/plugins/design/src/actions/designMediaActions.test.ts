@@ -9,13 +9,15 @@ import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { addDesignPackageMedia, designMediaActions } from './designMediaActions.js';
 
 describe('Design media mutation', () => {
-    it('imports workspace images and Google Fonts through the registered Actions and duplicates the resulting Work', async () => {
+    it.each(['session', 'checkout'] as const)('imports %s images and Google Fonts through the registered Actions and duplicates the resulting Work', async source => {
         const artifactId = 'source-work';
         const signal = new AbortController().signal;
         const header = { kind: 'design_work.v1', title: 'Source' };
         let revision = { headerVersion: 1, bodyVersion: 1 };
         const inline = JSON.stringify({ v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
         const image = Uint8Array.of(137, 80, 78, 71);
+        const checkout = { projectKey: 'project', workspace: { serverId: 'home', workspaceId: 'checkout',
+            machineId: 'machine', rootPath: '/private/Studio' } };
         const font = Uint8Array.of(119, 79, 70, 50, 1);
         const fontUrl = 'https://fonts.gstatic.com/s/example/latin.woff2';
         let bytes: Uint8Array | undefined;
@@ -23,7 +25,14 @@ describe('Design media mutation', () => {
         const context = {
             signal, accountScope: { serverId: 'home', accountId: 'account' },
             services: {
-                fs: { readFile: async () => image },
+                fs: { readFile: async () => {
+                    if (source !== 'session') throw new Error('Filesystem root is unavailable');
+                    return image;
+                } },
+                worktreeEnvironment: { async readFiles(selection: unknown) {
+                    expect(selection).toEqual({ ...checkout, paths: ['/private/Studio/image.png'] });
+                    return [image];
+                } },
                 http: { request: async ({ url }: { url: string }) => ({ status: 200, body: url === fontUrl ? font : new TextEncoder()
                     .encode(`@font-face { font-family: 'Example'; src: url(${fontUrl}) format('woff2'); }`) }) },
                 // This boundary receives the same Action DTO and local binary carrier as the host.
@@ -59,7 +68,9 @@ describe('Design media mutation', () => {
             },
         };
         const daemon = context as unknown as PluginInvocationContext;
-        await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision, path: 'image.png', mime: 'image/png' }, daemon);
+        await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision,
+            path: source === 'checkout' ? '/private/Studio/image.png' : 'image.png', mime: 'image/png',
+            ...(source === 'checkout' ? { checkout } : {}) }, daemon);
         await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({ artifactId, expectedRevision: revision, family: 'Example' }, daemon);
         const duplicate = await designActions[DESIGN_ACTION_IDS.duplicate].run({
             ref: { artifactId, serverId: 'home' }, title: 'Copy',

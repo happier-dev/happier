@@ -3,11 +3,13 @@ import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import {
     decodeDesignPackageV1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import { readDesignWorkspaceImage, readGoogleFontAssets } from '../artifacts/designMediaImport.js';
+import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import {
@@ -46,7 +48,10 @@ export async function addDesignPackageMedia<T>(input: Readonly<{
 }
 
 const destination = { artifactId: z.string().min(1), expectedRevision: designArtifactRevision };
-const importImage = z.strictObject({ ...destination, path: z.string().min(1), mime: z.string().min(1) });
+const importImage = z.strictObject({
+    ...destination, path: z.string().min(1), mime: z.string().min(1),
+    checkout: z.strictObject({ projectKey: designId, workspace: WorkspaceAddressV1Schema }).optional(),
+});
 const addFont = z.strictObject({ ...destination, family: z.string().min(1) });
 
 async function addMedia(
@@ -80,7 +85,7 @@ export const designMediaActions = {
         async run(value: JsonValue, context: PluginInvocationContext) {
             const input = importImage.parse(value);
             return addMedia(context, input, async () => ({
-                assets: [await readDesignWorkspaceImage(context.services.fs, input, context.signal)], faces: [],
+                assets: [await readDesignWorkspaceImage(context.services, input, context.signal)], faces: [],
             }));
         },
     },
