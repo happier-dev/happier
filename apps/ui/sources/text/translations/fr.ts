@@ -20504,6 +20504,8 @@ settingsSession: {
         environmentCreated: "Environnement créé",
         deployCanceledTitle: "Non déployé",
         deployCanceledBody: ({ name }: { name: string }) => `${name} est enregistré. Déployez-le quand vous êtes prêt.`,
+        deployCanceledLine: "Déploiement annulé",
+        deployCanceledServing: ({ version }: { version: string }) => `${version} reste en service`,
         /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
         deployEnvironmentSaved: ({ name }: { name: string }) => `${name} est enregistré.`,
         partialProgressBody: "Les étapes terminées sont conservées. Poursuivez avec l’étape qui nécessite votre attention.",

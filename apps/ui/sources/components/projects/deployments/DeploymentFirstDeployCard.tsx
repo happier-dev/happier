@@ -47,6 +47,18 @@ const NO_OPEN = () => {};
 export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'cancelled' | 'unconfirmed' | 'live';
 
 /**
+ * What the card shows serving: a live deploy's own receipt, or, after the person's Cancel of a redeploy, the earlier
+ * deploy that still serves (the Environment's active deployment is not the canceled one). A canceled first deploy
+ * serves nothing (R6 D12, R8 D2).
+ */
+export function firstDeployCardServes(input: Readonly<{
+  phase: DeploymentFirstDeployPhase; latestId: string | null; activeId: string | null; activeReceipt: boolean;
+}>): boolean {
+  if (input.phase === 'live') return true;
+  return input.phase === 'cancelled' && input.activeReceipt && input.activeId !== null && input.activeId !== input.latestId;
+}
+
+/**
  * Deploy an app's hand-off (lab deploy-target-step-1129 dt8/dt10): once Setup's press has created and deployed, the
  * dialog hosts the Environment's own deploy card, the card that becomes the app (`DeploymentServingReceipt`): its step
  * tracks and live log while the deploy runs, then the address it went live at with Open and Copy. It reads the same
@@ -121,8 +133,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const phase: DeploymentFirstDeployPhase =
     latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
       : latest?.state === 'outcome_unknown' ? 'unconfirmed' : running ? 'deploying' : 'live';
+  // A canceled redeploy leaves the earlier deploy serving: it keeps its receipt and address (R8 D2).
+  const serving = firstDeployCardServes({ phase, latestId: latest?.id ?? null, activeId, activeReceipt: activeReceipt !== null });
   const liveAddress =
-    phase === 'live' && activeReceipt
+    serving && activeReceipt
       ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true)
       : null;
   const liveUrl = liveAddress?.url ?? null;
@@ -197,13 +211,19 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       title={deploymentStateLabel('outcome_unknown')}
       reason={deploymentStateNotice('outcome_unknown', latest?.failure ?? null)?.text} />;
   }
-  if (phase === 'cancelled') {
-    // The person's own Cancel: nothing failed and nothing serves; the same stop line as a review declined (R5 E7).
-    return <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"
-      title={t('projects.deployments.deployCanceledTitle')}
-      reason={t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle })} />;
-  }
-  return (
+  // The person's own Cancel says canceled. A first deploy leaves nothing serving and the Environment saved; a redeploy
+  // leaves the earlier deploy serving, which stays on its receipt under the line (R5 E7, R8 D2).
+  const servingVersion = phase === 'cancelled' && serving
+    ? history.result.items.find(item => item.id === activeId)?.source : undefined;
+  const cancelledLine = phase === 'cancelled' ? (
+    <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"
+      title={t('projects.deployments.deployCanceledLine')}
+      reason={!serving ? t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle })
+        : servingVersion ? t('projects.deployments.deployCanceledServing', { version: deploymentRevisionLabel(servingVersion) })
+        : undefined} />
+  ) : null;
+  if (cancelledLine && !serving) return cancelledLine;
+  const receiptCard = (
     <DeploymentServingReceipt
       receipt={activeReceipt}
       still={false}
@@ -235,4 +255,5 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       onOpenReceipt={props.onOpenEnvironment}
     />
   );
+  return cancelledLine ? <>{cancelledLine}{receiptCard}</> : receiptCard;
 }

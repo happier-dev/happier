@@ -140,14 +140,20 @@ type Actions = ReturnType<typeof createDeploymentActions>;
 type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
 type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']> };
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
+type PlatformLinkInput = Parameters<Actions['link']>[0];
+type PlatformLinkRetry = Readonly<{ saved: SavedEnvironment; input: PlatformLinkInput }>;
+type DraftOutcome = DeploymentActionOutcome & Readonly<{ retryLink?: PlatformLinkRetry }>;
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
-  recovery?: DeploymentTargetLinkProvisionedResultV1['recovery']): DeploymentActionOutcome {
+  recovery?: DeploymentTargetLinkProvisionedResultV1['recovery'], attemptedLink?: PlatformLinkInput): DraftOutcome {
+  // This read failed before Railway attempted the Create. Preserve the exact Link intent for an explicit retry.
+  const retryLink = !recovery && attemptedLink && outcome.code === 'railway_options_unavailable' && outcome.failure?.effectAttempted === false
+    ? { saved, input: attemptedLink } : undefined;
   return { ...outcome, progress: {
     kind: 'partial', ...saved,
     phase: 'target', savedSecrets: [], errorCode: outcome.code,
     ...(recovery ? { continuation: { actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, input: recovery } } : {}),
-  } };
+  }, retryLink };
 }
 
 /**
@@ -219,6 +225,11 @@ async function deployCreatedEnvironment(input: Readonly<{
  * and the provider's own notice last. A lone notice reads "<platform> · <notice>"; only a review with nothing this
  * reader can name says to check the details.
  */
+/** An image pin's short form: its sha256 digest cut to 12 characters (the digest a person compares), the rest kept. */
+function shortImagePin(pin: string): string {
+  return pin.replace(/sha256:([0-9a-f]{12})[0-9a-f]{20,}/u, 'sha256:$1…');
+}
+
 function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly<{
   platform: string | null; branch: string | null; machineName: (machineId: string) => string;
 }>): Readonly<{ title: string; reason: string | null }> {
@@ -467,7 +478,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const confirmFromPress = React.useCallback<typeof stepConfirm>((request) =>
       request.preview === undefined || request.preview === null ? Promise.resolve(true) : stepConfirm(request), [stepConfirm]);
     const [refusal, setRefusal] =
-      React.useState<DeploymentActionOutcome | null>(null);
+      React.useState<DraftOutcome | null>(null);
     const refusedVariable = refusal?.kind === 'refused' && refusal.code === 'template_variable_required'
       ? readRecord(refusal.failure?.details).key : undefined;
     const refusedVariableKey = typeof refusedVariable === 'string' ? refusedVariable : undefined;
@@ -663,7 +674,7 @@ export const DeploymentEnvironmentDraft = React.memo(
 
     // Save is explicit creation intent; the host prepares omitted defaults and
     // retains the exact operands. Create runs that retained invocation, never a second preparation.
-    const save = async () => {
+    const save = async (retryLink?: PlatformLinkRetry) => {
       if (checkoutLocation.request) {
         if (checkoutLocation.input) checkoutLocation.answer(checkoutLocation.input);
         return;
@@ -676,19 +687,20 @@ export const DeploymentEnvironmentDraft = React.memo(
         checkCreatedEnvironment();
         return;
       }
-      if (partialEnvironment && partial) {
+      if (!retryLink && partialEnvironment && partial) {
         if (openPlatformRecovery) openPlatformRecovery();
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
       }
       if (!valid || !actions || !chosen?.installationId || saving || !props.lifetime) return;
       setSaving(true);
-      setRefusal(null);
+      if (!retryLink) setRefusal(null);
       setNameConflict(null);
-      let createdEnvironment: SavedEnvironment | null = null;
+      let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
+      let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
       try {
-        if (!run) {
+        if (!retryLink && !run) {
           if (stepped && sourceId && !props.copyFrom) {
             const existing = await findWizardEnvironment(props.lifetime, {
               projectSourceId: sourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
@@ -749,33 +761,40 @@ export const DeploymentEnvironmentDraft = React.memo(
           setSteppedReview(next.review);
           run = next.run;
         }
-        const created = await run();
-        if (!created.ok) {
-          setRefusal(readDeploymentActionResult(created, 'refused'));
-          return;
+        let runtimeTargetLinkId: string | null = null;
+        if (!createdEnvironment) {
+          if (!run) return;
+          const created = await run();
+          if (!created.ok) {
+            setRefusal(readDeploymentActionResult(created, 'refused'));
+            return;
+          }
+          createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
+          runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         }
-        createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
-        let runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         let createdPlatformResourceName: string | undefined;
         if (platformTarget && platformProvider) {
           // An existing resource links as reviewed; Create new makes it now, through the editor's own create intent.
-          const environment = { id: created.environmentId, revision: created.revision };
-          const linkInput = platformProvider.kind === 'existing'
+          const environment = { id: createdEnvironment.environmentId, revision: createdEnvironment.revision };
+          const linkInput = retryLink?.input ?? (platformProvider.kind === 'existing'
             ? buildPlatformTargetLinkInput({ target: platformTarget, environment, provider: platformProvider.provider })
             : await buildPlatformTargetCreateLinkInput({ serverId: props.lifetime.scope.serverId, target: platformTarget, environment,
-              requestKey: platformProvider.requestKey, providerCreate: platformProvider.providerCreate });
+              requestKey: platformProvider.requestKey, providerCreate: platformProvider.providerCreate }));
           if (!linkInput) {
             setRefusal(refusedPlatformLink({ kind: 'refused', reason: 'other', code: 'invalid_parameters' }, createdEnvironment));
             return;
           }
+          attemptedLink = linkInput;
           const linked = await actions.link(linkInput, { confirmed: true });
           if (!linked.ok) {
             const incomplete = linked.error === 'deployment_link_incomplete' ? linked : null;
             const outcome = readDeploymentActionResult(incomplete?.failure
               ? { ...incomplete.failure, error: incomplete.error } : linked);
-            if (outcome.kind === 'refused') setRefusal(refusedPlatformLink(outcome, createdEnvironment, incomplete?.recovery));
+            if (outcome.kind === 'refused') setRefusal(refusedPlatformLink(outcome, createdEnvironment, incomplete?.recovery, attemptedLink));
             return;
           }
+          attemptedLink = undefined;
+          if (retryLink) setRefusal(null);
           runtimeTargetLinkId = linked.targetLinkId;
           createdPlatformResourceName = 'createdResourceName' in linked ? linked.createdResourceName : undefined;
         }
@@ -799,7 +818,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             confirm: (request) => {
               const facts = readDeployReviewNews(request, setupFacts);
               if (facts.length === 0) return Promise.resolve(true);
-              setDeployAsk({ facts, existing: false, environmentId: createdEnvironment.environmentId });
+              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId });
               // A Machine's inspected review (services, risks, ports) is what the press answers: it stands open.
               setDeployAskOpen(facts.some(fact => fact.kind === 'machineReview'));
               return confirmFromPress(request);
@@ -842,7 +861,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           if (createdEnvironment) openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'settings');
           onApprovalRequested(outcome.artifactId);
         }
-        setRefusal(createdEnvironment && outcome.kind === 'refused' ? refusedPlatformLink(outcome, createdEnvironment) : outcome);
+        setRefusal(createdEnvironment && outcome.kind === 'refused'
+          ? refusedPlatformLink(outcome, createdEnvironment, undefined, attemptedLink) : outcome);
       } finally {
         setSteppedReview(null);
         setSaving(false);
@@ -1198,6 +1218,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
       { failureCause: draftRefusal.failure?.failureCause }) : null;
     const connectionRecovery = refusalRecovery?.nextAction.destination === 'connectedAccounts' ? refusalRecovery : null;
+    const retryLink = refusalRecovery?.nextAction.destination === 'review' ? platformRefusal?.retryLink : undefined;
+    const platformRefusalReason = platformRefusalCopy && (linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
+      : platformRefusalCopy.specific ? platformRefusalCopy.description
+      : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
@@ -1234,14 +1258,14 @@ export const DeploymentEnvironmentDraft = React.memo(
               kind="error"
               title={createdResourceName && platformTarget
                 ? t('newApp.deploy.setupTitle', { name: createdResourceName, target: platformTarget.title }) : platformRefusalCopy.title}
-              reason={withSaved(linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
-                : platformRefusalCopy.specific ? platformRefusalCopy.description
-                : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description)}
+              reason={withSaved(platformRefusalReason ?? undefined)}
               action={connectionRecovery ? {
                 label: connectionRecovery.nextAction.label, onPress: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices),
-              } : undefined}
+              } : retryLink ? { label: t('common.retry'), onPress: () => { void save(retryLink); }, disabled: saving } : undefined}
               diagnosticCode={platformRefusal.code}
-              diagnosticDetail={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null : null}
+              diagnosticDetail={platformOutcome?.technicalDetails
+                .filter(line => line.value !== platformRefusal.code && line.value !== platformRefusalReason)
+                .map(line => `${line.label}: ${line.value}`).join('\n') || null}
             />
           ) : refusal && refusal.kind === 'refused' && stepped ? (
             // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices
@@ -1445,7 +1469,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
-              {...(stepped ? { onUseExistingEnvironment: chooseExisting, onStopChange: setPlaceStop } : {})}
+              {...(stepped ? { onUseExistingEnvironment: chooseExisting, onStopChange: setPlaceStop,
+                useAnswered: reviewingDeploy && deployAsk?.existing === true } : {})}
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
@@ -1764,7 +1789,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // is reached from and an upload's build Machine are named here, never as rows at rest on the cards.
     // Every value takes one treatment (lab dt12 cf-details, R4 N7): its own mark, then the value in the row's ink.
     const machineMark = <DeployMachineGlyph online={chosenPresence === 'online'} />;
-    const buildImageDigest = reviewRuntime ? <FieldValue value={reviewRuntime.pin} code /> : null;
+    // The pinned build image reads by its digest's first characters; the whole pin is one Copy away (R8 D4).
+    const buildImageDigest = reviewRuntime ? <FieldValue value={shortImagePin(reviewRuntime.pin)} code copyValue={reviewRuntime.pin} /> : null;
     const detailRows: ReadonlyArray<Readonly<{ key: string; label: string; value: React.ReactNode }>> = [
       ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: <FieldValue
         mark={<Icon name="cube" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
@@ -1997,10 +2023,11 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
           {handoff && props.lifetime ? (
             // The Environment page's own deploy card, on its own sheet as the page draws it; a canceled or unconfirmed deploy
-            // is the unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside.
+            // is the unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside, unless a canceled
+            // redeploy leaves the earlier deploy serving: its receipt keeps the sheet (R8 D2).
             <View style={draftStep === 'deploying' ? null : styles.hiddenStep}>
               <ItemGroup testID="project-deployments.draft.handoff.card"
-                {...(handoffPhase?.phase === 'cancelled' || handoffPhase?.phase === 'unconfirmed'
+                {...((handoffPhase?.phase === 'cancelled' && !handoffPhase.address) || handoffPhase?.phase === 'unconfirmed'
                   ? { surface: 'none' as const, header: 'none' as const } : {})}>
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}

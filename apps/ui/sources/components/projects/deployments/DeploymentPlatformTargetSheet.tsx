@@ -270,6 +270,8 @@ export function DeploymentPlatformTargetEditor(
     onUseExistingEnvironment?: (existing: Readonly<{ environment: DeploymentEnvironmentRefV1; targetLinkId: string }>) => void;
     /** The already-linked stop's line while it stands, so a phone host can say it where its disabled press is (R7 #3). */
     onStopChange?: (line: string | null) => void;
+    /** The person pressed Use and that Environment's ask is showing: the stop and its Use step aside (R8 D6). */
+    useAnswered?: boolean;
     /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
     platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
     onWaitingForChange?: (waitingFor: string | null) => void;
@@ -1318,7 +1320,7 @@ export function DeploymentPlatformTargetEditor(
               {card ? accountChooser : null}
               {/* Already deployed by another Environment (R6 D9): the place's stop line under the choice it is about, in
                   the person's words; choosing another resource above clears it, and Use stays where the person is. */}
-              {duplicate ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
+              {duplicate && !props.useAnswered ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
                 onSaid={props.onStopChange}
                 onUse={() => {
                   if (props.onUseExistingEnvironment) {

@@ -23917,6 +23917,8 @@ const enProjects = {
       environmentCreated: "Environment created",
       deployCanceledTitle: "Not deployed",
       deployCanceledBody: ({ name }: { name: string }) => `${name} is saved. Deploy it when you’re ready.`,
+      deployCanceledLine: "Deploy canceled",
+      deployCanceledServing: ({ version }: { version: string }) => `${version} still serves`,
       /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
       deployEnvironmentSaved: ({ name }: { name: string }) => `${name} is saved.`,
       partialProgressBody: "Completed steps are kept. Continue with the step that needs attention.",

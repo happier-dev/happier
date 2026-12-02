@@ -19447,6 +19447,8 @@ La meva pregunta: `,
             environmentCreated: "Entorn creat",
             deployCanceledTitle: "No desplegat",
             deployCanceledBody: ({ name }: { name: string }) => `${name} està desat. Desplega’l quan vulguis.`,
+            deployCanceledLine: "Desplegament cancel·lat",
+            deployCanceledServing: ({ version }: { version: string }) => `${version} continua en servei`,
             /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
             deployEnvironmentSaved: ({ name }: { name: string }) => `${name} està desat.`,
             partialProgressBody: "Es conserven els passos completats. Continua amb el pas que requereix atenció.",

@@ -6,6 +6,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { InlineCode } from '@/components/ui/text/InlineCode';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 
@@ -81,6 +82,8 @@ export function FieldValue(
     singleLine?: boolean;
     /** The value's own mark (a Machine, an account, a runtime) at the value's leading edge, on its first line. */
     mark?: React.ReactNode;
+    /** The exact value one Copy away, when the row shows its short form (a digest's first characters). */
+    copyValue?: string;
   }>,
 ) {
   const [allNames, setAllNames] = React.useState(false);
@@ -103,6 +106,11 @@ export function FieldValue(
           <Text style={[props.code ? styles.codeValueText : styles.valueText, styles.markedText]} numberOfLines={props.singleLine ? 1 : undefined}>
             {props.singleLine ? props.value : withSeparatorBreaks(props.value)}
           </Text>
+        </View>
+      ) : props.copyValue ? (
+        <View style={styles.copyValue}>
+          <Text style={[props.code ? styles.codeValueText : styles.valueText, styles.markedText]} numberOfLines={1}>{props.value}</Text>
+          <CopyIconButton text={props.copyValue} />
         </View>
       ) : (
         <Text style={props.code ? styles.codeValueText : styles.valueText} numberOfLines={props.singleLine ? 1 : undefined}>
@@ -160,6 +168,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: theme.space.s8,
+  },
+  copyValue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s4,
   },
   // The mark sits centred on the value's first line, so a wrapped value keeps it at its start.
   valueMark: {

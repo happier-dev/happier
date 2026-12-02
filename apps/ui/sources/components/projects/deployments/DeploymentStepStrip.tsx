@@ -117,8 +117,8 @@ function DeploymentStepTracks(
   props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean }>,
 ) {
   const { theme } = useUnistyles();
-  // A phone's tracks are too narrow for names: each keeps its glyph, and the step being waited on is named beneath.
-  const caption = props.narrow ? deploymentStepCaption(props.steps) : null;
+  // A phone names every step under its own glyph, as the wide card does (lab dt10-cf-deployingp, R8 D3); only the
+  // durations, which would crowd its narrow tracks, wait for a wider card.
   return (
     <View style={styles.tracksBlock}>
     <View
@@ -144,11 +144,9 @@ function DeploymentStepTracks(
             <View style={[styles.bar, { backgroundColor: fill }]} />
             <View style={styles.trackLabel}>
               <WorkStatusGlyph status={status} testIDSuffix={`deployment-strip-${step.id}`} />
-              {props.narrow ? null : (
-                <Text numberOfLines={1} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
-                  {step.label}
-                </Text>
-              )}
+              <Text numberOfLines={1} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
+                {step.label}
+              </Text>
               {!props.narrow && step.durationMs !== undefined ? (
                 <Text numberOfLines={1} style={styles.duration}>{formatElapsedDuration(step.durationMs)}</Text>
               ) : null}
@@ -157,7 +155,6 @@ function DeploymentStepTracks(
         );
       })}
     </View>
-    {caption ? <Text numberOfLines={1} style={styles.trackCaption}>{caption}</Text> : null}
     </View>
   );
 }
@@ -180,10 +177,6 @@ const styles = StyleSheet.create((theme) => ({
   tracks: {
     flexDirection: 'row',
     gap: theme.space.s8,
-  },
-  trackCaption: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
   },
   track: {
     flex: 1,

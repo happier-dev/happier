@@ -1650,7 +1650,7 @@ describe('Environment draft Machine Home', () => {
     press: (testID: string) => Promise<void> }>;
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
-    refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
+    refusal: { code: string; details?: unknown; effectAttempted?: boolean } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
       | 'useExisting' | 'providerNotice') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
@@ -1669,6 +1669,7 @@ describe('Environment draft Machine Home', () => {
     const saved: Array<[string, unknown]> = [];
     const frames: DeploymentDraftFrame[] = [];
     let links = 0;
+    const retriedLinkInputs: unknown[] = [];
     let creates = 0;
     const attempts: string[] = [];
     const openInput = { serverId, machineId: 'runtime', ref: 'main',
@@ -1758,6 +1759,9 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.targets.link', tokenEpoch: 0, execute: raw => {
           links++;
+          if (refusal.effectAttempted === false) {
+            retriedLinkInputs.push(DeploymentTargetLinkCreateIntentInputV1Schema.parse(raw));
+          }
           if (provisioned) {
             if (links === 1) {
               const { providerCreate, ...intent } = DeploymentTargetLinkCreateIntentInputV1Schema.parse(raw);
@@ -1781,7 +1785,7 @@ describe('Environment draft Machine Home', () => {
         },
         failure: result => projectDeploymentTargetLinkFailureV1('deployments.targets.link', result)
           ?? (typeof result === 'object' && result !== null && 'refused' in result
-            ? { errorCode: refusal.code, error: refusal.code, effectAttempted: true,
+            ? { errorCode: refusal.code, error: refusal.code, effectAttempted: refusal.effectAttempted ?? true,
               details: refusal.details, failureCause } : null) });
       if (checkout || reviewNotice) await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime', installationId: 'runtime-installation', actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
@@ -1932,7 +1936,12 @@ describe('Environment draft Machine Home', () => {
         expect(screen.getTextContent()).not.toContain(imagePin);
         await screen.pressByTestIdAsync('project-deployments.draft.result.details');
         await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
-        expect(screen.getTextContent().replaceAll('\u200b', '')).toContain(imagePin);
+        // Details shows the pin by its digest's first characters; the whole pin is one Copy away (R8 D4).
+        const shown = screen.getTextContent().replaceAll('\u200b', '');
+        expect(shown).toContain(imagePin.replace(/sha256:([0-9a-f]{12})[0-9a-f]+/u, 'sha256:$1…'));
+        expect(shown).not.toContain(imagePin);
+        const { FieldValue } = await import('@/components/ui/lists/FieldRow');
+        expect(screen.findAllByType(FieldValue).some(node => node.props.copyValue === imagePin)).toBe(true);
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
@@ -2086,6 +2095,15 @@ describe('Environment draft Machine Home', () => {
         return line ? { title: line.title, description: line.reason, details: line.diagnosticDetail?.split('\n') } : undefined;
       },
         press: async testID => { await screen.pressByTestIdAsync(testID); } });
+      if (refusal.effectAttempted === false) {
+        await settle(() => expect(links).toBe(2));
+        expect(retriedLinkInputs).toHaveLength(2);
+        expect(retriedLinkInputs[1]).toEqual(retriedLinkInputs[0]);
+        expect(saved).toHaveLength(0);
+        expect(creates).toBe(1);
+        await screen.unmount();
+        return;
+      }
       // The generic partial-progress view (raw Environment id, "Couldn't change this setting") is not this Review.
       expect(screen.findByTestId('project-deployments.draft.progress')).toBeNull();
       expect(frame().refused, 'something was created, so the dialog does not say nothing was').toBe(false);
@@ -2178,6 +2196,15 @@ describe('Environment draft Machine Home', () => {
       expect(banner?.details?.join(' ')).toContain('401');
       expect(screen.text()).not.toContain(t('newApp.deploy.plan.platformNameTaken', { name: 'taken-project', platform: 'Beta runtime' }));
     });
+  });
+
+  it('retries the refused Railway target on the saved Environment', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-create-railway-retry', {
+      phase: 'deployment.railway.options', errorClass: 'Error', errorCode: 'railway_graphql_unavailable',
+      nativeErrorCode: 'INTERNAL_SERVER_ERROR', httpStatus: 200,
+    }, async screen => {
+      await screen.press('project-deployments.draft.refused-action');
+    }, { code: 'railway_options_unavailable', effectAttempted: false });
   });
 
   it('opens Credentials from a refused Pages Create that requires Pages Write', async () => {
