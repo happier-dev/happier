@@ -4,7 +4,7 @@ import { WidgetAreaReadFailureDetailsV1Schema, projectWidgetAreaReadExceptionV1 
 import { buildWidgetAreaActionInputV1, type PluginUiWidgetAreaOperationV1, type PluginUiWidgetAreaResultV1 } from '@happier-dev/protocol/plugins/ui';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { usePluginHostReadiness } from '@happier-dev/plugin-ui/hostApi';
-import { buildWidgetSurfaceArtifactIdV1, getWidgetLayoutItemIdV1, WidgetAreaLayoutV1Schema, WidgetSurfaceReadV1Schema, type WidgetAreaLayoutV1, type WidgetPlacementV1, type WidgetSurfaceReadV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetSurfaceArtifactIdV1, getWidgetLayoutItemIdV1, WidgetAreaLayoutV1Schema, WidgetSurfaceReadV1Schema, type WidgetAreaLayoutV1, type WidgetAreaPresetV1, type WidgetPlacementV1, type WidgetSurfaceReadV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { storage, useArtifact, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -26,6 +26,8 @@ import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSu
 export type WidgetAreaPort = Readonly<{
     /** A selected destination replaces the prior document with its loading shell. Same-document refreshes retain it. */
     surface?: WidgetSurfaceRefV1;
+    /** Core-page defaults participate in the admitted layout even before an Artifact exists. */
+    presets?: readonly WidgetAreaPresetV1[];
     /** Writes name the still-displayed admission, not a different selection awaiting its read. */
     execute(operation: PluginUiWidgetAreaOperationV1, signal?: AbortSignal,
         target?: Readonly<{ surface: WidgetSurfaceRefV1; context: WidgetSurfaceContext; callerContext?: ActionExecutorContext }>): Promise<PluginUiWidgetAreaResultV1>;
@@ -78,8 +80,26 @@ export type WidgetAreaLayout<C> = Readonly<{
 type AdmittedArea = Readonly<{
     facts: Omit<Extract<WidgetAreaLayoutState<WidgetSurfaceContext>, { status: 'ready' }>, 'isCurrent' | 'isReadPending' | 'readFailure'>;
     publication: unknown;
+    presets: WidgetAreaPort['presets'];
 }>;
+const RETIRED_WIDGET_AREA = Object.freeze({ status: 'unavailable', reasonCode: 'widget_area_scope_retired' } as const);
 const accountAreas = new WeakMap<ServerAccountScopeLifetime, Map<string, AdmittedArea>>();
+
+/** The mounted reader and the selection handoff use the same admitted publication. */
+export function readAdmittedWidgetAreaLayout(
+    surface: WidgetSurfaceRefV1 | undefined,
+    context: WidgetSurfaceContext,
+    lifetime: ServerAccountScopeLifetime | null,
+    presets?: WidgetAreaPort['presets'],
+): AdmittedArea | undefined {
+    if (!surface || !lifetime?.isCurrent()) return undefined;
+    const id = surface.artifactId ?? buildWidgetSurfaceArtifactIdV1(surface);
+    const admitted = accountAreas.get(readServerAccountScopeOwnerLifetime(lifetime))?.get(id);
+    return admitted && storage.getState().artifacts[id] === admitted.publication
+        && sameStrictJsonValue(admitted.facts.surface, surface)
+        && sameStrictJsonValue(admitted.facts.context, context)
+        && sameStrictJsonValue(admitted.presets, presets) ? admitted : undefined;
+}
 
 function failureCode(result: PluginUiWidgetAreaResultV1): string | null {
     return result.ok ? null : (result.errorCode ?? 'widget_area_unavailable');
@@ -120,12 +140,12 @@ function reconcile<C>(previous: WidgetAreaLayoutState<C>, next: WidgetAreaLayout
 
 /**
  * The area's acknowledged layout, read through its port. It reads when mounted and again whenever
- * the host's binding changes (a new page context is admitted by that read before any widget follows
- * it), and after each of its own writes. A new destination shows its loading shell; a failed refresh
- * keeps the same destination's last authorized layout and its admitted context with a retryable notice.
+ * the host's binding changes without a current admission, and after each of its own writes.
+ * A cold destination shows its loading shell. A failed refresh keeps the same destination's last
+ * authorized layout and its admitted context with a retryable notice.
  */
 export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: WidgetAreaPort, context: C): WidgetAreaLayout<C> {
-    const hostReadiness = usePluginHostReadiness();
+    const { pending: hostPending, revision: hostRevision } = usePluginHostReadiness();
     const lifetime = useActiveServerAccountScopeLifetime();
     const ownerLifetime = lifetime ? readServerAccountScopeOwnerLifetime(lifetime) : null;
     const requestedId = port.surface ? port.surface.artifactId ?? buildWidgetSurfaceArtifactIdV1(port.surface) : null;
@@ -138,18 +158,25 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
     const approval = useActionApprovalContinuation({ scopeKey: JSON.stringify(lifetime?.scope ?? null),
         serverId: lifetime?.scope.serverId ?? '', onExecuted: () => {} });
     const mounted = React.useRef(true);
-    const [observation, setObservation] = React.useState<Readonly<{ surface: WidgetSurfaceRefV1 | undefined; state: WidgetAreaLayoutState<C> }>>(() => {
-        const admitted = requestedId && ownerLifetime ? accountAreas.get(ownerLifetime)?.get(requestedId) : null;
-        const isCurrent = () => mounted.current && requestedId !== null && !!lifetime?.isCurrent()
-            && storage.getState().artifacts[requestedId] === admitted?.publication;
-        const state: WidgetAreaLayoutState<C> = admitted && isCurrent()
-            && sameStrictJsonValue(admitted.facts.surface, port.surface) && sameStrictJsonValue(admitted.facts.context, context)
-            ? { ...admitted.facts, context, isCurrent, isReadPending: () => false } : { status: 'loading' };
-        return { surface: port.surface, state };
-    });
-    // A previous destination's observation cannot represent the selected document, even while reading.
-    const state: WidgetAreaLayoutState<C> = port.surface && !sameStrictJsonValue(observation.surface ?? null, port.surface)
-        ? { status: 'loading' } : observation.state;
+    const initializeObservation = () => {
+        const admitted = readAdmittedWidgetAreaLayout(port.surface, context, lifetime, port.presets);
+        const isCurrent = () => mounted.current && !!lifetime?.isCurrent()
+            && requestedId !== null && storage.getState().artifacts[requestedId] === admitted?.publication;
+        const state: WidgetAreaLayoutState<C> = admitted
+            ? { ...admitted.facts, context, isCurrent, isReadPending: () => mounted.current && !!lifetime?.isCurrent() && !isCurrent() }
+            : { status: 'loading' };
+        return { surface: port.surface, ownerLifetime, state };
+    };
+    const [observation, setObservation] = React.useState(initializeObservation);
+    // Retarget before children commit so a warm selection renders its own admitted layout immediately.
+    let state = observation.state;
+    if (!sameStrictJsonValue(observation.surface, port.surface)) {
+        const selected = initializeObservation();
+        setObservation(selected);
+        state = selected.state;
+    } else if (state.status === 'ready' && observation.ownerLifetime !== ownerLifetime) {
+        state = RETIRED_WIDGET_AREA;
+    }
     const displayed = React.useRef(state);
     displayed.current = state;
     // The last admitted layout, kept while a refresh is transient (connecting, or a read that failed
@@ -213,7 +240,7 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
         }
         if (!mounted.current || signal?.aborted || current !== generation.current || binding.current !== capturedBinding) return;
         if (admittedLifetime && !admittedLifetime.isCurrent()) {
-            next = { status: 'unavailable', reasonCode: 'widget_area_scope_retired' };
+            next = RETIRED_WIDGET_AREA;
             failedAcquisition = false;
         }
         const admittedOwnerLifetime = admittedLifetime ? readServerAccountScopeOwnerLifetime(admittedLifetime) : null;
@@ -224,42 +251,46 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
             lastAdmitted.current = null;
             if (requestedId) retained?.delete(requestedId);
         }
-        if (next.status === 'ready' && requestedId && admittedLifetime?.isCurrent()
-            && areServerAccountScopesEqual(admittedLifetime.scope, next.surface)) {
-            if (!retained && admittedOwnerLifetime) {
+        // A retryable refresh says nothing new about this document. Retain only the selected
+        // destination's admission; another view's cards cannot represent a failed selection.
+        const baseline = displayed.current;
+        let settled = next;
+        if (baseline.status === 'ready' && (!port.surface || sameStrictJsonValue(baseline.surface, port.surface)) && baseline.isCurrent()) {
+            if (next.status === 'loading') settled = baseline;
+            else if (next.status === 'unavailable' && failedAcquisition) {
+                const { status: _status, ...readFailure } = next;
+                settled = { ...baseline, readFailure, isReadPending: readPendingFor(baseline.surface) };
+            }
+        }
+        settled = reconcile(baseline, settled);
+        if (next.status === 'ready' && settled.status === 'ready' && requestedId && admittedOwnerLifetime
+            && areServerAccountScopesEqual(admittedLifetime?.scope, settled.surface)) {
+            if (!retained) {
                 retained = new Map();
                 accountAreas.set(admittedOwnerLifetime, retained);
             }
-            const { isCurrent: _current, isReadPending: _pending, readFailure: _failure, ...facts } = next;
-            const previous = retained?.get(requestedId);
-            retained?.set(requestedId, { facts: previous && sameStrictJsonValue(previous.facts, facts) ? previous.facts : facts,
-                publication: storage.getState().artifacts[requestedId] });
+            const { isCurrent: _current, isReadPending: _pending, readFailure: _failure, ...facts } = settled;
+            retained.set(requestedId, { facts, publication: storage.getState().artifacts[requestedId], presets: port.presets });
         }
-        // A retryable refresh says nothing new about this document. Retain only the selected
-        // destination's admission; another view's cards cannot represent a failed selection.
-        setObservation(previous => {
-            const baseline = previous.state;
-            let state = next;
-            if (baseline.status === 'ready' && (!port.surface || sameStrictJsonValue(baseline.surface, port.surface)) && baseline.isCurrent()) {
-                if (next.status === 'loading') state = baseline;
-                else if (next.status === 'unavailable' && failedAcquisition) {
-                    const { status: _status, ...readFailure } = next;
-                    state = { ...baseline, readFailure, isReadPending: readPendingFor(baseline.surface) };
-                }
-            }
-            state = reconcile(baseline, state);
-            return state === previous.state && previous.surface === port.surface ? previous : { surface: port.surface, state };
-        });
+        setObservation(previous => settled === previous.state && previous.surface === port.surface
+            ? previous : { surface: port.surface, ownerLifetime: admittedOwnerLifetime, state: settled });
         return next;
     }, [context, port, requestedId]);
 
     // The native Host API keeps its identity through Machine readiness changes. Re-observe its
     // area on settlement/re-admission, including a settled outage that does not advance revision.
+    const previousReadiness = React.useRef({ pending: hostPending, revision: hostRevision });
     React.useEffect(() => {
+        const previous = previousReadiness.current;
+        previousReadiness.current = { pending: hostPending, revision: hostRevision };
+        const shown = displayed.current;
+        if (previous.pending === hostPending && previous.revision === hostRevision
+            && shown.status === 'ready' && shown.context === context && shown.isCurrent()
+            && readAdmittedWidgetAreaLayout(port.surface, context, captureActiveServerAccountScopeLifetime(), port.presets)) return;
         const controller = new AbortController();
         void read(controller.signal);
         return () => controller.abort();
-    }, [read, hostReadiness.pending, hostReadiness.revision]);
+    }, [context, hostPending, hostRevision, port, read]);
 
     React.useEffect(() => {
         const serverId = port.surface?.serverId ?? lifetime?.scope.serverId;

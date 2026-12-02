@@ -265,13 +265,15 @@ it.each([false, true])('commits selection before destination reads and keeps the
     }
 });
 
-it('reads a selected core-page layout once and leaves the settled inventory alone', async () => {
+it('reads a cold core-page layout once and returns to a warm layout without a read or a loading frame', async () => {
     const { selectMountedWidgetAreaLayout } = await import('@/sync/domains/widgets/widgetAreaLayoutSelection');
     const presets = ['overview', 'costs'].map(id => ({ id, name: id, items: [] }));
     const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets };
+    const frames: string[] = [];
     const hook = await renderHook(() => {
         const binding = useCorePageWidgetAreaBinding(input);
         const area = useWidgetAreaLayout(binding.port!, input.context);
+        React.useLayoutEffect(() => { frames.push(area.state.status); });
         return { binding, area, bar: useCorePageWidgetAreaLayoutBar({ binding, area, presets }) };
     });
     try {
@@ -290,6 +292,24 @@ it('reads a selected core-page layout once and leaves the settled inventory alon
         await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface: { owner: { layoutId: 'costs' } } }));
         expect(layoutReadPaths.filter(path => path === destinationPath), JSON.stringify(layoutReadPaths)).toHaveLength(1);
         expect(layoutInventoryRequests).toBe(0);
+        const firstAdmission = hook.getCurrent().area.state;
+        if (firstAdmission.status !== 'ready') throw new Error('Expected the admitted Costs layout');
+        await act(async () => {
+            expect(await selectMountedWidgetAreaLayout(surface)).toMatchObject({ ok: true });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface }));
+        frames.length = 0;
+        layoutReadRequests = 0;
+        await act(async () => {
+            expect(await selectMountedWidgetAreaLayout(destination)).toMatchObject({ ok: true });
+        });
+        expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface: destination });
+        const warm = hook.getCurrent().area.state;
+        if (warm.status !== 'ready') throw new Error('Expected the warm Costs layout');
+        expect.soft(layoutReadRequests).toBe(0);
+        expect.soft(frames).not.toContain('loading');
+        expect.soft(warm.items).toBe(firstAdmission.items);
+        expect.soft(warm.placements).toBe(firstAdmission.placements);
     } finally { await hook.unmount(); }
 });
 

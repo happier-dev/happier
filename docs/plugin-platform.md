@@ -10440,7 +10440,9 @@ offers no Session slot, even when an Account query narrows to a Session. Only th
 admitted Session route declares that editor slot. The unfiltered Session value remains admitted for
 saved followed bindings, while Add, Edit and copy field visibility use the host's
 offered-slot projection. A declared temporarily unavailable slot remains offered.
-Metric and breakdown remain own values where consumed.
+Metric and breakdown remain own values where consumed. Usage’s Tokens / Cost
+toolbar and links share the viewer’s visit lens. The lens overrides display
+inputs for this visit while the widget editor owns saved inputs.
 Native optional period bounds enter this context through Protocol's JSON
 projection; undefined object members are omitted without changing relative or
 absolute period intent.
@@ -10596,6 +10598,10 @@ selection returns `{ surface }`, acknowledging the applied selection even when
 the best-effort document read fails or its scope retires afterwards. The mounted
 area owns acquisition errors and Retry. Selection stays with the
 page's existing route or local state, rather than an Account-wide preference.
+A core-page reader reuses the admitted layout while its Account, Artifact
+publication, page context and preset inputs match. Selection and rendering
+consult the same admission. An updated Artifact or explicit Retry uses the
+existing read path.
 
 Native/declarative page ScrollAreas and the Project ItemList pass the incumbent
 near-viewport admission to area cards. In current 0.3 development, proximity

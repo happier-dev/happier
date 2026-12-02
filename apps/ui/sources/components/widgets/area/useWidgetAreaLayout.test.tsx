@@ -79,10 +79,10 @@ it.each(['currentness', 'superseded', 'cancelled', 'offline'] as const)('retains
         failed = false;
         if (outcome === 'offline') {
             await act(async () => { publishHomeAccountChange('other-home', undefined, { source: 'connected' }); });
-            expect(reads).toBe(3);
+            expect(reads).toBe(2);
             await act(async () => { publishHomeAccountChange(connection.home.id, undefined, { source: 'connected' }); });
             await flushHookEffects();
-            expect(reads).toBe(4);
+            expect(reads).toBe(3);
         } else await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent().state).not.toHaveProperty('readFailure');
         if (outcome === 'offline') {

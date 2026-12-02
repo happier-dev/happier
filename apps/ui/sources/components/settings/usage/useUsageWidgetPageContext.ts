@@ -49,17 +49,14 @@ export type UsageWidgetPageContextState = Readonly<{
 export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): UsageWidgetPageContextState {
     // Named-layout navigation belongs to the area and must not restart the page's period.
     const initialKey = JSON.stringify(input.initialFilters ? { ...input.initialFilters, layoutId: undefined } : null);
-    const initialize = () => ({
-        authority: input.authority,
-        initialKey,
-        sessionId: input.sessionId,
-        query: resolveUsageWidgetPageInitialQuery({ initialFilters: input.initialFilters, sessionId: input.sessionId,
-            nowMs: input.nowMs ?? Date.now(), timeZoneOffsetMinutes: input.timeZoneOffsetMinutes ?? -new Date().getTimezoneOffset() }),
-        period: input.initialFilters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId),
-        edited: false,
-        retired: false,
-        callerContext: undefined as ActionExecutorContext | undefined,
-    });
+    const initialize = () => {
+        const { metric, ...query } = resolveUsageWidgetPageInitialQuery({ initialFilters: input.initialFilters, sessionId: input.sessionId,
+            nowMs: input.nowMs ?? Date.now(), timeZoneOffsetMinutes: input.timeZoneOffsetMinutes ?? -new Date().getTimezoneOffset() });
+        return { authority: input.authority, initialKey, sessionId: input.sessionId, query: { ...query, metric: 'tokens' as const },
+            visitMetric: input.initialFilters?.metric === undefined ? undefined : metric,
+            period: input.initialFilters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId),
+            edited: false, retired: false, callerContext: undefined as ActionExecutorContext | undefined };
+    };
     const [state, setState] = React.useState(initialize);
     const isCurrent = input.active !== false && state.authority === input.authority && !state.retired
         && state.sessionId === input.sessionId && state.initialKey === initialKey && input.authority?.isCurrent() === true;
@@ -71,7 +68,7 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
     if (state.authority !== input.authority || state.sessionId !== input.sessionId || state.initialKey !== initialKey) {
         const next = initialize();
         const echoesSelection = state.authority === input.authority && state.sessionId === input.sessionId
-            && state.period === next.period && getUsageQueryKey(state.query) === getUsageQueryKey(next.query);
+            && state.period === next.period && state.visitMetric === next.visitMetric && getUsageQueryKey(state.query) === getUsageQueryKey(next.query);
         setState(echoesSelection ? { ...state, initialKey } : next);
     }
     React.useLayoutEffect(() => {
@@ -87,7 +84,7 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
         setState(current => {
             if (!canChange() || current.authority !== input.authority || current.retired
                 || current.sessionId !== input.sessionId || current.initialKey !== initialKey) return current;
-            const query = { ...applyUsageWidgetPageScope(current.query, patch, input.sessionId), metric: current.query.metric };
+            const query = applyUsageWidgetPageScope(current.query, patch, input.sessionId);
             return getUsageQueryKey(query) === getUsageQueryKey(current.query) ? current : { ...current, query, callerContext, edited: true };
         });
         return true;
@@ -97,26 +94,26 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
         setState(current => {
             if (!canChange() || current.authority !== input.authority || current.retired
                 || current.sessionId !== input.sessionId || current.initialKey !== initialKey) return current;
-            const query = { ...UsageQuerySchema.parse({ ...current.query,
-                ...resolveUsageWidgetPeriod(period, input.nowMs ?? Date.now(), current.query.timeZoneOffsetMinutes) }), metric: current.query.metric };
+            const query = UsageQuerySchema.parse({ ...current.query,
+                ...resolveUsageWidgetPeriod(period, input.nowMs ?? Date.now(), current.query.timeZoneOffsetMinutes) });
             return current.period === period && getUsageQueryKey(query) === getUsageQueryKey(current.query)
                 ? current : { ...current, query, period, callerContext, edited: true };
         });
         return true;
     }, [canChange, input.authority, input.nowMs, input.sessionId, initialKey]);
-    // An explicit link owns this visit's lens. With no lens in the link, placements own theirs.
-    const hasVisitMetric = input.initialFilters?.metric !== undefined;
-    const visitMetric = hasVisitMetric ? state.query.metric : undefined;
+    // Link and toolbar choices share the visit lens. The admitted layout context
+    // stays stable because a display choice changes no scope or inventory query.
+    const { visitMetric } = state;
     const setVisitMetric = React.useCallback((metric: UsageAccountingMetric, callerContext?: ActionExecutorContext): boolean => {
-        if (!hasVisitMetric || !canChange() || callerContext?.signal?.aborted) return false;
+        if (!canChange() || callerContext?.signal?.aborted) return false;
         setState(current => {
             if (!canChange() || current.authority !== input.authority || current.retired
-                || current.sessionId !== input.sessionId || current.initialKey !== initialKey || current.query.metric === metric)
+                || current.sessionId !== input.sessionId || current.initialKey !== initialKey || current.visitMetric === metric)
                 return current;
-            return { ...current, query: { ...current.query, metric }, callerContext, edited: true };
+            return { ...current, visitMetric: metric, callerContext, edited: true };
         });
         return true;
-    }, [canChange, hasVisitMetric, input.authority, input.sessionId, initialKey]);
+    }, [canChange, input.authority, input.sessionId, initialKey]);
     const scope = React.useMemo(() => readUsageWidgetPageScope(state.query), [state.query]);
     const providedContext = React.useMemo(() => isCurrent ? readUsageWidgetPageContext(scope) : {}, [isCurrent, scope]);
     const queryOverrides = React.useMemo<UsageWidgetQueryOverrides>(() => readUsageWidgetQueryOverrides(state.query), [state.query]);
@@ -127,9 +124,11 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
             costMode: scope.costBasis, focus: null, scope, queryOverrides });
     }, [isCurrent, state.edited, state.period, visitMetric, scope, queryOverrides]);
 
+    const callerQuery = React.useMemo(() => state.callerContext
+        ? { ...state.query, metric: visitMetric ?? 'tokens' } satisfies UsageQuery : undefined, [state.callerContext, state.query, visitMetric]);
     return { scope, providedContext, queryOverrides, visitMetric,
         initialLayoutId: input.initialFilters?.layoutId ?? null, period: state.period,
-        callerContext: state.callerContext, callerQuery: state.callerContext ? state.query : undefined, isCurrent, setScope, setPeriod, setVisitMetric };
+        callerContext: state.callerContext, callerQuery, isCurrent, setScope, setPeriod, setVisitMetric };
 }
 
 export type UsageWidgetPagePublicationInput = Readonly<{

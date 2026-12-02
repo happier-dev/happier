@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
@@ -66,7 +66,6 @@ import * as usageWidgetResource from './useUsageWidgetResource';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
 import { UsageRhythmWidget } from './widgets/UsageRhythmWidget';
 import { UsageFilterBar } from './UsageFilterBar';
-import { usageWidgetAcceptsMetric } from './usageWidgetActions';
 import { UsageProjectLedgerWidget } from './widgets/UsageProjectLedgerWidget';
 import { HappierDataMetric, HappierDataRows, UsageDaylight, UsagePeriodSummaryBody, UsageSkyOfDays, UsageWeekTide } from '@happier-dev/plugin-ui/presentation';
 import * as pluginResource from '@happier-dev/plugin-ui/advanced';
@@ -1161,20 +1160,26 @@ describe('mounted Usage page scope commands', () => {
         return { screen, artifact };
     }
 
-    it('writes the Usage accounting lens without editing an unrelated Machine Metric card', async () => {
+    it('changes the viewer accounting lens without reading or writing layout Artifacts', async () => {
         const { screen, artifact } = await mountMetricLayout(false);
-        const savedMetric = (id: string) => artifact.layout().items
-            .find(item => item.kind === 'widget' && item.instance.id === id);
+        const artifactRequests = () => home!.httpRequests.filter(request => request.path.startsWith('/v1/artifacts'));
         await waitForHomeGovernance(() => {
             expect(screen.findByType(UsageFilterBar).props.metricPending).toBe(false);
             expect(screen.findHostByTestId('usage-filters.metric:cost')).toBeTruthy();
         });
+        await flushHookEffects({ cycles: 20 });
+        const saved = artifact.layout();
+        const before = artifactRequests().length;
         await screen.pressByTestIdAsync('usage-filters.metric:cost');
-        await waitForHomeGovernance(() => expect(savedMetric('usage-summary')).toMatchObject({
-            instance: { bindings: { metric: { kind: 'value', value: 'cost' } } },
-        }));
-        expect(savedMetric('machine-chart')).toMatchObject({ instance: { bindings: { metric: { kind: 'value', value: 'cpu' } } } });
-        expect(artifact.writes).toHaveLength(1);
+        await waitForHomeGovernance(() => {
+            const bar = screen.findByType(UsageFilterBar).props;
+            expect(bar.metricPending).toBe(false);
+            expect(bar.metric).toBe('cost');
+        });
+        await flushHookEffects({ cycles: 20 });
+        expect.soft(artifactRequests().slice(before).map(({ method, path }) => ({ method, path }))).toEqual([]);
+        expect.soft(artifact.writes).toHaveLength(0);
+        expect.soft(artifact.layout()).toEqual(saved);
     });
 
     it('delivers the visit accounting lens to the installed card through toolbar and agent without writing its layout', async () => {
@@ -1579,6 +1584,9 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const overviewId = buildWidgetSurfaceArtifactIdV1({ serverId: server.id, accountId: 'account-a',
+            owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'overview' } });
+        const layoutReadPath = 'Overview layout read';
         const element = <InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <CurrentContextPort />
@@ -1594,13 +1602,19 @@ describe('mounted Usage page scope commands', () => {
         };
         await expectHomePageReadCosts({
             home: { get requests() {
-                return home!.httpRequests.map(request => request.path === USAGE_SESSION_EVIDENCE_PATH
-                    && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence)
-                    ? { path: transcriptPath } : request);
+                return home!.httpRequests.map(request => {
+                    if (request.path === '/v1/artifacts/read'
+                        && ArtifactReadBatchHttpInputV1Schema.parse(request.body).artifactIds.includes(overviewId)) return { path: layoutReadPath };
+                    if (request.method === 'GET' && request.path === `/v1/artifacts/${overviewId}`) return { path: layoutReadPath };
+                    if (request.path === USAGE_SESSION_EVIDENCE_PATH
+                        && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence))
+                        return { path: transcriptPath };
+                    return request;
+                });
             } },
             mount: () => renderMeasuredPage(element),
-            cold: { [transcriptPath]: 0 },
-            returning: { [transcriptPath]: 0 },
+            cold: { [transcriptPath]: 0, [layoutReadPath]: 1 },
+            returning: { [transcriptPath]: 0, [layoutReadPath]: 0 },
             // Machine presence and Session transcript retention have local timers in this census.
             checkIdleTimers: false,
             settled: screen => {
@@ -2087,7 +2101,7 @@ describe('mounted Usage page scope commands', () => {
         }
     });
 
-    it('retains Cost across acknowledged E2EE widget input publications', async () => {
+    it('keeps the E2EE visit lens through a period change without materializing the preset', async () => {
         const [{ encodeBase64 }, { createAccountEncryptionCurrentnessFixtureForCredentials }] = await Promise.all([
             import('@/encryption/base64'), import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
         ]);
@@ -2122,20 +2136,8 @@ describe('mounted Usage page scope commands', () => {
             expect(screen.findAllByType(WidgetSurface)).toHaveLength(6);
             expect(bar().props.metricPending).toBe(false);
         });
-        // The default layout mixes fixed Cost and Tokens bindings. Establish the
-        // incident's all-Tokens control through the same real toolbar writer.
         await flushHookEffects({ cycles: 20 });
-        act(() => bar().props.onMetricChange('tokens'));
-        await waitForHomeGovernance(() => {
-            expect(bar().props.metricPending).toBe(false);
-            expect(bar().props.metric).toBe('tokens');
-        });
-        const state = getStorage().getState();
-        const scope = { serverId: server.id, accountId: 'account-a' };
-        await act(async () => state.applySettingsForScope(scope, { ...state.settings,
-            actionsSettingsV1: setActionApprovalOverride({ settings: state.settings.actionsSettingsV1,
-                actionId: 'widgets.item.inputs.set', surface: 'agent', approvalRequired: false }),
-        }, 2));
+        const before = home.httpRequests.length;
         observe = () => frames.push(bar().props.metric);
         const cost = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('usage.cost'));
         expect(cost).toBeDefined();
@@ -2149,219 +2151,17 @@ describe('mounted Usage page scope commands', () => {
             expect(bar().props.metric).toBe('cost');
         });
         await flushHookEffects({ cycles: 20 });
+        expect(home.httpRequests.slice(before).filter(request => request.path.startsWith('/v1/artifacts'))).toEqual([]);
+
+        await act(async () => { await bar().props.onPeriodChange('30days'); });
+        await waitForHomeGovernance(() => {
+            expect(bar().props.period).toBe('30days');
+            expect(bar().props.metricPending).toBe(false);
+        });
+        expect(screen.findHostByTestId('usage-area.preset')).toBeNull();
         observe = undefined;
         expect(frames.length).toBeGreaterThan(0);
-        expect(frames, 'every committed frame retains the selected Cost while acknowledged inputs are admitted').toEqual(frames.map(() => 'cost'));
-    });
-
-    it.each(['period', 'sources'] as const)('finishes Cost edits across a %s change before the first write acknowledges', async change => {
-        const [{ encodeBase64 }, { createAccountEncryptionCurrentnessFixtureForCredentials }] = await Promise.all([
-            import('@/encryption/base64'), import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
-        ]);
-        const credentials = { token: createServedHomeAccountToken('account-a'),
-            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'e2ee' });
-        const releaseWrite = createDeferred<void>();
-        let layoutArtifactId = '';
-        let holdNextWrite = false;
-        let writeHeld = false;
-        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-metric-inflight-filter.test', accountId: 'account-a',
-            credentials, accountMode: 'e2ee', encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) }],
-            route: async request => {
-                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (request.path === '/v2/usage/query') return Response.json(accounting);
-                const response = await artifacts.handle(request.path + request.url.search, { method: request.method, headers: request.headers,
-                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
-                // The real server boundary has committed the first edit, but its caller
-                // cannot acknowledge it or issue the remaining edits until released.
-                if (holdNextWrite && request.path === `/v1/artifacts/${layoutArtifactId}` && request.method === 'POST' && response?.ok) {
-                    holdNextWrite = false;
-                    writeHeld = true;
-                    await releaseWrite.promise;
-                }
-                return response
-                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
-            } });
-        const server = home.homes.a!;
-        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
-        const frames: unknown[] = [];
-        let observe: (() => void) | undefined;
-        const screen = await renderMeasuredPage(<React.Profiler id="metric-inflight-filter" onRender={() => observe?.()}>
-            <InjectedAuthProvider credentials={credentials}>
-                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                    <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'costs', period: 'all', costMode: 'auto', focus: null }} />
-                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-            </InjectedAuthProvider>
-        </React.Profiler>);
-        const { sync } = await import('@/sync/sync');
-        await sync.awaitBootstrapForegroundAcquisition();
-        const bar = () => screen.findByType(UsageFilterBar);
-        const metricWidgets = () => screen.findAllByType(WidgetSurface)
-            .filter(node => usageWidgetAcceptsMetric(node.props.instance));
-        const sourceFilter = () => screen.findAllByType(SelectionListFilterChip)
-            .find(node => node.props.filter.id === 'sources')!.props.filter;
-        await waitForHomeGovernance(() => {
-            expect(screen.findAllByType(WidgetSurface)).toHaveLength(6);
-            expect(bar().props.metricPending).toBe(false);
-        });
-        await flushHookEffects({ cycles: 20 });
-        // Establish a persisted all-Tokens control through this same toolbar and HTTP path.
-        act(() => bar().props.onMetricChange('tokens'));
-        await waitForHomeGovernance(() => {
-            expect(metricWidgets().length).toBeGreaterThan(1);
-            expect(metricWidgets().every(node => node.props.instance.bindings.metric?.value === 'tokens')).toBe(true);
-            expect(bar().props.metricPending).toBe(false);
-            expect(bar().props.metric).toBe('tokens');
-        });
-        layoutArtifactId = buildWidgetSurfaceArtifactIdV1({ serverId: server.id, accountId: 'account-a',
-            owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'costs' } });
-        holdNextWrite = true;
-        observe = () => frames.push(bar().props.metric);
-        try {
-            try {
-                act(() => bar().props.onMetricChange('cost'));
-                await waitForHomeGovernance(() => {
-                    expect(writeHeld).toBe(true);
-                    expect(bar().props.metricPending).toBe(true);
-                    expect(bar().props.metric).toBe('cost');
-                });
-                if (change === 'period') {
-                    await act(async () => { await bar().props.onPeriodChange('30days'); });
-                    expect(bar().props.period).toBe('30days');
-                    await act(async () => { await bar().props.onPeriodChange('7days'); });
-                    expect(bar().props.period).toBe('7days');
-                } else {
-                    await act(async () => { await sourceFilter().onChange('native'); });
-                    expect(shownScope(bar().props.scopeFilters, 'sources')).toEqual(['native']);
-                }
-            } finally {
-                await act(async () => { releaseWrite.resolve(); });
-            }
-            await waitForHomeGovernance(() => {
-                expect(metricWidgets().length).toBeGreaterThan(1);
-                expect(metricWidgets().every(node => node.props.instance.bindings.metric?.value === 'cost')).toBe(true);
-                expect(bar().props.metricPending).toBe(false);
-                expect(bar().props.metric).toBe('cost');
-            });
-            await flushHookEffects({ cycles: 20 });
-            expect(frames.length).toBeGreaterThan(0);
-            expect(frames, 'filter changes retain Cost through the pending write and its admitted publication').toEqual(frames.map(() => 'cost'));
-        } finally {
-            observe = undefined;
-        }
-    });
-
-    it.each(['period', 'sources', 'dashboard'] as const)('hands off acknowledged Cost during a %s change with layout admission held', async change => {
-        const [{ encodeBase64 }, { createAccountEncryptionCurrentnessFixtureForCredentials }] = await Promise.all([
-            import('@/encryption/base64'), import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
-        ]);
-        const credentials = { token: createServedHomeAccountToken('account-a'),
-            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'e2ee' });
-        const releaseRead = createDeferred<void>();
-        let layoutArtifactId = '';
-        let remainingCostWrites = 0;
-        let holdCostRead = false;
-        let readHeld = false;
-        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-metric-delayed-publication.test', accountId: 'account-a',
-            credentials, accountMode: 'e2ee', encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) }],
-            route: async request => {
-                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (request.path === '/v2/usage/query') return Response.json(accounting);
-                const response = await artifacts.handle(request.path + request.url.search, { method: request.method, headers: request.headers,
-                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
-                const layoutPath = `/v1/artifacts/${layoutArtifactId}`;
-                if (request.path === layoutPath && request.method === 'POST' && response?.ok && remainingCostWrites > 0) {
-                    holdCostRead = --remainingCostWrites === 0;
-                }
-                if (holdCostRead && request.path === '/v1/artifacts/read') {
-                    const read = ArtifactReadBatchHttpInputV1Schema.parse(request.body);
-                    if (read.artifactIds.includes(layoutArtifactId)) {
-                        readHeld = true;
-                        await releaseRead.promise;
-                    }
-                }
-                return response
-                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
-            } });
-        const server = home.homes.a!;
-        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
-        const frames: string[] = [];
-        let observe: (() => void) | undefined;
-        const screen = await renderMeasuredPage(<React.Profiler id="metric-delayed-publication" onRender={() => observe?.()}>
-            <InjectedAuthProvider credentials={credentials}>
-                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                    <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'costs', period: 'all', costMode: 'auto', focus: null }} />
-                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-            </InjectedAuthProvider>
-        </React.Profiler>);
-        const { sync } = await import('@/sync/sync');
-        await sync.awaitBootstrapForegroundAcquisition();
-        const bar = () => screen.findByType(UsageFilterBar);
-        await waitForHomeGovernance(() => {
-            expect(screen.findAllByType(WidgetSurface)).toHaveLength(6);
-            expect(bar().props.metricPending).toBe(false);
-        });
-        await flushHookEffects({ cycles: 20 });
-        act(() => bar().props.onMetricChange('tokens'));
-        await waitForHomeGovernance(() => {
-            expect(bar().props.metricPending).toBe(false);
-            expect(bar().props.metric).toBe('tokens');
-        });
-
-        const metricWidgets = () => screen.findAllByType(WidgetSurface)
-            .filter(node => usageWidgetAcceptsMetric(node.props.instance));
-        const sourceFilter = () => screen.findAllByType(SelectionListFilterChip)
-            .find(node => node.props.filter.id === 'sources')!.props.filter;
-        layoutArtifactId = buildWidgetSurfaceArtifactIdV1({ serverId: server.id, accountId: 'account-a',
-            owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'costs' } });
-        remainingCostWrites = metricWidgets().length;
-        expect(remainingCostWrites).toBeGreaterThan(0);
-        // Withhold only the server's read of the final revision. The real write,
-        // acknowledgement and local Artifact publication can all finish.
-        try {
-            act(() => bar().props.onMetricChange('cost'));
-            await waitForHomeGovernance(() => {
-                expect(readHeld).toBe(true);
-                expect(bar().props.metricPending).toBe(false);
-            });
-            expect(bar().props.metric).toBe('cost');
-            expect(metricWidgets().some(node => node.props.instance.bindings.metric?.value !== 'cost')).toBe(true);
-            if (change === 'dashboard') {
-                const layoutBar = () => screen.findByType(WidgetAreaLayoutBar);
-                observe = () => { if (layoutBar().props.selectedId === 'overview') frames.push(bar().props.metric); };
-                await act(async () => { layoutBar().props.onSelect('overview'); });
-                await waitForHomeGovernance(() => {
-                    expect(layoutBar().props.selectedId).toBe('overview');
-                    expect(bar().props.metricPending).toBe(false);
-                });
-                expect(bar().props.metric).toBe('tokens');
-                expect(frames).not.toContain('cost');
-            } else {
-                observe = () => frames.push(bar().props.metric);
-                if (change === 'period') {
-                    await act(async () => { await bar().props.onPeriodChange('30days'); });
-                    expect(bar().props.period).toBe('30days');
-                } else {
-                    await act(async () => { await sourceFilter().onChange('native'); });
-                    expect(shownScope(bar().props.scopeFilters, 'sources')).toEqual(['native']);
-                }
-                expect(metricWidgets().some(node => node.props.instance.bindings.metric?.value !== 'cost')).toBe(true);
-            }
-        } finally {
-            await act(async () => { releaseRead.resolve(); });
-        }
-        if (change !== 'dashboard') {
-            await waitForHomeGovernance(() => {
-                expect(metricWidgets().length).toBeGreaterThan(0);
-                expect(metricWidgets().every(node => node.props.instance.bindings.metric?.value === 'cost')).toBe(true);
-            });
-            expect(frames.length).toBeGreaterThan(0);
-            expect(frames).toEqual(frames.map(() => 'cost'));
-        }
-        observe = undefined;
+        expect(frames).toEqual(frames.map(() => 'cost'));
     });
 
     it.each(['native control', 'web with body chunk held'] as const)('defers never-near widgets and keeps admitted content mounted through partial visibility and scroll return (%s)', async platform => {

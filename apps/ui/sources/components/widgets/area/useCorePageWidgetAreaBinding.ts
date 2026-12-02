@@ -9,20 +9,20 @@ import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSu
 import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import type { WidgetAreaPort } from './useWidgetAreaLayout';
+import { readAdmittedWidgetAreaLayout, type WidgetAreaPort } from './useWidgetAreaLayout';
 import { createWidgetAreaSelectionReadHandoff, useWidgetAreaLayoutSelectionOwner } from './widgetAreaLayoutSelection';
 import { widgetAreaLayoutBaseSurface, type WidgetAreaLayoutSelectionOwner } from '@/sync/domains/widgets/widgetAreaLayoutSelection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /** A core page supplies defaults and context, while the existing Account area owner keeps its edits. */
-export function useCorePageWidgetAreaBinding(input: Readonly<{
-    serverId: string; pageId: string; area: string; preset?: WidgetAreaPresetV1; presets?: readonly WidgetAreaPresetV1[]; context: WidgetSurfaceContext;
+export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(input: Readonly<{
+    serverId: string; pageId: string; area: string; preset?: WidgetAreaPresetV1; presets?: readonly WidgetAreaPresetV1[]; context: C;
     /** Route intent is admitted before the first read, never applied as a later visual selection. */
     initialLayoutId?: string | null;
     /** A route may record the acknowledged selection; it is not another selected-layout owner. */
     onSelectLayout?: (layoutId: string) => void;
 }>): Readonly<{
-    surface: WidgetSurfaceRefV1 | null; port: WidgetAreaPort | null; context: WidgetSurfaceContext;
+    surface: WidgetSurfaceRefV1 | null; port: WidgetAreaPort | null; context: C;
     resetPreset(target?: WidgetSurfaceRefV1): Promise<ActionExecuteResult>;
     undoReset(capture: WidgetAreaPresetUndoV1): Promise<ActionExecuteResult>;
     listLayouts(): Promise<ActionExecuteResult>;
@@ -56,10 +56,11 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
         const isCurrent = () => mounted.current && liveBinding.current === bindingIdentity && lifetime?.isCurrent() === true;
         const isSelectionCurrent = () => mounted.current && liveSelection.current === selectionIdentity && lifetime?.isCurrent() === true;
         const failed = () => ({ ok: false as const, errorCode: 'widget_area_scope_retired', error: 'widget_area_scope_retired' });
+        const presets = input.presets ?? (input.preset ? [input.preset] : undefined);
         const resolvePresets = (target: WidgetSurfaceRefV1) => surface && areServerProfileIdentifiersEquivalent(target.serverId, surface.serverId) && target.accountId === surface.accountId
             && target.owner.kind === 'corePage' && target.owner.pageId === input.pageId && target.owner.area === input.area
-            ? input.presets ?? (input.preset ? [input.preset] : []) : undefined;
-        const execute = async (actionId: ActionId, args: unknown, signal?: AbortSignal, context = input.context, current = isCurrent, callerContext?: ActionExecutorContext) => {
+            ? presets ?? [] : undefined;
+        const execute = async (actionId: ActionId, args: unknown, signal?: AbortSignal, context: WidgetSurfaceContext = input.context, current = isCurrent, callerContext?: ActionExecutorContext) => {
             if (!surface || !lifetime || !current() || signal?.aborted) return failed();
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             if (!current() || signal?.aborted) return failed();
@@ -71,7 +72,7 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
         };
         const executeLayoutAction = (actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext) =>
             execute(actionId, args, callerContext?.signal, input.context, isSelectionCurrent, callerContext);
-        const port: WidgetAreaPort | null = surface ? { surface, execute: async (operation, signal, admitted) => {
+        const port: WidgetAreaPort | null = surface ? { surface, presets, execute: async (operation, signal, admitted) => {
             const target = admitted?.surface ?? surface;
             if (!sameStrictJsonValue(widgetAreaLayoutBaseSurface(target), widgetAreaLayoutBaseSurface(surface)))
                 return { ok: false, errorCode: 'widget_area_owner_mismatch', error: 'widget_area_owner_mismatch' };
@@ -97,6 +98,10 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
                 const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
                 const destination = target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
                     ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
+                if (readAdmittedWidgetAreaLayout(destination, input.context, lifetime, presets)) {
+                    readHandoff.cancel();
+                    return Promise.resolve({ ok: true, result: { surface: destination } });
+                }
                 return readHandoff.offer(destination, handoffBinding, signal, readSignal =>
                     execute('widgets.item.list', { surface: destination }, readSignal, input.context, isSelectionCurrent));
             },

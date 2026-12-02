@@ -1,7 +1,6 @@
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, readBuiltinWidgetDescriptorV1,
-    resolveConfiguredWidgetInputs, setWidgetInputBindingsV1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
-import { buildUsageScopeInventoryQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { usageWidgetAcceptsMetric } from '@/components/settings/usage/usageWidgetActions';
+    resolveConfiguredWidgetInputs, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
+import { buildUsageScopeInventoryQuery, type UsageAccountingMetric, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildUsageWidgetQueryPlan, isUsageQueryWidget,
     resolveUsageWidgetQuery } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import { buildUsageWidgetPageInventoryQuery, readUsageWidgetPageContext, readUsageWidgetPageScope,
@@ -12,12 +11,13 @@ import { USAGE_RIG_NOW } from './usageRigAccounting';
 
 /** The real preset, binder, widget demand and inventory owners drive this synthetic page. */
 export function buildUsageRigPresetPlans(scope: ServerAccountScope, period: UsagePeriod, costBasis: UsageQuery['costBasis'] = 'auto',
-    metric?: 'tokens' | 'cost') {
+    visitMetric?: UsageAccountingMetric) {
     const page = resolveUsageWidgetPageInitialQuery({ initialFilters: { period, metric: 'tokens', focus: null, costMode: costBasis },
         nowMs: USAGE_RIG_NOW, timeZoneOffsetMinutes: 0 });
     const context = readUsageWidgetPageContext(readUsageWidgetPageScope(page));
-    const clauses = readUsageWidgetQueryOverrides(page);
-    const inventory = buildUsageScopeInventoryQuery(buildUsageWidgetPageInventoryQuery(clauses, context));
+    const queryOverrides = readUsageWidgetQueryOverrides(page);
+    const inventory = buildUsageScopeInventoryQuery(buildUsageWidgetPageInventoryQuery(queryOverrides, context));
+    const clauses = { ...queryOverrides, metric: visitMetric };
     return createUsageWidgetPresets().map(preset => {
         const registrations = new Map<string, NonNullable<ReturnType<typeof resolveUsageWidgetQuery>>>();
         const widgets = flattenWidgetLayoutWidgetsV1(WidgetLayoutItemsV1Schema.parse(preset.items));
@@ -25,10 +25,7 @@ export function buildUsageRigPresetPlans(scope: ServerAccountScope, period: Usag
             const { definition } = instance;
             if (definition.kind !== 'builtin' || !isUsageQueryWidget(definition.id)) continue;
             const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
-            // Start with the stored artifact after the toolbar's metric edit.
-            const configured = metric && usageWidgetAcceptsMetric(instance) ? { ...instance,
-                bindings: setWidgetInputBindingsV1(instance.bindings, { metric: { kind: 'value', value: metric } }, ['metric']) } : instance;
-            const binding = resolveConfiguredWidgetInputs({ instance: configured, descriptor, providedContext: context, viewerValues: {} });
+            const binding = resolveConfiguredWidgetInputs({ instance, descriptor, providedContext: context, viewerValues: {} });
             if (binding.status !== 'ready') throw new Error(`Usage preset ${preset.id}/${definition.id} input ${binding.status}`);
             const registration = resolveUsageWidgetQuery(clauses, binding.input, definition.id, false);
             if (!registration) throw new Error(`Usage preset ${preset.id}/${definition.id} has no accounting demand`);
