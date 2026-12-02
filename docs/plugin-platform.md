@@ -3453,6 +3453,10 @@ The hosted plugin retains its usual execution authority, including when a
 Machine runs the Action through the Account relay. That path uses matching
 0.3 development clients and daemons to carry the scope in the private
 requester envelope. Other requesters retain their surface default.
+Nested `artifact.create` and `artifact.update` from an admitted own-Account
+hosted-web press use their direct UI approval default. An explicit Ask on
+either the UI or plugin surface still requests approval. The nested calls
+retain plugin provenance and automation authority.
 On CLI, `writesLocal` defaults to Direct unless an
 applicable `cli`, `default`, or flat input predicate declares confirmation.
 Destructive and outward operations, and confidential reads with confirmation

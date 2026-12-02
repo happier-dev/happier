@@ -140,16 +140,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let displayBasis: DesignWorkV1 | undefined;
   let displayWork = work;
   const imageUrls = new Map<string, string>();
-  const releaseImages = () => {
-    for (const url of imageUrls.values()) URL.revokeObjectURL(url);
-    imageUrls.clear();
-  };
   const resolveAsset = (id: string) => {
     const asset = media?.assets.get(id);
     if (!asset?.mime.startsWith('image/')) return null;
     const existing = imageUrls.get(id);
     if (existing) return existing;
-    const url = URL.createObjectURL(new Blob([asset.bytes.slice().buffer], { type: asset.mime }));
+    const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
     imageUrls.set(id, url);
     return url;
   };
@@ -660,7 +656,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projectKey = opened.projectKey;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
-      releaseImages();
+      imageUrls.clear();
       fonts = readFonts();
       return;
     }
@@ -876,7 +872,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.mountedRender?.retire();
     root?.unmount();
     root = null;
-    releaseImages();
+    imageUrls.clear();
   };
 }
 

@@ -1041,10 +1041,13 @@ export async function executeContributedAction(params: Readonly<{
       ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
       : hasAdmittedReview;
     const declarationCaller = params.approvalContext?.actionCaller;
-    const declarationAuthority = accountTarget && invocationSurface === 'ui'
+    const mountedOwnUiAction = accountTarget && invocationSurface === 'ui'
       && params.approvalContext?.mountedHostedUiAction
-      && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId
-      ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
+      && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
+    const declarationAuthority = mountedOwnUiAction ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
+    const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
+    const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
+      && binding.accountId === binding.custodianAccountId;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1057,7 +1060,9 @@ export async function executeContributedAction(params: Readonly<{
       surface: actionSurface,
       invocationSurface: ownPressChild ? 'ui' as const : invocationSurface,
       invocationAuthority: declarationAuthority,
-      ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
+      ...(params.approvalContext ? { approvalContext: mountedHostedUiEffect
+        ? { ...params.approvalContext, mountedHostedUiEffect: true as const }
+        : params.approvalContext } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
             installationId: params.approvalReplayInstallationId } }

@@ -420,12 +420,12 @@ describe('hosted Design editor mounted observation', () => {
         await expect(mountAndObserve(media)).resolves.toMatchObject({ kind: 'result', response: { status: 'rendered', observation: {
             kind: 'styles', observation: { nodes: [{ nodeId, properties: { 'font-family': 'FixtureSerif' } }] },
         } } });
-        expect(observed).toMatchObject({ source: 'blob:https://design.test/retained-image', fonts: expect.arrayContaining(['FixtureSerif']) });
-        expect(createUrl).toHaveBeenCalledTimes(1);
+        expect(observed).toMatchObject({ source: 'data:image/png;base64,AQ==', fonts: expect.arrayContaining(['FixtureSerif']) });
+        expect(createUrl).not.toHaveBeenCalled();
         expect(faces.size).toBe(1);
         const oldFrameHosts = [...host.querySelectorAll('[data-dce-placement]')];
         await expect(mountAndObserve()).resolves.toMatchObject({ kind: 'result', response: { status: 'unavailable', reason: 'capture_unavailable' } });
-        expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:https://design.test/retained-image');
+        expect(revokeUrl).not.toHaveBeenCalled();
         expect(faces.size).toBe(0);
         expect(oldFrameHosts.every(frameHost => frameHost.shadowRoot?.childElementCount === 0)).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id !== DESIGN_ACTION_IDS.commentsList)).toEqual([]);

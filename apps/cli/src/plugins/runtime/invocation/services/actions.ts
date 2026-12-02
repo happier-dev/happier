@@ -873,6 +873,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(canonicalActionId !== 'action.invoke' || requestId === undefined ? {} : { operationRequestId: requestId }),
             authority: 'account_automation',
             ...(pressedSend ? { presentUserSessionSend: pressedSend } : {}),
+            ...(source?.mountedHostedUiEffect && actionId !== ACTION_INVOKE_ACTION_ID_V1
+                ? { mountedHostedUiEffect: true as const } : {}),
             actionCaller,
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),

@@ -28,6 +28,7 @@ import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessAct
 import { isApprovalRuleChangeActionId } from './actionPolicyActionIds.js';
 import { normalizeId } from './executor/inputReading.js';
 import { resolveSessionIdFromInput } from './executor/sessionScope.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 export { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 export { isAgentOrUnresolvedSurface } from './actionApprovalSurface.js';
 
@@ -71,7 +72,14 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
-  | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'>;
+  | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
+  | 'mountedHostedUiEffect'>;
+
+function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx?: ApprovalInvocationContext | null): boolean {
+  return ctx?.surface === 'plugin' && ctx.mountedHostedUiEffect === true
+    && (spec.id === ARTIFACT_CREATE_ACTION_ID_V1 || spec.id === ARTIFACT_UPDATE_ACTION_ID_V1)
+    && spec.approvalPolicy?.uiConfirmation === 'direct';
+}
 
 function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
   if (ctx?.surface !== 'ui' || ctx.callerSurface === 'foreign_session_html') return false;
@@ -219,6 +227,7 @@ function requiresDefaultApprovalFloor(
   // Permission answers share the Agent default on MCP too; persisted surface
   // waivers remain resolved by the same ActionsSettings owner above this floor.
   if (surface.kind !== 'ambiguous' && policy?.requiredSurfaces?.includes(surface.surface)) return true;
+  if (usesMountedHostedUiDirectDefault(spec, ctx)) return false;
   // Admitted Run cleanup retains its consent; the trigger owner restricts it
   // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
   // authorizes execution but does not answer the dangerous Action's Ask default.
@@ -303,6 +312,8 @@ export function isApprovalRequiredByActionsSettings(
   // preparation boundary. It is not a new independently approvable operation.
   if (isHostAdmittedReviewedChildPolicyV1(approvedOperation, actionId, input)) return false;
   const requestActionId = ActionIdSchema.safeParse(actionId);
+  if (ctx?.mountedHostedUiEffect && requestActionId.success && usesMountedHostedUiDirectDefault(getActionSpec(requestActionId.data), ctx)
+    && readExplicitActionApprovalPreferenceV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope) === true) return true;
   const explicit = readExplicitActionApprovalPreferenceV1(actionId, settings, ctx, approvalScope);
   if (explicit !== undefined) return explicit;
   if (requestActionId.success && getActionSpec(requestActionId.data).approvalPolicy?.pluginCaptureWaiver === true) {

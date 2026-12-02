@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
@@ -77,7 +79,8 @@ const summary = {
     ], missing: [missing] },
 };
 
-async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[0]['executeAction'], input: unknown = launchInput) {
+async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[0]['executeAction'], input: unknown = launchInput,
+    openCandidate?: Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']) {
     const element = document.createElement('div');
     document.body.append(element);
     const lifetime = new AbortController();
@@ -95,7 +98,7 @@ async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[
     const onSelectToMix = vi.fn();
     let dispose: (() => void) | undefined;
     await act(async () => {
-        dispose = mountDesignPanelWidget({ element, signal, session, launchInput: input, executeAction, readCandidate,
+        dispose = mountDesignPanelWidget({ element, signal, session, launchInput: input, executeAction, readCandidate: openCandidate ?? readCandidate,
             onOpenInDetails, onImplement, onSelectToMix });
     });
     disposers.push(() => { dispose?.(); element.remove(); });
@@ -111,6 +114,27 @@ beforeAll(() => {
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
 describe('mounted Design panel result', () => {
+    it('renders retained raster images using a URL admitted by the hosted iframe CSP', async () => {
+        const createObjectURL = vi.fn(() => 'blob:https://design.test/preview');
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL() {} }));
+        onTestFinished(() => vi.unstubAllGlobals());
+        const image = createDesignPackageAssetV1('image/png', Uint8Array.of(1));
+        const work = createPricingHeroResult();
+        work.assets = [image.assetId];
+        const tree = importDesignHtml('<img alt="Retained preview">');
+        const layer = tree.nodes[tree.roots[0]!];
+        if (layer?.kind !== 'element') throw new Error('Expected the imported image layer');
+        layer.assetId = image.assetId;
+        work.frames.f1!.layerTree = tree;
+        const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image], fontFaces: [] }));
+        const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }),
+            launchInput, async ref => ({ artifactId: ref.artifactId, revision: ref.revision, title: 'Raster preview', work, media }));
+
+        const preview = panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        expect(preview?.querySelector('img[alt="Retained preview"]')?.getAttribute('src')).toBe('data:image/png;base64,AQ==');
+        expect(createObjectURL).not.toHaveBeenCalled();
+    });
+
     it('observes one terminal result and uses each candidate’s pinned Work in the card, Judge and handoffs', async () => {
         let finish!: (value: unknown) => void;
         const terminal = new Promise<unknown>(resolve => { finish = resolve; });

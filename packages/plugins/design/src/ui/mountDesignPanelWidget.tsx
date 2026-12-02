@@ -7,6 +7,7 @@ import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
 import type { z } from 'zod/v4';
 
@@ -76,7 +77,7 @@ function errorMessage(error: unknown, fallback: string) {
     return error instanceof Error && error.message ? error.message : fallback;
 }
 
-function candidatePreview(opened: DesignPanelCandidateSelection['opened'], urls: Set<string>): DesignPanelPreview {
+function candidatePreview(opened: DesignPanelCandidateSelection['opened']): DesignPanelPreview {
     const { media } = opened;
     const work = designWorkWithEffectiveViewports(opened.work, opened.breakpointProjection);
     if (!media) return { work };
@@ -88,9 +89,8 @@ function candidatePreview(opened: DesignPanelCandidateSelection['opened'], urls:
             if (!asset?.mime.startsWith('image/')) return null;
             const cached = byAsset.get(assetId);
             if (cached) return cached;
-            const url = URL.createObjectURL(new Blob([asset.bytes.slice().buffer], { type: asset.mime }));
+            const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
             byAsset.set(assetId, url);
-            urls.add(url);
             return url;
         },
         fonts: media.fontFaces.flatMap(face => {
@@ -189,13 +189,11 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
     const root = createRoot(element);
     const lifetime = new AbortController();
     const options = { signal: lifetime.signal };
-    const urls = new Set<string>();
     function dispose() {
         if (lifetime.signal.aborted) return;
         lifetime.abort();
         signal.removeEventListener('abort', dispose);
         root.unmount();
-        for (const url of urls) URL.revokeObjectURL(url);
     }
     signal.addEventListener('abort', dispose, { once: true });
     const status = (message: string, failure = false) => root.render(<p role={failure ? 'alert' : 'status'}>{message}</p>);
@@ -242,7 +240,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (!pending) {
                 pending = input.readCandidate(ref, options).then(opened => {
                     lifetime.signal.throwIfAborted();
-                    return { opened, preview: candidatePreview(opened, urls) };
+                    return { opened, preview: candidatePreview(opened) };
                 });
                 previews.set(key, pending);
             }

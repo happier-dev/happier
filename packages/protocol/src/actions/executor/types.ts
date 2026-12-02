@@ -955,6 +955,8 @@ export type ActionExecutorContext = Readonly<{
   presentUserSessionSend?: string;
   /** Host-stamped scope for an Account Action declaration's presentUserUi default. */
   mountedHostedUiAction?: true;
+  /** Private approval default for direct host effects of an admitted own-Account hosted UI Action. */
+  mountedHostedUiEffect?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
 
