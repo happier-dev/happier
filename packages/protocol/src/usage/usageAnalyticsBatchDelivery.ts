@@ -22,19 +22,31 @@ export function readUsageContributionEncoding(accept: string | undefined | null)
 export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatchResponse): UsageAnalyticsQueryBatchWireResponse {
   if (!chunk.contributionPages) return chunk;
   return { ...chunk, contributionPages: chunk.contributionPages.map(page => {
-    const fields = [...new Set(page.rows.flatMap(row => Object.keys(row)))] as Array<keyof typeof page.rows[number]>;
+    const fieldSet = new Set<keyof typeof page.rows[number]>();
+    for (const row of page.rows) {
+      for (const field of Object.keys(row) as Array<keyof typeof row>) fieldSet.add(field);
+    }
+    const fields = [...fieldSet];
     const values: unknown[] = [];
-    const dictionary = new Map<string, number>();
+    const primitives = new Map<string | number | boolean | null, number>();
+    const objects = new Map<string, number>();
     const indices = page.rows.map(row => fields.map(field => {
       const value = row[field];
       if (value === undefined) return null;
-      const key = JSON.stringify(value);
-      let index = dictionary.get(key);
-      if (index === undefined) {
-        index = values.length;
-        values.push(value);
-        dictionary.set(key, index);
+      if (value !== null && typeof value === 'object') {
+        const key = JSON.stringify(value);
+        const found = objects.get(key);
+        if (found !== undefined) return found;
+        const index = values.push(value) - 1;
+        objects.set(key, index);
+        return index;
       }
+      // JSON gives non-finite numbers and null the same wire identity.
+      const key = typeof value === 'number' && !Number.isFinite(value) ? null : value;
+      const found = primitives.get(key);
+      if (found !== undefined) return found;
+      const index = values.push(value) - 1;
+      primitives.set(key, index);
       return index;
     }));
     return { ...page, rows: { fields, values, indices } };

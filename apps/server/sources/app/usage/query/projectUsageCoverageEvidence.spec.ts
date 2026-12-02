@@ -23,6 +23,23 @@ describe('Usage coverage evidence partitions', () => {
         ])).toEqual(projected);
     });
 
+    it('reads source identity once per witness and publishes it once the group is complete', () => {
+        let machineReads = 0;
+        const witness = (asOfMs: number | undefined, historyComplete?: boolean) => ({
+            source: 'runtime',
+            get machineId() { machineReads++; return 'shared'; },
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete, asOfMs } },
+        });
+        const rows = [witness(undefined, true), witness(100), witness(300, true)];
+        const projected = coverage.projectUsageCoverageEvidence(rows);
+        expect(machineReads).toBe(rows.length);
+        expect(projected).toEqual({ sources: [{ source: 'runtime', path: 'runtime', status: 'available', machineId: 'shared',
+            captureKind: 'measured', eventCount: 3, asOfMs: 300, historyComplete: false }], reasons: ['incomplete_history'] });
+        expect(JSON.stringify(projected)).toBe(JSON.stringify(coverage.mergeUsageCoverageEvidence([
+            coverage.projectUsageCoverageEvidence(rows.slice(0, 1)), coverage.projectUsageCoverageEvidence(rows.slice(1)),
+        ])));
+    });
+
     it('merges ordered day and report evidence with the same sources and reasons as the complete population', () => {
         const complete = (machineId: string, asOfMs: number) => ({ source: 'runtime', machineId,
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs } } });

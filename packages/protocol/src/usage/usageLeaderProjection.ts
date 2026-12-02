@@ -275,14 +275,14 @@ export function groupUsageTimelineContributions(rows: readonly UsageAnalyticsCon
 }
 
 /** Older contributions lack witnessed counts; keep their candidates and mark ranking incomplete. */
-export function reprojectUsageLeaders(value: UsageAnalyticsQueryResponse, contributions: readonly UsageAnalyticsContribution[], mode: UsageCostMode,
-    projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange) => UsageLeaderContribution['cost'],
+export function reprojectUsageLeaders<Partition extends UsagePricedRows>(value: UsageAnalyticsQueryResponse, contributions: readonly UsageAnalyticsContribution[], mode: UsageCostMode,
+    projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange, partition?: Partition) => UsageLeaderContribution['cost'],
     rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
     pricing?: { partitions: UsageAnalyticsPricingPartitions;
-        price: (rows: readonly UsageAnalyticsContribution[]) => UsagePricedRows }):
+        price: (rows: readonly UsageAnalyticsContribution[]) => Partition }):
     Pick<UsageAnalyticsQueryResponse, 'series' | 'breakdowns' | 'leaders' | 'modelTimeline' | 'engineTimeline' | 'coverage'> {
-    const steps = reprojectUsageLeadersSteps(value, contributions, mode,
-        function* (raw, rows, range) { return projectCost(raw, rows, range); }, rankingDemand, pricing && {
+    const steps = reprojectUsageLeadersSteps<Partition>(value, contributions, mode,
+        function* (raw, rows, range, partition) { return projectCost(raw, rows, range, partition); }, rankingDemand, pricing && {
             partitions: pricing.partitions, price: function* (rows) { return pricing.price(rows); },
         });
     let next = steps.next();
@@ -290,27 +290,29 @@ export function reprojectUsageLeaders(value: UsageAnalyticsQueryResponse, contri
     return next.value;
 }
 
-export function* reprojectUsageLeadersSteps(value: UsageAnalyticsQueryResponse, contributions: readonly UsageAnalyticsContribution[], mode: UsageCostMode,
-    projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange) => Generator<void, UsageLeaderContribution['cost'], void>,
+export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(value: UsageAnalyticsQueryResponse, contributions: readonly UsageAnalyticsContribution[], mode: UsageCostMode,
+    projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange, partition?: Partition) => Generator<void, UsageLeaderContribution['cost'], void>,
     rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
     pricing?: { partitions: UsageAnalyticsPricingPartitions;
-        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, UsagePricedRows, void> }):
+        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void> }):
     Generator<void, Pick<UsageAnalyticsQueryResponse, 'series' | 'breakdowns' | 'leaders' | 'modelTimeline' | 'engineTimeline' | 'coverage'>, void> {
     let incomplete = false;
     const rankedPopulationCounts = new Map<UsageLeaderDimension, number>();
     const rank = function* (rows: readonly (UsageAnalyticsContribution & { eventCount: number })[], dimension: UsageLeaderDimension,
-        limit: number, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false, range?: UsageTimelineRange) {
+        limit: number, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         return yield* buildUsageLeaderListSteps(rows, dimension, limit, mode, labels, includeSources, pricing && {
-            price: selected => pricing.price(selected),
+            price: function* (selected) {
+                return partition && selected.length === rows.length ? partition : yield* pricing.price(selected);
+            },
             admit: admitted => { if (range) pricing.partitions.timelines.set(usageTimelinePartitionKey(dimension, range), admitted);
                 else pricing.partitions.ranked.set(dimension, admitted); },
         }, totalEntries => { if (!range) rankedPopulationCounts.set(dimension, totalEntries); });
     };
-    const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange) {
+    const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         if (!entries) return undefined;
         if (hasUsageEventCounts(rows)) {
             return (yield* rank(rows, dimension, entries.length,
-                new Map(entries.map(entry => [entry.key, entry.label])), includeSources, range)) ?? [];
+                new Map(entries.map(entry => [entry.key, entry.label])), includeSources, range, partition)) ?? [];
         }
         incomplete = true;
         const grouped = groupLegacyContributions(rows, dimension);
@@ -370,18 +372,38 @@ export function* reprojectUsageLeadersSteps(value: UsageAnalyticsQueryResponse, 
     const timelineRows = timelineCosts ? contributions.map((row, index) => ({ ...row, cost: timelineCosts[index]! })) : contributions;
     const rowsForBucket = groupUsageTimelineContributions(timelineRows,
         [...(value.series ?? []), ...(value.modelTimeline ?? []), ...(value.engineTimeline ?? [])]);
-    const timeline = function* (buckets: UsageAnalyticsQueryResponse['modelTimeline'], dimension: 'model' | 'engine') {
-        if (!buckets) return undefined;
-        const answer: NonNullable<typeof buckets> = [];
-        for (const bucket of buckets) answer.push({ ...bucket,
-            leaders: (yield* project(bucket.leaders, rowsForBucket(bucket), dimension, true, bucket)) ?? [] });
-        return answer;
-    };
-    const modelTimeline = yield* timeline(value.modelTimeline, 'model');
-    const engineTimeline = yield* timeline(value.engineTimeline, 'engine');
-    const series: UsageAnalyticsQueryResponse['series'] = value.series ? [] : undefined;
-    if (series) for (const bucket of value.series!) series.push({ ...bucket,
-        cost: yield* projectCost(bucket.cost, rowsForBucket(bucket), bucket) });
+    const series = value.series?.slice();
+    const modelTimeline = value.modelTimeline?.slice();
+    const engineTimeline = value.engineTimeline?.slice();
+    type Chart = 'series' | 'model' | 'engine';
+    const views = new Map<readonly UsageAnalyticsContribution[], Record<Chart, number[]>>();
+    for (const [chart, buckets] of [['series', series], ['model', modelTimeline], ['engine', engineTimeline]] as const) {
+        buckets?.forEach((bucket, index) => {
+            const rows = rowsForBucket(bucket);
+            let view = views.get(rows);
+            if (!view) {
+                view = { series: [], model: [], engine: [] };
+                views.set(rows, view);
+            }
+            view[chart].push(index);
+        });
+    }
+    // A series and a leader containing its entire bucket share the same admitted
+    // operands. Project both from that partition in the same visit to the range.
+    for (const [rows, view] of views) {
+        const partition = pricing && view.series.length ? yield* pricing.price(rows) : undefined;
+        for (const index of view.series) {
+            const bucket = series![index]!;
+            series![index] = { ...bucket, cost: yield* projectCost(bucket.cost, rows, bucket, partition) };
+        }
+        for (const [dimension, timeline] of [['model', modelTimeline], ['engine', engineTimeline]] as const) {
+            for (const index of view[dimension]) {
+                const bucket = timeline![index]!;
+                timeline![index] = { ...bucket,
+                    leaders: (yield* project(bucket.leaders, rows, dimension, true, bucket, partition)) ?? [] };
+            }
+        }
+    }
     const breakdowns = countedDemand ? rankingDemand!.breakdowns?.length ? Object.fromEntries(rankingDemand!.breakdowns.map(dimension => [dimension,
         decorateUsageBreakdownList(requestedRanks.get(dimension) ?? [], countedDemand, dimension)])) : undefined
         : value.breakdowns && { ...value.breakdowns };

@@ -21,6 +21,34 @@ function row(id: string, time: number, scope: string, total: number): ScopedUsag
     };
 }
 
+it('emits interleaved subject results in admitted order without sorting the full output', () => {
+    const count = 120;
+    const rows = Array.from({ length: count }, (_, index) => {
+        const time = (index * 37) % count;
+        return { ...row(`rank-${time}`, time, 'turn_delta', 1), sessionId: `session-${index % 12}`, turnId: `turn-${index}` };
+    });
+    const context = prepareScopedUsageReplayContext(rows.map(toScopedUsageReplayFact));
+    const sort = Array.prototype.sort;
+    let globalComparisons = 0;
+    const spy = vi.spyOn(Array.prototype, 'sort').mockImplementation(function (this: unknown[], compare) {
+        if (this.length !== count || !compare || !this[0] || !Object.hasOwn(this[0], 'contributingEventIds')) {
+            return sort.call(this, compare);
+        }
+        return sort.call(this, (left, right) => {
+            globalComparisons++;
+            return compare(left, right);
+        });
+    });
+    let result: ReturnType<typeof resolveScopedUsageContributions>;
+    try {
+        result = resolveScopedUsageContributions(rows, undefined, context);
+    } finally {
+        spy.mockRestore();
+    }
+    expect(result.totalContributions.map(event => event.id)).toEqual(Array.from({ length: count }, (_, index) => `rank-${index}`));
+    expect(globalComparisons).toBe(0);
+});
+
 function requireMeasurement(value: number | null): number {
     if (value === null) throw new Error("Expected a measured fixture value");
     return value;
@@ -43,6 +71,19 @@ describe("resolveScopedUsageContributions", () => {
         ]);
         expect(ordered.map(item => item.id)).toEqual(['earlier', 'same-created-b', 'same-created-a', 'later']);
         expect(orderReads, 'one runtime-order read per tied event; zero for singleton timestamps').toBe(2);
+    });
+
+    it('admits bodies only after the replay context selects their event IDs', () => {
+        const selected = row('selected', 20, 'turn_delta', 20);
+        const excluded = { ...row('unrelated', 10, 'turn_delta', 10), sessionId: 'other' };
+        const range = { startMs: 15, endMs: 25 };
+        const context = prepareScopedUsageReplayContext([toScopedUsageReplayFact(selected), toScopedUsageReplayFact(excluded)], range);
+        let excludedReads = 0;
+        const result = resolveScopedUsageContributions([selected, { ...excluded,
+            get accountingEvidence() { excludedReads++; return undefined; },
+        }], range, context);
+        expect(result.totalContributions.map(fact => [fact.id, fact.tokens.total])).toEqual([['selected', 20]]);
+        expect(excludedReads).toBe(0);
     });
 
     it('selects ordinary replay history in two scans per population', () => {

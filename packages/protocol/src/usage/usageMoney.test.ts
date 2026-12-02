@@ -14,6 +14,30 @@ const tokens = (input: number): UsageObservationTokens => ({ input, output: 0, r
 const rates: UsageModelPriceOverridesV1 = { a: { kind: 'rates', inputUsdPerMillion: 283.3333333333333, outputUsdPerMillion: 0 },
   b: { kind: 'rates', inputUsdPerMillion: 1_000, outputUsdPerMillion: 0 } };
 
+it('admits canonical fractional and exponent money without allocating split arrays', () => {
+  const examples: Array<[number, bigint, number]> = [
+    [0, 0n, 0], [1, 1n, 0], [0.0004, 4n, 4], [-0.125, -125n, 3],
+    [0.10000000000000003, 10000000000000003n, 17], [1e-7, 1n, 7], [5e-324, 5n, 324],
+    [-1.23e-12, -123n, 14], [1.01e+21, 1010000000000000000000n, 0],
+    [1000000000000000100, 1000000000000000100n, 0],
+  ];
+  const split = String.prototype.split;
+  let splits = 0;
+  String.prototype.split = function (this: string, ...args) {
+    splits++;
+    return Reflect.apply(split, this, args);
+  };
+  let exact: ReturnType<typeof usageMoneyFromNumber>[];
+  try {
+    exact = examples.map(([value]) => usageMoneyFromNumber(value));
+  } finally {
+    String.prototype.split = split;
+  }
+  expect(splits).toBe(0);
+  expect(exact).toEqual(examples.map(([, units, scale]) => ({ units, scale })));
+  expect(exact.map(usageMoneyToNumber)).toEqual(examples.map(([value]) => value));
+});
+
 it('publishes the same source-fact wire representation for rows and an admitted grouped operand', () => {
   const single = { tokens: tokens(1), eventCount: 1, asOfMs: 0, complete: true,
     kind: 'reported' as const, amountUsd: 0.001, currency: 'USD', source: 'provider' };

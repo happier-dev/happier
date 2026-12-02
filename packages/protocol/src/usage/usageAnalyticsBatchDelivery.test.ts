@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema,
   type UsageAnalyticsContribution, type UsageAnalyticsQueryBatchResponse } from './usageAnalyticsContracts.js';
 import { encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from './usageAnalyticsBatchDelivery.js';
@@ -68,6 +68,33 @@ it('shrinks repeated contribution operands within each requested page and preser
   expect(JSON.stringify(encodedPages).length).toBeLessThan(JSON.stringify(originalPages).length / 2);
 });
 
+it('checks and expands each dictionary row in one pass while admitting its full contribution', () => {
+  const page = { query, offset: 0, totalCount: 1, nextOffset: null, rows: rows.slice(0, 1) };
+  const encoded = encodeUsageAnalyticsBatchDelivery({ v: 1, results: [], contributionPages: [page] });
+  const dictionary = encoded.contributionPages![0]!.rows;
+  if (Array.isArray(dictionary)) throw new Error('Expected the dictionary wire encoding');
+  let lengthReads = 0;
+  const observed = dictionary.indices.map(row => new Proxy(row, {
+    get(target, key, receiver) {
+      if (key === 'length') lengthReads++;
+      return Reflect.get(target, key, receiver);
+    },
+  }));
+  const withIndices = (indices: typeof dictionary.indices) => ({ ...encoded,
+    contributionPages: [{ ...page, rows: { ...dictionary, indices } }] });
+  const plain = UsageAnalyticsQueryBatchResponseSchema.parse({ v: 1, results: [], contributionPages: [page] });
+  expect(JSON.stringify(UsageAnalyticsQueryBatchResponseSchema.parse(withIndices(observed)))).toBe(JSON.stringify(plain));
+  expect(lengthReads).toBe(dictionary.indices.length);
+  for (const index of [-1, 0.5, dictionary.values.length, undefined, '0', NaN]) {
+    const invalid = Object.assign([...dictionary.indices[0]!], { 0: index });
+    expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([invalid])).success).toBe(false);
+  }
+  expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([[]])).success).toBe(false);
+  const sparse = [...dictionary.indices[0]!];
+  Reflect.deleteProperty(sparse, 0);
+  expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([sparse])).success).toBe(false);
+});
+
 it.each([0, 1])('preserves the witnessed detail population with %i rows', count => {
   const response = { ...batch, results: [{ query, value: { ...value,
     contributions: rows.slice(0, count) } }] };
@@ -112,4 +139,30 @@ it.each([
   expect(UsageAnalyticsQueryBatchResponseSchema.safeParse({ v: 1, results: [], contributionPages: [{
     query, offset: 0, totalCount: 1, nextOffset: null, rows,
   }] }).success).toBe(false);
+});
+
+it('interns primitive operands directly while preserving JSON dictionary identity and first occurrence', () => {
+  const page = { query, offset: 0, totalCount: 2, nextOffset: null,
+    rows: [
+      { ...rows[0]!, id: '1', eventCount: 1, modelId: JSON.stringify(tokens) },
+      { ...rows[1]!, id: '2', eventCount: 1, modelId: JSON.stringify(tokens), tokens: { ...tokens } },
+    ],
+  };
+  const stringify = JSON.stringify;
+  const observed = vi.spyOn(JSON, 'stringify');
+  let encoded;
+  let primitiveSerializations: number;
+  try {
+    encoded = encodeUsageAnalyticsBatchDelivery({ v: 1, results: [], contributionPages: [page] });
+    primitiveSerializations = observed.mock.calls.filter(([value]) => value === null || typeof value !== 'object').length;
+  } finally {
+    observed.mockRestore();
+  }
+  expect(primitiveSerializations).toBe(0);
+  const dictionary = encoded.contributionPages?.[0]?.rows;
+  expect(dictionary).toMatchObject({
+    values: ['1', 1, 0, 'same-session', 'turn-0', 'agent', stringify(tokens), 'same-machine',
+      '/same/long/project/path', null, 'runtime', page.rows[0]!.sourceContext, tokens, page.rows[0]!.cost, '2', 'turn-1'],
+  });
+  expect(UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(stringify(encoded))).contributionPages).toEqual([page]);
 });

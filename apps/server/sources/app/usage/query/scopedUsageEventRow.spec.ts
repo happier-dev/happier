@@ -90,6 +90,18 @@ describe('captured Usage metadata admission', () => {
         expect(isPublicEligibleUsageRow(toScopedUsageEventRow(workspace))).toBe(false);
     });
 
+    it('reads each admitted accounting field and retained diagnostic once', () => {
+        let accountingReads = 0;
+        let diagnosticsReads = 0;
+        const admitted = toScopedUsageEvidenceRow({ agentId: null, metadata: {
+            get usageAccounting() { accountingReads++; return { path: 'runtime', status: 'available', historyComplete: true }; },
+            get diagnostics() { diagnosticsReads++; return { present: true }; },
+        } });
+        expect(admitted.metadata).toEqual({ diagnostics: { present: true },
+            usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } });
+        expect({ accountingReads, diagnosticsReads }).toEqual({ accountingReads: 1, diagnosticsReads: 1 });
+    });
+
     it('retains canonical malformed, object-valued and already-admitted evidence semantics', () => {
         const normalize = createScopedUsageEvidenceRowNormalizer();
         const subject = { kind: 'native', machineId: 'machine', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },

@@ -1,10 +1,59 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 import { createEmptyUsageTokens } from './usageAggregation.js';
 import { mergeUsageCalendarAccountingFacts, projectUsageCalendarAccountingFacts, projectUsageAgentAccountingCalendar,
     projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
 
 describe('measured calendar accounting', () => {
+    it('reads each contribution measurement once across hours, days, weeks, and local-hour groups', () => {
+        const hour = 3_600_000;
+        const tokens = createEmptyUsageTokens();
+        const cost = { reportedUsd: 0.1, estimatedUsd: null, currency: 'USD' };
+        const rows: UsageAnalyticsContribution[] = [
+            { at: hour, agent: 'codex', session: 'same', tokens: { ...tokens, total: 3 } },
+            { at: 25 * hour, agent: 'codex', session: 'same', tokens: { ...tokens, input: 5 } },
+            { at: 49 * hour, agent: null, session: null, tokens: { ...tokens, total: 0 } },
+        ].map((row, index) => ({ id: `event-${index}`, observedAtMs: row.at, agentId: row.agent, sessionId: row.session,
+            tokens: row.tokens, eventCount: index === 2 ? 0 : 1, turnId: null, modelId: null, machineId: null,
+            projectKey: null, workspaceId: null, source: 'runtime', cost }));
+        const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions: rows,
+            totals: { eventCount: 2, tokens, cost } });
+        const input = { accounting, period: { startMs: 0, endMs: 72 * hour }, timeZoneOffsetMinutes: 0 };
+        const expected = projectUsageAgentAccountingCalendar(input).projection;
+        let measurements = 0;
+        const contributions = accounting.contributions!.map(row => ({ ...row,
+            get tokens() {
+                measurements++;
+                return row.tokens;
+            },
+        }));
+        const result = projectUsageAgentAccountingCalendar({ ...input, accounting: { ...accounting, contributions } }).projection;
+        expect(result).toEqual(expected);
+        expect(result.periodSummary.totals).toMatchObject({ tokens: 8, tokensFromParts: true, sessions: 1, eventCount: 2 });
+        expect(result.hourOfDayBuckets[0]?.totals).toMatchObject({ tokens: 8, sessions: 1 });
+        expect(measurements).toBe(contributions.length);
+    });
+
+    it('preserves ordered addition for fractional measurements in retained contributions', () => {
+        const hour = 3_600_000;
+        const tokens = createEmptyUsageTokens();
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const contributions: UsageAnalyticsContribution[] = [
+            { observedAtMs: 0, total: 2 ** 52 },
+            { observedAtMs: hour, total: 0.5 },
+            { observedAtMs: hour + 1, total: 0.5 },
+        ].map((row, index) => ({ id: `retained-${index}`, observedAtMs: row.observedAtMs, agentId: 'codex',
+            tokens: { ...tokens, total: row.total }, eventCount: 1, sessionId: 'one', turnId: null,
+            modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'legacy_usage_report', cost }));
+        const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions,
+            totals: { eventCount: 3, tokens, cost } });
+        const { projection } = projectUsageAgentAccountingCalendar({ accounting,
+            period: { startMs: 0, endMs: 24 * hour }, timeZoneOffsetMinutes: 0 });
+        const calendar = UsageAgentCalendarSchema.parse(projection);
+        expect(calendar.hours.map(cell => cell.totals.tokens)).toEqual([2 ** 52, 1]);
+        expect(calendar.periodSummary.totals.tokens).toBe(2 ** 52);
+    });
+
     it('conserves reported totals plus parts-only floors across retained cells and calendar partitions', () => {
         const tokens = createEmptyUsageTokens();
         const rows: UsageAnalyticsContribution[] = [
@@ -38,4 +87,34 @@ describe('measured calendar accounting', () => {
         expect(projectUsageCalendarAccountingFacts([rows[2]!])).toMatchObject({ tokens: null });
         expect(projectUsageCalendarAccountingFacts([rows[3]!])).toMatchObject({ tokens: 0 });
     });
+});
+
+it('combines dated hour membership without re-admitting each row into every wider calendar', () => {
+    const hour = 3_600_000;
+    const tokens = createEmptyUsageTokens();
+    const cost = { reportedUsd: 0.1, estimatedUsd: null, currency: 'USD' };
+    const contributions: UsageAnalyticsContribution[] = Array.from({ length: 240 }, (_, index) => ({
+        id: 'event-' + index, observedAtMs: (index % 2) * hour + index,
+        agentId: 'codex', sessionId: 'repeated-session', turnId: null, modelId: null,
+        machineId: 'machine', projectKey: null, workspaceId: null, source: 'runtime',
+        eventCount: 1, tokens: { ...tokens, total: 3 }, cost,
+    }));
+    let sessionInsertions = 0;
+    const add = Set.prototype.add;
+    const countSession = vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
+        if (value === 'repeated-session') sessionInsertions++;
+        return add.call(this, value);
+    });
+    let calendar;
+    try {
+        const accounting = { v: 1 as const, contributions, totals: { eventCount: 240, tokens, cost } };
+        calendar = projectUsageAgentAccountingCalendar({ accounting, period: { startMs: 0, endMs: 24 * hour },
+            timeZoneOffsetMinutes: 0 }).projection;
+    } finally {
+        countSession.mockRestore();
+    }
+    expect(sessionInsertions).toBeLessThan(3 * contributions.length);
+    expect(calendar.hours.map(cell => [cell.totals.tokens, cell.totals.sessions])).toEqual([[360, 1], [360, 1]]);
+    expect(calendar.periodSummary.totals.tokens).toBe(720);
+    expect(calendar.periodSummary.totals.sessions).toBe(1);
 });

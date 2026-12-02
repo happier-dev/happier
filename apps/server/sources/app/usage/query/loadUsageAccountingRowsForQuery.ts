@@ -21,8 +21,13 @@ const bundledAgentAliases = AGENT_IDS.flatMap(id => expandAgentRoutingIdAliases(
     .filter(alias => alias !== id)
     .map(alias => [alias, id] as const));
 
-const payloadKeys = ['captureKind', ...Object.keys(usageEventSelect)
-    .filter(key => key !== 'observedAt' && key !== 'createdAt'), 'reportKey', 'reportData'];
+const bodyFields = Object.keys(usageEventSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
+const evidenceFields = Object.keys(usageEventEvidenceSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
+const reportFields = Object.keys(usageReportSelect).filter(key => !['createdAt', 'updatedAt'].includes(key));
+
+function selectPackedFields(fields: readonly string[], alias: string) {
+    return prismaRuntime.join(fields.map(key => prismaRuntime.raw(`${alias}."${key}"`)));
+}
 
 /**
  * One statement owns the coherent mutable event/report view. SQL only selects
@@ -132,57 +137,54 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         WHERE c."id" IS NULL
         GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
     )`;
-    const bodyColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key => prismaRuntime.raw(`e."${key}"`)));
-    const evidenceColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
-        evidenceKeys.includes(key) ? prismaRuntime.raw(`h."${key}"`) : prismaRuntime.sql`NULL`));
     const bodies = allHistory ? prismaRuntime.sql`
         FROM "UsageEvent" e WHERE e."accountId" = ${accountId} ${end} AND e."source" NOT IN (${sources})`
         : prismaRuntime.sql`FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
     // Keep the candidate arm's first coverage witnesses ahead of historical
     // evidence. Only the history arm needs a deterministic group order.
     const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
-        UNION ALL (SELECT 'evidence', ${evidenceColumns}, NULL, NULL, NULL, h."historicalEventCount"
+        UNION ALL (SELECT json_build_array('evidence', ${selectPackedFields(evidenceFields, 'h')}, h."historicalEventCount")::text,
+            h."observedAt", h."createdAt", NULL::timestamp
         FROM historical_coverage h ORDER BY h."observedAt", h."id")`;
-    const reportColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
-        Object.hasOwn(usageReportSelect, key) ? prismaRuntime.raw(`r."${key}"`) : prismaRuntime.sql`NULL`));
     const reportSelect = prismaRuntime.join(Object.keys(usageReportSelect).map(key => prismaRuntime.raw(`"${key}"`)));
     const reportOrder = prismaRuntime.join(legacyUsageReportCanonicalOrder.flatMap(order => Object.entries(order)
         .map(([key, direction]) => prismaRuntime.raw(`r."${key}" ${direction}`))));
-    const capture = prismaRuntime.sql`
+    // Keep one text cell for accounting values and native columns for dates.
+    // Each arm packs its own fields, so evidence never serializes body placeholders.
+    return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
         WITH retained_reports AS MATERIALIZED (
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
         ) ${candidates}
-        SELECT 'body' AS "captureKind", ${bodyColumns},
-            NULL::text AS "reportKey", NULL::jsonb AS "reportData", NULL::timestamp AS "reportUpdatedAt",
-            NULL::bigint AS "historicalEventCount"
+        SELECT json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload,
+            e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"
         ${bodies} ${evidence}
-        UNION ALL (SELECT 'report' AS "captureKind", ${reportColumns},
-            r."key" AS "reportKey", r."data" AS "reportData", r."updatedAt" AS "reportUpdatedAt", NULL
-        FROM retained_reports r ORDER BY ${reportOrder})`;
-    // Prisma materializes a native result cell for every selected column. Keep
-    // accounting values in one text cell, with field order derived from the
-    // select owner, while dates retain the database driver's native decoding.
-    // Nest JSONB metadata directly so only historical strings need another parse.
-    return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
-        SELECT jsonb_build_array(${prismaRuntime.join(payloadKeys.map(key => prismaRuntime.raw(`c."${key}"`)))}, c."historicalEventCount")::text AS payload,
-            c."observedAt", c."createdAt", c."reportUpdatedAt"
-        FROM (${capture}) c`);
+        UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
+            NULL::timestamp, r."createdAt", r."updatedAt"
+        FROM retained_reports r ORDER BY ${reportOrder})`);
 }
 
 function createPackedUsageAccountingRowDecoder() {
-    const entries: Array<[string, unknown]> = payloadKeys.map(key => [key, undefined]);
+    const layout = (fields: readonly string[]) => ({
+        fields,
+        template: Object.fromEntries<unknown>(fields.map(key => [key, undefined])),
+    });
+    const body = layout(['captureKind', ...bodyFields]);
+    const evidence = layout(['captureKind', ...evidenceFields]);
+    const report = layout(['captureKind', ...reportFields.map(key => key === 'key' ? 'reportKey' : key === 'data' ? 'reportData' : key)]);
     return (row: PackedUsageAccountingRow) => {
         const values: unknown[] = JSON.parse(row.payload);
-        for (let index = 0; index < entries.length; index++) entries[index]![1] = values[index];
-        // The statement above owns the shape; fromEntries retains shared object
-        // shapes rather than dictionary storage from many dynamic assignments.
-        const captured = Object.fromEntries<unknown>(entries);
-        captured.observedAt = row.observedAt;
+        const kind = values[0];
+        const { fields, template } = kind === 'body' ? body : kind === 'evidence' ? evidence : report;
+        // The layout is constant for each role. Clone its shape and populate the
+        // admitted cells instead of rebuilding an object from entries per row.
+        const captured = { ...template };
+        for (let index = 0; index < fields.length; index++) captured[fields[index]!] = values[index];
         captured.createdAt = row.createdAt;
-        captured.reportUpdatedAt = row.reportUpdatedAt;
-        const historicalEventCount = values[entries.length];
-        if (typeof historicalEventCount === 'number' && historicalEventCount > 1) {
+        if (kind === 'report') captured.reportUpdatedAt = row.reportUpdatedAt;
+        else captured.observedAt = row.observedAt;
+        const historicalEventCount = values[fields.length];
+        if (kind === 'evidence' && typeof historicalEventCount === 'number' && historicalEventCount > 1) {
             captured.historicalEventCount = historicalEventCount;
         }
         return captured as unknown as CapturedUsageAccountingRow;

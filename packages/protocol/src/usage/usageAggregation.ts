@@ -96,39 +96,40 @@ export function aggregateUsageCosts(costs: Iterable<UsageObservationCost>): Usag
 /** A pricing group keeps exact operands, rather than an array of event-shaped costs. */
 export function createUsageCostAccumulator(initial: UsageObservationCost) {
     const fields = ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const;
-    const first = { ...initial };
     const money = new Map<typeof fields[number], ReturnType<typeof createUsageMoneyAccumulator>>();
-    for (const field of fields) {
-        const value = first[field];
-        if (value != null) money.set(field, createUsageMoneyAccumulator(readUsageMoney(first, field, value)));
-    }
     const breakdownMoney = new Map<string, ReturnType<typeof createUsageMoneyAccumulator>>();
-    for (const [key, value] of Object.entries(first.breakdown ?? {})) breakdownMoney.set(key, createUsageMoneyAccumulator(readUsageMoney(first.breakdown!, key, value)));
-    let { billingContext, costSource, currency } = first;
-    return { add(input: UsageObservationCost) {
-        const cost = { ...input };
-        if (fields.some(field => cost[field] != null) || Object.keys(cost.breakdown ?? {}).length > 0) {
-            if (money.size === 0 && breakdownMoney.size === 0) {
-                ({ billingContext, costSource, currency } = cost);
-            } else {
-                if (billingContext !== cost.billingContext) billingContext = 'unknown';
-                if (costSource !== cost.costSource) costSource = 'none';
-                if (currency !== cost.currency) currency = 'MIXED';
-            }
-        }
+    const addAmounts = (cost: UsageObservationCost): boolean => {
+        let hasMoney = false;
         for (const field of fields) {
             const value = cost[field];
             if (value == null) continue;
+            hasMoney = true;
             const operand = readUsageMoney(cost, field, value);
             const accumulator = money.get(field);
             if (accumulator) accumulator.add(operand);
             else money.set(field, createUsageMoneyAccumulator(operand));
         }
-        for (const [key, value] of Object.entries(cost.breakdown ?? {})) {
-            const amount = readUsageMoney(cost.breakdown!, key, value);
+        const breakdown = cost.breakdown;
+        if (breakdown) for (const [key, value] of Object.entries(breakdown)) {
+            hasMoney = true;
+            const amount = readUsageMoney(breakdown, key, value);
             const accumulated = breakdownMoney.get(key);
             if (accumulated) accumulated.add(amount);
             else breakdownMoney.set(key, createUsageMoneyAccumulator(amount));
+        }
+        return hasMoney;
+    };
+    addAmounts(initial);
+    let { billingContext, costSource, currency } = initial;
+    return { add(cost: UsageObservationCost) {
+        const hadMoney = money.size > 0 || breakdownMoney.size > 0;
+        if (!addAmounts(cost)) return;
+        if (!hadMoney) {
+            ({ billingContext, costSource, currency } = cost);
+        } else {
+            if (billingContext !== cost.billingContext) billingContext = 'unknown';
+            if (costSource !== cost.costSource) costSource = 'none';
+            if (currency !== cost.currency) currency = 'MIXED';
         }
     }, value(): UsageObservationCost {
         const amounts = Object.fromEntries([...money].map(([field, value]) => [field, value.value()] as const));

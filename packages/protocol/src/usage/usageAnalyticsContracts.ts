@@ -657,21 +657,36 @@ export type UsageAnalyticsQueryBatchRequest = z.infer<typeof UsageAnalyticsQuery
 const UsageContributionDictionarySchema = lazyZodSchema(() => z.strictObject({
   fields: z.array(z.keyof(UsageAnalyticsContributionSchema)),
   values: z.array(z.unknown()),
-  indices: z.array(z.array(z.nullable(z.number()))),
-}).check(z.refine(page => new Set(page.fields).size === page.fields.length
-  && page.indices.every(row => row.length === page.fields.length
-    && row.every(index => index === null || (Number.isSafeInteger(index) && index >= 0 && index < page.values.length))),
-  'Invalid contribution dictionary')));
+  // The decoder checks row shape and each index while expanding this table.
+  indices: z.custom<unknown[]>(Array.isArray),
+}).check(z.refine(page => new Set(page.fields).size === page.fields.length, 'Invalid contribution dictionary')));
 const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
   z.array(UsageAnalyticsContributionSchema),
-  z.pipe(z.pipe(UsageContributionDictionarySchema, z.transform(page => page.indices.map(row => {
-    const contribution: Record<string, unknown> = {};
-    for (let column = 0; column < page.fields.length; column++) {
-      const index = row[column];
-      if (index !== null) contribution[page.fields[column]!] = page.values[index!];
+  z.pipe(z.pipe(UsageContributionDictionarySchema, z.transform((page, context) => {
+    const contributions: Array<Record<string, unknown>> = [];
+    const width = page.fields.length;
+    const valueCount = page.values.length;
+    const rowCount = page.indices.length;
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+      const row = page.indices[rowIndex];
+      if (!Array.isArray(row) || row.length !== width) {
+        context.issues.push({ code: 'custom', input: row, path: ['indices', rowIndex], message: 'Invalid contribution dictionary' });
+        return z.NEVER;
+      }
+      const contribution: Record<string, unknown> = {};
+      for (let column = 0; column < width; column++) {
+        const index: unknown = row[column];
+        if (index === null) continue;
+        if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= valueCount) {
+          context.issues.push({ code: 'custom', input: index, path: ['indices', rowIndex, column], message: 'Invalid contribution dictionary' });
+          return z.NEVER;
+        }
+        contribution[page.fields[column]!] = page.values[index];
+      }
+      contributions.push(contribution);
     }
-    return contribution;
-  }))),
+    return contributions;
+  })),
   z.array(UsageAnalyticsContributionSchema)),
 ]));
 export const UsageAnalyticsQueryBatchResponseSchema = lazyZodSchema(() => z.strictObject({

@@ -13,11 +13,16 @@ export function usageMoneyFromNumber(value: number): ExactUsageMoney {
   if (value === 0) return exactZero;
   // Only safe integers have the same BigInt value and canonical decimal text.
   if (Number.isSafeInteger(value)) return { units: BigInt(value), scale: 0 };
-  const [coefficient, exponent] = value.toString().toLowerCase().split('e');
-  const [integer, fraction = ''] = coefficient!.split('.');
-  const units = BigInt(integer! + fraction);
-  const scale = fraction.length - Number(exponent ?? 0);
-  return normalize(scale < 0 ? units * 10n ** BigInt(-scale) : units, Math.max(0, scale));
+  const text = value.toString();
+  const exponentAt = text.indexOf('e');
+  const coefficient = exponentAt === -1 ? text : text.slice(0, exponentAt);
+  const decimalAt = coefficient.indexOf('.');
+  const fractionLength = decimalAt === -1 ? 0 : coefficient.length - decimalAt - 1;
+  const units = BigInt(decimalAt === -1 ? coefficient : coefficient.slice(0, decimalAt) + coefficient.slice(decimalAt + 1));
+  const exponent = exponentAt === -1 ? 0 : Number(text.slice(exponentAt + 1));
+  const scale = fractionLength - exponent;
+  // Canonical Number text already omits trailing fractional zeroes.
+  return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale };
 }
 
 export function addUsageMoney(left: ExactUsageMoney, right: ExactUsageMoney): ExactUsageMoney {

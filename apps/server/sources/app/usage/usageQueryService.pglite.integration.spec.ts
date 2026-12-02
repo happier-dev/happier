@@ -53,20 +53,12 @@ function countUsageEventReads(tx: Tx, count: EventReadCount): Tx {
                     count.reads += 1;
                     count.rowCounts?.push(rows.length);
                     if (count.bodyRows === undefined && count.metadataRows === undefined) return rows;
-                    const payloadExpression = statement.match(/jsonb_build_array\(([\s\S]*?)\)::text AS payload/)?.[1];
-                    const payloadKeys = [...(payloadExpression ?? '').matchAll(/c\."([^"]+)"/g)].map(match => match[1]!);
-                    const observed = rows.map(row => {
-                        const payload = Reflect.get(row, 'payload');
-                        if (typeof payload !== 'string') return row;
-                        const values: unknown[] = JSON.parse(payload);
-                        return Object.fromEntries<unknown>(payloadKeys.map((key, index) => [key, values[index]]));
-                    });
-                    if (count.bodyRows !== undefined && observed[0] && Object.hasOwn(observed[0], 'totalTokens')) {
-                        count.bodyRows += observed.filter(row => !Object.hasOwn(row, 'captureKind')
-                            || Reflect.get(row, 'captureKind') === 'body').length;
-                    }
-                    if (count.metadataRows !== undefined && observed[0] && Object.hasOwn(observed[0], 'metadata')) {
-                        count.metadataRows += observed.filter(row => Reflect.get(row, 'captureKind') !== 'report').length;
+                    for (const row of rows) {
+                        const payload: unknown = Reflect.get(row, 'payload');
+                        if (typeof payload !== 'string') continue;
+                        const kind = JSON.parse(payload)[0];
+                        if (count.bodyRows !== undefined && kind === 'body') count.bodyRows++;
+                        if (count.metadataRows !== undefined && (kind === 'body' || kind === 'evidence')) count.metadataRows++;
                     }
                 }
                 return rows;

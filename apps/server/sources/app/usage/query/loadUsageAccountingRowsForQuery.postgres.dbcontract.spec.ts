@@ -5,7 +5,7 @@ import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/st
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { loadUsageAccountingRowsForQuery } from './loadUsageAccountingRowsForQuery';
-import { usageEventSelect } from './loadUsageEventsForQuery';
+import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 import { legacyUsageReportAgentId } from '../legacyUsageReportSchema';
 
 function sumWindowMembershipRows(plan: unknown): number {
@@ -109,10 +109,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 'second-start', 'session-gap', 'session-history', 'start',
             ]);
             expect(rows.filter(row => row.captureKind === 'evidence').map(row => ({
-                key: row.id.slice(prefix.length + 1), tokens: Reflect.get(row, 'totalTokens'),
+                key: row.id.slice(prefix.length + 1), tokens: Object.hasOwn(row, 'totalTokens'),
             })).sort((a, b) => String(a.key).localeCompare(String(b.key)))).toEqual([
                 'first-end', 'outside-report-history', 'producer-wrong-agent', 'unrelated-history', 'wrong-agent',
-            ].map(key => ({ key, tokens: null })));
+            ].map(key => ({ key, tokens: false })));
             expect(rows.filter(row => row.captureKind === 'report').map(row => row.reportKey)).toEqual(['gap', 'inside']);
             expect(rows.some(row => row.id === `${prefix}-last-end`)).toBe(false);
         } finally {
@@ -149,6 +149,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 createdAt: new Date(140), updatedAt: new Date(170),
             } })));
             let nativeCells = 0;
+            const packedCells: Array<[unknown, number]> = [];
             let statements = 0;
             const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
             const rows = await inReadSnapshot(tx => loadUsageAccountingRowsForQuery(new Proxy(tx, {
@@ -159,21 +160,31 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                         const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
                         statements++;
                         if (!Array.isArray(rows)) throw new Error('Expected a database row set');
-                        for (const row of rows) nativeCells += Object.keys(row).length;
+                        for (const row of rows) {
+                            nativeCells += Object.keys(row).length;
+                            const payload: unknown[] = JSON.parse(Reflect.get(row, 'payload'));
+                            packedCells.push([payload[0], payload.length]);
+                        }
                         return rows;
                     };
                 },
             }) as Tx, account.id, [request]));
             const captured = rows.find(row => row.id === event.id);
-            expect(captured).toEqual({ ...event, metadata, captureKind: 'body',
-                reportKey: null, reportData: null, reportUpdatedAt: null });
+            expect(captured).toEqual({ ...event, metadata, captureKind: 'body' });
             expect(rows.find(row => row.id === malformed.id)).toMatchObject({ captureKind: 'body', metadata: '{malformed' });
             expect(rows.find(row => row.id === historical.id)).toMatchObject({ captureKind: 'evidence',
-                observedAt: new Date(50), totalTokens: null, metadata: null });
+                observedAt: new Date(50), metadata: null });
             expect(rows.filter(row => row.captureKind === 'report').map(row => ({ id: row.id,
                 createdAt: row.createdAt, updatedAt: row.reportUpdatedAt, key: row.reportKey, data: row.reportData })))
                 .toEqual(reports.reverse().map(row => ({ id: row.id, createdAt: row.createdAt,
                     updatedAt: row.updatedAt, key: row.key, data: row.data })));
+            const bodyCells = Object.keys(usageEventSelect).length - 1;
+            const evidenceCells = Object.keys(usageEventEvidenceSelect).length;
+            const reportCells = Object.keys(usageReportSelect).length - 1;
+            expect(packedCells).toEqual([
+                ['body', bodyCells], ['body', bodyCells], ['evidence', evidenceCells],
+                ['report', reportCells], ['report', reportCells],
+            ]);
             expect(statements, 'one statement retains the coherent event/report snapshot').toBe(1);
             // Three timestamp columns preserve native Date/null decoding. All accounting
             // fields share one text payload instead of native engine cells per field.

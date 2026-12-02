@@ -128,14 +128,17 @@ function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedU
     const metadata = parseUsageEventMetadata(value);
     const accountingEvidence = admittedEvidence ?? readScopedUsageAccountingEvidenceWithSubjectReader({ metadata }, readSubject);
     const { accounting, subject: accountingSubject } = accountingEvidence;
-    // Team coverage also consumes metadata outside the accounting projection.
-    const projectedMetadata: Record<string, unknown> = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-        ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'usageAccounting' && key !== 'accountingSubject'))
-        : {};
-    if (accounting) projectedMetadata.usageAccounting = accounting;
-    if (accountingSubject) projectedMetadata.accountingSubject = accountingSubject;
-    return { metadata: accounting || accountingSubject || Object.keys(projectedMetadata).length > 0
-        ? projectedMetadata : undefined, accountingEvidence };
+    // Copy diagnostics without re-reading the already admitted accounting fields.
+    let projectedMetadata: Record<string, unknown> | undefined;
+    if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+        const diagnostics = Object.keys(metadata).filter(key => key !== 'usageAccounting' && key !== 'accountingSubject');
+        if (diagnostics.length) {
+            projectedMetadata = Object.fromEntries(diagnostics.map(key => [key, Reflect.get(metadata, key)]));
+        }
+    }
+    if (accounting) (projectedMetadata ??= {}).usageAccounting = accounting;
+    if (accountingSubject) (projectedMetadata ??= {}).accountingSubject = accountingSubject;
+    return { metadata: projectedMetadata, accountingEvidence };
 }
 
 type ScopedUsageIdentityFields = Pick<ScopedUsageEvidenceDbRow, 'agentId' | 'metadata' | 'accountingEvidence'>;

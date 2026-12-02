@@ -264,9 +264,10 @@ export function* resolveScopedUsageContributionsSteps(
     replayContext?: ScopedUsageReplayContext,
     shouldYield: () => boolean = () => true,
 ): Generator<void, ResolvedScopedUsageContributions, void> {
-    // DB rows arrive projected; in-memory callers share the same boundary once.
-    rows = rows.map((row) => row.accountingEvidence ? row : { ...row, accountingEvidence: readScopedUsageAccountingEvidence(row) });
-    let eligibleRows = rows;
+    // Explicit replay admission selects event IDs before opening their bodies.
+    const admitRow = (row: ScopedUsageEventRow): ScopedUsageEventRow =>
+        row.accountingEvidence ? row : { ...row, accountingEvidence: readScopedUsageAccountingEvidence(row) };
+    let eligibleRows: readonly ScopedUsageEventRow[];
     let ranks: Map<string, number>;
     if (replayContext) {
         const rowsById = new Map<string, ScopedUsageEventRow>();
@@ -278,15 +279,14 @@ export function* resolveScopedUsageContributionsSteps(
         for (const id of replayContext.selectedEventIds) {
             const row = rowsById.get(id);
             if (!row) continue;
-            hydrated.push(row);
+            hydrated.push(admitRow(row));
             ranks.set(id, replayContext.ranks.get(id)!);
         }
         eligibleRows = hydrated;
     } else {
-        ranks = rankRuntimeObservations(rows);
+        eligibleRows = rows.map(admitRow);
+        ranks = rankRuntimeObservations(eligibleRows);
     }
-    const compareRows = (left: ScopedUsageEventRow, right: ScopedUsageEventRow): number =>
-        ranks.get(left.id)! - ranks.get(right.id)! || left.id.localeCompare(right.id);
     const groups = new Map<string, ScopedUsageEventRow[]>();
     for (const row of eligibleRows) {
         const key = replayContext ? replayContext.subjects.get(row.id)! : usageAccountingSubjectKey(row);
@@ -305,7 +305,10 @@ export function* resolveScopedUsageContributionsSteps(
         }
     }
 
-    const totalContributions: ScopedUsageContribution[] = [];
+    // Every output retains its admitted event's integer rank. Only derived
+    // contributions sharing a rank need the existing lexical tie-break.
+    const byRank: Array<ScopedUsageContribution | ScopedUsageContribution[]> = [];
+    let firstRank = Infinity;
     const coverageReasons = new Set<UsageAccountingCoverageReason>();
     let reconciledEvidenceIds: Set<string> | undefined;
     for (const group of groups.values()) {
@@ -321,13 +324,26 @@ export function* resolveScopedUsageContributionsSteps(
             && (range?.endMs === undefined || row.observedAt.getTime() < range.endMs)
         ));
         for (const row of selected) {
-            totalContributions.push(row);
+            const rank = ranks.get(row.id)!;
+            const earlier = byRank[rank];
+            if (!earlier) byRank[rank] = row;
+            else if (Array.isArray(earlier)) earlier.push(row);
+            else byRank[rank] = [earlier, row];
+            firstRank = Math.min(firstRank, rank);
             for (const reason of row.coverageReasons ?? []) coverageReasons.add(reason);
         }
         if (shouldYield()) yield;
     }
 
-    totalContributions.sort(compareRows);
+    const totalContributions: ScopedUsageContribution[] = [];
+    for (let rank = firstRank; rank < byRank.length; rank++) {
+        const atRank = byRank[rank];
+        if (!atRank) continue;
+        if (Array.isArray(atRank)) {
+            atRank.sort((left, right) => left.id.localeCompare(right.id));
+            for (const row of atRank) totalContributions.push(row);
+        } else totalContributions.push(atRank);
+    }
     return {
         totalContributions,
         bucketAttributions: totalContributions,

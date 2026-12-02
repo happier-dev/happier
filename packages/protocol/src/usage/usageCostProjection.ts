@@ -43,19 +43,26 @@ export function estimateUsageModelCost(modelId: string | null | undefined, categ
 export function createUsageModelCostEstimator(catalog: UsageModelPriceCatalog, overrides: UsageModelPriceOverridesV1 = {},
   reuse?: UsagePricingReuse) {
   const prices = new Map<string | null | undefined, { price: ResolvedUsageModelPrice | null; operands?: UsageModelCostOperands }>();
-  const calculate = (modelId: string | null | undefined, categories: UsageObservationTokens | null): UsageModelCostEstimate | null => {
-    if (!prices.has(modelId)) {
+  const resolveTariff = (modelId: string | null | undefined) => {
+    let resolved = prices.get(modelId);
+    if (!resolved) {
       const price = resolveUsageModelPrice(modelId, catalog, overrides);
-      prices.set(modelId, { price, ...(price ? { operands: admitUsageModelCostOperands(price) } : {}) });
+      resolved = { price, ...(price ? { operands: admitUsageModelCostOperands(price) } : {}) };
+      prices.set(modelId, resolved);
     }
-    const resolved = prices.get(modelId)!;
-    return estimateResolvedUsageModelCost(resolved.price, categories, resolved.operands);
+    return resolved;
   };
   const estimates = new Map<string, UsageModelCostEstimate | null>();
   return (modelId: string | null | undefined, categories: UsageObservationTokens | null): UsageModelCostEstimate | null => {
-    if (reuse) return reuse.estimate(modelId, categories, () => calculate(modelId, categories));
+    if (reuse) return reuse.estimate(modelId, categories, () => {
+      const { price, operands } = resolveTariff(modelId);
+      return estimateResolvedUsageModelCost(price, categories, operands);
+    });
+    const { price, operands } = resolveTariff(modelId);
+    // Without a tariff every token operand has the same unpriced result.
+    if (!price) return null;
     const key = usageModelCostOperandKey(modelId, categories);
-    if (!estimates.has(key)) estimates.set(key, calculate(modelId, categories));
+    if (!estimates.has(key)) estimates.set(key, estimateResolvedUsageModelCost(price, categories, operands));
     return estimates.get(key)!;
   };
 }
@@ -187,8 +194,8 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
       : yield* buildPartition(rows);
   };
   const totalCost = totalPartition.cost;
-  const projectCost = function* (raw: UsageObservationCost, rows: readonly UsageAnalyticsContribution[], range?: { bucketStartMs: number; bucketEndMs: number }): Generator<void, UsageObservationCost, void> {
-    const part = yield* pricePartition(rows);
+  const projectCost = function* (raw: UsageObservationCost, rows: readonly UsageAnalyticsContribution[], range?: { bucketStartMs: number; bucketEndMs: number }, prepared?: typeof totalPartition): Generator<void, UsageObservationCost, void> {
+    const part = prepared ?? (yield* pricePartition(rows));
     if (range) partitions.series.set(usageTimelinePartitionKey('series', range), part.population);
     if (rows.length === 0) return part.cost;
     const { apiEquivalentUsd: _old, pricingSource: _source, effectiveUsd: _effective, selectedBasis: _selected, ...observed } = raw;

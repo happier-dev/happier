@@ -155,6 +155,16 @@ it('folds a non-replayable money stream once without retaining a materialized op
     expect(visits).toBe(costs.length);
 });
 
+it('folds observed money without reading the derived price fields', () => {
+    let priceReads = 0;
+    const costs = [0.1, 0.2, 0.3].map(amount => ({ reportedUsd: amount, estimatedUsd: 0,
+        currency: 'USD', costSource: 'provider_reported' as const, breakdown: { credit: amount },
+        get apiEquivalentUsd() { priceReads++; return amount * 2; },
+    }));
+    expect(aggregateUsageCosts(costs)).toMatchObject({ reportedUsd: 0.6, estimatedUsd: 0, breakdown: { credit: 0.6 } });
+    expect(priceReads).toBe(0);
+});
+
 it('folds raw pricing-group operands once without selecting a mode or losing decimal precision', () => {
     const reads = new Map<number, number>();
     const costs = [0.1, 0.2, 0.3].map((amount, index) => withUsageMoney({

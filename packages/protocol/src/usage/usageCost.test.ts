@@ -10,6 +10,8 @@ import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFac
 import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
+import { createUsageModelCostEstimator } from './usageCostProjection.js';
+
 function finishProjection<T>(steps: Generator<void, T, void>): T {
   let next = steps.next();
   while (!next.done) next = steps.next();
@@ -358,6 +360,18 @@ it('admits each contribution’s resolved money once across ranked and dated par
     // A narrower population cannot select the report without its covered rows.
     expect(resolveEffectiveUsageCostUsd(buildUsagePricedPartition([report], 'auto').cost, 'auto')).toBeNull();
   }
+});
+
+it('does not inspect token operands for a model without a tariff', () => {
+  let tokenReads = 0;
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { present: { inputUsdPerMillion: 7, outputUsdPerMillion: 0 } } };
+  const estimate = createUsageModelCostEstimator(catalog);
+  for (const input of [1_000_000, 2_000_000, 3_000_000]) {
+    const tokens = { get input() { tokenReads++; return input; }, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: input };
+    expect(estimate('absent', tokens)).toBeNull();
+  }
+  expect(tokenReads).toBe(0);
+  expect(estimate('present', { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 })?.total).toBe(7);
 });
 
 it('calculates repeated exact tariff operands once per projection, without conflating hidden precision or later prices', () => {

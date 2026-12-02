@@ -145,7 +145,17 @@ export function mergeUsageCalendarAccountingFacts(parts: readonly UsageCalendarA
         eventCount, sessionIds: knownSessions ? [...sessionIds] : null, sources: [...sources.values()] };
 }
 
-export function projectUsageCalendarAccountingFacts(rows: readonly UsageAnalyticsContribution[]): UsageCalendarAccountingFacts {
+function admitCalendarAccountingOperand(row: UsageAnalyticsContribution) {
+    const source = { source: row.source, path: row.sourceContext?.path ?? 'unknown', machineId: row.machineId };
+    return { agentId: row.agentId, sessionId: row.sessionId, eventCount: row.eventCount,
+        measured: resolveUsageMeasuredTokens(row.tokens), source,
+        sourceKey: JSON.stringify([source.source, source.path, source.machineId]) };
+}
+
+type UsageCalendarAccountingOperand = ReturnType<typeof admitCalendarAccountingOperand>;
+
+function reduceCalendarAccountingOperands<Row>(rows: readonly Row[],
+    operandOf: (row: Row) => UsageCalendarAccountingOperand): UsageCalendarAccountingFacts {
     const sessionIds = new Set<string>();
     const sources = new Map<string, UsageCalendarAccountingFacts['sources'][number]>();
     let tokens: number | null = null;
@@ -153,19 +163,36 @@ export function projectUsageCalendarAccountingFacts(rows: readonly UsageAnalytic
     let eventCount: number | null = 0;
     let knownSessions = true;
     for (const row of rows) {
-        const measured = resolveUsageMeasuredTokens(row.tokens);
+        const { measured, eventCount: count, sessionId, source, sourceKey } = operandOf(row);
         tokens = addUsageMeasurements(tokens, measured.total);
         tokensFromParts ||= measured.fromParts;
-        eventCount = eventCount === null || row.eventCount === undefined ? null : eventCount + row.eventCount;
-        if (measured.total !== 0 || row.eventCount !== 0) {
-            if (row.sessionId === null) knownSessions = false;
-            else sessionIds.add(row.sessionId);
+        eventCount = eventCount === null || count === undefined ? null : eventCount + count;
+        if (measured.total !== 0 || count !== 0) {
+            if (sessionId === null) knownSessions = false;
+            else sessionIds.add(sessionId);
         }
-        const source = { source: row.source, path: row.sourceContext?.path ?? 'unknown', machineId: row.machineId };
-        sources.set(JSON.stringify([source.source, source.path, source.machineId]), source);
+        sources.set(sourceKey, source);
     }
     return { contributionCount: rows.length, tokens: rows.length === 0 ? 0 : tokens, ...(tokensFromParts ? { tokensFromParts: true } : {}),
         eventCount, sessionIds: knownSessions ? [...sessionIds] : null, sources: [...sources.values()] };
+}
+
+export function projectUsageCalendarAccountingFacts(rows: readonly UsageAnalyticsContribution[]): UsageCalendarAccountingFacts {
+    return reduceCalendarAccountingOperands(rows, admitCalendarAccountingOperand);
+}
+
+function reduceAdmittedCalendarAccounting(rows: readonly UsageCalendarAccountingOperand[]): UsageCalendarAccountingFacts {
+    return reduceCalendarAccountingOperands(rows, row => row);
+}
+
+function groupCalendarAccountingRowsByAgent(rows: readonly UsageCalendarAccountingOperand[]) {
+    const groups = new Map<string | null, UsageCalendarAccountingOperand[]>();
+    for (const row of rows) {
+        const group = groups.get(row.agentId);
+        if (group) group.push(row);
+        else groups.set(row.agentId, [row]);
+    }
+    return groups;
 }
 
 /** Open accounting calendars begin on the selected population's first observed local day. */
@@ -210,7 +237,7 @@ export function projectUsageAgentAccountingCalendar(input: Pick<UsageAgentCalend
 }
 
 type BusyFigures = { busyMs: number; peakParallel: number };
-type BucketPopulation = { rows: UsageAnalyticsContribution[];
+type BucketPopulation = { rows: UsageCalendarAccountingOperand[];
     accounting: Map<string | null, UsageCalendarAccountingFacts[]>;
     busy: Map<string | null, BusyFigures>; busyTotal: BusyFigures; steering: Map<string | null, Array<number | null>>;
     costs: Map<string | null, UsageSelectedCostAccumulator> };
@@ -416,7 +443,9 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
     const selectedCosts = rows === undefined ? [] : input.accountingSelectedCosts
         ? input.accountingSelectedCosts(rows, costMode)
         : resolveUsageContributionCosts(rows, costMode).map(cost => selectResolvedUsageCost(cost, costMode));
-    const selectedRows = rows;
+    // Wider calendars re-use admitted measurements and coverage keys in their
+    // witnessed row order. Regrouping decimal addition changes public Numbers.
+    const accountingOperands = rows?.map(admitCalendarAccountingOperand);
     const hasAccountingInput = rows !== undefined || input.accountingHourFacts !== undefined;
     const intervals = input.detailStatus !== 'unknown' && input.intervals && input.intervals.period.startMs <= period.startMs
         && input.intervals.period.endMs === period.endMs && input.intervals.timeZoneOffsetMinutes === timeZoneOffsetMinutes ? input.intervals : null;
@@ -427,7 +456,15 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
     const sourceIndex = createCoverageSourceLookup(input.accounting);
     const allAccounting = input.accountingHourFacts
         ? mergeUsageCalendarAccountingFacts(input.accountingHourFacts.flatMap(hour => hour.agents.map(agent => agent.facts)))
-        : rows && projectUsageCalendarAccountingFacts(rows);
+        : accountingOperands && reduceAdmittedCalendarAccounting(accountingOperands);
+    // Nonnegative safe integers can be regrouped exactly when their whole
+    // sum is safe. Keep witnessed row order for fractional or legacy operands.
+    const regroupHours = !input.accountingHourFacts && !!accountingOperands
+        && Number.isSafeInteger(allAccounting?.tokens ?? 0)
+        && Number.isSafeInteger(allAccounting?.eventCount ?? 0)
+        && accountingOperands.every(({ measured, eventCount }) =>
+            (measured.total === null || (measured.total >= 0 && Number.isSafeInteger(measured.total)))
+            && eventCount !== undefined && eventCount >= 0 && Number.isSafeInteger(eventCount));
     const coverage: UsageAgentCalendar['coverage'] = { accounting: accountingCoverage(allAccounting, input.accounting, sourceIndex), busy: busyCoverage, steering: steeringCoverage };
 
     const metrics = (facts: UsageCalendarAccountingFacts, busy: BusyFigures | undefined, steers: readonly (number | null)[],
@@ -445,14 +482,9 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
             peakParallel: hasBusy ? busy?.peakParallel ?? 0 : null };
     };
     const projectFigures = (population: BucketPopulation): z.infer<typeof Figures> => {
-        const rowsByAgent = new Map<string | null, UsageAnalyticsContribution[]>();
-        for (const row of population.rows) {
-            const group = rowsByAgent.get(row.agentId) ?? [];
-            group.push(row);
-            rowsByAgent.set(row.agentId, group);
-        }
+        const rowsByAgent = groupCalendarAccountingRowsByAgent(population.rows);
         const accountingByAgent = new Map([...new Set([...rowsByAgent.keys(), ...population.accounting.keys()])].map(agentId =>
-            [agentId, mergeUsageCalendarAccountingFacts([projectUsageCalendarAccountingFacts(rowsByAgent.get(agentId) ?? []),
+            [agentId, mergeUsageCalendarAccountingFacts([reduceAdmittedCalendarAccounting(rowsByAgent.get(agentId) ?? []),
                 ...population.accounting.get(agentId) ?? []])]));
         const members = [...new Set([...accountingByAgent.keys(), ...population.busy.keys(), ...population.steering.keys()])].sort(compareAgent);
         const agents = members.map(agentId => {
@@ -496,9 +528,9 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
             if (!bucket) continue;
             for (const agent of hour.agents) bucket.accounting.set(agent.agentId, [...bucket.accounting.get(agent.agentId) ?? [], agent.facts]);
         }
-        for (const [index, row] of (selectedRows ?? []).entries()) {
+        for (const [index, row] of (rows ?? []).entries()) {
             const bucket = bucketAt(row.observedAtMs)!;
-            bucket.rows.push(row);
+            bucket.rows.push(accountingOperands![index]!);
             bucket.costs.set(row.agentId, mergeUsageSelectedCosts(bucket.costs.get(row.agentId) ?? createEmptyUsageSelectedCost(),
                 selectedCosts[index]!, costMode));
         }
@@ -538,6 +570,12 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
         }
         }
         const facts = [...buckets.values()].sort((left, right) => left.startMs - right.startMs);
+        if (granularity === 'hour' && regroupHours) for (const bucket of facts) {
+            for (const [agentId, group] of groupCalendarAccountingRowsByAgent(bucket.rows)) {
+                bucket.accounting.set(agentId, [reduceAdmittedCalendarAccounting(group)]);
+            }
+            bucket.rows = [];
+        }
         return { facts, buckets: facts.map(bucket => {
             const calendar = resolveUsageCalendarInstant(bucket.startMs, timeZoneOffsetMinutes);
             return { startMs: bucket.startMs, endMs: bucket.endMs, date: calendar.date, weekday: calendar.weekday,

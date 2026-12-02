@@ -17,28 +17,42 @@ function usageCoverageSourceKey(source: string, path: UsageCoverageSource['path'
     return machineId == null ? prefix : `${prefix}:${machineId}`;
 }
 
-function mergeCoverageSource(source: UsageAnalyticsCoverage['sources'][number],
-    previous?: UsageAnalyticsCoverage['sources'][number]): UsageAnalyticsCoverage['sources'][number] {
-    const { eventCount, asOfMs, historyComplete, ...identity } = source;
-    return { ...identity, eventCount: (previous?.eventCount ?? 0) + eventCount,
-        ...(asOfMs !== undefined || previous?.asOfMs !== undefined ? { asOfMs: Math.max(asOfMs ?? 0, previous?.asOfMs ?? 0) } : {}),
-        ...(historyComplete !== undefined || previous?.historyComplete !== undefined
-            ? { historyComplete: historyComplete === true && (!previous || previous.historyComplete === true) } : {}) };
+type UsageCoverageFacts = Pick<UsageCoverageSource, 'eventCount' | 'asOfMs' | 'historyComplete'>;
+type UsageCoverageIdentity = Omit<UsageCoverageSource, keyof UsageCoverageFacts>;
+
+function accumulateCoverageFacts(previous: UsageCoverageFacts | undefined, eventCount: number,
+    asOfMs: number | undefined, historyComplete: boolean | undefined): UsageCoverageFacts {
+    const facts = previous ?? { eventCount: 0 };
+    facts.eventCount += eventCount;
+    if (asOfMs !== undefined || facts.asOfMs !== undefined) facts.asOfMs = Math.max(asOfMs ?? 0, facts.asOfMs ?? 0);
+    if (historyComplete !== undefined || facts.historyComplete !== undefined) {
+        facts.historyComplete = historyComplete === true && (!previous || facts.historyComplete === true);
+    }
+    return facts;
+}
+
+function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCoverageFacts): UsageCoverageSource {
+    return { ...identity, eventCount: facts.eventCount,
+        ...(facts.asOfMs !== undefined ? { asOfMs: facts.asOfMs } : {}),
+        ...(facts.historyComplete !== undefined ? { historyComplete: facts.historyComplete } : {}) };
 }
 
 /** Ordered nonempty partitions preserve the complete evidence population's source and reason order. */
 export function mergeUsageCoverageEvidence(parts: readonly UsageCoverageEvidence[]): UsageCoverageEvidence {
-    const sources = new Map<string, UsageAnalyticsCoverage['sources'][number]>();
+    const sources = new Map<string, { identity: UsageCoverageIdentity; facts: UsageCoverageFacts }>();
     const reasons = new Set<UsageAccountingCoverageReason>();
     for (const part of parts) {
         if (part.sources.length === 0) continue;
-        for (const source of part.sources) {
-            const key = usageCoverageSourceKey(source.source, source.path, source.status, source.machineId);
-            sources.set(key, mergeCoverageSource(source, sources.get(key)));
+        for (const { eventCount, asOfMs, historyComplete, ...identity } of part.sources) {
+            const key = usageCoverageSourceKey(identity.source, identity.path, identity.status, identity.machineId);
+            const previous = sources.get(key);
+            const facts = accumulateCoverageFacts(previous?.facts, eventCount, asOfMs, historyComplete);
+            if (previous) previous.identity = identity;
+            else sources.set(key, { identity, facts });
         }
         for (const reason of part.reasons) reasons.add(reason);
     }
-    return { sources: [...sources.values()], reasons: [...reasons] };
+    return { sources: [...sources.values()].map(({ identity, facts }) => publishCoverageSource(identity, facts)), reasons: [...reasons] };
 }
 
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
@@ -64,7 +78,7 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): 
         }
         return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     };
-    const sources = new Map<string, { source: UsageCoverageSource; first: number }>();
+    const sources = new Map<string, { identity: UsageCoverageIdentity; facts: UsageCoverageFacts; first: number }>();
     let firstUnknownSource: number | undefined;
     let firstIncompleteHistory: number | undefined;
 
@@ -75,24 +89,19 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): 
         const path = accounting?.path ?? 'unknown';
         // Released totals are measured but do not establish a complete history.
         const status = path === 'legacy' ? 'partial' : accounting?.status ?? 'unknown';
-        const key = usageCoverageSourceKey(source, path, status, row.machineId);
+        const machineId = row.machineId;
+        const key = usageCoverageSourceKey(source, path, status, machineId);
         const previous = sources.get(key);
-        const asOfMs = accounting?.asOfMs;
-        // Legacy is a transport bridge, not evidence of log capture.
-        const captureKind = path === 'runtime' ? 'measured' : path === 'native' ? 'from_logs'
-            : status === 'unsupported' ? 'not_added' : undefined;
-        const merged = mergeCoverageSource({
-            source, path, status,
-            ...(row.machineId ? { machineId: row.machineId } : {}),
-            ...(captureKind ? { captureKind } : {}),
-            eventCount: row.historicalEventCount ?? 1,
-            ...(asOfMs !== undefined ? { asOfMs } : {}),
-            ...(accounting?.historyComplete !== undefined ? { historyComplete: accounting.historyComplete } : {}),
-        }, previous?.source);
+        const facts = accumulateCoverageFacts(previous?.facts, row.historicalEventCount ?? 1, accounting?.asOfMs, accounting?.historyComplete);
         if (previous) {
-            previous.source = merged;
             if (compareWitnesses(index, previous.first) < 0) previous.first = index;
-        } else sources.set(key, { source: merged, first: index });
+        } else {
+            // Legacy is a transport bridge, not evidence of log capture.
+            const captureKind = path === 'runtime' ? 'measured' : path === 'native' ? 'from_logs'
+                : status === 'unsupported' ? 'not_added' : undefined;
+            sources.set(key, { identity: { source, path, status, ...(machineId ? { machineId } : {}),
+                ...(captureKind ? { captureKind } : {}) }, facts, first: index });
+        }
         if ((path === 'unknown' || status === 'unknown' || source === 'unknown')
             && (firstUnknownSource === undefined || compareWitnesses(index, firstUnknownSource) < 0)) {
             firstUnknownSource = index;
@@ -113,7 +122,7 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): 
         if (firstIncompleteHistory !== undefined) reasons.push('incomplete_history');
     }
     return {
-        sources: [...sources.values()].sort((left, right) => compareWitnesses(left.first, right.first)).map(group => group.source),
+        sources: [...sources.values()].sort((left, right) => compareWitnesses(left.first, right.first)).map(({ identity, facts }) => publishCoverageSource(identity, facts)),
         reasons,
     };
 }
