@@ -498,9 +498,9 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const openDetailsOverlayWindow = React.useCallback((overlay: Parameters<typeof openDetailsOverlay>[0]) => (
         openPaneWindow(props.scopeId, selectedPaneDestinationTabKey('detailsOverlay'), () => { openDetailsOverlay(overlay); })
     ), [openDetailsOverlay, openPaneWindow, props.scopeId]);
-    const openPluginDetailsTab = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0]) => {
+    const openPluginDetailsTab = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0], options?: Parameters<typeof pane.openDetailsTab>[1]) => {
         if (getReadState().scopes[props.scopeId]?.details.tabsByKey[tab.key]?.presentation) return openDetailsTabWindow(tab);
-        pane.openDetailsTab(tab);
+        pane.openDetailsTab(tab, options);
     }, [getReadState, openDetailsTabWindow, pane.openDetailsTab, props.scopeId]);
     const openPluginDetailsOverlay = React.useCallback((overlay: Parameters<typeof openDetailsOverlay>[0]) => {
         if (getReadState().scopes[props.scopeId]?.details.overlay?.presentation) return openDetailsOverlayWindow(overlay);
@@ -568,7 +568,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         // live and has no selection/persistence authority of its own.
         let isLive = false;
         return {
-            handler: (async (request) => {
+            handler: (async (request, sourceAccount, openerRegion) => {
                 if (!isLive) {
                     return {
                         ok: false as const,
@@ -576,7 +576,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                         reason: 'plugin_surface_open_destination_owner_unavailable',
                     };
                 }
-                return openSurface(request);
+                return openSurface(request, sourceAccount, openerRegion);
             }) satisfies PluginSurfaceOpenHandler,
             publish: () => { isLive = true; },
             retire: () => { isLive = false; },

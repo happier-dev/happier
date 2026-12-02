@@ -14,6 +14,9 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import type { PaneScopeState } from './model/appPaneReducer';
+import { PaneRegionProvider } from './paneRegion';
+import { usePaneRegionPluginSurfaceOpener, usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { resolvePaneLayout } from '@/components/ui/panels/paneBreakpoints';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,6 +143,55 @@ describe('AppPaneScopeHost fresh plugin surface open', () => {
         storage.setState({ localSettings: previousSettings });
         accountContext.dispose();
         await network.dispose();
+    });
+
+    it('docks plugin Details opened from the side when three columns fit, otherwise keeps the side list beside a drawer', async () => {
+        const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
+        const placement = createPlacement({ descriptorId: 'side-table', container: 'detailsTab' });
+        let open: PluginSurfaceOpenHandler | undefined;
+        let parentOpen: PluginSurfaceOpenHandler | undefined;
+        let lentOpen: PluginSurfaceOpenHandler | undefined;
+        const parentLent: PluginSurfaceOpenHandler = (...args) => {
+            if (!parentOpen) throw new Error('Parent navigation is not mounted');
+            return parentOpen(...args);
+        };
+        function SideRail() {
+            open = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
+            lentOpen = usePaneRegionPluginSurfaceOpener(parentLent);
+            return null;
+        }
+        paneSeed = {
+            right: { isOpen: true, activeTabId: 'files', selectedDestination: null, tabState: {} },
+            details: createEmptyPaneDetailsState(),
+            bottom: { isOpen: false, activeTabId: null, selectedDestination: null, tabState: {} },
+        };
+        await renderScreen(<AppPaneScopeHost scopeId="scope1"
+            onPluginSurfaceOpenChange={next => { parentOpen = next; }}
+            main={<PaneRegionProvider region="side"><SideRail /></PaneRegionProvider>}
+            detailsPaneBuiltinAdapter={detailsPaneBuiltinAdapter}
+            surfaceScope={{ targetKind: 'session', sessionId: 'session-1',
+                pluginUiProjection: projectionWith(placement), projectionPhase: 'current',
+                machineId: 'machine-1', serverId: 'server-1', accountLifetime: accountContext.accountLifetime,
+                platform: 'web', interactionEnabled: true }} />);
+        if (!open) throw new Error('Side rail did not receive its navigation owner');
+        await act(async () => {
+            expect(await open!({ destination: placement.binding.destination })).toEqual({ ok: true });
+        });
+        const scope = readScope();
+        expect(scope.details.openedFrom).toBe('side');
+        const layout = (width: number) => resolvePaneLayout({ containerWidthPx: width, deviceType: 'tablet',
+            multiPaneEnabled: true, rightOpen: scope.right.isOpen, detailsOpen: scope.details.isOpen,
+            detailsOpenedFrom: scope.details.openedFrom, rightPreferredPx: 600, detailsPreferredPx: 600 });
+        expect(layout(1440)).toMatchObject({ kind: 'threePane', right: 'docked', details: 'docked' });
+        expect(layout(900)).toMatchObject({ kind: 'twoPane', right: 'docked', details: 'overlay' });
+        await act(async () => {
+            expect(await parentOpen!({ destination: placement.binding.destination }, undefined, 'main')).toEqual({ ok: true });
+        });
+        expect(readScope().details.openedFrom).toBe('main');
+        await act(async () => {
+            expect(await lentOpen!({ destination: placement.binding.destination })).toEqual({ ok: true });
+        });
+        expect(readScope().details.openedFrom).toBe('side');
     });
 
     it('hands a fresh current Project Companion bottom-pane request and peer Project panes to their existing owners', async () => {

@@ -635,7 +635,8 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
                 input.store.retire();
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
             });
-            const opened = input.openTab?.(tab);
+            const origin = resolution.openerRegion;
+            const opened = input.openTab?.(tab, origin === 'main' || origin === 'side' ? { origin } : undefined);
             if (opened) return opened.catch(() => {
                 input.store.retire();
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };

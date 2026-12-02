@@ -27,7 +27,7 @@ import { createHostedEntityDragDropHandlers } from '@/components/plugins/hostApi
 import { createPluginEntityDragDropBinding, executeMountedPluginEntityDropAction, type PluginEntityDragDropBinding } from './entityDragDrop/pluginEntityDragDropBinding';
 import { PluginEntityDragSourceView, PluginEntityDropTargetView } from './entityDragDrop/PluginEntityDragDropView';
 import { PluginLiveStreamViewer } from './PluginLiveStreamViewer';
-import { usePluginSurfaceDestinationNavigationBinding } from './pluginSurfaceDestinationNavigation';
+import { usePaneRegionPluginSurfaceOpener, usePluginSurfaceDestinationNavigationBinding } from './pluginSurfaceDestinationNavigation';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
@@ -3186,8 +3186,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         scopeActionOwner: controllerBindingWithConnectedAccounts.scopeActionOwner,
         hostedArtifactBinary,
     });
+    const mountedOpenSurface = usePaneRegionPluginSurfaceOpener(controllerBindingWithConnectedAccounts.openSurface ?? enclosingDestinationNavigation?.openSurface);
     const effectiveControllerBinding = React.useMemo<BoundPluginSurfaceBinding | undefined>(() => {
-        if (!baseCreateMountedHostApiHandlers && !currentUiContextMountPublisher && !accountLifetime && !enclosingDestinationNavigation) {
+        if (!baseCreateMountedHostApiHandlers && !currentUiContextMountPublisher && !accountLifetime && !enclosingDestinationNavigation && !mountedOpenSurface) {
             return controllerBindingWithConnectedAccounts;
         }
         return Object.freeze({
@@ -3200,13 +3201,13 @@ function PluginSurfaceHostMount(props: Readonly<(
                             ? enclosingDestinationNavigation.projection
                             : undefined;
                     },
-                    openSurface: controllerBindingWithConnectedAccounts.openSurface,
+                    openSurface: mountedOpenSurface!,
                 },
             } : {}),
             // General destinations use the enclosing scope's existing handoff,
             // including services panels inside a Project or Session.
-            ...(enclosingDestinationNavigation ? {
-                openSurface: controllerBindingWithConnectedAccounts.openSurface ?? enclosingDestinationNavigation.openSurface,
+            ...(mountedOpenSurface ? {
+                openSurface: mountedOpenSurface,
             } : {}),
             // Resource intents still need the matching pane's catalog AND resolver.
             ...(enclosingDestinationNavigation?.targetKind === surfaceTargetKind ? {
@@ -3228,6 +3229,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         pluginActionApproval.requestApproval,
         surfaceTargetKind,
         enclosingDestinationNavigation,
+        mountedOpenSurface,
     ]);
     const controller = useBoundPluginSurfaceController({
         facts: controllerFacts,

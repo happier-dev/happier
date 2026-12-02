@@ -11115,6 +11115,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
     }
 
     it.each(['inherited', 'session', 'app', 'other-target', 'standalone'] as const)('opens a mounted inline resource through the enclosing Session destination owner (navigation=%s)', async explicitResolver => {
+        const { PaneRegionProvider } = await import('@/components/appShell/panes/paneRegionContext');
         const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const { PluginInlineSurfaceHost } = await import('./PluginSurfaceHost');
         const { createPluginUiResourceProjection } = await import('@/dev/testkit/fixtures/pluginUiResourceProjection');
@@ -11146,12 +11147,13 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             .filter(([, row]) => row.binding.targetKind === 'app')) };
         const unpublish = publishCommittedAppShellPluginUiProjection(() => appProjection);
         const opened: unknown[] = [];
+        let openedFrom: string | undefined;
         const accountLifetime = pluginSurfaceAccountLifetime.value;
         const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: selectPluginDestinationSurfacePlacements(projection), projection, targetKind: 'session', accountLifetime,
             scopedLaunchFacts: { serverId: 'server_1', machineId: 'machine_1', interactionEnabled: true } });
         const owners = createPluginDetailsDestinationNavigationOwners({ store: createPluginDetailsDestinationLaunchStore(), accountLifetime, targetKind: 'session', projection,
             mount: { sessionId: 'session_1', serverId: 'server_1', machineId: 'machine_1', platform: 'web', projectionPhase: 'current', projectionInteractionEnabled: true },
-            openTab: tab => { opened.push(tab); } });
+            openTab: (tab, options) => { opened.push(tab); openedFrom = options?.origin; } });
         navigation.registerOwner({ container: 'detailsTab', handler: owners.detailsTab });
         const appNavigation = createPluginSurfaceDestinationNavigationBinding({
             placements: selectPluginDestinationSurfacePlacements(appProjection), projection: appProjection,
@@ -11166,7 +11168,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 sessionId="session_1" serverId="server_1" machineId="machine_1" pluginUiProjection={projection} platform="web" />;
         const screen = await renderScreen(explicitResolver === 'standalone' ? inlineSurface : (
             <PluginSurfaceDestinationNavigationBindingProvider binding={explicitResolver === 'other-target' ? appNavigation : navigation}>
-                {inlineSurface}
+                <PaneRegionProvider region="side">{inlineSurface}</PaneRegionProvider>
             </PluginSurfaceDestinationNavigationBindingProvider>
         ));
         try {
@@ -11185,12 +11187,13 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             }
             await context.hostApi.openResource({ kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' });
             expect(opened).toHaveLength(1);
-            if (explicitResolver === 'inherited') {
+            if (explicitResolver === 'inherited' || explicitResolver === 'session') {
                 expect(context.hostApi.version().methods).toContain('openSurface');
                 await context.hostApi.openSurface({ pluginId: 'acme.forge', localId: 'details' }, {
                     resource: { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' },
                 }, { instanceKey: 'inline-recovery' });
                 expect(opened).toHaveLength(2);
+                expect(openedFrom).toBe('side');
             }
         } finally { await screen.unmount(); unpublish(); }
     });

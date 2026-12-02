@@ -10,6 +10,8 @@ import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiMethodHandler,
 } from './createPluginSurfaceHostApi';
+import type { PaneRegion } from '@/components/appShell/panes/paneRegionContext';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /**
  * The canonical `openSurface` host request (EU-5a).
@@ -36,6 +38,9 @@ export type PluginSurfaceOpenOutcome =
 
 export type PluginSurfaceOpenHandler = (
     request: PluginSurfaceOpenRequest,
+    sourceAccount?: ServerAccountScope,
+    /** Host-local presentation context; never accepted from a plugin payload. */
+    openerRegion?: PaneRegion | null,
 ) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
 
 /**
