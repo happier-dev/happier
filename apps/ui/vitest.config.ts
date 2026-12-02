@@ -155,8 +155,9 @@ export default defineConfig({
                 // Inlining lets Vite apply the node-safe React Native alias.
                 // The enriched Markdown emitted web renderer also reaches React Native's
                 // color/platform boundary; keep that boundary on the same node-safe alias.
-                inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/,
-                    ...(useNativePlatform ? [/expo-secure-store/, /expo-crypto/, /react-native-quick-base64/] : [])],
+                // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
+                inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
+                    ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
         },
         get env() {

@@ -15,7 +15,7 @@ import { resolveExternalSessionSharingPresentation } from '@/components/sessions
 import { useExternalSessionAgentCapabilities } from '@/components/sessions/model/useExternalSessionAgentCapabilities';
 import { useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { t } from '@/text';
-import { getRandomBytes } from 'expo-crypto';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
 import { machineExternalSessionMaterializeStart, machineExternalSessionOperationResume } from '@/sync/ops/machineExternalSessions';
