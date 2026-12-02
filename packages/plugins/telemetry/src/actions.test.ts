@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { createServer, Server } from 'node:net';
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, type DaemonDatabaseRow, type DaemonDatabaseService,
@@ -107,19 +108,19 @@ describe('capture Action producer bindings', () => {
             });
             const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
             try {
-                const status = await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
+                const status = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
                 expect(status).toEqual({ ok: true, source, coverage: { lostObservations: 0, reason: null } });
-                const list = await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 1 } });
+                const list = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 1 } });
                 expect(database.DatabaseCaptureQueriesListResultV1Schema.parse(list)).toMatchObject({ ok: true, items: [{ id: 'query', shape: 'select ?' }] });
                 expect(JSON.stringify(list)).not.toContain('parameters');
-                expect(await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'query' }))
+                expect(await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'query' }))
                     .toEqual({ ok: true, source, detail: { sql: 'select ?', parameters: ['masked'] } });
-                const trace = await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), { source, traceId: 'trace', page: { limit: 2 } });
+                const trace = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), { source, traceId: 'trace', page: { limit: 2 } });
                 expect(database.DatabaseCaptureTraceGetResultV1Schema.parse(trace)).toMatchObject({ ok: true,
                     slowChildSpans: [{ id: 'child', parentSpanId: 'root', durationMs: 20 }],
                     logCorrelations: [{ logId: 'log', traceId: 'trace', spanId: 'child', spanObservationId: 'child' }],
                 });
-                const endpoints = await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), { source, page: { limit: 2 } });
+                const endpoints = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), { source, page: { limit: 2 } });
                 expect(database.DatabaseCaptureEndpointsListResultV1Schema.parse(endpoints)).toMatchObject({ ok: true,
                     items: [{ requestCount: 1, errorCount: 1, errorRate: 1 }],
                 });
@@ -138,7 +139,7 @@ describe('capture Action producer bindings', () => {
                 const endpoint = { serviceName: '', method: 'GET', route: '/items' };
                 const selection = { source, endpoint, page: { limit: 1 }, since: 1, until: 5 };
                 const selected = database.DatabaseCaptureEndpointsListResultV1Schema.parse(await host.invokeAction(
-                    database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), selection));
+                    databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), selection));
                 expect(selected).toMatchObject({ ok: true, items: [{ ...endpoint, totalDurationMs: 30 }], finding: {
                     kind: 'endpoint_latency', summary: { records: 1, totalTimeMs: 30 }, verification: {
                         readBefore: { action: database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, input: selection },
@@ -147,7 +148,7 @@ describe('capture Action producer bindings', () => {
                     },
                 } });
                 expect(selected).not.toHaveProperty('nextCursor');
-                await expect(host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 0 } })).rejects.toThrow();
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 0 } })).rejects.toThrow();
             } finally { await host.dispose(); }
         } finally { fixture.close(); }
     });
@@ -322,8 +323,8 @@ describe('capture Action producer bindings', () => {
         const source = { kind: 'worktree' as const, ...project, workspaceId: 'selected' };
         const other = { ...source, workspaceId: 'other' };
         const status = (selected: typeof source, invocation = caller) =>
-            host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source: selected }, invocation);
-        const configure = (enabled: boolean) => host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled }, caller);
+            host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source: selected }, invocation);
+        const configure = (enabled: boolean) => host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled }, caller);
         const launch = (selected: typeof source, otlpPort?: number) => owner.acquireLocalCapture({ enabled: true, projectScope: project,
             ownerAccountId: caller.requesterAccount.accountId, physicalRootIdentity: `/physical/${selected.workspaceId}`,
             partition: captureSourcePartition(selected, caller.requesterAccount.accountId), urls: [], otlpPort, signal: lifetime.signal });

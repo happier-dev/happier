@@ -8,6 +8,7 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { UiRenderer, UiView } from '@happier-dev/plugin-sdk/ui';
 import type { InputFieldHint, InputHints } from '@happier-dev/plugin-sdk/actions';
+import { DEFAULT_TELEMETRY_WIDGET_METRIC, TELEMETRY_WIDGET_METRICS } from './widgetMetrics.js';
 
 /** The host option source that lists the Home's Environments with telemetry on (protocol `inputs`). */
 export const TELEMETRY_WIDGET_ENVIRONMENT_OPTIONS_SOURCE_ID =
@@ -48,13 +49,7 @@ const environmentInputSchema = {
   properties: { environment: environmentSchema },
 } satisfies PluginJsonSchema;
 
-const METRIC_OPTIONS = [
-  { value: 'p95', label: 'p95 request time' },
-  { value: 'p50', label: 'Median request time' },
-  { value: 'errorRate', label: 'Error rate' },
-  { value: 'requests', label: 'Requests' },
-  { value: 'heap', label: 'Heap used' },
-];
+const METRIC_OPTIONS = TELEMETRY_WIDGET_METRICS.map(({ value, label }) => ({ value, label }));
 const RANGE_OPTIONS = [
   { value: '24h', label: 'Last 24 hours' },
   { value: '7d', label: 'Last 7 days' },
@@ -74,7 +69,7 @@ const metricInputs: InputHints = {
       widget: 'select',
       required: true,
       options: METRIC_OPTIONS,
-      defaultValue: 'p95',
+      defaultValue: DEFAULT_TELEMETRY_WIDGET_METRIC.value,
     },
     {
       // Request time and error rate read for one route when one is chosen; otherwise for the whole service.
@@ -162,7 +157,7 @@ export const TELEMETRY_WIDGET_VIEWS: readonly UiView[] = [
     title: { key: 'plugins.telemetry.widgets.metric', fallback: 'App metric' },
     description: {
       key: 'plugins.telemetry.widgets.metric.description',
-      fallback: 'Latency, errors, requests or heap over time',
+      fallback: 'App performance and product analytics',
     },
     home: { default: 'available' },
     sizeDeclaration: {

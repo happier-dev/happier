@@ -88,6 +88,60 @@ it('follows the issue count and last occurrence across the bounded own and Team 
 });
 
 describe('capture demanded Resource through real public Actions', () => {
+    it('pushes committed product events to an open Live now demand without polling or re-admission', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const owner = localCaptureBackground;
+        const lifetime = new AbortController();
+        for (const migration of owner.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const daemonStorage = { database: async () => fixture.db };
+        const address = { serverId: 'home', environmentId: 'app' };
+        const admitTelemetryRead = vi.fn(async () => ({
+            environment: { ...address, revision: 1 }, collectorMachineId: 'collector', capabilities: { events: true },
+        }));
+        const deploymentDatabases = { admitTelemetryRead } as unknown as PluginServices['deploymentDatabases'];
+        const options = createTestResourceInvocationContext({
+            signal: lifetime.signal, daemonStorage, deploymentDatabases,
+            context: { kind: 'surface', mountInstanceKey: 'live', launchInput: { view: 'analytics-live', input: address } },
+        });
+        const store = owner.analyticsStore({ signal: lifetime.signal, services: { storage: { daemon: daemonStorage } } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        try {
+            vi.setSystemTime(3_600_000);
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource registration is missing');
+            const producer = await resource.createProducer(options);
+            try {
+                const read = async () => JSON.parse(String(await producer.read(options)));
+                const updates: Promise<unknown>[] = [];
+                const observation = await producer.observe(() => { updates.push(read()); }, options);
+                try {
+                    expect(await read()).toMatchObject({ view: 'analytics-live', result: { recentEvents: [] } });
+                    const reads = fixture.queryRows.length;
+                    await vi.advanceTimersByTimeAsync(60_000);
+                    expect(fixture.queryRows).toHaveLength(reads);
+                    const event = { id: 'one', name: 'checkout_started', at: Date.now() - 10, actorId: 'actor' };
+                    await store.ingest('environment:elsewhere', [event]);
+                    expect(updates).toHaveLength(0);
+                    await store.ingest('environment:app', [event]);
+                    await store.ingest('environment:app', [event]);
+                    expect(await Promise.all(updates)).toMatchObject([
+                        { view: 'analytics-live', result: { recentEvents: [{ id: event.id }] } },
+                    ]);
+                    expect(admitTelemetryRead).toHaveBeenCalledOnce();
+                } finally { await observation.dispose(); }
+                await store.ingest('environment:app', [{ id: 'after-close', name: 'checkout', at: Date.now() }]);
+                expect(updates).toHaveLength(1);
+            } finally { await producer.dispose(); }
+        } finally {
+            vi.useRealTimers();
+            lifetime.abort();
+            await store.close();
+            await host.dispose();
+            fixture.close();
+        }
+    });
+
     it('reads one mounted Environment batch and releases its selected push subscriptions', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
@@ -341,6 +395,48 @@ describe('capture demanded Resource through real public Actions', () => {
             await lease.runtime.clear('environment:app');
             expect(invalidations).toBe(1);
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('pushes a fresh live analytics snapshot after a write to the admitted Environment', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const lifetime = new AbortController();
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const admitTelemetryRead = vi.fn(async () => ({
+            environment: { environmentId: 'app' }, collectorMachineId: 'collector', capabilities: { events: true },
+        }));
+        const deploymentDatabases = { admitTelemetryRead } as unknown as PluginServices['deploymentDatabases'];
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        try {
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Resource registration missing');
+            const options = {
+                signal: lifetime.signal, requesterAccount: { accountId: 'requester' },
+                chosenMachine: { machineId: 'collector', installationId: 'installation' },
+                daemonStorage: storage.daemon, deploymentDatabases,
+                context: { kind: 'surface', mountInstanceKey: 'live', launchInput: { view: 'analytics-live',
+                    input: { serverId: 'home', environmentId: 'app' } } },
+                resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+                observeAction: unavailable, readAction: unavailable,
+            } satisfies PluginDynamicResourceInvocationOptionsV1;
+            const producer = await resource.createProducer(options);
+            const invalidate = vi.fn();
+            const watch = await producer.observe(invalidate, options);
+            try {
+                const read = async () => JSON.parse(String(await producer.read(options)));
+                expect(await read()).toMatchObject({ view: 'analytics-live', result: { recentEvents: [] } });
+                const store = localCaptureBackground.analyticsStore({ signal: lifetime.signal, services: { storage } });
+                const event = { id: 'view', name: '$pageview', path: '/first', at: Date.now() };
+                await store.ingest('environment:other', [event]);
+                expect(invalidate).not.toHaveBeenCalled();
+                await store.ingest('environment:app', [event]);
+                expect(invalidate).toHaveBeenCalledOnce();
+                expect(await read()).toMatchObject({ view: 'analytics-live', result: {
+                    recentEvents: [event], activePages: [{ key: '/first', events: 1 }],
+                } });
+                expect(admitTelemetryRead).toHaveBeenCalledOnce();
+            } finally { await watch.dispose(); await producer.dispose(); }
+        } finally { lifetime.abort(); await host.dispose(); fixture.close(); }
     });
 
     it('pushes the latest retained exception without writing Account issue metadata', async () => {

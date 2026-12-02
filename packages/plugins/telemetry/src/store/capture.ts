@@ -166,8 +166,9 @@ function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail
  const result = JSON.stringify({ truncated: true, preview: points.slice(0, low).join('') });
  return result;
 }
+export type CaptureChangeKind = CaptureEvent['kind'] | 'analytics';
 type CapturePartitionChange = {
- kinds: Set<CaptureEvent['kind']>;
+ kinds: Set<CaptureChangeKind>;
  queryDatabaseMembers?: Set<string | undefined>;
 };
 export type CapturePublish = (keys: readonly string[], changes?: ReadonlyMap<string, Readonly<CapturePartitionChange>>) => void;

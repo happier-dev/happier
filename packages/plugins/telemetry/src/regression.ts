@@ -1,10 +1,12 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type DeploymentDatabasesServiceV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
+import type { AnalyticsWindow } from './analytics/types.js';
+import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
@@ -45,6 +47,60 @@ async function readDeploymentSourceLabel(context: PluginInvocationContext, addre
     return result.investigation?.sourceLabel;
 }
 
+type ComparisonInput = ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
+type AnalyticsMeasure = 'events' | 'funnelConversion' | 'product';
+type ProductRead = NonNullable<Awaited<ReturnType<NonNullable<DeploymentDatabasesServiceV1['admitTelemetryRead']>>>['readProductAnalytics']>;
+function isAnalyticsComparison(input: ComparisonInput): input is Extract<ComparisonInput, { measure: { kind: AnalyticsMeasure } }> {
+    return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
+}
+
+async function readProductWindows(context: PluginInvocationContext, input: EnvironmentAddress & { serviceName?: string },
+    kind: Exclude<AnalyticsMeasure, 'product'>, funnel: Awaited<ReturnType<ProductRead>>['funnel'],
+    windows: readonly [Pick<AnalyticsWindow, 'since' | 'until'>, Pick<AnalyticsWindow, 'since' | 'until'>]) {
+    const { environmentId, serviceName } = input;
+    const store = localCaptureBackground.analyticsStore(context);
+    const partition = telemetryPartition(environmentId);
+
+    async function read(window: typeof windows[number]) {
+        const scope = { ...window, partition, serviceName };
+        let value: number | undefined;
+        let reason: string | undefined;
+        if (kind === 'events') {
+            const result = await store.queryTrend({ ...scope, bucketMs: window.until - window.since });
+            value = result.totalEvents;
+            if (value === 0) reason = 'observation_window_empty';
+        } else if (funnel) {
+            const { steps } = await store.queryFunnel({ ...scope, steps: funnel.steps });
+            if (steps[0]?.actors) value = steps.at(-1)?.conversionFromStart;
+            else reason = 'observation_window_empty';
+        } else {
+            reason = 'funnel_definition_required';
+        }
+        const measurements = {
+            measure: kind, unit: kind === 'events' ? '{event}' : '1', basis: 'product_events' as const,
+            ...(value === undefined ? {} : { value }), producers: serviceName ? [{ serviceName }] : [], window,
+            completeness: reason ? 'unknown' as const : 'complete' as const, reasons: reason ? [reason] : [],
+        };
+        const evidence = { status: reason ? 'unknown' : 'up', observedAt: context.invokedAtMs, measurements,
+            evidence: { v: 1, items: [{ source: { kind: 'entry', label: 'Product analytics' },
+                author: { kind: 'process' }, text: reason ?? String(value) }] },
+        } satisfies HealthCheckResultV1;
+        return { measurements, evidence };
+    }
+    return await Promise.all([read(windows[0]), read(windows[1])]);
+}
+
+function compareWindows(
+    basis: { liveDeploymentId: string; previousDeploymentId: string },
+    [before, after]: readonly { measurements: NonNullable<HealthCheckResultV1['measurements']>; evidence: HealthCheckResultV1 }[],
+) {
+    const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements);
+    const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
+    return comparison.status === 'comparable'
+        ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }
+        : { ...evidence, ...comparison };
+}
+
 export const telemetryRegressionActions = {
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), inputSchema: regressionCompareInputSchema,
@@ -56,10 +112,13 @@ export const telemetryRegressionActions = {
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
             const admitted = await admit({ serverId: input.serverId, environmentId: input.environmentId });
             const inconclusive = (reason: string) => ({ status: 'inconclusive' as const, reasons: [reason] });
-            const disabled = keyFlowCapabilityDisabledReason(input.measure, admitted.capabilities);
+            const product = isAnalyticsComparison(input);
+            const analytics = product ? await admitted.readProductAnalytics?.() : undefined;
+            const disabled = product ? (analytics?.eventsEnabled ?? admitted.capabilities.events) === true ? undefined : 'events_disabled'
+                : keyFlowCapabilityDisabledReason(input.measure, admitted.capabilities);
             if (disabled) return inconclusive(disabled);
             const runtime = localCaptureBackground.readRuntime();
-            if (!runtime) return inconclusive('collector_unavailable');
+            if (!product && !runtime) return inconclusive('collector_unavailable');
             const address = { serverId: input.serverId, environmentId: input.environmentId };
             const history = await successfulDeployments(context, address);
             const live = history[0];
@@ -92,18 +151,28 @@ export const telemetryRegressionActions = {
             const basis = { liveDeploymentId: live.id, previousDeploymentId: previous.id };
             if (duration <= 0) return { ...basis, ...inconclusive('observation_window_empty') };
             if (boundary - duration < previous.settledAtMs) return { ...basis, ...inconclusive('previous_window_incomplete') };
-            const selected = { environmentId: input.environmentId, serviceName: input.serviceName, measure: input.measure };
-            const [before, after] = await readKeyFlowWindows(runtime, [
-                { ...selected, since: boundary - duration, until: boundary },
-                { ...selected, since: context.invokedAtMs - duration, until: context.invokedAtMs },
-            ], context);
-            const comparison = compareDatabaseEvidenceWindowsV1(before.measurements, after.measurements);
-            const evidence = { ...basis,
-                before: evaluateKeyFlowWindow(before, undefined, context.invokedAtMs, admitted.collectorMachineId),
-                after: evaluateKeyFlowWindow(after, undefined, context.invokedAtMs, admitted.collectorMachineId) };
-            const result = (comparison.status === 'comparable'
-                ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }
-                : { ...evidence, ...comparison }) satisfies ProtocolSchemaOutput<typeof regressionCompareResultSchema>;
+            const windows = [
+                { since: boundary - duration, until: boundary },
+                { since: context.invokedAtMs - duration, until: context.invokedAtMs },
+            ] as const;
+            if (product && input.measure.kind !== 'events' && !analytics) {
+                throw new PluginError({ code: 'deployment_target_role_unavailable' });
+            }
+            const funnel = analytics?.funnel ?? null;
+            const readProduct = (kind: Exclude<AnalyticsMeasure, 'product'>) =>
+                readProductWindows(context, input, kind, funnel, windows).then(read => compareWindows(basis, read));
+            const result = await (product
+                ? input.measure.kind === 'product'
+                    ? Promise.all([readProduct('events'), readProduct('funnelConversion')])
+                        .then(([events, funnelConversion]) => ({ ...events, funnelConversion }))
+                    : readProduct(input.measure.kind)
+                : readKeyFlowWindows(runtime!, windows.map(window => ({
+                    ...window, environmentId: input.environmentId, serviceName: input.serviceName, measure: input.measure,
+                })), context).then(results => compareWindows(basis, results.map(window => ({
+                    measurements: window.measurements,
+                    evidence: evaluateKeyFlowWindow(window, undefined, context.invokedAtMs, admitted.collectorMachineId),
+                }))))) satisfies ProtocolSchemaOutput<typeof regressionCompareResultSchema>;
+            // The JSON projection only omits undefined optional members from the typed result.
             return projectNativeJsonValueForTransport(result) as typeof result;
         },
     },

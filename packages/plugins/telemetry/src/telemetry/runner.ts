@@ -13,7 +13,11 @@ import { startDatabaseFindingProjection } from './databaseFindings.js';
 
 export interface TelemetryCollectorRunnerContext {
     signal: AbortSignal;
-    services: { storage: { daemon: DaemonDatabaseService }; deploymentTelemetry: DeploymentTelemetryServiceV1 };
+    services: {
+        storage: { daemon: DaemonDatabaseService };
+        deploymentTelemetry: DeploymentTelemetryServiceV1;
+        logger?: BackgroundServiceContext['services']['logger'];
+    };
     /** The full background context; native exception issues use its Account storage and publication services. */
     findings?: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string }>;
     issues?: Readonly<{ account: PluginAccountStorageScope | undefined; publicationBatch: ExceptionIssuePublicationBatch }>;
@@ -47,6 +51,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
         }
         collector = await startTelemetryCollector({ port: deployedAppPort ?? 0, signal: context.signal,
             host: deployedAppPort === undefined ? '127.0.0.1' : '0.0.0.0', runtime: acquisition.runtime,
+            analytics: owner.analyticsStore(context),
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
             onAssignmentsReconciled(assignments) {
@@ -59,6 +64,9 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             onTraceBatchCommitted: (partition, traceIds) => {
                 findings?.tracesCommitted(partition, traceIds);
                 databaseFindings?.tracesCommitted(partition, traceIds);
+            },
+            onAnalyticsUnavailable() {
+                if (!context.signal.aborted) context.services.logger?.warn('Product analytics storage reconciliation is unavailable');
             },
             onEndpointChanged(endpoint) {
                 withdrawEndpoint?.();

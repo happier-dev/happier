@@ -1,8 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent } from '../analytics/uaAndPrivacy.js';
 import { createGunzip } from 'node:zlib';
 import { decodeOtlpRequest, encodeOtlpError, encodeOtlpResponse } from './codec.js';
 import { normalizeOtlpEnvelope, OtlpDecodeError } from './normalization.js';
-import { OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES, type OtlpReceiverOptions } from './types.js';
+import { OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES, type OtlpReceiverOptions, type AnalyticsReceiverOptions } from './types.js';
 
 function failure(response: ServerResponse, status: number, message: string, json: boolean): void {
     response.statusCode = status;
@@ -56,21 +60,96 @@ function readBody(request: IncomingMessage, compressed: boolean, maximumBytes: n
     });
 }
 
+function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number,
+    enqueue: (consume: () => Promise<void>) => Promise<void>) {
+    const visitorHash = createDailyAnalyticsVisitorHash();
+    return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
+        const origin = request.headers.origin;
+        response.setHeader('vary', 'Origin');
+        if (request.method === 'OPTIONS') {
+            if (!origin || !analytics.allowsOrigin(origin)) return failure(response, 403, 'Origin is not assigned', true);
+            response.setHeader('access-control-allow-origin', origin);
+            response.setHeader('access-control-allow-methods', 'POST');
+            response.setHeader('access-control-allow-headers', 'authorization, content-type');
+            response.writeHead(204).end();
+            return;
+        }
+        if (request.method !== 'POST') {
+            response.setHeader('allow', 'POST, OPTIONS');
+            return failure(response, 405, 'Product events require POST', true);
+        }
+        try {
+            const admitted = await analytics.admit(request, url.searchParams.get('key'));
+            if (!admitted.accepted) return failure(response, admitted.status, admitted.message, true);
+            if (admitted.context.origin) response.setHeader('access-control-allow-origin', admitted.context.origin);
+            const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
+            const encoding = request.headers['content-encoding'];
+            if ((contentType !== 'application/json' && contentType !== 'text/plain') ||
+                (encoding !== undefined && encoding !== 'identity' && encoding !== 'gzip')) {
+                return failure(response, 415, 'Unsupported product event content type or encoding', true);
+            }
+            await enqueue(async () => {
+                if (response.destroyed) return;
+                const body = await readBody(request, encoding === 'gzip', maxBytes);
+                let value: unknown;
+                try { value = JSON.parse(Buffer.from(body).toString('utf8')); }
+                catch { return failure(response, 400, 'Invalid product event JSON', true); }
+                const batch = AnalyticsIngestBatchV1Schema.safeParse(value);
+                if (!batch.success) return failure(response, 400, 'Invalid product event batch', true);
+                const now = Date.now();
+                const ua = request.headers['user-agent'];
+                const dimensions = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : {};
+                const ip = request.socket.remoteAddress;
+                const { partition } = admitted.context;
+                const pseudonym = ip && admitted.context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
+                const events = batch.data.events.map(event => ({
+                    ...event, ...dimensions, id: event.id ?? randomUUID(), at: Math.min(event.at ?? now, now),
+                    path: event.path?.split(/[?#]/u, 1)[0] ?? null,
+                    referrer: event.referrer?.split(/[?#]/u, 1)[0] ?? null,
+                    actorId: event.actorId ?? pseudonym ?? null,
+                }));
+                if (!admitted.context.isAssigned()) return failure(response, 503, 'Product event assignment is unavailable', true);
+                const result = await analytics.ingest(partition, events);
+                response.setHeader('content-type', 'application/json');
+                response.end(JSON.stringify(result));
+            });
+        } catch (error) {
+            if (response.destroyed) return;
+            if (isPluginError(error) && error.code === 'daemon_database_quota_exceeded') {
+                return failure(response, 507, 'collector storage full', true);
+            }
+            failure(response, error instanceof OtlpPayloadTooLargeError ? 413 : error instanceof OtlpDecodeError ? 400 : 503,
+                error instanceof OtlpDecodeError ? error.message : 'Product event ingestion failed', true);
+        }
+    };
+}
+
 export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<Context>) {
     // Keep at most one authenticated payload resident, independently of the SQLite writer.
     let payloads = Promise.resolve();
+    const enqueue = (consume: () => Promise<void>) => {
+        const operation = payloads.then(consume);
+        payloads = operation.catch(() => {});
+        return operation;
+    };
+    const analytics = options.analytics && createAnalyticsRequestHandler(options.analytics,
+        options.maximumRequestBytes ?? OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES, enqueue);
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+        if (analytics && (request.url === '/v1/analytics/events' || request.url?.startsWith('/v1/analytics/events?'))) {
+            await analytics(request, response, new URL(request.url, 'http://localhost'));
+            return;
+        }
         const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
         const json = contentType !== 'application/x-protobuf';
         const signal = request.url === '/v1/traces' ? 'traces' : request.url === '/v1/logs' ? 'logs' : request.url === '/v1/metrics' ? 'metrics' : undefined;
         if (!signal) { failure(response, 404, 'Unknown OTLP signal', json); return; }
         if (request.method !== 'POST') { response.setHeader('allow', 'POST'); failure(response, 405, 'OTLP requires POST', json); return; }
-        if (contentType !== 'application/json' && contentType !== 'application/x-protobuf') { failure(response, 415, 'Unsupported OTLP content type', json); return; }
-        const encoding = request.headers['content-encoding'];
-        if (encoding !== undefined && encoding !== 'identity' && encoding !== 'gzip') { failure(response, 415, 'Unsupported OTLP content encoding', json); return; }
         try {
             const admission = options.admit ? await options.admit(request, signal) : { accepted: true as const, context: options.context };
             if (!admission.accepted) { failure(response, admission.status, admission.message, json); return; }
+            if (contentType !== 'application/json' && contentType !== 'application/x-protobuf') { failure(response, 415, 'Unsupported OTLP content type', json); return; }
+            const encoding = request.headers['content-encoding'];
+            if (encoding !== undefined && encoding !== 'identity' && encoding !== 'gzip') { failure(response, 415, 'Unsupported OTLP content encoding', json); return; }
             const consume = async () => {
                 if (response.destroyed) return;
                 const refusal = options.checkWriter?.(admission.context);
@@ -84,11 +163,8 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
                 response.setHeader('content-type', json ? 'application/json' : 'application/x-protobuf');
                 response.end(encodeOtlpResponse(signal, rejected, result.message ?? batch.rejectionMessage ?? (rejected > 0 ? 'Invalid telemetry records were rejected' : undefined), json));
             };
-            if (options.checkWriter) {
-                const operation = payloads.then(consume);
-                payloads = operation.catch(() => {});
-                await operation;
-            } else await consume();
+            if (options.checkWriter) await enqueue(consume);
+            else await consume();
         } catch (error) {
             if (response.destroyed) return;
             failure(response, error instanceof OtlpPayloadTooLargeError ? 413 : error instanceof OtlpDecodeError ? 400 : 503,

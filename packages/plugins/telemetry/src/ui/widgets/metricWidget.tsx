@@ -9,13 +9,16 @@ import {
   HappierDataMetric,
   PaneHeaderContent,
   Stack,
+  Text,
   defineUiSurface,
   usePluginTheme,
   usePluginTranslation,
   useSurfaceContext,
+  type HappierSeries,
 } from '@happier-dev/plugin-ui';
 
 import {
+  HOUR_MS,
   TELEMETRY_WIDGET_RANGE_MS,
   formatTelemetryMetric,
   formatTelemetryRoute,
@@ -26,14 +29,11 @@ import {
   readTelemetryWidgetSeries,
   telemetryWidgetComparedMeasure,
   telemetryWidgetMeasure,
-  type TelemetryWidgetMetricV1,
   type TelemetryWidgetRangeV1,
-  type TelemetryWidgetRouteV1,
 } from './telemetryWidgetModel.js';
 import {
   TelemetryWidgetQuiet,
   useTelemetryWidgetRead,
-  type TelemetryWidgetReader,
 } from './useTelemetryWidgetRead.js';
 import {
   TelemetryWidgetLine,
@@ -47,41 +47,17 @@ const LINE_HEIGHT = 44;
 
 type Translate = ReturnType<typeof usePluginTranslation>;
 
-/** The metric's own name, as the setup's Metric field lists it. */
-export function telemetryMetricLabel(
-  metric: TelemetryWidgetMetricV1,
-  text: Translate,
-): string {
-  switch (metric) {
-    case 'p95':
-      return text('plugins.telemetry.widgets.metric.p95', 'p95 request time');
-    case 'p50':
-      return text(
-        'plugins.telemetry.widgets.metric.p50',
-        'Median request time',
-      );
-    case 'errorRate':
-      return text('plugins.telemetry.widgets.metric.errorRate', 'Error rate');
-    case 'requests':
-      return text('plugins.telemetry.widgets.metric.requests', 'Requests');
-    case 'heap':
-      return text('plugins.telemetry.widgets.metric.heap', 'Heap used');
-  }
-}
-
-/** Use the collector's first matching service in its established endpoint order. */
-async function readMetricService(
-  reader: TelemetryWidgetReader,
-  route: TelemetryWidgetRouteV1 | null,
-): Promise<string | null> {
-  return (await reader.endpoints(1, route ? { route } : undefined))[0]?.serviceName ?? null;
-}
-
 function rangeLabel(range: TelemetryWidgetRangeV1, text: Translate): string {
   return range === '7d'
     ? text('plugins.telemetry.widgets.last7d', 'last 7 days')
     : text('plugins.telemetry.widgets.last24h', 'last 24 h');
 }
+
+type MetricRead = Readonly<{
+  value: number | null;
+  series: HappierSeries | null;
+  before: number | null;
+}>;
 
 export function TelemetryMetricWidget(
   props: Readonly<{ launchInput: unknown }>,
@@ -96,25 +72,52 @@ export function TelemetryMetricWidget(
     [launchKey],
   );
   const { metric, range, route, show } = inputs;
-  const { state, caption, retry } = useTelemetryWidgetRead({
+  const { state, caption, retry } = useTelemetryWidgetRead<MetricRead>({
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],
-    readKey: JSON.stringify([metric, route]),
+    readKey: JSON.stringify([metric.value, route]),
     read: async (reader) => {
-      const service = await readMetricService(reader, route);
+      if (metric.source === 'funnel') {
+        const funnel = await reader.funnel();
+        return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, before: null };
+      }
+      if (metric.source === 'trend') {
+        // Both widget ranges use hourly buckets, like the Product tab.
+        const trend = await reader.eventsTrend({
+          bucketMs: HOUR_MS,
+          ...('event' in metric ? { event: metric.event } : {}),
+        });
+        return {
+          value: metric.field === 'uniqueActors' ? trend.uniqueActors : trend.totalEvents,
+          series: trend.buckets.length < 2 ? null : {
+            id: metric.value,
+            label: metric.label,
+            points: trend.buckets.map((bucket) => ({
+              id: String(bucket.at), x: bucket.at, y: bucket[metric.field],
+            })),
+          },
+          before: null,
+        };
+      }
+      // Capture metrics are scoped to the collector's first matching service.
+      const service = (await reader.endpoints(1, route ? { route } : undefined))[0]?.serviceName;
       if (!service) throw new TelemetryWidgetQuiet();
-      const compared = telemetryWidgetComparedMeasure(metric, route);
+      const compared = telemetryWidgetComparedMeasure(metric.value, route);
       // The comparison is a fact under the number: when it cannot be read, the number still stands alone.
       const [read, before] = await Promise.all([
-        reader.metrics(service, telemetryWidgetMeasure(metric, route)),
+        reader.metrics(service, telemetryWidgetMeasure(metric.value, route)),
         compared === null
           ? Promise.resolve(null)
           : reader.compare(service, compared).then(readComparedBeforeValue, () => null),
       ]);
-      return { read, before };
+      return {
+        value: readMetricValue(metric.value, read),
+        series: readTelemetryWidgetSeries(read, metric.value, intervalMetricValue(metric.value)),
+        before,
+      };
     },
   });
-  const label = telemetryMetricLabel(metric, text);
+  const label = text(`plugins.telemetry.widgets.metric.${metric.value}`, metric.label);
   // The route leads the frame's source line ("POST /checkout · billing-api · Production").
   const sourceLine = route === null ? caption
     : caption === null ? formatTelemetryRoute(route) : `${formatTelemetryRoute(route)} · ${caption}`;
@@ -124,27 +127,10 @@ export function TelemetryMetricWidget(
     const room = Math.max(LINE_HEIGHT, Math.floor(event.nativeEvent.layout.height));
     setLineHeight((previous) => (previous === room ? previous : room));
   }, []);
-  const shown = React.useMemo(
-    () =>
-      state.kind !== 'ready'
-        ? null
-        : {
-            value: readMetricValue(metric, state.data.read),
-            series: readTelemetryWidgetSeries(
-              state.data.read,
-              metric,
-              intervalMetricValue(metric),
-            ),
-            comparison:
-              state.data.before === null
-                ? null
-                : text(
-                    'plugins.telemetry.widgets.metric.beforeDeploy',
-                    'was {value} before the last deploy',
-                  ).replace('{value}', formatTelemetryMetric(metric, state.data.before, locale)),
-          },
-    [metric, state, text, locale],
-  );
+  const comparison = state.kind === 'ready' && state.data.before !== null
+    ? text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
+      .replace('{value}', formatTelemetryMetric(metric.value, state.data.before, locale))
+    : null;
   return (
     <Stack testID={TEST_ID} gap="small" grow>
       {/* The frame is titled by the metric it shows ("p95 request time"), not "Metric". */}
@@ -153,10 +139,8 @@ export function TelemetryMetricWidget(
         {...(sourceLine === null ? {} : { caption: sourceLine })}
         line={[rangeLabel(range, text)]}
       />
-      {state.kind !== 'ready' || shown === null ? (
-        state.kind === 'ready' ? null : (
-          <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} />
-        )
+      {state.kind !== 'ready' ? (
+        <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} />
       ) : (
         <>
           <TelemetryWidgetStale state={state} retry={retry} testID={TEST_ID} />
@@ -166,15 +150,20 @@ export function TelemetryMetricWidget(
               size="stat"
               label={label}
               testID={`${TEST_ID}.value`}
-              value={formatTelemetryMetric(metric, shown.value, locale)}
-              {...(shown.comparison === null ? {} : { caption: shown.comparison })}
+              value={formatTelemetryMetric(metric.value, state.data.value, locale)}
+              {...(comparison === null ? {} : { caption: comparison })}
             />
           )}
           {/* The line takes the room under the figure, as the Machine metric's chart fills its card (lab p7Surfaces home). */}
-          {show === 'number' ? null : (
+          {metric.source === 'funnel' && show === 'chart' ? (
+            <Text tone="secondary" value={text(
+              'plugins.telemetry.widgets.metric.funnelNoTrend',
+              'Funnel conversion is available as a number.',
+            )} />
+          ) : show === 'number' || metric.source === 'funnel' ? null : (
             <Stack grow justify="flex-end" gap="none" onLayout={onLineRoomLayout}>
               <TelemetryWidgetLine
-                series={shown.series}
+                series={state.data.series}
                 variant="area"
                 height={lineHeight}
                 testID={`${TEST_ID}.line`}

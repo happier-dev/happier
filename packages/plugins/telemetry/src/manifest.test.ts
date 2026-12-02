@@ -6,6 +6,26 @@ import { describe, expect, it } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Telemetry plugin manifest', () => {
+  it('contributes Insights to the App Rail with its own column and bundled renderers', async () => {
+    const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
+    const entries = projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(PLUGIN_MANIFEST));
+    const page = entries['surfacePlacement:happier.telemetry:insights'];
+    expect(page).toMatchObject({
+      binding: { kind: 'destination', container: 'appPage', targetKind: 'app' },
+      display: { placement: { kind: 'rail' } },
+      column: { renderer: { contributionId: 'insights-column' } },
+    });
+    const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
+      exports: Readonly<Record<string, string>>;
+    };
+    for (const id of ['insights-page', 'insights-column']) {
+      const renderer = PLUGIN_MANIFEST.contributes.ui.renderers.find(candidate => candidate.id === id);
+      expect(renderer?.kind).toBe('reactNative');
+      if (renderer?.kind === 'reactNative') expect(packageJson.exports[`./happier-plugin-ui/${renderer.artifact}`]).toBeDefined();
+    }
+  });
+
   it('offers a cold default-off Requests field on Services through the existing Resource', async () => {
     const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
     const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');

@@ -16,6 +16,9 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+  TELEMETRY_ANALYTICS_SCHEMAS_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   type TelemetryMetricsReadInputV1,
@@ -45,6 +48,15 @@ const COMPARE_ACTION = Object.freeze({
   pluginId: TELEMETRY_PLUGIN_ID,
   localId: databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
 });
+const EVENTS_TREND_ACTION = Object.freeze({
+  pluginId: TELEMETRY_PLUGIN_ID,
+  localId: databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1),
+});
+const FUNNEL_READ_ACTION = Object.freeze({
+  pluginId: TELEMETRY_PLUGIN_ID,
+  localId: databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1),
+});
+const { trend, funnelRead } = TELEMETRY_ANALYTICS_SCHEMAS_V1;
 
 export type TelemetryWidgetFailureV1 = Readonly<{
   code: string;
@@ -71,6 +83,10 @@ export type TelemetryWidgetReader = Readonly<{
     serviceName: string,
     measure: Exclude<TelemetryMetricsReadInputV1['measure'], { kind: 'http' }>,
   ) => Promise<unknown>;
+  eventsTrend: (
+    selection: Pick<ReturnType<typeof trend.input.parse>, 'bucketMs' | 'event'>,
+  ) => Promise<ReturnType<typeof trend.result.parse>>;
+  funnel: () => Promise<ReturnType<typeof funnelRead.result.parse>>;
 }>;
 
 export type TelemetryWidgetReadState<T> =
@@ -152,6 +168,8 @@ export function useTelemetryWidgetRead<T>(
     useExecutePluginAction(ENDPOINTS_ACTION);
   const { execute: executeMetrics } = useExecutePluginAction(METRICS_ACTION);
   const { execute: executeCompare } = useExecutePluginAction(COMPARE_ACTION);
+  const { execute: executeEventsTrend } = useExecutePluginAction(EVENTS_TREND_ACTION);
+  const { execute: executeFunnel } = useExecutePluginAction(FUNNEL_READ_ACTION);
   const [state, setState] = React.useState<TelemetryWidgetReadState<T>>({
     kind: 'loading',
   });
@@ -215,6 +233,14 @@ export function useTelemetryWidgetRead<T>(
             { signal },
           ),
         ),
+      eventsTrend: async (selection) =>
+        trend.result.parse(settle<unknown>(
+          await executeEventsTrend({ serverId, environmentId, ...window, ...selection }, { signal }),
+        )),
+      funnel: async () =>
+        funnelRead.result.parse(settle<unknown>(
+          await executeFunnel({ serverId, environmentId, ...window }, { signal }),
+        )),
     };
     readRef.current(reader).then(
       (data) => {

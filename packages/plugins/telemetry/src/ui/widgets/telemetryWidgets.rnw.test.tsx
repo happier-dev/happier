@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+import {
+  TELEMETRY_ANALYTICS_SCHEMAS_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  databaseActionLocalIdV1,
+} from '@happier-dev/database-protocol';
 import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -6,6 +12,7 @@ import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
+  type PluginUiTestkitExecuteActionInput,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,8 +29,14 @@ import { renderSurface as renderSlowestRoutes } from './slowestRoutesWidget.js';
 
 const ENVIRONMENT = { serverId: 'home-1', environmentId: 'env-production' };
 const HOUR = 3_600_000;
+const TREND_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1);
+const FUNNEL_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
 
-type Call = Readonly<{ localId: string; input: Record<string, unknown> }>;
+type Call = Readonly<{
+  action: PluginUiTestkitExecuteActionInput['action'];
+  localId: string;
+  input: Record<string, unknown>;
+}>;
 type Answer = (localId: string, input: Record<string, unknown>) => JsonValue;
 
 const ENVIRONMENTS = {
@@ -139,7 +152,7 @@ async function mount(
       handlers: {
         executeAction: async ({ action, input }) => {
           const localId = typeof action === 'string' ? action : action.localId;
-          calls.push({ localId, input: input as Record<string, unknown> });
+          calls.push({ action, localId, input: input as Record<string, unknown> });
           return answer(localId, input as Record<string, unknown>);
         },
       },
@@ -260,6 +273,76 @@ describe('Metric widget', () => {
     expect((metrics.until as number) - (metrics.since as number)).toBe(
       7 * 24 * HOUR,
     );
+  });
+
+  it.each([
+    { metric: 'visitors', label: 'Unique visitors', event: undefined, total: '12' },
+    { metric: 'pageviews', label: 'Pageviews', event: '$pageview', total: '29' },
+    { metric: 'events', label: 'Events', event: undefined, total: '29' },
+  ])('reads $metric directly from the Environment analytics trend', async ({ metric, label, event, total }) => {
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric, range: '7d', route: { method: 'GET', route: '/shop' } },
+      (action, input) => {
+        if (action !== TREND_LOCAL_ID) {
+          return okAnswer({ p95Ms: 412 })(action, input);
+        }
+        const { since, bucketMs } = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.parse(input);
+        return TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({
+          totalEvents: 29,
+          uniqueActors: 12,
+          buckets: [
+            { at: since, events: 16, uniqueActors: 9 },
+            { at: since + bucketMs, events: 13, uniqueActors: 8 },
+          ],
+        });
+      },
+    );
+    expect(calls.map((call) => call.localId).sort()).toEqual([
+      'deployments.environments.list',
+      TREND_LOCAL_ID,
+    ]);
+    const trend = calls.find((call) => call.localId === TREND_LOCAL_ID)!;
+    expect(trend.action).toEqual({ pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID });
+    const operand = trend.input;
+    expect(operand).toEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number), bucketMs: HOUR,
+      ...(event === undefined ? {} : { event }) });
+    expect(Number(operand.until) - Number(operand.since)).toBe(7 * 24 * HOUR);
+    await expect(page.getByRole('group', { name: `${label}: ${total}` })).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).not.toBeNull();
+  });
+
+  it('shows the last step conversion for the configured Environment funnel without inventing a time series', async () => {
+    const steps = [{ event: '$pageview' }, { event: 'signup' }, { event: 'purchase' }];
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric: 'funnelConversion', range: '24h' },
+      (action, input) => {
+        if (action !== FUNNEL_LOCAL_ID) {
+          return okAnswer({ p95Ms: 412 })(action, input);
+        }
+        TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.input.parse(input);
+        return TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.parse({
+          definition: { revision: 1, steps },
+          steps: [
+            { index: 0, event: '$pageview', actors: 20, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+            { index: 1, event: 'signup', actors: 10, conversionFromStart: 0.5, dropoffFromPrevious: 0.5, medianSecondsFromPrevious: 30 },
+            { index: 2, event: 'purchase', actors: 4, conversionFromStart: 0.2, dropoffFromPrevious: 0.6, medianSecondsFromPrevious: 60 },
+          ],
+        });
+      },
+    );
+    expect(calls.map((call) => call.localId).sort()).toEqual([
+      'deployments.environments.list',
+      FUNNEL_LOCAL_ID,
+    ]);
+    const funnel = calls.find((call) => call.localId === FUNNEL_LOCAL_ID)!;
+    expect(funnel.action).toEqual({ pluginId: 'happier.telemetry', localId: FUNNEL_LOCAL_ID });
+    const operand = funnel.input;
+    expect(operand).toEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number) });
+    expect(Number(operand.until) - Number(operand.since)).toBe(24 * HOUR);
+    await expect(page.getByRole('group', { name: 'Funnel conversion: 20%' })).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).toBeNull();
   });
 });
 

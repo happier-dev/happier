@@ -10,9 +10,9 @@ import { captureSourcePartition } from './partition.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import { captureMigrations } from './store/capture.js';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
+import { TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { PLUGIN_MANIFEST as workbenchManifest, plugin as workbenchPlugin } from '../../database-workbench/src/manifest.js';
 import { buildDatabaseFindingBriefV1 } from '../../database-workbench/src/insights/findingBrief.js';
-import { TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 const source = {
   kind: 'worktree' as const,
@@ -83,15 +83,18 @@ function memoryAccountStorage(): Readonly<{
 
 async function setup(canClear = false) {
   const fixture = createCaptureSqliteFixture(),
+    analyticsFixture = createCaptureSqliteFixture(),
     lifetime = new AbortController();
   for (const migration of captureMigrations) await migration.up(fixture.db);
+  for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(analyticsFixture.db);
   const account = memoryAccountStorage();
   const storage = {
-    daemon: { database: async () => fixture.db },
+    daemon: { database: async (name: string) => name === 'analytics' ? analyticsFixture.db : fixture.db },
     account: account.storage,
   } as unknown as PluginServices['storage'];
   let telemetryReads = 0;
   let assignmentStamped: boolean | undefined;
+  let events = false;
   const deploymentDatabases = {
     async admitTelemetryClear() {
       if (!canClear) throw new PluginError({ code: 'source_access_denied' });
@@ -101,7 +104,7 @@ async function setup(canClear = false) {
       return {
         environment: { serverId: 'home', environmentId: 'app', revision: 1 },
         collectorMachineId: 'machine',
-        capabilities: { queries: true, traces: true, appLlmCost: true },
+        capabilities: { queries: true, traces: true, appLlmCost: true, events },
         assignmentStamped,
       };
     },
@@ -120,12 +123,15 @@ async function setup(canClear = false) {
     lease,
     host,
     account,
+    analytics: localCaptureBackground.analyticsStore({ signal: lifetime.signal, services: { storage } }),
     telemetryReads: () => telemetryReads,
     setAssignmentStamped(value: boolean) { assignmentStamped = value; },
+    enableEvents() { events = true; },
     async close() {
       lifetime.abort();
       await host.dispose();
       await lease.release();
+      analyticsFixture.close();
       fixture.close();
     },
   };
@@ -468,6 +474,9 @@ describe('R2-A3 local capture Source/project admission through the real manifest
       const mine = captureSourcePartition(source, 'alice'),
         theirs = captureSourcePartition(source, 'bob');
       const shared = captureSourcePartition(environment, undefined);
+      const other = 'environment:other';
+      await f.analytics.ingest(shared, [{ id: 'one', name: 'buy', at: 1 }]);
+      await f.analytics.ingest(other, [{ id: 'one', name: 'buy', at: 1 }]);
       await f.lease.runtime.store.write([
         { id: 'a', worktree: mine, kind: 'query', source: 'wire', at: 1 },
         { id: 'b', worktree: theirs, kind: 'query', source: 'wire', at: 1 },
@@ -505,6 +514,8 @@ describe('R2-A3 local capture Source/project admission through the real manifest
           limit: 10,
         }),
       ).toHaveLength(canClear ? 0 : 1);
+      expect(await f.analytics.lastSampleAt(shared)).toBe(canClear ? null : 1);
+      expect(await f.analytics.lastSampleAt(other)).toBe(1);
     } finally {
       await f.close();
     }
@@ -531,6 +542,11 @@ describe('R2-A3 local capture Source/project admission through the real manifest
       await expect(status()).resolves.toMatchObject({ environmentReadiness: 'redeploy_required', lastReceivedAt: 1_000 });
       f.setAssignmentStamped(true);
       await expect(status()).resolves.toMatchObject({ environmentReadiness: 'receiving', lastReceivedAt: 1_000 });
+      f.enableEvents();
+      await expect(status()).resolves.toMatchObject({ capabilityLastSampleAt: { events: null } });
+      await f.analytics.ingest(partition, [{ id: 'events', name: 'buy', at: 3_000 }]);
+      await expect(status()).resolves.toMatchObject({ environmentReadiness: 'receiving', lastReceivedAt: 3_000,
+        capabilityLastSampleAt: { events: 3_000 } });
     } finally {
       await f.close();
     }

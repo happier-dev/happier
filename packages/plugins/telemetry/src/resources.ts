@@ -8,6 +8,7 @@ import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFiel
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground, type createCaptureBackgroundOwner } from './background.js';
 import { captureSourcePartition } from './partition.js';
+import { requireProductEvents } from './analytics/actions.js';
 import { createCaptureSelectedSourceReaders, type AdmittedCaptureSource } from './actions.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { readTelemetryEnvironmentMetrics, readTelemetryMetricsOverview } from './health.js';
@@ -111,6 +112,35 @@ async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exc
     }
 }
 
+async function createLiveAnalyticsProducer(context: ResourceContext, input: unknown,
+    subscribe: ReturnType<typeof createCaptureBackgroundOwner>['subscribe']) {
+    const { serverId, environmentId } = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.live.input.parse(input);
+    const admit = context.deploymentDatabases?.admitTelemetryRead;
+    if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+    const admitted = await admit({ serverId, environmentId });
+    requireProductEvents(admitted.capabilities);
+    const databaseService = context.daemonStorage?.database;
+    if (!databaseService) return unavailable();
+    const store = localCaptureBackground.analyticsStore({ signal: context.signal,
+        services: { storage: { daemon: { database: databaseService } } } });
+    const partition = telemetryPartition(admitted.environment.environmentId);
+    context.signal.throwIfAborted();
+    let invalidate: (() => void) | undefined;
+    const stop = subscribe([partition], () => invalidate?.(), { kinds: ['analytics'] });
+    return {
+        async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
+            invocation.signal.throwIfAborted();
+            const result = await store.queryLive({ partition, until: Date.now() + 1 });
+            return JSON.stringify({ view: 'analytics-live', result });
+        },
+        observe(callback: () => void) {
+            invalidate = callback;
+            return { dispose() { if (invalidate === callback) invalidate = undefined; } };
+        },
+        async dispose() { invalidate = undefined; stop(); await store.close(); },
+    };
+}
+
 type RollingCaptureDemand = Extract<database.DatabaseCaptureResourceInputV1,
     { view: keyof typeof database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1 }>;
 
@@ -181,7 +211,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
             if (context.context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
             const serviceInput = PluginServiceListFieldResourceInputV1Schema.safeParse(context.context.launchInput);
             if (serviceInput.success) return await createServiceColumnProducer(context, serviceInput.data, options.subscribe);
-            const capture = database.DatabaseCaptureResourceInputV1Schema.parse(context.context.launchInput);
+            const launch = context.context.launchInput;
+            if (launch && typeof launch === 'object' && 'view' in launch && launch.view === 'analytics-live') {
+                return await createLiveAnalyticsProducer(context, 'input' in launch ? launch.input : undefined, options.subscribe);
+            }
+            const capture = database.DatabaseCaptureResourceInputV1Schema.parse(launch);
             const follow = capture?.view === 'status' && capture.input.source.kind === 'environment'
                 ? { kind: 'status' as const, input: capture }
                 : capture.view === 'queries' && capture.input.databaseTarget && capture.windowMs === undefined

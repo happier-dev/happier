@@ -7,7 +7,8 @@ import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChan
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { bindLocalCapture } from './launch.js';
 import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
-import { captureDatabaseDefinition, type CaptureEvent, type CapturePublish } from './store/capture.js';
+import { captureDatabaseDefinition, type CaptureChangeKind, type CapturePublish } from './store/capture.js';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analytics/sqliteStore.js';
 import { readCapturePreference, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
@@ -22,8 +23,8 @@ type LocalCaptureBinding = LocalCaptureProject & {
  restartRequired?: true;
 };
 type PartitionListener = () => void;
-type CaptureSubscription = Readonly<{ kinds: readonly CaptureEvent['kind'][]; databaseMember?: DatabaseWorktreeTargetV1 }>;
-type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureEvent['kind'][]; databaseMemberKey?: string }>;
+type CaptureSubscription = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMember?: DatabaseWorktreeTargetV1 }>;
+type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMemberKey?: string }>;
 type CaptureRuntimeContext = { signal: AbortSignal; services: { storage: { daemon: Pick<DaemonDatabaseService, 'database'>; account?: PluginAccountStorageScope } } };
 type RunningCapture = {
  runtime: CaptureRuntime;
@@ -62,6 +63,22 @@ export function createCaptureBackgroundOwner() {
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
   publish(change.keys);
  } };
+ const publishAnalytics = (partition: string) => publish([partition], new Map([[partition, { kinds: new Set(['analytics']) }]]));
+ const analyticsDefinition = { ...analyticsDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
+  for (const partition of change.keys) publishAnalytics(partition);
+ } };
+ function analyticsStore(context: CaptureRuntimeContext) {
+  let opened: Promise<DaemonDatabase> | undefined;
+  const active = () => opened ??= context.services.storage.daemon.database('analytics', {
+   ...analyticsDefinition, signal: context.signal,
+  }).catch((error: unknown) => { opened = undefined; throw error; });
+  const database: DaemonDatabase = {
+   query: async (...args) => (await active()).query(...args),
+   execute: async (...args) => (await active()).execute(...args),
+   transaction: async (...args) => (await active()).transaction(...args),
+  };
+  return createSqliteAnalyticsStore(database, publishAnalytics);
+ }
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
   const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal };
   if (!shared) {
@@ -145,6 +162,8 @@ export function createCaptureBackgroundOwner() {
  };
  return {
   databaseDefinition,
+  analyticsDatabaseDefinition: analyticsDefinition,
+  analyticsStore,
   acquireRuntime,
   async readEnabled(scope: CaptureProjectScope): Promise<boolean> { return await readCapturePreference(running?.accountStorage, scope); },
   readWorktreeLaunchStatus(partition: string): { preparing?: true; restartRequired?: true } {

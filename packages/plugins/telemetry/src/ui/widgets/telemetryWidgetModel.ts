@@ -6,6 +6,12 @@
 
 import type { TelemetryMetricsReadInputV1, TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import { formatCaptureShare, formatHappierDuration, type HappierSeries } from '@happier-dev/plugin-ui';
+import {
+  DEFAULT_TELEMETRY_WIDGET_METRIC,
+  TELEMETRY_WIDGET_METRICS,
+  type TelemetryCaptureMetric,
+  type TelemetryWidgetMetricDefinition,
+} from '../../widgetMetrics.js';
 
 export const TELEMETRY_PLUGIN_ID = 'happier.telemetry';
 
@@ -15,19 +21,14 @@ export type TelemetryWidgetEnvironmentV1 = Readonly<{
   environmentId: string;
 }>;
 
-export type TelemetryWidgetMetricV1 =
-  | 'p95'
-  | 'p50'
-  | 'errorRate'
-  | 'requests'
-  | 'heap';
+export type TelemetryWidgetMetricV1 = TelemetryCaptureMetric;
 export type TelemetryWidgetRangeV1 = '24h' | '7d';
 /** What the Metric card draws: its number with the line under it (the default), or only one of them. */
 export type TelemetryWidgetShowV1 = 'numberAndChart' | 'number' | 'chart';
 /** One served route, as the `deployments.environments.telemetry.routes` option source writes it. */
 export type TelemetryWidgetRouteV1 = Readonly<{ method: string; route: string }>;
 
-const HOUR_MS = 3_600_000;
+export const HOUR_MS = 3_600_000;
 export const TELEMETRY_WIDGET_RANGE_MS: Readonly<
   Record<TelemetryWidgetRangeV1, number>
 > = Object.freeze({
@@ -48,7 +49,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 /** The widget's bindings, as the host hands them to the mounted body. Anything unreadable is unbound. */
 export function readTelemetryWidgetInputs(launchInput: unknown): Readonly<{
   environment: TelemetryWidgetEnvironmentV1 | null;
-  metric: TelemetryWidgetMetricV1;
+  metric: TelemetryWidgetMetricDefinition;
   range: TelemetryWidgetRangeV1;
   /** The route the metric is read for; null reads the whole service. Only request time and errors have one. */
   route: TelemetryWidgetRouteV1 | null;
@@ -58,29 +59,23 @@ export function readTelemetryWidgetInputs(launchInput: unknown): Readonly<{
   const environment = readRecord(input?.environment);
   const serverId = readText(environment?.serverId);
   const environmentId = readText(environment?.environmentId);
-  const metric = input?.metric;
+  const metric = TELEMETRY_WIDGET_METRICS.find(({ value }) => value === input?.metric)
+    ?? DEFAULT_TELEMETRY_WIDGET_METRIC;
   const selected = readRecord(input?.route);
   const method = readText(selected?.method);
   const route = readText(selected?.route);
-  const read: TelemetryWidgetMetricV1 =
-    metric === 'p50' ||
-    metric === 'errorRate' ||
-    metric === 'requests' ||
-    metric === 'heap'
-      ? metric
-      : 'p95';
   return {
     environment: serverId && environmentId ? { serverId, environmentId } : null,
-    metric: read,
+    metric,
     range: input?.range === '7d' ? '7d' : '24h',
-    route: method && route && telemetryMetricHasRoute(read) ? { method, route } : null,
+    route: method && route && telemetryMetricHasRoute(metric.value) ? { method, route } : null,
     show: input?.show === 'number' || input?.show === 'chart' ? input.show : 'numberAndChart',
   };
 }
 
 /** Request time and error rate are measured per route; request rate and heap are the whole service's. */
-export function telemetryMetricHasRoute(
-  metric: TelemetryWidgetMetricV1,
+function telemetryMetricHasRoute(
+  metric: TelemetryWidgetMetricDefinition['value'],
 ): metric is 'p95' | 'p50' | 'errorRate' {
   return metric === 'p95' || metric === 'p50' || metric === 'errorRate';
 }
@@ -220,9 +215,9 @@ export function intervalMetricValue(
   return (interval) => interval.value;
 }
 
-/** "412 ms", "1.42 s", "2.4%", "3.3/s", "182 MB"; null is "—". */
+/** Format the selected metric in its own unit; null is "—". */
 export function formatTelemetryMetric(
-  metric: TelemetryWidgetMetricV1,
+  metric: TelemetryWidgetMetricDefinition['value'],
   value: number | null,
   locale: string | undefined,
 ): string {
@@ -232,7 +227,7 @@ export function formatTelemetryMetric(
       maximumFractionDigits: fractionDigits,
       minimumFractionDigits: 0,
     }).format(input);
-  if (metric === 'errorRate') return formatCaptureShare(value, locale);
+  if (metric === 'errorRate' || metric === 'funnelConversion') return formatCaptureShare(value, locale);
   if (metric === 'requests') return `${number(value < 10 ? 1 : 0, value)}/s`;
   if (metric === 'heap') {
     const megabytes = value / 1_000_000;
@@ -240,8 +235,8 @@ export function formatTelemetryMetric(
       ? `${number(1, megabytes / 1000)} GB`
       : `${number(0, megabytes)} MB`;
   }
-  // Request times read as every other duration does (Home, check pages, the exception's request).
-  return formatHappierDuration(value, locale);
+  if (metric === 'p95' || metric === 'p50') return formatHappierDuration(value, locale);
+  return number(0, value);
 }
 
 /** "billing-api · Production" from the Environment list's own names; null while either is unknown. */

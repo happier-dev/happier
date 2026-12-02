@@ -1,0 +1,251 @@
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
+    type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
+    type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
+import type { AnalyticsStore, AnalyticsWindow } from './types.js';
+
+export const analyticsDatabaseDefinition = {
+    migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
+        await tx.execute(`CREATE TABLE analyticsEvents (
+            partition TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL,
+            path TEXT, referrer TEXT, actorId TEXT, serviceName TEXT, serviceVersion TEXT,
+            utm_source TEXT, utm_medium TEXT, utm_campaign TEXT, device TEXT, browser TEXT, os TEXT,
+            properties TEXT, PRIMARY KEY (partition, id)
+        )`);
+        await tx.execute('CREATE INDEX analyticsEventsTime ON analyticsEvents (partition, at)');
+        await tx.execute('CREATE INDEX analyticsEventsNameTime ON analyticsEvents (partition, name, at)');
+        await tx.execute('CREATE INDEX analyticsEventsActorTime ON analyticsEvents (partition, actorId, at) WHERE actorId IS NOT NULL');
+        await tx.execute('CREATE INDEX analyticsEventsRetention ON analyticsEvents (at)');
+    } }],
+    incumbentQueryFixture: { id: 'analytics-readable', async run(tx: DaemonDatabaseMigrationReadTransaction) {
+        await tx.query('SELECT partition, id, at FROM analyticsEvents LIMIT 1');
+    } },
+    retention: [{ table: 'analyticsEvents', timeColumn: 'at', changeKeyColumn: 'partition' }],
+} as const;
+
+const pageview = '$pageview';
+const minute = 60_000;
+const liveMinutes = 30;
+const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName', 'serviceVersion',
+    'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os'] as const;
+const columnByDimension = {
+    event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
+    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'serviceVersion',
+    entry: 'path', exit: 'path',
+} as const;
+
+function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
+    if (dimension.kind === 'property') {
+        return { sql: '(SELECT value FROM json_each(properties) WHERE key = ?)', params: [dimension.key] };
+    }
+    const column = columnByDimension[dimension.kind];
+    return { sql: column, params: [] };
+}
+
+function selection(input: AnalyticsWindow & { event?: string }) {
+    const params: DaemonDatabaseValue[] = [input.partition, input.since, input.until];
+    const clauses = ['partition = ?', 'at >= ?', 'at < ?'];
+    if (input.serviceName !== undefined) { clauses.push('serviceName = ?'); params.push(input.serviceName); }
+    if (input.event !== undefined) { clauses.push('name = ?'); params.push(input.event); }
+    for (const filter of input.filters ?? []) {
+        const value = dimensionValue(filter);
+        if (filter.kind === 'property') {
+            // Compare JSON types too, since SQLite exposes true and 1 as the same SQL integer.
+            const match = 'EXISTS (SELECT 1 FROM json_each(properties) p JOIN json_each(?) v ON p.type = v.type AND p.value = v.value WHERE p.key = ?)';
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+            params.push(JSON.stringify([filter.value]), filter.key);
+        } else {
+            clauses.push(`${value.sql} ${filter.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
+            params.push(filter.value);
+        }
+    }
+    return { where: clauses.join(' AND '), params };
+}
+
+type Counts = { events: number; actors: number };
+const counts = 'COUNT(*) AS events, COUNT(DISTINCT actorId) AS actors';
+const distinctActors = (actors: number) => actors || null;
+
+export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
+    async function readTrendBuckets(input: AnalyticsWindow & { bucketMs: number }, selected: ReturnType<typeof selection>) {
+        const { where, params } = selected;
+        const buckets: { at: number; events: number; uniqueActors: number | null }[] = [];
+        let since = input.since;
+        while (since < input.until) {
+            const rows = await database.query<Counts & { bucket: number }>(`
+                SELECT CAST(at / ? AS INTEGER) * ? AS bucket, ${counts}
+                FROM analyticsEvents WHERE ${where} AND at >= ?
+                GROUP BY bucket ORDER BY bucket LIMIT ?`,
+            [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]);
+            for (const row of rows) buckets.push({ at: row.bucket, events: row.events, uniqueActors: distinctActors(row.actors) });
+            if (rows.length < limits.maximumResultRows) break;
+            since = rows[rows.length - 1]!.bucket + input.bucketMs;
+        }
+        return buckets;
+    }
+
+    const breakdown = async (input: Parameters<AnalyticsStore['queryBreakdown']>[0]) => {
+        const { where, params } = selection(input);
+        const kind = input.dimension.kind;
+        const isEndpoint = kind === 'entry' || kind === 'exit';
+        const value = dimensionValue(input.dimension);
+        const order = kind === 'exit' ? 'DESC' : 'ASC';
+        const source = isEndpoint ? `SELECT path AS key, actorId, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at ${order}, rowid ${order}) AS position
+            FROM analyticsEvents WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actorId IS NOT NULL`
+            : `SELECT ${value.sql} AS key, actorId, 1 AS position FROM analyticsEvents WHERE ${where}`;
+        const rows = await database.query<Counts & { key: string }>(`
+            SELECT CAST(key AS TEXT) AS key, ${counts} FROM (${source})
+            WHERE position = 1 AND key IS NOT NULL GROUP BY CAST(key AS TEXT)
+            ORDER BY events DESC, key ASC LIMIT ? OFFSET ?`,
+        [...value.params, ...params, input.limit + 1, input.offset ?? 0]);
+        return { rows: rows.slice(0, input.limit).map(row => ({ key: row.key, events: row.events, uniqueActors: distinctActors(row.actors) })),
+            hasMore: rows.length > input.limit };
+    };
+
+    async function listCatalog(input: AnalyticsWindow & { kind: 'names'; limit: number; offset?: number }): Promise<{ events: { name: string; count: number }[]; hasMore: boolean }>;
+    async function listCatalog(input: AnalyticsWindow & { kind: 'properties'; limit: number; offset?: number; event?: string }): Promise<{ propertyKeys: string[]; hasMore: boolean }>;
+    async function listCatalog(input: AnalyticsWindow & { kind: 'names' | 'properties'; limit: number; offset?: number; event?: string }) {
+        const { where, params } = selection(input);
+        const paging = [...params, input.limit + 1, input.offset ?? 0];
+        if (input.kind === 'names') {
+            const rows = await database.query<{ name: string; count: number }>(`
+                SELECT name, COUNT(*) AS count FROM analyticsEvents WHERE ${where}
+                GROUP BY name ORDER BY count DESC, name LIMIT ? OFFSET ?`, paging);
+            return { events: [...rows.slice(0, input.limit)], hasMore: rows.length > input.limit };
+        }
+        const rows = await database.query<{ key: string }>(`
+            SELECT DISTINCT p.key FROM analyticsEvents, json_each(properties) p WHERE ${where}
+            ORDER BY p.key LIMIT ? OFFSET ?`, paging);
+        return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
+    }
+
+    return {
+        async ingest(partition, events) {
+            if (!events.length) return { accepted: 0 };
+            const accepted = await database.transaction(async tx => {
+                let inserted = 0;
+                for (const event of events) {
+                    const result = await tx.execute(`
+                        INSERT INTO analyticsEvents (partition, ${fields.join(', ')}, properties)
+                        VALUES (?, ${fields.map(() => '?').join(', ')}, ?)
+                        ON CONFLICT(partition, id) DO NOTHING`,
+                    [partition, ...fields.map(field => event[field] ?? null), event.properties ? JSON.stringify(event.properties) : null]);
+                    inserted += result.changes;
+                }
+                return inserted;
+            });
+            if (accepted) publish(partition);
+            return { accepted };
+        },
+        async queryTrend(input) {
+            const selected = selection(input);
+            const [[total], buckets] = await Promise.all([
+                database.query<Counts>(`SELECT ${counts} FROM analyticsEvents WHERE ${selected.where}`, selected.params),
+                readTrendBuckets(input, selected),
+            ]);
+            return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
+        },
+        queryBreakdown: breakdown,
+        async queryFunnel(input) {
+            const { where, params } = selection(input);
+            // Earliest matching event at every step leaves the largest remaining suffix.
+            // rowid breaks timestamp ties in ingestion order and prevents event reuse.
+            const sql = `
+                WITH RECURSIVE
+                steps AS (SELECT key AS step, value AS rule FROM json_each(?)),
+                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties FROM analyticsEvents
+                    WHERE ${where} AND actorId IS NOT NULL AND name IN (SELECT rule ->> 'event' FROM steps)),
+                matches AS MATERIALIZED (
+                    SELECT events.*, step FROM events JOIN steps ON name = rule ->> 'event'
+                    WHERE rule -> 'propertyFilter' IS NULL
+                        OR (rule ->> '$.propertyFilter.key' = 'path' AND path = rule ->> '$.propertyFilter.value')
+                        OR EXISTS (
+                            SELECT 1 FROM json_each(properties) p WHERE p.key = rule ->> '$.propertyFilter.key'
+                            AND p.type = json_type(rule, '$.propertyFilter.value') AND p.value = rule ->> '$.propertyFilter.value'
+                        )
+                ),
+                origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
+                    FROM matches WHERE step = 0),
+                progress(actorId, step, at, rowid, elapsed) AS (
+                    SELECT actorId, 0, at, rowid, NULL FROM origins WHERE position = 1
+                    UNION ALL
+                    SELECT next.actorId, next.step, next.at, next.rowid, next.at - progress.at
+                    FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.step = progress.step + 1
+                    AND next.rowid = (
+                        SELECT rowid FROM matches WHERE actorId = progress.actorId AND step = progress.step + 1
+                        AND (at, rowid) > (progress.at, progress.rowid) ORDER BY at, rowid LIMIT 1
+                    )
+                ),
+                ranked AS (SELECT step, elapsed, COUNT(*) OVER (PARTITION BY step) AS actors,
+                    ROW_NUMBER() OVER (PARTITION BY step ORDER BY elapsed) AS position FROM progress)
+                SELECT step, MAX(actors) AS actors, AVG(CASE WHEN position BETWEEN (actors + 1) / 2 AND (actors + 2) / 2
+                    THEN elapsed END) / 1000.0 AS median FROM ranked
+                GROUP BY step ORDER BY step LIMIT ? OFFSET ?`;
+            const queryParams = [JSON.stringify(input.steps), ...params, limits.maximumResultRows];
+            const byStep = new Map<number, { actors: number; median: number | null }>();
+            for (let offset = 0; offset < input.steps.length; offset += limits.maximumResultRows) {
+                const rows = await database.query<{ step: number; actors: number; median: number | null }>(sql, [...queryParams, offset]);
+                for (const row of rows) byStep.set(row.step, row);
+                if (rows.length < limits.maximumResultRows) break;
+            }
+            const start = byStep.get(0)?.actors ?? 0;
+            return { steps: input.steps.map(({ event }, index) => {
+                const actors = byStep.get(index)?.actors ?? 0;
+                const previous = byStep.get(index - 1)?.actors ?? 0;
+                return { index, event, actors, conversionFromStart: start ? actors / start : 0,
+                    dropoffFromPrevious: previous ? (previous - actors) / previous : 0,
+                    medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
+            }) };
+        },
+        async queryLive({ partition, until }) {
+            const end = Math.ceil(until / minute) * minute;
+            const since = Math.max(0, end - liveMinutes * minute);
+            const window = { partition, since, until };
+            const [buckets, { rows: activePages }, recentEvents] = await Promise.all([
+                readTrendBuckets({ ...window, bucketMs: minute }, selection(window)),
+                breakdown({ ...window, dimension: { kind: 'path' }, limit: limits.maximumResultRows - 1,
+                    filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
+                database.query<{ id: string; at: number; name: string; path: string | null }>(`
+                    SELECT id, at, name, path FROM analyticsEvents WHERE partition = ? AND at >= ? AND at < ?
+                    ORDER BY at DESC, rowid DESC LIMIT 6`, [partition, since, until]),
+            ]);
+            const byTime = new Map(buckets.map(bucket => [bucket.at, bucket]));
+            return { since, until, buckets: Array.from({ length: (end - since) / minute }, (_, index) => {
+                const at = since + index * minute;
+                return byTime.get(at) ?? { at, events: 0, uniqueActors: null };
+            }), activePages, recentEvents: [...recentEvents] };
+        },
+        listCatalog,
+        async listPartitions() {
+            const partitions: string[] = [];
+            let after = '';
+            for (;;) {
+                const rows = await database.query<{ partition: string }>(`
+                    SELECT DISTINCT partition FROM analyticsEvents WHERE partition > ?
+                    ORDER BY partition LIMIT ?`, [after, limits.maximumResultRows]);
+                for (const { partition } of rows) partitions.push(partition);
+                if (rows.length < limits.maximumResultRows) return partitions;
+                after = rows[rows.length - 1]!.partition;
+            }
+        },
+        async lastSampleAt(partition) {
+            const [row] = await database.query<{ at: number }>('SELECT at FROM analyticsEvents WHERE partition = ? ORDER BY at DESC LIMIT 1', [partition]);
+            return row?.at ?? null;
+        },
+        async clear(partition) {
+            const changed = await database.transaction(async tx => {
+                let total = 0;
+                let changes: number;
+                do {
+                    ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
+                        (SELECT rowid FROM analyticsEvents WHERE partition = ? LIMIT ?)`, [partition, limits.maximumAffectedRows]));
+                    total += changes;
+                } while (changes === limits.maximumAffectedRows);
+                return total;
+            });
+            if (changed) publish(partition);
+        },
+        // The lifetime of the invocation-bound database is owned by the daemon.
+        async close() {},
+    };
+}

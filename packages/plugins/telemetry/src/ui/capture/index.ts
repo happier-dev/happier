@@ -12,8 +12,10 @@ export {
   type CapturedTraceV1,
 } from './CapturedRequest.js';
 export { captureSummaryFailed } from './model.js';
+export { regressionCompareResultSchema } from '../../regressionSchemas.js';
 export { countCapturedQueryExecutions } from '../../analysis/requests.js';
 export { projectWaterfall, slowestSteps } from '../traceWaterfall.js';
+export { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } from '../../exceptions/serviceFactIds.js';
 /** The metric vocabulary the Telemetry widgets read, shared with the Environment's Metrics view. */
 export {
   formatTelemetryMetric,
@@ -25,4 +27,3 @@ export {
 } from '../widgets/telemetryWidgetModel.js';
 /** The regression check Workflow an Environment's Telemetry setup opens prefilled (P7 J3). */
 export { TELEMETRY_REGRESSION_WORKFLOW_ID_V1 } from '../../regressionWorkflowId.js';
-export { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } from '../../exceptions/serviceFactIds.js';

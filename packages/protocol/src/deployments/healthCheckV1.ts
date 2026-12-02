@@ -44,7 +44,7 @@ const finiteCause = lazyZodSchema(() => z.strictObject({
 
 /** The producer and coverage of a finite measurement, independent of the presentation consuming it. */
 export const MeasurementProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
-    basis: z.enum(['metric_points', 'sampled_spans', 'mixed_telemetry', 'catalog_estimate', 'provider_reported']),
+    basis: z.enum(['metric_points', 'sampled_spans', 'mixed_telemetry', 'catalog_estimate', 'provider_reported', 'product_events']),
     producers: z.array(z.strictObject({ serviceName: z.optional(z.string()),
         serviceVersion: z.optional(z.string()), serviceInstanceId: z.optional(z.string()) })),
     window: z.strictObject({ since: DeploymentTimestampV1Schema, until: DeploymentTimestampV1Schema }),

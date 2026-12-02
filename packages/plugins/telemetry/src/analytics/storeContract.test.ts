@@ -1,0 +1,247 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
+import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
+
+const minute = 60_000;
+const now = Date.UTC(2026, 11, 2, 12);
+const start = now - minute;
+const quote = "Pro'\\tier\t\n";
+const planKey = "plan'\\tier";
+const events: AnalyticsEventV1[] = [
+    { id: 'outside', at: now - 31 * minute, name: '$pageview', path: '/old', actorId: 'old' },
+    { id: 'a', at: start, name: '$pageview', path: '/first', actorId: 'one', referrer: 'https://example.test/a',
+        utm_source: 'search', utm_medium: 'cpc', utm_campaign: 'launch', device: 'mobile', browser: 'Safari', os: 'iOS',
+        serviceName: 'shop', serviceVersion: 'v1', properties: { [planKey]: quote, enabled: true } },
+    { id: 'b', at: start + 5, name: 'buy', actorId: 'two' },
+    { id: 'c', at: start + 10, name: '$pageview', path: '/last', actorId: 'one', serviceName: 'shop',
+        serviceVersion: 'v2', properties: { enabled: 1 } },
+    { id: 'd', at: start + 17, name: 'buy', actorId: 'one', properties: { enabled: 'true' } },
+    { id: 'e', at: start + 25, name: '$pageview', path: '/other', actorId: 'two' },
+    { id: 'f', at: start + 30, name: '$pageview', path: '/other', actorId: 'three' },
+    { id: 'g', at: start + 50, name: 'buy', actorId: 'three' },
+    { id: 'h', at: start + 55, name: '$pageview', path: '' },
+    { id: 'i', at: start + 60, name: 'buy' },
+    { id: 'future', at: now, name: 'excluded' },
+];
+
+type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void> };
+function storeContract(open: () => Promise<StoreFixture>) {
+    let fixture: StoreFixture;
+    let partition: string;
+    let other: string;
+    const window = () => ({ partition, since: start, until: now });
+    const row = (key: string, count = 1, actors: number | null = 1) => ({ key, events: count, uniqueActors: actors });
+
+    beforeEach(async () => {
+        partition = `contract:${randomUUID()}`;
+        other = `${partition}:other`;
+        fixture = await open();
+    });
+    afterEach(async () => {
+        if (!fixture) return;
+        try {
+            await fixture.store.clear(partition);
+            await fixture.store.clear(other);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('ingests once per event ID, reports the accepted count and publishes only changes', async () => {
+        const { store, published } = fixture;
+        const [first, second] = events.slice(1, 3) as [AnalyticsEventV1, AnalyticsEventV1];
+        expect(await store.ingest(partition, [])).toEqual({ accepted: 0 });
+        expect(await store.ingest(partition, [first, { ...first, name: 'duplicate' }, second])).toEqual({ accepted: 2 });
+        expect(await store.ingest(partition, [{ ...first, at: now, name: 'retry' }])).toEqual({ accepted: 0 });
+        expect(await store.ingest(other, [first])).toEqual({ accepted: 1 });
+        expect(published).toEqual([partition, other]);
+        expect(await store.listPartitions()).toEqual(expect.arrayContaining([partition, other]));
+        expect(await store.lastSampleAt(partition)).toBe(second.at);
+        expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({
+            totalEvents: 2, uniqueActors: 2, buckets: [{ at: start, events: 2, uniqueActors: 2 }],
+        });
+    });
+
+    it('counts exact unique actors in half-open windows and composes typed filters', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, events);
+        expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({
+            totalEvents: 9, uniqueActors: 3, buckets: [{ at: start, events: 9, uniqueActors: 3 }],
+        });
+        expect(await store.queryTrend({ ...window(), bucketMs: 25, event: 'buy' })).toEqual({
+            totalEvents: 4, uniqueActors: 3, buckets: [
+                { at: start, events: 2, uniqueActors: 2 }, { at: start + 50, events: 2, uniqueActors: 1 },
+            ],
+        });
+        expect((await store.queryTrend({ ...window(), bucketMs: minute, serviceName: 'shop',
+            filters: [{ kind: 'property', key: planKey, operator: 'is', value: quote }] })).totalEvents).toBe(1);
+        expect((await store.queryTrend({ ...window(), bucketMs: minute,
+            filters: [{ kind: 'property', key: 'enabled', operator: 'is', value: true }] })).totalEvents).toBe(1);
+        expect((await store.queryTrend({ ...window(), bucketMs: minute,
+            filters: [{ kind: 'property', key: 'enabled', operator: 'is_not', value: true }] })).totalEvents).toBe(8);
+        expect((await store.queryTrend({ ...window(), bucketMs: minute,
+            filters: [{ kind: 'path', operator: 'is_not', value: '' }] })).totalEvents).toBe(8);
+    });
+
+    it('groups pages, actor entry and exit, attribution, custom events, properties and client dimensions', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, events);
+        for (const [dimension, rows] of [
+            [{ kind: 'path' }, [row('/other', 2, 2), row('', 1, null), row('/first'), row('/last')]],
+            [{ kind: 'entry' }, [row('/other', 2, 2), row('/first')]],
+            [{ kind: 'exit' }, [row('/other', 2, 2), row('/last')]],
+            [{ kind: 'referrer' }, [row('https://example.test/a')]],
+            [{ kind: 'utm_source' }, [row('search')]], [{ kind: 'utm_medium' }, [row('cpc')]],
+            [{ kind: 'utm_campaign' }, [row('launch')]], [{ kind: 'event' }, [row('$pageview', 5, 3), row('buy', 4, 3)]],
+            [{ kind: 'property', key: planKey }, [row(quote)]],
+            [{ kind: 'property', key: 'enabled' }, [row('1', 2), row('true')]],
+            [{ kind: 'device' }, [row('mobile')]], [{ kind: 'browser' }, [row('Safari')]],
+            [{ kind: 'os' }, [row('iOS')]], [{ kind: 'release' }, [row('v1'), row('v2')]],
+        ] as const) {
+            expect(await store.queryBreakdown({ ...window(), dimension, limit: 6 }), dimension.kind)
+                .toEqual({ rows, hasMore: false });
+        }
+        expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'path' }, limit: 1, offset: 1,
+            filters: [{ kind: 'path', operator: 'is_not', value: '/other' }] }))
+            .toEqual({ rows: [row('/first')], hasMore: true });
+        expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'event' }, limit: 1,
+            filters: [{ kind: 'path', operator: 'is', value: '/first' }] }))
+            .toEqual({ rows: [row('$pageview')], hasMore: false });
+    });
+
+    it('orders funnels at millisecond precision and uses the exact midpoint median', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, events);
+        const result = await store.queryFunnel({ ...window(), steps: [{ event: '$pageview' }, { event: 'buy' }] });
+        expect(result.steps).toEqual([
+            { index: 0, event: '$pageview', actors: 3, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+            { index: 1, event: 'buy', actors: 2, conversionFromStart: 2 / 3, dropoffFromPrevious: 1 / 3, medianSecondsFromPrevious: 0.0185 },
+        ]);
+        expect((await store.queryFunnel({ ...window(), steps: [
+            { event: '$pageview', propertyFilter: { key: planKey, value: quote } },
+            { event: 'buy', propertyFilter: { key: 'enabled', value: 'true' } },
+            { event: '$pageview' },
+        ] })).steps.map(step => [step.actors, step.medianSecondsFromPrevious])).toEqual([[1, null], [1, 0.017], [0, null]]);
+        const wrongType = await store.queryFunnel({ ...window(),
+            steps: [{ event: '$pageview' }, { event: 'buy', propertyFilter: { key: 'enabled', value: true } }] });
+        expect(wrongType.steps[1]?.actors).toBe(0);
+    });
+
+    it('breaks equal timestamps by ingestion order and consumes each funnel event once', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'z', at: start, name: 'begin', actorId: 'one' },
+            { id: 'a', at: start, name: 'end', actorId: 'one' },
+            { id: 'b', at: start, name: 'end', actorId: 'two' },
+            { id: 'y', at: start, name: 'begin', actorId: 'two' },
+        ]);
+        await store.ingest(partition, [{ id: 'a2', at: start, name: 'begin', actorId: 'one' }]);
+        const steps = async (...names: string[]) => (await store.queryFunnel({ ...window(),
+            steps: names.map(event => ({ event })) })).steps.map(step => [step.actors, step.medianSecondsFromPrevious]);
+        expect(await steps('begin', 'end')).toEqual([[2, null], [1, 0]]);
+        expect(await steps('begin', 'begin', 'end')).toEqual([[2, null], [1, 0], [0, null]]);
+    });
+
+    it('returns 30 live bars, active pages and newest-first events up to the sample time', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, events);
+        const live = await store.queryLive({ partition, until: now - 1 });
+        expect(live).toMatchObject({
+            since: now - 30 * minute, until: now - 1,
+            activePages: [row('/other', 2, 2), row('', 1, null), row('/first'), row('/last')],
+        });
+        expect(live.buckets).toEqual(Array.from({ length: 30 }, (_, index) => ({
+            at: now - (30 - index) * minute, events: index === 29 ? 9 : 0, uniqueActors: index === 29 ? 3 : null,
+        })));
+        expect(live.recentEvents.map(({ id, path }) => [id, path])).toEqual([
+            ['i', null], ['h', ''], ['g', null], ['f', '/other'], ['e', '/other'], ['d', null],
+        ]);
+    });
+
+    it('pages catalog results and clears only the requested partition', async () => {
+        const { store, published } = fixture;
+        await store.ingest(partition, events);
+        await store.ingest(other, [events[1]!]);
+        expect(await store.listCatalog({ ...window(), kind: 'names', limit: 1, offset: 1 }))
+            .toEqual({ events: [{ name: 'buy', count: 4 }], hasMore: false });
+        expect(await store.listCatalog({ ...window(), kind: 'properties', event: '$pageview', limit: 1 }))
+            .toEqual({ propertyKeys: ['enabled'], hasMore: true });
+        expect(await store.listCatalog({ ...window(), kind: 'properties', event: '$pageview', limit: 1, offset: 1 }))
+            .toEqual({ propertyKeys: [planKey], hasMore: false });
+        await store.clear(partition);
+        await store.clear(partition);
+        expect(published).toEqual([partition, other, partition]);
+        expect(await store.listPartitions()).not.toContain(partition);
+        expect(await store.lastSampleAt(partition)).toBeNull();
+        expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({ totalEvents: 0, uniqueActors: null, buckets: [] });
+        expect(await store.lastSampleAt(other)).toBe(start);
+    });
+}
+
+describe('SQLite AnalyticsStore contract', () => {
+    storeContract(async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const published: string[] = [];
+        const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
+        return { store, published, async dispose() { await store.close(); fixture.close(); } };
+    });
+});
+
+const liveUrl = process.env.ANALYTICS_TEST_CH_URL;
+describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
+    storeContract(async () => {
+        const published: string[] = [];
+        const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
+        return { store, published, dispose: () => store.close() };
+    });
+
+});
+
+describe('ClickHouse HTTP transport', () => {
+    it('binds filter values and uses JSONEachRow for queries and inserts', async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response())
+            .mockResolvedValueOnce(new Response('', { headers: { 'X-ClickHouse-Summary': '{"written_rows":"1"}' } }))
+            .mockResolvedValueOnce(new Response('{"bucket":0,"isTotal":1,"events":1,"actors":0}\n{"bucket":0,"isTotal":0,"events":1,"actors":0}\n'));
+        const store = await createClickHouseAnalyticsStore({ url: 'http://example.test:8123/?database=analytics', fetch });
+        expect(await store.ingest('partition', [{ id: 'id', at: 1, name: 'buy' }])).toEqual({ accepted: 1 });
+        expect(await store.queryTrend({ partition: 'partition', since: 0, until: 2, bucketMs: minute,
+            filters: [{ kind: 'property', key: planKey, operator: 'is', value: quote }] }))
+            .toEqual({ totalEvents: 1, uniqueActors: null, buckets: [{ at: 0, events: 1, uniqueActors: null }] });
+
+        const [insertUrl, insert] = fetch.mock.calls[1]!;
+        expect(new URL(String(insertUrl)).searchParams.get('query')).toMatch(/^INSERT INTO analytics_events/);
+        expect(insert?.method).toBe('POST');
+        expect(insert?.body).toBeInstanceOf(FormData);
+        const data = (insert!.body as FormData).get('incoming');
+        expect(data).toBeInstanceOf(Blob);
+        expect(JSON.parse(await (data as Blob).text())).toMatchObject({ partition: 'partition', id: 'id', at: 1, name: 'buy' });
+        const [queryUrl, query] = fetch.mock.calls[2]!;
+        const params = new URL(String(queryUrl)).searchParams;
+        expect(params.get('database')).toBe('analytics');
+        expect(params.get('param_partition')).toBe('partition');
+        expect(params.get('param_filter0_key')).toBe("plan'\\\\tier");
+        expect(params.get('param_filter0_value')).toBe(JSON.stringify(quote).replaceAll('\\', '\\\\'));
+        expect(query?.body).toEqual(expect.stringContaining('{filter0_value:String}'));
+        expect(query?.body).toEqual(expect.stringContaining('FORMAT JSONEachRow'));
+        expect(query?.body).not.toEqual(expect.stringContaining(planKey));
+    });
+
+    it('surfaces network and HTTP 5xx failures with a stable code and allows another request', async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response())
+            .mockRejectedValueOnce(new TypeError('network failed'))
+            .mockResolvedValueOnce(new Response('gateway unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response('bad request', { status: 400 }))
+            .mockResolvedValueOnce(new Response('{"at":123}\n'));
+        const store = await createClickHouseAnalyticsStore({ url: 'http://example.test:8123/', fetch });
+        await expect(store.lastSampleAt('p')).rejects.toMatchObject({ code: 'analytics_store_unavailable' });
+        await expect(store.lastSampleAt('p')).rejects.toMatchObject({ code: 'analytics_store_unavailable', status: 503 });
+        await expect(store.lastSampleAt('p')).rejects.toMatchObject({ status: 400 });
+        expect(await store.lastSampleAt('p')).toBe(123);
+    });
+});

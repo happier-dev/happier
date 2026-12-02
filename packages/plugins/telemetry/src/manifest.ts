@@ -7,6 +7,7 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTI
 import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1 } from '@happier-dev/database-protocol';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
+import { createAnalyticsActions } from './analytics/actions.js';
 import { localCaptureBackground } from './background.js';
 import { telemetryCollectorRunner } from './telemetry/runner.js';
 import { productionFindingEventParts } from './telemetry/productionFindingEvent.js';
@@ -21,6 +22,7 @@ import { keyFlowConfigSchema } from './healthSchemas.js';
 import { telemetryRegressionActions } from './regression.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_ID_V1, TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 import { TELEMETRY_WIDGET_RENDERERS, TELEMETRY_WIDGET_VIEWS } from './widgets.js';
+import { TELEMETRY_INSIGHTS_COLUMN_RENDERER_ID, TELEMETRY_INSIGHTS_PAGE_ID, TELEMETRY_INSIGHTS_PAGE_RENDERER_ID } from './ui/insights.js';
 
 /** Local sources (the requester's own Machine and worktrees) are admitted for the Account that
  * recorded them: the source must be on this executing Machine, and the requester's Account selects
@@ -69,17 +71,19 @@ async function admitCaptureSource({ source, databaseTarget, evidence, kind }: Ca
   return { source, partition };
  }
  if (!deployments?.admitTelemetryRead) throw new PluginError({ code: 'deployment_target_role_unavailable' });
- const { collectorMachineId, assignmentStamped, capabilities } = await deployments.admitTelemetryRead(environment);
- return { source, partition, collectorMachineId, capabilities, ...(assignmentStamped === undefined ? {} : { assignmentStamped }) };
+ const { collectorMachineId, assignmentStamped, capabilities, readProductAnalytics } = await deployments.admitTelemetryRead(environment);
+ return { source, partition, collectorMachineId, capabilities, readProductAnalytics, ...(assignmentStamped === undefined ? {} : { assignmentStamped }) };
 }
+
+const admitActionCaptureSource: import('./actions.js').CaptureSourceAdmission = (input, context, actionId) =>
+ admitCaptureSource(input, context, context.services.deploymentDatabases, actionId,
+  value => context.services.actions.execute(workbenchAccessAction, value, { signal: context.signal }));
 
 const capture = createCapturePublicActionProducers({
  acquireRuntime: localCaptureBackground.acquireRuntime,
  readWorktreeLaunchStatus: localCaptureBackground.readWorktreeLaunchStatus,
- admitSource(input, context, actionId) {
-  return admitCaptureSource(input, context, context.services.deploymentDatabases, actionId,
-   value => context.services.actions.execute(workbenchAccessAction, value, { signal: context.signal }));
- },
+ admitSource: admitActionCaptureSource,
+ analyticsStore: localCaptureBackground.analyticsStore,
  async configureCapture({ project, enabled, retry }, context) {
   const ownerAccountId = localCaptureOwner(project.machineId, context);
   const lease = await localCaptureBackground.acquireRuntime(context);
@@ -103,7 +107,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   local: { title: 'Local database capture', description: 'Record database observations and application telemetry for local Workspaces.', partOf: 'workspaces', backgroundServices: ['local-capture'] },
   telemetry: { title: 'Telemetry', description: 'Collect telemetry from deployed applications.', defaultActive: DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1[0].defaultActive, backgroundServices: ['telemetry-collector'] },
  },
- daemonDatabases: { capture: localCaptureBackground.databaseDefinition },
+ daemonDatabases: { capture: localCaptureBackground.databaseDefinition, analytics: localCaptureBackground.analyticsDatabaseDefinition },
  inputTypes: telemetryExceptionManifestParts.inputTypes,
  resources: { ...TELEMETRY_ACCOUNT_DEFINITION.resources, ...telemetryExceptionManifestParts.resources,
   'brand-icon': { kind: 'asset', path: 'src/brand.png', contentType: 'image/png' }, [DATABASE_CAPTURE_RESOURCE_ID_V1]: {
@@ -116,11 +120,12 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
     const database = context.daemonStorage?.database;
     if (!database) throw new PluginError({ code: 'plugin_service_unavailable' });
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { database } } } });
-    return { ...scope, ...lease };
+    return { ...scope, ...lease, analytics: localCaptureBackground.analyticsStore({ signal: context.signal,
+     services: { storage: { daemon: { database } } } }) };
    },
   }),
  } },
- actions: { ...createCaptureActions(capture), ...telemetryHealthActions, ...telemetryRegressionActions, ...telemetryExceptionManifestParts.actions, ...productionFindingEventParts.actions },
+ actions: { ...createCaptureActions(capture), ...createAnalyticsActions(admitActionCaptureSource), ...telemetryHealthActions, ...telemetryRegressionActions, ...telemetryExceptionManifestParts.actions, ...productionFindingEventParts.actions },
  accountCollections: telemetryExceptionManifestParts.accountCollections,
  notifications: telemetryExceptionManifestParts.notifications,
  events: { ...telemetryExceptionManifestParts.events, ...productionFindingEventParts.events,
@@ -138,8 +143,16 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
    id, title, source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number' as const, unit },
    byline: true as const,
   })), TELEMETRY_OPEN_ISSUES_FIELD],
- } }, views: [...TELEMETRY_WIDGET_VIEWS], renderers: [
+ } }, views: [...TELEMETRY_WIDGET_VIEWS, {
+  id: TELEMETRY_INSIGHTS_PAGE_ID,
+  container: 'appPage', target: { kind: 'app' },
+  title: { key: 'plugins.telemetry.insights.title', fallback: 'Insights' }, icon: 'chart',
+  placement: { kind: 'rail' }, renderer: TELEMETRY_INSIGHTS_PAGE_RENDERER_ID,
+  column: { renderer: TELEMETRY_INSIGHTS_COLUMN_RENDERER_ID },
+ }], renderers: [
   ...TELEMETRY_WIDGET_RENDERERS,
+  { id: TELEMETRY_INSIGHTS_PAGE_RENDERER_ID, kind: 'reactNative', artifact: 'telemetry-insights-page-native', requiredHostMethods: ['openSurface'] },
+  { id: TELEMETRY_INSIGHTS_COLUMN_RENDERER_ID, kind: 'reactNative', artifact: 'telemetry-insights-column-native', requiredHostMethods: ['openSurface'] },
   // The detail reads occurrences and writes lifecycle through this plugin's own Actions.
   { id: EXCEPTION_DETAIL_RENDERER_ID, kind: 'reactNative', artifact: 'telemetry-exception-detail-native', requiredHostMethods: ['executeAction'] },
   { id: EXCEPTION_DETAIL_FALLBACK_RENDERER_ID, kind: 'declarative', root: { kind: 'text', text: {

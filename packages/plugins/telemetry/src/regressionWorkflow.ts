@@ -1,7 +1,7 @@
 import type { PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { regressionCompareInputSchema, regressionScheduleInputSchema } from './regressionSchemas.js';
+import { regressionCompareInputFields, regressionScheduleInputSchema } from './regressionSchemas.js';
 
 import { TELEMETRY_REGRESSION_WORKFLOW_ID_V1 } from './regressionWorkflowId.js';
 
@@ -33,7 +33,7 @@ export const TELEMETRY_REGRESSION_WORKFLOW_V1: Omit<PluginWorkflowContributionV1
                         trigger: { kind: 'result', producer: { blockId: 'schedule-input', scope: { kind: 'current' } }, path: [] } } },
             ],
             otherwise: [{ kind: 'action', id: 'compare', name: 'Compare retained windows', actionId: TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
-                input: Object.fromEntries(Object.keys(regressionCompareInputSchema.jsonSchema.properties!)
+                input: Object.fromEntries(regressionCompareInputFields
                     .map(field => [field, configured(field)])) },
             { kind: 'if', id: 'regression', name: 'When the authored regression condition matches',
                 when: { kind: 'all', conditions: [

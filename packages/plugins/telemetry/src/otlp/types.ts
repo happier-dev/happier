@@ -144,7 +144,19 @@ export type OtlpIngestResult =
     | { accepted: true; rejectedRecords?: number; message?: string }
     | { accepted: false; retryable: boolean; message: string; status?: 503 | 507 };
 
+export interface AnalyticsReceiverOptions {
+    admit(request: IncomingMessage, publicKey: string | null): OtlpAdmission<{
+        partition: string;
+        browser: boolean;
+        origin?: string;
+        isAssigned(): boolean;
+    }> | Promise<OtlpAdmission<{ partition: string; browser: boolean; origin?: string; isAssigned(): boolean }>>;
+    allowsOrigin(origin: string): boolean;
+    ingest(partition: string, events: readonly import('../analytics/types.js').AnalyticsEventV1[]): Promise<{ accepted: number }>;
+}
+
 export interface OtlpReceiverOptions<Context> {
+    analytics?: AnalyticsReceiverOptions;
     context: Context;
     /** OTLP/HTTP 1.11.1 requires raw and decompressed body bounds. The ingress owner may override its 64 MiB default. */
     maximumRequestBytes?: number;

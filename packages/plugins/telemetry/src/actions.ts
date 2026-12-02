@@ -1,6 +1,6 @@
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
-import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { DeploymentDatabasesServiceV1, JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -81,7 +81,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const readCapturedCosts = producers.readCapturedCosts;
     if (readCapturedCosts) {
         const metadata = databaseActionMetadata[database.TELEMETRY_COSTS_READ_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.TELEMETRY_COSTS_READ_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.TELEMETRY_COSTS_READ_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureCostsReadInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureCostsReadResultV1ProtocolSchema,
@@ -92,7 +92,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const captureStatus = producers.captureStatus;
     if (captureStatus) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureStatusInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureStatusResultV1ProtocolSchema,
@@ -104,7 +104,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const listCapturedQueries = producers.listCapturedQueries;
     if (listCapturedQueries) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureQueriesListInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureQueriesListResultV1ProtocolSchema,
@@ -116,7 +116,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const getCapturedQuery = producers.getCapturedQuery;
     if (getCapturedQuery) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureQueryGetInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureQueryGetResultV1ProtocolSchema,
@@ -128,7 +128,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const listCapturedTraces = producers.listCapturedTraces;
     if (listCapturedTraces) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureTracesListInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureTracesListResultV1ProtocolSchema,
@@ -140,7 +140,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const getCapturedTrace = producers.getCapturedTrace;
     if (getCapturedTrace) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureTraceGetInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureTraceGetResultV1ProtocolSchema,
@@ -152,7 +152,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const listCapturedLogs = producers.listCapturedLogs;
     if (listCapturedLogs) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureLogsListInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureLogsListResultV1ProtocolSchema,
@@ -164,7 +164,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const listCapturedEndpoints = producers.listCapturedEndpoints;
     if (listCapturedEndpoints) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureEndpointsListInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureEndpointsListResultV1ProtocolSchema,
@@ -176,7 +176,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const clearCapture = producers.clearCapture;
     if (clearCapture) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureClearInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureClearResultV1ProtocolSchema,
@@ -188,7 +188,7 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
     const configureCapture = producers.configureCapture;
     if (configureCapture) {
         const metadata = databaseActionMetadata[database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1];
-        actions[database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1)] = {
+        actions[databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1)] = {
             ...common, ...metadata,
             inputSchema: database.DatabaseCaptureConfigureInputV1ProtocolSchema,
             resultSchema: database.DatabaseCaptureConfigureResultV1ProtocolSchema,
@@ -205,12 +205,14 @@ export type AdmittedCaptureSource = Readonly<{
     source: database.DatabaseCaptureSourceV1;
     partition: string;
     runtime: CaptureRuntime;
+    analytics?: import('./analytics/types.js').AnalyticsStore;
     databaseMember?: DatabaseWorktreeTargetV1;
     collectorMachineId?: string;
     assignmentStamped?: boolean;
+    readProductAnalytics?: Awaited<ReturnType<NonNullable<DeploymentDatabasesServiceV1['admitTelemetryRead']>>>['readProductAnalytics'];
     capabilities?: import('./health.js').TelemetryCapabilities;
 }>;
-export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime'>;
+export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime' | 'analytics'>;
 export type CaptureSourceInput = Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>
     & Pick<database.DatabaseCaptureTraceGetInputV1, 'evidence'> & Pick<database.DatabaseCaptureQueryGetInputV1, 'kind'>;
 export type CaptureSourceAdmission = (input: CaptureSourceInput, context: PluginInvocationContext,
@@ -234,7 +236,14 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const status = { ok: true as const, source: selected.source, coverage: selected.runtime.ingest.coverage(selected.partition) };
             if (selected.source.kind !== 'environment') return status;
             const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
-            const observations = await selected.runtime.store.environmentStatus(selected.partition);
+            const [capture, events] = await Promise.all([
+                selected.runtime.store.environmentStatus(selected.partition),
+                selected.capabilities?.events === true ? selected.analytics?.lastSampleAt(selected.partition) : undefined,
+            ]);
+            const observations = events === undefined ? capture : { ...capture,
+                lastReceivedAt: events === null ? capture.lastReceivedAt : Math.max(events, capture.lastReceivedAt ?? 0),
+                capabilityLastSampleAt: { ...capture.capabilityLastSampleAt, events },
+            };
             if (selected.assignmentStamped === undefined) return { ...status, ...observations, ...writeStatus };
             const environmentReadiness = !selected.assignmentStamped ? 'redeploy_required'
                 : observations.lastReceivedAt === null ? 'waiting_for_first_data' : 'receiving';
@@ -305,6 +314,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
 export function createCapturePublicActionProducers(options: Readonly<{
     admitSource: CaptureSourceAdmission;
     acquireRuntime: ReturnType<typeof createCaptureBackgroundOwner>['acquireRuntime'];
+    analyticsStore?: ReturnType<typeof createCaptureBackgroundOwner>['analyticsStore'];
     readWorktreeLaunchStatus: ReturnType<typeof createCaptureBackgroundOwner>['readWorktreeLaunchStatus'];
     configureCapture?: CapturePublicActionProducers['configureCapture'];
 }>): CapturePublicActionProducers {
@@ -315,7 +325,7 @@ export function createCapturePublicActionProducers(options: Readonly<{
         const lease = await options.acquireRuntime(context);
         try {
             return await read(createCaptureSelectedSourceReaders({
-                ...scope, runtime: lease.runtime,
+                ...scope, runtime: lease.runtime, analytics: options.analyticsStore?.(context),
             }), scope.partition);
         }
         finally { await lease.release(); }
@@ -353,7 +363,11 @@ export function createCapturePublicActionProducers(options: Readonly<{
             return withSource(input, context, database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, readers => readers.listCapturedEndpoints(input));
         },
         async clearCapture(input, context) {
-            return withSource(input, context, database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, readers => readers.clearCapture(input));
+            return withSource(input, context, database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, async (readers, partition) => {
+                const result = await readers.clearCapture(input);
+                if (input.source.kind === 'environment') await options.analyticsStore?.(context).clear(partition);
+                return result;
+            });
         },
         ...(options.configureCapture ? { configureCapture: options.configureCapture } : {}),
     };
