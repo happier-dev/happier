@@ -16,6 +16,7 @@ import {
   waitForTestEvent,
 } from '@/dev/testkit';
 import { t } from '@/text';
+import { temporaryAddressProviderLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -1332,6 +1333,13 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     try {
       expect(await settle(id)).not.toBeNull();
       await screen.pressByTestIdAsync(id);
+      // Who can reach it leads (lab siaAddr-a): audience groups first, each choice saying Temporary and Public in words.
+      const text = screen.getTextContent();
+      expect(text.indexOf(t('projects.deployments.editors.audienceAnyone')))
+        .toBeLessThan(text.indexOf(t('projects.deployments.editors.audienceOwnDomain')));
+      expect(text).toContain(t('projects.deployments.editors.domainGeneratedPublic'));
+      await screen.pressByTestIdAsync(`${id}.choice:free`);
+      expect(screen.findByTestId(`${id}.host`)).toBeNull();
       await act(async () => {
         screen.changeTextByTestId(`${id}.service`, 'web');
         screen.changeTextByTestId(`${id}.port`, '3000');
@@ -1340,6 +1348,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       expect(actions.addDomain).not.toHaveBeenCalled();
       expect(await settle(`${id}.offer.93.184.216.34`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${id}.offer.93.184.216.34`);
+      expect(screen.getTextContent()).toContain(hostname);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
         hostname, addressKind: 'generatedCaddy', target: { service: 'web', containerPort: 3000 },
@@ -1365,7 +1374,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     try {
       await settle(id);
       await screen.pressByTestIdAsync(id);
-      await screen.pressByTestIdAsync(`${id}.temporary:${route.provider}`);
+      await screen.pressByTestIdAsync(`${id}.choice:${route.provider}`);
       await act(async () => {
         screen.changeTextByTestId(`${id}.service`, 'web');
         screen.changeTextByTestId(`${id}.port`, '3000');
@@ -1380,6 +1389,11 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       await screen.pressByTestIdAsync(`${id}.temporary.check`);
       expect(await settle(`${id}.temporary.unavailable`)).not.toBeNull();
       expect(offerTemporaryDomainAddress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'preview', content }));
+      // The cause is said in words, and the other provider is offered right there.
+      expect(screen.getTextContent()).toContain(t('projects.deployments.domainTemporaryOriginUnreachable'));
+      const other = route.provider === 'cloudflareQuick' ? 'tailscaleServe' : 'cloudflareQuick';
+      expect(screen.getTextContent()).toContain(t('projects.deployments.editors.domainTryProvider', {
+        provider: temporaryAddressProviderLabel(other) }));
       await screen.pressByTestIdAsync(`${id}.save`);
       expect(actions.addDomain).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync(`${id}.temporary.check`);
@@ -1432,6 +1446,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     try {
       expect(await settle(id)).not.toBeNull();
       await screen.pressByTestIdAsync(id);
+      await screen.pressByTestIdAsync(`${id}.choice:wildcard`);
       await act(async () => {
         screen.changeTextByTestId(`${id}.service`, 'web');
         screen.changeTextByTestId(`${id}.port`, '3000');
@@ -1530,7 +1545,8 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       await vi.waitFor(() => expect(screen.getTextContent()).toContain(
         `Automatic · expires ${new Date(expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`));
       const text = screen.getTextContent();
-      expect(text).toContain('2 domains');
+      // Titled Addresses (lab servers-ia R3 q9a, superseding envDom's "2 domains"); the rows say how many.
+      expect(text).toContain(t('projects.deployments.editors.addressesTitle'));
       expect(text).toContain('web:3000 /');
       expect(text).toContain(`Automatic · expires ${new Date(expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
       expect(screen.findByTestId('project-deployments.environment.domains.serving.state')).not.toBeNull();
@@ -1581,7 +1597,7 @@ describe('Environment → Domains: the platform\'s built-in address', () => {
       expect(screen.findByTestId(managed)).not.toBeNull();
       expect(screen.findByTestId(`project-deployments.environment.domains.builtIn.${hostname}`)).toBeNull();
       const texts = screen.findAllByType('Text' as never).map(node => String(node.props.children));
-      expect(texts).toContain(t('projects.deployments.editors.domainsCount', { count: 1 }));
+      expect(texts).toContain(t('projects.deployments.editors.addressesTitle'));
     } finally { controller.retire(); }
   });
 

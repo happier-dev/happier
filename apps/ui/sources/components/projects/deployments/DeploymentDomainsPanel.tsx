@@ -52,6 +52,7 @@ import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './in
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DomainDnsComparison } from './DomainDnsComparison';
 import { temporaryAddressAudienceLabel, temporaryAddressProviderLabel, temporaryAddressReach } from '@/sync/domains/local/services/publicPreview/presentation';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -70,6 +71,37 @@ type DomainAddressChoice = Extract<DomainAddressOffer, { status: 'available' }>[
 type TemporaryDomainOffer = DeploymentDomainTemporaryOfferResultV1['temporaryOffer'];
 type TemporaryWorkload = Readonly<{ id: string; title: string }>;
 const TEMPORARY_AT = 'project-deployments.environment.domains.add.temporary';
+const CHOICE_AT = 'project-deployments.environment.domains.add.choice';
+
+/**
+ * What a new address is, chosen by who can reach it first (lab servers-ia siaAddr-a/b2, R3 q9a): anyone on the
+ * internet, people in your tailnet, or your own domain; the mechanism is the choice inside its audience.
+ */
+type AddressChoice = 'own' | 'free' | 'wildcard' | 'assigned' | LocalServiceTemporaryProviderV1;
+type AddressAudience = 'anyone' | 'tailnet' | 'own';
+const AUDIENCE_TITLE = {
+  anyone: 'projects.deployments.editors.audienceAnyone',
+  tailnet: 'projects.deployments.editors.audienceTailnet',
+  own: 'projects.deployments.editors.audienceOwnDomain',
+} as const;
+
+function describeAddressChoice(id: AddressChoice): Readonly<{ title: string; subtitle: string; badge?: string; icon: IconName }> {
+  switch (id) {
+    case 'own': return { icon: 'link', title: t('projects.deployments.editors.choiceOwn'), subtitle: t('projects.deployments.editors.choiceOwnBody') };
+    case 'assigned': return { icon: 'globe', title: t('projects.deployments.domainAddressAssigned'),
+      subtitle: t('projects.deployments.editors.choiceAssignedBody') };
+    case 'free': return { icon: 'globe', title: t('projects.deployments.editors.choiceFree'),
+      subtitle: t('projects.deployments.editors.choiceFreeBody'), badge: t('projects.deployments.editors.domainGeneratedPublic') };
+    case 'wildcard': return { icon: 'globe', title: t('projects.deployments.editors.choiceWildcard'),
+      subtitle: t('projects.deployments.editors.choiceWildcardBody'), badge: t('projects.deployments.editors.domainGeneratedPublic') };
+    case 'cloudflareQuick': return { icon: 'cloud', title: t('projects.deployments.editors.choiceQuickTunnel'),
+      subtitle: t('projects.deployments.editors.choiceQuickTunnelBody'),
+      badge: temporaryAddressAudienceLabel({ audience: 'public', testOnly: true }) };
+    case 'tailscaleServe': return { icon: 'lock', title: t('projects.deployments.editors.choiceTailscale'),
+      subtitle: t('projects.deployments.editors.choiceTailscaleBody'),
+      badge: temporaryAddressAudienceLabel({ audience: 'tailnet', testOnly: false }) };
+  }
+}
 const NO_SERVICES: readonly string[] = Object.freeze([]);
 const NO_EXPORTS: readonly RouteExport[] = Object.freeze([]);
 const NO_BOUND: ReadonlySet<string> = new Set();
@@ -128,7 +160,6 @@ export function DeploymentDomainsPanel(
   );
   const { items } = domains.result;
   const addresses = React.useMemo(() => projectDeploymentBuiltInAddresses(items, props.builtInUrls), [items, props.builtInUrls]);
-  const addressCount = items.length + addresses.length;
   const rowItems = React.useMemo(() => items.map(item => ({ ...item,
     attached: isDeploymentDomainAttachedV1(item.domain, props.environment) })), [items, props.environment]);
   const unavailableDockerDesktop = props.runtimeProjections?.some(projection =>
@@ -263,7 +294,7 @@ export function DeploymentDomainsPanel(
   const addAction = canAdd && !adding ? (
     <SectionActionButton
       testID="project-deployments.environment.domains.add"
-      title={t('projects.deployments.domainAddTitle')}
+      title={t('projects.deployments.editors.addAddress')}
       icon="plus"
       onPress={() => setAdding(true)}
     />
@@ -278,8 +309,8 @@ export function DeploymentDomainsPanel(
   return (
     <ItemGroup
       testID="project-deployments.environment.domains"
-      // Every address the list shows counts, the platform's built-in one too.
-      title={addressCount > 0 ? t('projects.deployments.editors.domainsCount', { count: addressCount }) : t('projects.deployments.tabDomains')}
+      // Addresses, and who can reach each (lab servers-ia R3 q9a); the list says how many.
+      title={t('projects.deployments.editors.addressesTitle')}
       description={t('projects.deployments.editors.domainsLede')}
       action={addAction}
       {...(listShown || !tabStateShown ? { surface: 'none' as const } : {})}
@@ -497,17 +528,37 @@ function DomainAddForm(
     onAdd: (content: DeploymentDomainContentV1) => void | Promise<void>;
   }>,
 ) {
-  const [addressKind, setAddressKind] = useInlineAddDraftField<'custom' | 'assigned'>(props.draftKey, 'addressKind', 'custom');
-  const [temporaryChoice, setTemporaryChoice] = useInlineAddDraftField<LocalServiceTemporaryProviderV1 | null>(props.draftKey, 'temporaryProvider', null);
+  const [choice, setChoiceDraft] = useInlineAddDraftField<AddressChoice>(props.draftKey, 'addressChoice', 'own');
   const [temporaryMachine, setTemporaryMachine] = useInlineAddDraftField<string | null>(props.draftKey, 'temporaryMachine', null);
   const offerTemporaryAddress = props.offerTemporaryAddress;
   const workloads = props.temporaryWorkloads;
   const temporaryOptions = offerTemporaryAddress && workloads && workloads.length > 0;
-  const temporaryProvider = temporaryOptions ? temporaryChoice : null;
+  const provider = props.provider !== undefined;
+  // A free name (Caddy, the Machine's IP) and a wildcard child come from the Environment's own route only.
+  const generatedNames = !provider && props.recordedIngress?.kind !== 'cloudflareTunnel' && props.offerAddress !== undefined;
+  const audiences: ReadonlyArray<Readonly<{ id: AddressAudience; choices: readonly AddressChoice[] }>> = [
+    { id: 'anyone', choices: [
+      ...(props.generatedDomains ? ['assigned' as const] : []),
+      ...(generatedNames ? ['free' as const, 'wildcard' as const] : []),
+      ...(temporaryOptions ? ['cloudflareQuick' as const] : []),
+    ] },
+    { id: 'tailnet', choices: temporaryOptions ? ['tailscaleServe' as const] : [] },
+    { id: 'own', choices: ['own' as const] },
+  ];
+  const offered = audiences.flatMap(audience => audience.choices);
+  const chosen: AddressChoice = offered.includes(choice) ? choice : 'own';
+  const temporaryProvider = chosen === 'cloudflareQuick' || chosen === 'tailscaleServe' ? chosen : null;
+  const generated = chosen === 'free' || chosen === 'wildcard';
   const workload = workloads?.length === 1 ? workloads[0] : workloads?.find(({ id }) => id === temporaryMachine);
-  const assigned = props.generatedDomains && addressKind === 'assigned';
+  const assigned = chosen === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
   const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
+  // A name typed for your own domain and a generated one never carry across choices.
+  const setChoice = (next: AddressChoice) => {
+    if (next === chosen) return;
+    if (generated || next === 'free' || next === 'wildcard') { setHostname(''); setSelectedOffer(null); }
+    setChoiceDraft(next);
+  };
   const [wildcardSuffix, setWildcardSuffix] = useInlineAddDraftField(props.draftKey, 'wildcardSuffix', '');
   const suffix = wildcardSuffix.trim();
   const host = hostname.trim().toLowerCase();
@@ -544,18 +595,17 @@ function DomainAddForm(
   const port = target.enteredPort?.service === service ? target.enteredPort.value
     : servicePorts.length === 1 ? String(servicePorts[0]) : '';
   const [ingressMode, setIngressMode] = useInlineAddDraftField<IngressMode>(props.draftKey, 'ingressMode', props.recordedIngress?.kind === 'cloudflareTunnel' ? 'cloudflare' : 'environment');
-  const provider = props.provider !== undefined;
   const needsZone = props.provider?.providerEnvironment?.selection.kind === 'script';
   const principal = props.provider?.credentialPrincipal;
   const linkedZone = needsZone ? principal?.kind === 'account' && principal.target.kind === 'account'
     && props.provider?.providerIdentity ? { credentialRef: principal.target.account, accountId: props.provider.providerIdentity.providerAccountId } : null : undefined;
-  const needsSelection = !temporaryProvider && !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
+  const needsSelection = chosen === 'own' && !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
   const { selection: ingress, zone, fields: ingressFields, advancedFields: ingressAdvanced, prerequisite: ingressPrerequisite } = useDeploymentDomainIngressFields({
     hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
   });
   const containerPort = Number(port);
   const portValid = /^\d+$/.test(port) && containerPort >= 1 && containerPort <= 65535;
-  const offerAddress = !temporaryProvider && !provider && !needsSelection ? props.offerAddress : undefined;
+  const offerAddress = generated ? props.offerAddress : undefined;
   const temporaryDraft = temporaryProvider && workload && service.trim() && portValid ? {
     hostname: null, target: { service: service.trim(), containerPort },
     ingress: { provider: { kind: 'builtin' as const, id: temporaryProvider }, config: { machineId: workload.id }, credentialRefs: [] },
@@ -565,6 +615,7 @@ function DomainAddForm(
   const currentTemporaryInspection = temporaryInspection?.key === temporaryKey ? temporaryInspection : undefined;
   const temporaryOffer = currentTemporaryInspection?.offer;
   const approvalUrl = temporaryOffer?.status === 'unavailable' ? temporaryOffer.approvalUrl : undefined;
+  const otherProvider = temporaryProvider ? LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.find(id => id !== temporaryProvider) : undefined;
   const checkTemporary = async () => {
     if (!offerTemporaryAddress || !temporaryDraft || !temporaryKey) return;
     setTemporaryInspection({ key: temporaryKey, offer: null });
@@ -588,8 +639,9 @@ function DomainAddForm(
     || host.length > 0 && !duplicate && (provider ? !needsZone || !!zone
       : service.trim().length > 0 && portValid && pathValid && checkValid && (!needsSelection || !!ingress)));
   // A disabled Add domain names the first field it still needs (zone and tunnel choices say so in their own rows).
+  // A generated name's next step is its own Generate button, not a field.
   const missingField = temporaryProvider || assigned || props.busy || duplicate || ingressPrerequisite ? null
-    : host.length === 0 ? t('projects.deployments.domainFieldHost')
+    : host.length === 0 ? generated ? null : t('projects.deployments.domainFieldHost')
     : provider ? null
     // Until the tunnel's zone is chosen (or Cloudflare connected) that row is the blocker and says so itself (R14-D11).
     : needsSelection && !ingress ? null
@@ -633,7 +685,7 @@ function DomainAddForm(
       onOpenChange={(next) => {
         if (!next) props.onCancel();
       }}
-      title={t('projects.deployments.domainAddTitle')}
+      title={t('projects.deployments.editors.addAddress')}
       trigger={null}
       onCancel={props.onCancel}
       onSave={() => {
@@ -648,33 +700,15 @@ function DomainAddForm(
       cancelTestID="project-deployments.environment.domains.add.cancel"
     >
       <View style={styles.form}>
-        {props.generatedDomains ? (
-          <FieldItem label={t('projects.deployments.domainAddressKind')}>
-            <SegmentedTabBar<'custom' | 'assigned'>
-              testIDPrefix="project-deployments.environment.domains.add.address-kind"
-              accessibilityLabel={t('projects.deployments.domainAddressKind')}
-              compact
-              segmentSizing="content"
-              role="radiogroup"
-              activeTabId={addressKind}
-              onSelectTab={setAddressKind}
-              tabs={[
-                { id: 'custom', label: t('projects.deployments.domainAddressCustom') },
-                { id: 'assigned', label: t('projects.deployments.domainAddressAssigned') },
-              ]}
-            />
+        {offered.length > 1 ? audiences.filter(audience => audience.choices.length > 0).map(audience => (
+          <FieldItem key={audience.id} label={t(AUDIENCE_TITLE[audience.id])}>
+            <SelectionTiles<AddressChoice> testIdPrefix={CHOICE_AT} accessibilityLabel={t(AUDIENCE_TITLE[audience.id])}
+              density="compact" maximumColumns={1} descriptionPlacement="below"
+              options={audience.choices.map(id => ({ id, ...describeAddressChoice(id), disabled: props.busy }))}
+              value={audience.choices.includes(chosen) ? chosen : null} onChange={next => { if (next) setChoice(next); }} />
           </FieldItem>
-        ) : null}
-        {temporaryOptions ? <FieldItem label={t('projects.deployments.domainAddressKind')}>
-          <SelectionTiles<'custom' | LocalServiceTemporaryProviderV1> testIdPrefix={TEMPORARY_AT}
-            accessibilityLabel={t('projects.deployments.domainAddressKind')} density="compact" subtitleLines={0} minimumTileWidth={170}
-            options={[
-              { id: 'custom', title: t('projects.deployments.domainAddressCustom'), disabled: props.busy },
-              ...LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.map(id => ({ id, title: temporaryAddressProviderLabel(id), disabled: props.busy })),
-            ]}
-            value={temporaryProvider ?? 'custom'} onChange={next => setTemporaryChoice(next === 'custom' ? null : next)} />
-        </FieldItem> : null}
-        {!assigned && !temporaryProvider ? <FieldItem label={t('projects.deployments.domainFieldHost')}>
+        )) : null}
+        {chosen === 'own' ? <FieldItem label={t('projects.deployments.domainFieldHost')}>
           <FieldTextInput
             testID="project-deployments.environment.domains.add.host"
             value={hostname}
@@ -687,7 +721,7 @@ function DomainAddForm(
             error={duplicate ? t('projects.deployments.domainExists') : null}
           />
         </FieldItem> : null}
-        {!temporaryProvider && !provider && !props.recordedIngress ? (
+        {chosen === 'own' && !provider && !props.recordedIngress ? (
           <>
             <FieldItem label={t('projects.deployments.editors.reachThrough')}>
               {/* Two places visitors reach, each with what it opens (lab d2 `adddomain`): tiles, not a two-item menu. */}
@@ -706,7 +740,7 @@ function DomainAddForm(
             </FieldItem>
           </>
         ) : null}
-        {!temporaryProvider ? ingressFields : null}
+        {chosen === 'own' ? ingressFields : null}
         {!provider && !ingressPrerequisite ? <>
         <View style={props.phone ? styles.stack : styles.route}>
           <FieldItem label={t('projects.deployments.domainFieldService')} style={props.phone ? undefined : styles.routeService}>
@@ -760,21 +794,27 @@ function DomainAddForm(
             title={temporaryOffer.reason === 'origin_unreachable' ? t('projects.deployments.domainTemporaryOriginUnreachable')
               : resolveLocalServicePublicPreviewPolicyReasonText(temporaryOffer.reason) ?? t('localServices.publicPreview.temporary.providerUnavailable')}
             diagnosticCode={temporaryOffer.reason}
-            action={approvalUrl ? { label: t('common.open'), onPress: () => props.onProviderApproval(approvalUrl) } : undefined} /> : null}
-          {!temporaryOffer || temporaryOffer.status === 'unavailable' ? <RoundButton testID={`${TEMPORARY_AT}.check`} size="small" display="secondary"
+            // Its next step: the provider's own approval page when it gave one, otherwise the other provider.
+            action={approvalUrl ? { label: t('common.open'), onPress: () => props.onProviderApproval(approvalUrl) }
+              : otherProvider ? { label: t('projects.deployments.editors.domainTryProvider', {
+                provider: temporaryAddressProviderLabel(otherProvider) }), onPress: () => setChoice(otherProvider) } : undefined} /> : null}
+          {!temporaryOffer || temporaryOffer.status === 'unavailable' ? <View style={styles.leading}><RoundButton testID={`${TEMPORARY_AT}.check`} size="small" display="secondary"
             title={t(currentTemporaryInspection ? 'projects.deployments.domainCheckAgain' : 'projects.deployments.domainCheckAvailability')}
             loading={currentTemporaryInspection?.offer === null}
-            disabled={props.busy || !temporaryDraft || currentTemporaryInspection?.offer === null} onPress={() => void checkTemporary()} /> : null}
+            disabled={props.busy || !temporaryDraft || currentTemporaryInspection?.offer === null} onPress={() => void checkTemporary()} /></View> : null}
         </> : null}
         {offerAddress ? <>
-          <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
+          {chosen === 'wildcard' ? <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
             <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
               accessibilityLabel={t('projects.deployments.editors.domainWildcardSuffix')} placeholder="preview.example.com"
               autoCapitalize="none" value={wildcardSuffix} onChangeText={setWildcardSuffix} />
-          </FieldItem>
-          <GeneratedDomainOffer key={JSON.stringify([service, containerPort, suffix])} wildcard={suffix.length > 0}
-            busy={props.busy || !portValid || !service.trim()} request={() => offerAddress({
-              hostname: null, target: { service: service.trim(), containerPort }, ...(suffix ? { wildcardSuffix: suffix } : {}),
+          </FieldItem> : null}
+          {selectedOffer && host === selectedOffer.hostname ? <SurfaceStateCard testID="project-deployments.environment.domains.add.chosen"
+            size="line" kind="success" title={host}
+            reason={t(chosen === 'wildcard' ? 'projects.deployments.editors.domainWildcardCaveat' : 'projects.deployments.editors.domainGeneratedCaveat')} /> : null}
+          <GeneratedDomainOffer key={JSON.stringify([chosen, service, containerPort, suffix])} wildcard={chosen === 'wildcard'}
+            busy={props.busy || !portValid || !service.trim() || (chosen === 'wildcard' && suffix.length === 0)} request={() => offerAddress({
+              hostname: null, target: { service: service.trim(), containerPort }, ...(chosen === 'wildcard' && suffix ? { wildcardSuffix: suffix } : {}),
             })}
             choose={choice => { setHostname(choice.hostname); setSelectedOffer(choice); setCommittedHostname(choice.hostname); }} />
         </> : null}
@@ -1014,8 +1054,8 @@ function GeneratedDomainOffer(props: Readonly<{
     finally { setLoading(false); }
   };
   return <View style={styles.form}>
-    {offer?.status !== 'available' ? <RoundButton testID={id} size="small" display="secondary"
-      title={t('projects.deployments.editors.domainGenerateAddress')} disabled={props.busy || loading} onPress={() => void ask()} /> : null}
+    {offer?.status !== 'available' ? <View style={styles.leading}><RoundButton testID={id} size="small" display="secondary"
+      title={t('projects.deployments.editors.domainGenerateAddress')} disabled={props.busy || loading} onPress={() => void ask()} /></View> : null}
     {offer?.status === 'available' ? <>
       <Text variant="meta">{t(props.wildcard ? 'projects.deployments.editors.domainWildcardCaveat' : 'projects.deployments.editors.domainGeneratedCaveat')}</Text>
       {offer.choices.map(choice => {
@@ -1039,6 +1079,7 @@ function readDiagnosticCode(error: unknown): string {
 
 const styles = StyleSheet.create((theme) => ({
   form: { gap: theme.space.s12 },
+  leading: { alignItems: 'flex-start' },
   needs: { color: theme.colors.text.secondary },
   stack: { gap: theme.space.s12 },
   // Service and port share one line on wide screens (lab 1.2 : .8); phones stack them.
