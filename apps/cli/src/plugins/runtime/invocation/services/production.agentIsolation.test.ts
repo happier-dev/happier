@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk';
+import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { withTempDir } from '@/testkit/fs/tempDir';
