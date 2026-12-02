@@ -474,6 +474,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : { ...record, deploymentReview: steppedReview };
     }, [stepReview, steppedReview]);
     const checkoutLocation = useDeploymentCheckoutLocation(stepped ? props.lifetime : null);
+    const [checkoutProviderNotice, setCheckoutProviderNotice] = React.useState<string | null>(null);
     // The connected service's own name ("Cloudflare"), for Details' "Reaches Cloudflare from" (lab dt12, R5 E11).
     const serviceRegistry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
@@ -813,15 +814,19 @@ export const DeploymentEnvironmentDraft = React.memo(
           const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
           const deployRef = !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null;
           let sentDeploy = false;
+          let reviewedProviderNotice = detailsOpen ? setupProviderNotice : null;
+          const checkoutNotice = detailsOpen ? null : setupProviderNotice ?? null;
+          setCheckoutProviderNotice(checkoutNotice);
           const setupFacts = { environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, machineId: chosen.id,
-            sourceMethod, ref: deployRef,
-            ...(detailsOpen && setupProviderNotice ? { renderedProviderNotice: setupProviderNotice } : {}) };
+            sourceMethod, ref: deployRef };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
             confirm: (request) => {
-              const facts = readDeployReviewNews(request, setupFacts);
+              const { actionId, input, preview } = request;
+              const facts = readDeployReviewNews({ actionId, input, preview }, { ...setupFacts,
+                ...(reviewedProviderNotice ? { renderedProviderNotice: reviewedProviderNotice } : {}) });
               if (facts.length === 0) return Promise.resolve(true);
               setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId });
               // A Machine's inspected review (services, risks, ports) is what the press answers: it stands open.
@@ -833,7 +838,17 @@ export const DeploymentEnvironmentDraft = React.memo(
               sentDeploy = true;
               if (handoffTarget) setHandoff(current => current ?? { ...handoffTarget, progress: null });
             },
-            checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation,
+            checkoutInteraction: {
+              confirm: async request => {
+                const accepted = await stepConfirm(request);
+                if (accepted && checkoutNotice) reviewedProviderNotice = checkoutNotice;
+                return accepted;
+              },
+              chooseLocation: async request => {
+                const selected = await checkoutLocation.chooseLocation(request);
+                if (selected && checkoutNotice) reviewedProviderNotice = checkoutNotice;
+                return selected;
+              },
               ...(createdPlatformResourceName ? { createdResourceName: createdPlatformResourceName } : {}) } });
           // A failure carrying an admitted receipt stays in the hand-off, where that receipt shows the outcome.
           const refusedBeforeReceipt = deployed.kind === 'refused' && (!handoffTarget || refusedBeforeDeployReceipt(deployed, sentDeploy));
@@ -869,6 +884,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         setRefusal(createdEnvironment && outcome.kind === 'refused'
           ? refusedPlatformLink(outcome, createdEnvironment, undefined, attemptedLink) : outcome);
       } finally {
+        setCheckoutProviderNotice(null);
         setSteppedReview(null);
         setSaving(false);
       }
@@ -1935,6 +1951,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
+        {(checkoutLocation.request || reviewingCheckout) && checkoutProviderNotice && platformTarget
+          ? <ItemGroup surface="none" header="none">
+            <SurfaceStateCard size="line" kind="warning" title={platformTarget.title} reason={checkoutProviderNotice} />
+          </ItemGroup> : null}
         {checkoutLocation.request ? <DeploymentCheckoutLocation request={checkoutLocation.request}
           destination={checkoutLocation.destination} occupied={checkoutLocation.occupied} onChange={checkoutLocation.setDestination}
           continuation={checkoutContinuationResource

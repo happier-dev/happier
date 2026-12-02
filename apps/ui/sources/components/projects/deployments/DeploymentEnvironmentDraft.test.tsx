@@ -1655,7 +1655,7 @@ describe('Environment draft Machine Home', () => {
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown; effectAttempted?: boolean } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
-      | 'useExisting' | 'providerNotice') {
+      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
@@ -1664,7 +1664,10 @@ describe('Environment draft Machine Home', () => {
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
     const retryLink = refusal.code === 'railway_options_unavailable' && refusal.effectAttempted === false;
-    const reviewNotice = continuation === 'providerNotice' ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
+    const checkoutNotice = continuation === 'checkoutProviderNotice';
+    const destinationOccupied = checkout === 'occupied' || checkoutNotice;
+    const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice'
+      ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
     const imagePin = `sha256:${'b1'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
@@ -1837,14 +1840,14 @@ describe('Environment draft Machine Home', () => {
         execute: (input, context) => {
           const { serverId: _serverId, ...expectedCheckout } = openInput;
           const parsed = OpenProjectInputV1Schema.parse({ ...readRecord(input), serverId });
-          if (checkout === 'occupied' && parsed.materialization.kind === 'clone' && parsed.materialization.destinationDirectoryName === 'app') {
+          if (destinationOccupied && parsed.materialization.kind === 'clone' && parsed.materialization.destinationDirectoryName === 'app') {
             return { kind: 'refused', code: 'destination_exists', effectAttempted: false };
           }
-          const directory = checkout === 'occupied' ? 'app-recovery' : 'app';
+          const directory = destinationOccupied ? 'app-recovery' : 'app';
           expect(input).toMatchObject({ ...expectedCheckout, materialization: {
             ...expectedCheckout.materialization, destinationDirectoryName: directory,
           } });
-          if (context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
+          if (!checkoutNotice && context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
           attempts.push('open');
           return { kind: 'opened', directory: `/work/${directory}`, setup: 'notRequired',
             workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: `/work/${directory}` } };
@@ -1979,18 +1982,30 @@ describe('Environment draft Machine Home', () => {
       }
       if (reviewNotice) {
         expect(screen.getTextContent()).not.toContain(imagePin);
-        await screen.pressByTestIdAsync('project-deployments.draft.result.details');
-        await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
-        // Details shows the pin by its digest's first characters; the whole pin is one Copy away (R8 D4).
-        const shown = screen.getTextContent().replaceAll('\u200b', '');
-        expect(shown).toContain(imagePin.replace(/sha256:([0-9a-f]{12})[0-9a-f]+/u, 'sha256:$1…'));
-        expect(shown).not.toContain(imagePin);
-        const { CopyIconButton } = await import('@/components/ui/copy/CopyIconButton');
-        expect(screen.findAllByType(CopyIconButton).filter(node => node.props.text === imagePin)).toHaveLength(1);
+        if (continuation === 'providerNotice') {
+          await screen.pressByTestIdAsync('project-deployments.draft.result.details');
+          await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
+          // Details shows the pin by its digest's first characters; the whole pin is one Copy away (R8 D4).
+          const shown = screen.getTextContent().replaceAll('\u200b', '');
+          expect(shown).toContain(imagePin.replace(/sha256:([0-9a-f]{12})[0-9a-f]+/u, 'sha256:$1…'));
+          expect(shown).not.toContain(imagePin);
+          const { CopyIconButton } = await import('@/components/ui/copy/CopyIconButton');
+          expect(screen.findAllByType(CopyIconButton).filter(node => node.props.text === imagePin)).toHaveLength(1);
+        } else {
+          expect(screen.getTextContent()).not.toContain(reviewNotice);
+        }
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
-        await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
+        if (checkoutNotice) {
+          const location = 'project-deployments.draft.checkoutLocation';
+          await settle(() => expect(screen.findHostByTestId(location)).not.toBeNull());
+          expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
+          await act(async () => screen.changeTextByTestId(location, '~/app-recovery'));
+        } else {
+          await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
+        }
         expect(attempts).toEqual(['checkout-required']);
+        expect(screen.getTextContent()).toContain(reviewNotice);
         await act(async () => frame().press());
         await settle(() => expect(attempts, screen.getTextContent()).toEqual(['checkout-required', 'open', 'deploy']));
         expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
@@ -2178,6 +2193,11 @@ describe('Environment draft Machine Home', () => {
   it('carries the rendered provider notice through a controller checkout refusal and Deploy retry', async () => {
     await refusePlatformCreateAfterSave('draft-platform-rendered-notice',
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'providerNotice');
+  });
+
+  it('reviews the provider notice with checkout when Setup Details is closed and then deploys', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-checkout-notice',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'checkoutProviderNotice');
   });
 
   it('creates a new Environment when an unlinked draft was intended for a different platform', async () => {
