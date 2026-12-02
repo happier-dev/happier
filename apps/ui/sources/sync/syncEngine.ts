@@ -8,7 +8,7 @@ import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/or
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorkspaceLabels } from '@/sync/ops/sessionOrganization';
 import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
-import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
+import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand, retainAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
 import { markWorkflowRunIdsDeferred, readWorkflowRunReadDemand } from './domains/workflows/workflowRunReadDemand';
 import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -25,7 +25,6 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { EMPTY_PROJECT_AUTHORING_SESSION_INPUTS } from '@/sync/store/domains/projectAuthoringSessions';
 import { readProviderAccountUsageChangeScopeV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import {
-    isArtifactWakeAwaitingClassifiedFeed,
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
     readHomeAccountReadRevision,
@@ -620,7 +619,6 @@ import {
     plannedChangesAffectMachineResources,
     plannedChangesAffectTeamSharedResources,
     plannedChangesAffectManagedMachineInventory,
-    accountChangeKindsAffectWorkflowTriggers,
     plannedChangesAffectWorkflowTriggers,
     plannedChangesAffectWorkflowDefinitions,
     plannedChangesAffectWorkflowPluginSources,
@@ -687,7 +685,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { SessionMetadataInactiveModelIntentExpectationV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { AutomationV3ClearRunHistoryResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationDefinitionDetail, AutomationV3ClearRunHistoryResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { abortServerFetches, createServerFetchAtEndpoint, createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions, type ServerResponseRequest } from './http/client';
@@ -1687,10 +1685,7 @@ class Sync {
         installSyncPerformanceTelemetryGlobal(syncPerformanceTelemetry);
         installSyncReliabilityTelemetryGlobal(syncReliabilityTelemetry);
         if (!isEmbedWindowContext()) subscribeHomeAccountChange(event => {
-            if (isArtifactWakeAwaitingClassifiedFeed(event)
-                || event.workflowTriggersAffect !== true
-                || (event.source !== 'snapshot' && event.source !== 'catch-up-pending' && event.source !== 'connected'
-                    && event.changeKinds !== undefined && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))
+            if (event.workflowTriggersAffect !== true
                 || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;
             // An open catalog already publishes Automation revision changes with its summary projection.
             if (this.automationCatalogRequested() && event.changeKinds?.every(kind => kind === 'automation')) return;
@@ -9512,6 +9507,99 @@ class Sync {
             this.automationDefinitionTraversalToken = result.traversalToken;
         }
         return { nextCursor: result.nextCursor };
+    }
+
+    private focusedAutomationDetailsWalks = new WeakMap<
+        ServerAccountScopeLifetime,
+        Readonly<{ promise: Promise<readonly AutomationDefinitionDetail[] | null>; forceRefresh: boolean }>
+    >();
+
+    /**
+     * Single canonical walker for the focused Account's complete unfiltered Automation detail census.
+     * Coalesces concurrent readers (including syncAutomations mid-walk) onto one `fetchAndApplyAutomations`
+     * traversal and drains remaining pages via `loadMoreAutomations`.
+     */
+    public ensureCompleteFocusedAutomationDetails = async (
+        lifetime: ServerAccountScopeLifetime,
+        options?: Readonly<{ forceRefresh?: boolean; signal?: AbortSignal }>,
+    ): Promise<readonly AutomationDefinitionDetail[] | null> => {
+        throwIfAborted(options?.signal);
+        const activeLifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime.isCurrent() || !activeLifetime?.isCurrent()
+            || !areServerAccountScopesEqual(lifetime.scope, activeLifetime.scope)) {
+            return null;
+        }
+        const forceRefresh = options?.forceRefresh === true;
+        if (!forceRefresh) {
+            const complete = storage.getState().readCompleteFocusedAutomationDetails(activeLifetime);
+            if (complete !== null) return complete;
+        }
+        const credentials = this.credentials;
+        const target = this.getAppliedTransportTarget();
+        if (!credentials || !target
+            || !areServerProfileIdentifiersEquivalent(target.serverId, lifetime.scope.serverId)) {
+            return null;
+        }
+        const existing = this.focusedAutomationDetailsWalks.get(activeLifetime);
+        let walkPromise: Promise<readonly AutomationDefinitionDetail[] | null>;
+        if (existing && (!forceRefresh || existing.forceRefresh)) {
+            walkPromise = existing.promise;
+        } else {
+            const run = (async (): Promise<readonly AutomationDefinitionDetail[] | null> => {
+                const releaseDemand = retainAutomationDefinitionDetailsDemand(activeLifetime);
+                try {
+                    const isStillCurrent = () => activeLifetime.isCurrent() && this.credentials === credentials;
+                    if (forceRefresh) {
+                        await this.automationsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
+                    } else if (this.automationsSync.hasPendingWork()) {
+                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                    } else if (this.automationsReadForCredentials !== credentials
+                        || (storage.getState().automationDefinitionNextCursor === null
+                            && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null)) {
+                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                    }
+                    if (!isStillCurrent()) return null;
+                    const needsPrivatePageOne = Object.values(storage.getState().automations).some(d => d.detail.kind === 'unloaded')
+                        || (storage.getState().automationDefinitionNextCursor === null
+                            && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null);
+                    if (needsPrivatePageOne) {
+                        await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
+                    }
+                    while (isStillCurrent()) {
+                        const nextCursor = storage.getState().automationDefinitionNextCursor;
+                        if (!nextCursor) break;
+                        const page = await this.loadMoreAutomations(nextCursor);
+                        if (!page.nextCursor) break;
+                    }
+                    if (!isStillCurrent()) return null;
+                    return storage.getState().readCompleteFocusedAutomationDetails(activeLifetime);
+                } finally {
+                    releaseDemand();
+                }
+            })();
+            const entry = { promise: run, forceRefresh };
+            this.focusedAutomationDetailsWalks.set(activeLifetime, entry);
+            run.finally(() => {
+                if (this.focusedAutomationDetailsWalks.get(activeLifetime) === entry) {
+                    this.focusedAutomationDetailsWalks.delete(activeLifetime);
+                }
+            }).catch(() => {});
+            walkPromise = run;
+        }
+        const signal = options?.signal;
+        if (!signal) return walkPromise;
+        return new Promise<readonly AutomationDefinitionDetail[] | null>((resolve, reject) => {
+            if (signal.aborted) {
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                return;
+            }
+            const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            signal.addEventListener('abort', onAbort, { once: true });
+            walkPromise.then(
+                value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+                error => { signal.removeEventListener('abort', onAbort); reject(error); },
+            );
+        });
     }
 
     /** Account-scoped Automation settings stay direct: their server owner is not another UI cache. */

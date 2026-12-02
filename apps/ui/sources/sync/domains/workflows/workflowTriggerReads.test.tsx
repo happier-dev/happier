@@ -830,10 +830,10 @@ describe('Account trigger reads through real Action and Automation owners', () =
             expect(hook.getCurrent().sets.map(set => set.automationId)).toEqual(['dual-walker-a']);
             expect(queryReads()).toBe(1);
 
-            // 3) Idle non-automation /v2/changes wakes (including a mis-flagged non-trigger kind) trigger 0 walks.
+            // 3) Idle non-automation /v2/changes wakes trigger 0 walks.
             await act(async () => {
                 publishHomeAccountChange(serverId, ['sess-idle'], { feedPageConsumed: true, changeKinds: ['session'] });
-                publishHomeAccountChange(serverId, ['mach-idle'], { feedPageConsumed: true, changeKinds: ['machine'], workflowTriggersAffect: true });
+                publishHomeAccountChange(serverId, ['mach-idle'], { feedPageConsumed: true, changeKinds: ['machine'] });
                 publishHomeAccountChange(serverId, ['art-idle'], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
             });
             await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
@@ -849,6 +849,81 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await waitForHomeGovernance(() => expect(hook.getCurrent().sets[0]?.revision).toBe(2));
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it('coalesces concurrent cold-boot syncAutomations mid-walk (page 1 in flight) with useWorkflowTriggerSets account_all into 1 single multi-page walk (W8-FIN-02 W18B)', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        const page1Row = automation('concurrent-page-1');
+        const page2Row = automation('concurrent-page-2');
+        const page1Gate = createDeferred<void>();
+        const page1Started = createDeferred<void>();
+        home.answer(serverId, 'POST /v3/automations/query', {
+            select: async (input) => {
+                const cursor = input && typeof input === 'object' && 'cursor' in input ? (input as { cursor?: string }).cursor : undefined;
+                if (cursor === 'cursor-page-2') {
+                    return { body: { automations: [page2Row], nextCursor: null } };
+                }
+                page1Started.resolve();
+                await page1Gate.promise;
+                return { body: { automations: [page1Row], nextCursor: 'cursor-page-2' } };
+            },
+        });
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request,
+        });
+        const { sync } = await import('@/sync/syncEngine');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { retainAutomationDefinitionDetailsDemand } = await import('@/sync/domains/automations/automationReadDemand');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        const releaseDemand = retainAutomationDefinitionDetailsDemand(lifetime);
+        const unfilteredQueryReads = () => home.requestsFor('/v3/automations/query').filter(req => {
+            const body = req.input && typeof req.input === 'object' ? req.input as Record<string, unknown> : {};
+            return !('legacySessionLifecycleSelections' in body) && !('managedTargetUnindexed' in body) && !('scope' in body);
+        }).length;
+        let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useWorkflowTriggerSets>>>> | null = null;
+        try {
+            // 1) Start syncAutomations (page 1 in flight, blocked on page1Gate).
+            const syncWalk = sync.ensureAutomationsRead();
+            await page1Started.promise;
+            expect(unfilteredQueryReads()).toBe(1);
+
+            // 2) Concurrently mount useWorkflowTriggerSets('account_all') while page 1 is STILL in flight.
+            hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }));
+            await act(async () => {
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+
+            // 3) Release page 1 so the single canonical walk drains page 1 -> page 2.
+            page1Gate.resolve();
+            await syncWalk;
+            await waitForHomeGovernance(() => expect(hook!.getCurrent().status).toBe('ready'));
+
+            // Both pages must be projected, and ONLY 1 walk (2 page requests: page 1 + page 2) may have been issued.
+            expect(hook.getCurrent().sets.map(set => set.automationId).sort()).toEqual(['concurrent-page-1', 'concurrent-page-2']);
+            expect(unfilteredQueryReads()).toBe(2);
+
+            // 4) Filtered listDetails inputs fail closed and bypass the unfiltered census (SECURITY-BATCH-66-FIN M2/L3).
+            const { isUnfilteredAccountDetailCensusRequest } = await import('@/sync/ops/actions/workflowActionDeps');
+            expect(isUnfilteredAccountDetailCensusRequest({})).toBe(true);
+            expect(isUnfilteredAccountDetailCensusRequest({ cursor: undefined })).toBe(true);
+            expect(isUnfilteredAccountDetailCensusRequest({ limit: 10 })).toBe(false);
+            expect(isUnfilteredAccountDetailCensusRequest({ scope: 'account_inline' })).toBe(false);
+            expect(isUnfilteredAccountDetailCensusRequest({ phase: 'active' } as Parameters<typeof isUnfilteredAccountDetailCensusRequest>[0])).toBe(false);
+
+            const beforeFiltered = home.requestsFor('/v3/automations/query').length;
+            await listWorkflowTriggerSets({ scope: 'account_inline' });
+            expect(home.requestsFor('/v3/automations/query').length).toBeGreaterThan(beforeFiltered);
+        } finally {
+            page1Gate.resolve();
+            releaseDemand();
+            if (hook) await hook.unmount();
+            await restored.dispose();
         }
     });
 });

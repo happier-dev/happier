@@ -4,7 +4,6 @@ import type { SessionTriggerPullRequestLinksV1, WorkflowAttachedTriggerPageV1, W
 import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL, type AutomationsDomain } from '@/sync/store/domains/automations';
-import { ensureFocusedAccountTriggerRead } from '@/sync/domains/workflows/focusedAccountTriggerRead';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
@@ -133,7 +132,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     // per-lifetime inFlight owner serves every mounted surface and outlives local binding unmounts.
     const sharedLifetime = focused && activeLifetime?.isCurrent() ? activeLifetime : lifetime;
     const retainFocusedSettlement = focused && context === undefined && queryKey === 'account_all';
-    const shareInFlight = !retainFocusedSettlement && context === undefined && queryKey !== '';
+    const shareInFlight = context === undefined && queryKey !== '';
     const shareAttachedPage = selected && shareInFlight;
     // The semantic query, not a caller's object allocation, owns the read lifetime.
     const readRequest = React.useMemo(() => workflowTriggerRequestForQueryKey(queryKey), [queryKey]);
@@ -273,13 +272,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         };
         let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
-        if (retainFocusedSettlement) {
-            // Focused account_all reads delegate to the single canonical store/sync owner.
-            readPromise = ensureFocusedAccountTriggerRead(sharedLifetime ?? lifetime, {
-                forceRefresh: attempt.revision > 0,
-                signal: controller.signal,
-            });
-        } else if (sharedEntry && cursor === undefined) {
+        if (sharedEntry && cursor === undefined) {
             const currentReadRevision = readHomeAccountReadRevision((sharedLifetime ?? lifetime).scope.serverId);
             const forceRefresh = attempt.revision > 0 || (shareAttachedPage && sharedEntry.stale);
             if (sharedEntry.inFlight

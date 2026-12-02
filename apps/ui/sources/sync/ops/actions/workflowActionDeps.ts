@@ -63,6 +63,7 @@ import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMa
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
@@ -111,6 +112,12 @@ import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/
 
 function targetUnavailable(): never {
     throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+}
+
+export function isUnfilteredAccountDetailCensusRequest(
+    input: Parameters<WorkflowTriggerAutomationOperations['listDetails']>[0],
+): boolean {
+    return Object.values(input).every(value => value === undefined);
 }
 
 /**
@@ -312,20 +319,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return result;
     };
-    const isUnfilteredAccountDetailCensusRequest = (input: Parameters<WorkflowTriggerAutomationOperations['listDetails']>[0]): boolean =>
-        input.cursor === undefined
-        && input.scope === undefined
-        && input.workflowDefinitionId === undefined
-        && input.workflowDefinitionIds === undefined
-        && input.scopeSessionId === undefined
-        && input.automationIds === undefined
-        && input.subject === undefined
-        && input.actionId === undefined
-        && input.managedTarget === undefined
-        && input.managedTargetUnindexed === undefined
-        && input.healthCheckSources === undefined
-        && input.workflowSummaries === undefined
-        && input.legacySessionLifecycleSelections === undefined;
     // Trigger sets are Account-persisted Automations: the captured Home's HTTP
     // owner serves them with no Machine reachable (03 §3.1).
     const automations: WorkflowTriggerAutomationOperations = {
@@ -333,7 +326,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         listDetails: (input) => current(async () => {
             if (isUnfilteredAccountDetailCensusRequest(input)
                 && areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
-                const completeCensus = storage.getState().readCompleteFocusedAutomationDetails(account.accountLifetime);
+                const completeCensus = await sync.ensureCompleteFocusedAutomationDetails(account.accountLifetime, {
+                    signal: account.invocationSignal,
+                });
                 if (completeCensus !== null) return { automations: [...completeCensus], nextCursor: null };
             }
             return listAutomationDefinitionDetails(account.credentials, input, account);
