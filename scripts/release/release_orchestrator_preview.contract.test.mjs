@@ -44,10 +44,10 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     environment: 'preview',
     dryRun: false,
   };
-  assert.equal(validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }).mode, 'preview_release');
+  assert.throws(() => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }), /no longer receives updates/u);
   assert.throws(
     () => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to main' }),
-    /Confirmation mismatch/u,
+    /no longer receives updates/u,
   );
 
   assert.match(raw, /source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
@@ -106,7 +106,7 @@ test('release workflow accepts the public validation profile and routes its auto
 
   assert.equal(validationProfile?.type, 'choice');
   assert.equal(validationProfile?.default, 'integrated');
-  assert.deepEqual(validationProfile?.options, ['integrated', 'stable']);
+  assert.deepEqual(validationProfile?.options, ['integrated', 'stable', 'hotfix']);
 
   assert.equal(candidateVerifier?.with?.validation_profile, '${{ needs.plan.outputs.validation_profile }}');
   assert.equal(candidateVerifier?.with?.run_binary_smoke, undefined);

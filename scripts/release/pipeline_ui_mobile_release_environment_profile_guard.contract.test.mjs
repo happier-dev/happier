@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
-test('ui-mobile-release rejects environment/profile mismatches (production env with preview profile)', () => {
+test('ui-mobile-release rejects environment/profile mismatches (production env with dev profile)', () => {
   assert.throws(
     () =>
       execFileSync(
@@ -20,7 +20,7 @@ test('ui-mobile-release rejects environment/profile mismatches (production env w
           '--platform',
           'ios',
           '--profile',
-          'preview',
+          'dev',
           '--native-build-mode',
           'local',
           '--dry-run',
@@ -40,7 +40,7 @@ test('ui-mobile-release rejects environment/profile mismatches (production env w
       const stderr = /** @type {any} */ (err).stderr?.toString?.() ?? '';
       assert.match(stderr, /--profile/i);
       assert.match(stderr, /production/i);
-      assert.match(stderr, /preview/i);
+      assert.match(stderr, /dev/i);
       return true;
     },
   );
@@ -121,7 +121,7 @@ test('ui-mobile-release forwards an explicit runtime version to delegated Expo O
       path.join(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
       'ui-mobile-release',
       '--environment',
-      'preview',
+      'dev',
       '--action',
       'ota',
       '--platform',
@@ -141,7 +141,7 @@ test('ui-mobile-release forwards an explicit runtime version to delegated Expo O
     },
   );
 
-  assert.match(out, /\[pipeline\] ui-mobile release: environment=preview action=ota platform=all/);
+  assert.match(out, /\[pipeline\] ui-mobile release: environment=dev action=ota platform=all/);
   assert.match(out, /scripts\/pipeline\/expo\/ota-update\.mjs/);
   assert.match(out, /--runtime-version\"?\s+\"?18\b/);
 });
@@ -178,7 +178,7 @@ test('ui-mobile-release rejects native_submit outside dev, preview, and producti
       const stderr = /** @type {any} */ (err).stderr?.toString?.() ?? '';
       assert.match(stderr, /native_submit/i);
       assert.match(stderr, /dev/i);
-      assert.match(stderr, /preview/i);
+      assert.match(stderr, /dev/i);
       assert.match(stderr, /production/i);
       return true;
     },

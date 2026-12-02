@@ -24,6 +24,7 @@ export interface ReleaseRingCatalogEntry {
   expoUpdatesChannel: 'production' | 'preview' | 'dev' | 'internalpreview' | 'internaldev';
   appScheme: 'happier' | 'happier-preview' | 'happier-dev' | 'happier-internalpreview' | 'happier-internaldev';
   supportsMobileStoreSubmit: boolean;
+  retired?: boolean;
 }
 
 const releaseRingCatalog = {
@@ -42,6 +43,7 @@ const releaseRingCatalog = {
   },
   preview: {
     id: 'preview',
+    retired: true,
     visibility: 'public',
     publicLabel: 'preview',
     sourceBranch: 'preview',
@@ -100,6 +102,19 @@ export function getReleaseRingCatalogEntry(id: ReleaseRingId): ReleaseRingCatalo
     throw new Error(`Unknown release ring: ${String(id)}`);
   }
   return entry;
+}
+
+export interface ReleaseRingRetirement {
+  message: string;
+  replacementRingIds: readonly ['stable', 'publicdev'];
+}
+
+export function getReleaseRingRetirement(id: ReleaseRingId): ReleaseRingRetirement | null {
+  if (!getReleaseRingCatalogEntry(id).retired) return null;
+  return {
+    message: 'The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates.',
+    replacementRingIds: ['stable', 'publicdev'],
+  };
 }
 
 export function listReleaseRingCatalogEntries(): readonly ReleaseRingCatalogEntry[] {

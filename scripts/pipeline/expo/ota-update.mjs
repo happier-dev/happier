@@ -17,6 +17,7 @@ import {
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
   resolveMobileRuntimeVersion,
   usesMobileFingerprintRuntime,
   resolveMobileBuildNodeEnvironment,
@@ -282,6 +283,7 @@ async function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${environment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(normalizedEnvironment);
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
   const phase = String(values.phase ?? '').trim() || 'all';

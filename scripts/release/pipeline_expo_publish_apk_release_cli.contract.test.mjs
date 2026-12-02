@@ -220,15 +220,15 @@ test('trusted publication binds a built APK to its explicit candidate version in
   assert.match(out, /--source-tag\s+ui-mobile-v9\.8\.7\b/);
 });
 
-test('preview APK publication retains the canonical channel filename', async () => {
+test('dev APK publication retains the canonical channel filename', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'happier-apk-preview-alias-'));
-  const apkPath = join(dir, 'happier-preview-android.apk');
+  const apkPath = join(dir, 'happier-dev-android.apk');
   writeFileSync(apkPath, 'fake-apk');
   const out = execFileSync(
     process.execPath,
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'expo', 'publish-apk-release.mjs'),
-      '--environment', 'preview',
+      '--environment', 'dev',
       '--apk-path', apkPath,
       '--target-sha', '0123456789abcdef0123456789abcdef01234567',
       '--dry-run',
@@ -236,12 +236,12 @@ test('preview APK publication retains the canonical channel filename', async () 
     { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 },
   );
 
-  assert.match(out, /happier-preview-android\.apk/);
+  assert.match(out, /happier-dev-android\.apk/);
 });
 
 test('APK publication accepts release notes from a file without multiline GitHub outputs', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'happier-apk-notes-file-'));
-  const apkPath = join(dir, 'happier-preview-android.apk');
+  const apkPath = join(dir, 'happier-dev-android.apk');
   const notesPath = join(dir, 'release-notes.md');
   writeFileSync(apkPath, 'fake-apk');
   writeFileSync(notesPath, 'First line\n\n- second line\n');
@@ -249,7 +249,7 @@ test('APK publication accepts release notes from a file without multiline GitHub
     process.execPath,
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'expo', 'publish-apk-release.mjs'),
-      '--environment', 'preview',
+      '--environment', 'dev',
       '--apk-path', apkPath,
       '--target-sha', '0123456789abcdef0123456789abcdef01234567',
       '--release-message-file', notesPath,
