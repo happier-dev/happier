@@ -197,6 +197,7 @@ const recoveries = {
     provider_scope_already_linked: recovery('This platform project is already linked to an Environment. Open the existing link or choose another platform project.', 'settings', 'Review platform links'),
     provider_response_invalid: recovery('The platform returned a response Happier could not read. Check the connected account and reload the platform choices.', 'connectedAccounts', 'Check platform account'),
     provider_unavailable: recovery('The deployment platform is unavailable. Check its connection before loading the target again.', 'connectedAccounts', 'Check platform connection'),
+    railway_options_unavailable: recovery('Railway returned an error while loading these choices. Try again.', 'review', 'Review deployment choices'),
     plugin_exec_system_tool_unavailable: recovery('A required deployment tool is missing on the machine. Open its setup to install or repair the tool.', 'machines', 'Repair deployment tools'),
     plugin_exec_executable_denied: recovery('The machine refused to run a required deployment tool. Review its execution permissions with the machine owner.', 'machines', 'Review tool access'),
     native_service_control_unconfirmed: recovery('The machine did not confirm the service change. Check the running services before issuing another change.', 'machines', 'Check running services'),

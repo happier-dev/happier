@@ -138,6 +138,18 @@ it('lists token projects across workspaces and resumes the selected workspace pa
   }, null);
 });
 
+it('retains the vendor failure and retry when staging a new Railway project', () => withOptions((query, variables) => {
+  expect(query).toBe('query { me { workspaces { id name } } }');
+  expect(variables).toEqual({});
+  return Response.json({ errors: [{ extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+}, async (read, requests) => {
+  await expect(read('providerAccountId', { ...draft, providerEnvironment: { selection: { kind: 'newProject' } } }, undefined, true))
+    .rejects.toMatchObject({ code: 'railway_options_unavailable', data: { retryable: true, failureCause: {
+      phase: 'deployment.railway.options', errorCode: 'railway_graphql_unavailable', nativeErrorCode: 'INTERNAL_SERVER_ERROR',
+    } } });
+  expect(requests).toHaveLength(1);
+}, null));
+
 it('returns the typed Railway refusal if a remaining workspace disappears between project pages', () => {
   const first = { id: 'current', name: 'Current' };
   const remaining = { id: 'remaining', name: 'Remaining' };

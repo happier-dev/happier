@@ -61,7 +61,8 @@ export function projectRailwayFailure(
     : undefined;
   if (refusal) throw new PluginError({ code: refusal, retryable: false, details: { phase }, failureCause });
   if (effectAttempted) throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase }, failureCause });
-  const code = native?.code === 'railway_invalid_response'
-    ? 'provider_response_invalid' : 'provider_unavailable';
+  const code = native?.code === 'railway_invalid_response' ? 'provider_response_invalid'
+    : phase === 'options' && native?.code === 'railway_graphql_unavailable' && graphqlCode === 'INTERNAL_SERVER_ERROR'
+      ? 'railway_options_unavailable' : 'provider_unavailable';
   throw new PluginError({ code, retryable: true, details: { phase }, ...(failureCause ? { failureCause } : {}) });
 }
