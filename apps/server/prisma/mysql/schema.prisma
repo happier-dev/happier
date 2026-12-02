@@ -1752,6 +1752,7 @@ model SessionTurn {
     createdAt               DateTime @default(now())
 
     @@unique([sessionId, turnId])
+    @@index([sessionId, startedAt, terminalAt], map: "SessionTurn_sessionId_startedAt_terminalAt_idx")
     @@index([sessionId, updatedAt])
     @@index([sessionId, status])
     @@index([sessionId, rollbackState])
@@ -2659,6 +2660,7 @@ model UsageEvent {
     teamCredentialGroupAttributions UsageEventTeamCredentialGroupAttribution[]
 
     @@index([accountId, observedAt])
+    @@index([observedAt], map: "UsageEvent_observedAt_idx")
     @@index([sessionId, observedAt])
     @@index([accountId, agentId, observedAt])
     @@index([accountId, modelId, observedAt])
