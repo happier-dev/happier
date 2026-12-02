@@ -11,10 +11,12 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { formatConnectedAccountNameInline, presentConnectedAccountName, presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
 
@@ -158,6 +160,9 @@ function ConnectAccountSheetLeaf(
   const { purposeSetup } = model;
   const purposeRequest = props.request.purposeRequest;
   const { present } = useConnectedAccountIdentityPrivacy();
+  const labelsByKey = useConnectedMetadataCatalog(props.request.scope, selectConnectedMetadataLabels, {
+    enabled: model.savedAccounts.length > 0 || purposeSetup.reconnectAccounts.length > 0,
+  });
   const purposeChoosers =
     purposeRequest && purposeSetup.declaration
       ? purposeSetup.selectableServices.map((service) => (
@@ -186,6 +191,7 @@ function ConnectAccountSheetLeaf(
         const name = presentConnectedAccountName({
           serviceTitle: model.catalog.find(entry => entry.serviceKey === serviceKey)?.label
             ?? t('connectedServices.fallbackName'),
+          userLabel: resolveQualifiedConnectedAccountLabel({ ...account.ref, labelsByKey }),
           providerDisplayName: account.displayName,
           email: account.providerIdentity?.email,
           providerAccountId: account.providerIdentity?.accountId,
@@ -226,6 +232,7 @@ function ConnectAccountSheetLeaf(
         model.savedAccounts.map((profile) => ({
           key: profile.ref.accountId,
           serviceTitle,
+          userLabel: resolveQualifiedConnectedAccountLabel({ ...profile.ref, labelsByKey }),
           providerDisplayName: profile.displayName ?? null,
           presentIdentity: present,
           email: profile.providerIdentity?.email ?? null,
@@ -233,7 +240,7 @@ function ConnectAccountSheetLeaf(
           accountId: profile.ref.accountId,
         })),
       ),
-    [model.savedAccounts, present, serviceTitle],
+    [model.savedAccounts, labelsByKey, present, serviceTitle],
   );
   const chosen =
     model.savedAccounts.find(

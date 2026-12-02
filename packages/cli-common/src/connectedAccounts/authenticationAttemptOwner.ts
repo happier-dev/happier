@@ -1155,7 +1155,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                     attempts.set(reservedAttemptId, attempt);
                     custodyTransferred = true;
                     const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'configurationRequired',
-                        newManualAttempt);
+                        { createOnly: newManualAttempt });
                     if (addressFailure) return addressFailure;
                     attempt.phase = 'configurationRequired';
                     attempt.lastResponse = response;
@@ -1238,7 +1238,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             : { status: 'starting', attemptId };
         if (phase === 'awaitingManual') {
             attempt.phase = 'inFlight';
-            const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'awaitingManual', newManualAttempt);
+            const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'awaitingManual', { createOnly: newManualAttempt });
             if (addressFailure) return addressFailure;
             attempt.phase = 'awaitingManual';
         }
@@ -1299,7 +1299,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     async function acknowledgeAttemptAddress(
         attempt: ActiveStoredAttempt,
         phase: ConnectedAccountAttemptAddressSnapshot['phase'],
-        createOnly?: true,
+        options?: Readonly<{ createOnly?: true; includeManualContinuation?: true }>,
     ): Promise<AttemptResponse | null> {
         const finishDurableOperation = beginDurableOperation(attempt);
         try {
@@ -1313,7 +1313,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 intent: attempt.intent,
                 service: attempt.admission.service,
                 modeId: attempt.admission.modeId,
-                ...(attempt.admission.descriptor.kind === 'manual' && phase !== 'starting' ? { manual: {
+                ...(attempt.admission.descriptor.kind === 'manual' && (phase !== 'starting' || options?.includeManualContinuation) ? { manual: {
                     account: attempt.account, sourceCustody: attempt.admission.sourceCustody,
                     expectedCredentialRevision: attempt.expectedCredentialRevision,
                     expectedCredentialConfigurationRevision: attempt.expectedCredentialConfigurationRevision,
@@ -1322,7 +1322,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                         stagedAccountConfigurationContent: attempt.configuration.stagedAccountConfigurationContent,
                     }),
                 } } : {}),
-            }, createOnly);
+            }, options?.createOnly);
             attempt.addressExpiresAtMs = acknowledgement.expiresAtMs;
             const ownershipFailure = attemptOwnershipFailure(attempt);
             if (ownershipFailure) {
@@ -2183,6 +2183,12 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             }
             attempt.configurationFields = result.fields;
             attempt.authenticationProvenance = authenticationProvenance;
+            if (attempt.admission.descriptor.kind === 'manual' && attempt.configuration?.snapshot.target.kind === 'attempt') {
+                // Publish the settings basis before offering another save. The running
+                // attempt retains the credential and still cannot resume on another host.
+                const addressFailure = await acknowledgeAttemptAddress(attempt, 'starting', { includeManualContinuation: true });
+                if (addressFailure) return addressFailure;
+            }
             try {
                 await acknowledgeOAuthTransaction(attempt, 'configurationRequired');
             } catch (error) {

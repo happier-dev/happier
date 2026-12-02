@@ -1198,6 +1198,78 @@ describe('provider-discovered manual configuration', () => {
         } finally { h.owner.dispose(); }
     });
 
+    it('saves an offered choice in the sealed attempt transaction and settles the pasted token with it', async () => {
+        // The daemon and portable hosts keep attempt configuration in the addressed
+        // transaction, so the choice must persist through that store, not a local record.
+        const api = createConnectedAccountAttemptTransactionApiBoundary();
+        const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
+            credentials: { token: 'account-token', encryption: null },
+            getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'machine-1', now: () => 1_000, api,
+        });
+        let configurationRevision = 0;
+        const store = createConnectedAccountAttemptConfigurationStore({
+            createRevision: () => `configuration-${++configurationRevision}`, transactions,
+        });
+        const configuration = createConnectedAccountConfigurationOwner({
+            read: async target => target.kind === 'attempt' ? store.read(target) : null,
+            replace: async input => {
+                if (input.target.kind !== 'attempt') throw new Error('Expected attempt configuration');
+                return store.replace({ ...input, target: input.target });
+            },
+            destroyAttempt: store.destroy,
+            secrets: { admit: async () => {}, has: async () => false, read: async () => null },
+            isRuntimeCurrent: () => true,
+        });
+        const declared = manualMode();
+        const admittedMode = { ...declared, descriptor: PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            ...declared.descriptor,
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+                { id: 'teamId', title: 'Team', schema: { type: 'string' }, required: false },
+                { id: 'projectId', title: 'Project', schema: { type: 'string' }, required: false },
+            ] },
+        }) };
+        const projects = PluginConnectedAccountConfigurationV2Schema.parse({
+            scope: 'account', changeBehavior: 'reconnect', fields: [{
+                id: 'projectId', title: 'Project', required: false, schema: { type: 'string', enum: ['prj_one'] },
+                presentation: { options: [{ value: 'prj_one', title: 'Project one' }] },
+            }],
+        }).fields;
+        const h = harness({ admittedMode, attemptAddresses: transactions.address,
+            admitConfiguration: configuration.admit, stageAccountConfiguration: configuration.stageAccountConfiguration,
+            destroyAttemptConfiguration: configuration.destroyAttempt,
+            invoke: async ({ operation, context }) => {
+                if (operation.kind === 'submitManual') {
+                    await context.attemptCredentials.set('token', operation.fields.token!);
+                    return { status: 'configurationRequired', fields: projects };
+                }
+                if (operation.kind === 'reconcile') {
+                    expect(await context.attemptCredentials.get('token')).toBe('pasted-token');
+                    return { status: 'connected', displayName: 'Project one', scopes: [] };
+                }
+                return { status: 'rejected', diagnostic: { code: 'unexpected_operation' } };
+            },
+        });
+        try {
+            await expect(h.owner.beginConnect({ service, modeId: 'manual' })).resolves.toMatchObject({ status: 'configurationRequired' });
+            const basis = await h.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
+            await expect(configuration.replaceForControl({ ...basis!, expectedRevision: null,
+                values: { teamId: 'team_one' }, secretValues: {} })).resolves.toMatchObject({ status: 'committed' });
+            await expect(h.owner.continueConnect({ attemptId: 'attempt-1', expectedConfigurationRevision: 'configuration-1' }))
+                .resolves.toMatchObject({ status: 'awaitingManual' });
+            await expect(h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'pasted-token' } }))
+                .resolves.toMatchObject({ status: 'configurationRequired' });
+            const offered = await h.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
+            await expect(configuration.replaceForControl({ ...offered!, expectedRevision: 'configuration-1',
+                values: { teamId: 'team_one', projectId: 'prj_one' }, secretValues: {} })).resolves.toMatchObject({ status: 'committed' });
+            await expect(h.owner.continueConnect({ attemptId: 'attempt-1' })).resolves.toMatchObject({ status: 'connected' });
+            expect(h.settle).toHaveBeenCalledOnce();
+            expect(h.settle.mock.calls[0]?.[0]).toMatchObject({ stagedCredentials: { token: 'pasted-token' },
+                stagedAccountConfigurationContent: { values: { teamId: 'team_one', projectId: 'prj_one' } } });
+            // The sealed transaction holds the settings basis, never the pasted token.
+            expect(JSON.stringify([...api.records.values()])).not.toContain('pasted-token');
+        } finally { h.owner.dispose(); }
+    });
+
     it('rejects a team outside the discovered choices before reconciliation', async () => {
         const flow = deferredManual();
         const { h } = flow;

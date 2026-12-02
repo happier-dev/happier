@@ -494,12 +494,15 @@ export function createConnectedAccountAttemptTransactionAdapters(
       if (!current && snapshot.phase === 'starting') {
         throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_conflict');
       }
+      const publishManualContinuation = current?.kind === 'manual' && current.scope.phase === 'starting'
+        && snapshot.phase === 'starting' && snapshot.manual !== undefined;
       if (current && (current.kind !== snapshot.kind
         || (current.scope.phase !== 'configurationRequired' && current.scope.phase !== 'awaitingManual'
-          && !(current.kind === 'manual' && current.scope.phase === 'starting' && snapshot.phase === 'awaitingManual')))) {
+          && !(current.kind === 'manual' && current.scope.phase === 'starting' && snapshot.phase === 'awaitingManual')
+          && !publishManualContinuation))) {
         throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_conflict');
       }
-      if (current?.scope.phase === snapshot.phase) {
+      if (current?.scope.phase === snapshot.phase && !publishManualContinuation) {
         return Object.freeze({ expiresAtMs: current.expiresAtMs });
       }
       const candidate = {

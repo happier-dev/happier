@@ -26,6 +26,8 @@ import type { ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedS
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+    ConnectedPresentationRowMutationV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -170,7 +172,7 @@ afterEach(async () => {
 
 function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials']>;
     onCancel: () => void; onConnected?: () => void; controllerKey?: number; controllerMounted?: boolean; service?: typeof service; modeId?: string; sheet?: boolean; registry?: ConnectedServiceRegistrySnapshot;
-    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean }>) {
+    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; linkExistingAccount?: boolean }>) {
     const [machineRequired, setMachineRequired] = React.useState(false);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
         { enabled: machineRequired, ...(props.initialTarget !== undefined ? { initialTarget: props.initialTarget } : {}) });
@@ -182,10 +184,10 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
         setChromeState(current => mergeChromeConfig(current, next)), []);
     const onSheetResult = React.useCallback(() => {}, []);
     const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ service: selectedService,
-        intent: props.reconnectAccountId ? 'reconnect' : 'add',
+        intent: props.reconnectAccountId ? 'reconnect' : props.linkExistingAccount ? 'link' : 'add',
         ...(props.reconnectAccountId ? { account: { service: selectedService, accountId: props.reconnectAccountId } } : {}),
         ...(props.initialTarget !== undefined ? { initialMachineTarget: props.initialTarget } : {}),
-    }), [selectedService, props.reconnectAccountId, props.initialTarget]);
+    }), [selectedService, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
     return <InjectedAuthProvider credentials={props.credentials}>
         <AppShellPluginUiProjectionProvider>
         {props.controllerMounted === false ? null : props.connectSheet ? <>
@@ -205,7 +207,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
 
 async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'guests' | 'mixed' = false, offlineMachineId?: string, vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
-    providerRpc?: ProviderSettingsHarness) {
+    providerRpc?: ProviderSettingsHarness, vercelProjects = false) {
     const accountId = 'portable-controller';
     const credentials = { token: createAccountTokenForTests(accountId) };
     const serverUrl = 'https://portable-controller.test';
@@ -300,6 +302,13 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                     }
                     if (request.pathname === '/v2/teams') return Response.json({
                         teams: [{ id: 'team_fixture', name: 'Fixture team' }], pagination: { next: null },
+                    });
+                    if (request.pathname === '/v10/projects') return Response.json({
+                        projects: vercelProjects ? [{ id: 'prj_fixture', accountId: 'team_fixture', name: 'Fixture project' }] : [],
+                        pagination: { next: null },
+                    });
+                    if (vercelProjects && request.pathname === '/v9/projects/prj_fixture') return Response.json({
+                        id: 'prj_fixture', accountId: 'team_fixture', name: 'Fixture project',
                     });
                     expect(request.pathname).toBe('/v2/teams/team_fixture');
                     return Response.json({ id: 'team_fixture', name: 'Fixture team' });
@@ -1205,6 +1214,81 @@ it('renders Vercel configuration and secret token fields with a stale registry a
         expect(fixture.machineReads).toBe(0);
     } finally { await screen.unmount(); }
 });
+
+it('persists an offered Vercel project after token and team sign-in and shows the chosen account name', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503,
+        undefined, undefined, undefined, undefined, true);
+    const accountName = 'Sandbox work account';
+    let presentation: unknown = { v: 1, entries: [] };
+    let presentationRevision = 1;
+    homes.answer(fixture.serverId, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, {
+        select: () => ({ body: { status: 'present', revision: presentationRevision, content: { t: 'plain', v: presentation } } }),
+    });
+    homes.answer(fixture.serverId, `POST ${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, {
+        select: body => {
+            const mutation = ConnectedPresentationRowMutationV1Schema.parse(body);
+            if (mutation.content?.t !== 'plain') throw new Error('Expected the plain fixture envelope');
+            presentation = mutation.content.v;
+            presentationRevision += 1;
+            return { body: { status: 'updated', revision: presentationRevision, cursor: presentationRevision } };
+        },
+    });
+    homes.answer(fixture.serverId, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } },
+    });
+    // The label writer reads the Home profile as soon as the credential promotion is acknowledged.
+    homes.answer(fixture.serverId, '/v1/account/profile', { select: () => {
+        const credential = fixture.promotions[0]?.connectedAccountCredentialMutation;
+        const accounts = credential ? [QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: credential.ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', status: 'connected',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
+            configurationRevision: 'configured-account-1', displayName: 'Fixture project',
+        })] : [];
+        return { body: AccountProfileSchema.parse({ id: 'portable-controller', connectedAccountsV4: accounts }) };
+    } });
+    const onConnected = vi.fn();
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel}
+        sheet onCancel={() => {}} onConnected={onConnected} />);
+    try {
+        await choosePortableTokenMethod(screen);
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        await act(async () => {
+            screen.changeTextByTestId('connected-account-configuration:teamId', 'team_fixture');
+            screen.changeTextByTestId('connected-account-manual:token', 'synthetic-inline-token');
+            screen.changeTextByTestId('connected-account-manual:name', accountName);
+        });
+        const submitEnabled = () => vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')!.props.disabled).toBe(false));
+        await submitEnabled();
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Vercel project Sandboxes'), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('connected-account-configuration:projectId');
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        const choice = 'dropdown-option-_prj_fixture_';
+        await vi.waitFor(() => expect(screen.findHostByTestId(choice), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(choice);
+        await submitEnabled();
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => {
+            expect(fixture.promotions.length > 0 || screen.findHostByTestId('connected-account:error-details-toggle') !== null).toBe(true);
+        }, { timeout: 10_000 });
+        if (screen.findHostByTestId('connected-account:error-details-toggle')) {
+            await screen.pressByTestIdAsync('connected-account:error-details-toggle');
+        }
+        expect(fixture.promotions, screen.getTextContent()).toHaveLength(1);
+        expect(fixture.promotions[0]!.connectedAccountCredentialMutation).toMatchObject({
+            initialConfiguration: { replacementContentEnvelope: { t: 'plain', v: {
+                values: { teamId: 'team_fixture', projectId: 'prj_fixture' },
+            } } },
+        });
+        await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
+        expect(presentationRevision).toBe(2);
+        const { sync } = await import('@/sync/sync');
+        await act(async () => sync.refreshProfile());
+        await screen.update(<PortableSetup credentials={fixture.credentials} service={vercel}
+            connectSheet linkExistingAccount onCancel={() => {}} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(accountName));
+    } finally { await screen.unmount(); }
+}));
 
 it('shows a fresh Connect as in progress while the Account description loads, then connects once', () => withPortableSheetBrowser(async () => {
     let releaseAccounts!: () => void;
