@@ -165,3 +165,8 @@ test('manual test dispatch can opt approved non-secret Linux lanes into Blacksmi
     'the Postgres contract job must explicitly identify its disposable provider-test database',
   );
 });
+
+
+test('prepared hotfix branches receive canonical push CI', () => {
+  assert.ok(loadWorkflow('tests.yml').on.push.branches.includes('hotfix/**'));
+});

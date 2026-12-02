@@ -29,7 +29,7 @@ test('plugin baselines emit selected plugin JSON only for changes in that plugin
   git(dir, ['init']);
   git(dir, ['config', 'user.email', 'test@example.com']);
   git(dir, ['config', 'user.name', 'Test']);
-  for (const relative of ['scripts/pipeline/release/compute-versioned-component-changes.mjs', 'scripts/pipeline/release/component-registry.mjs', 'scripts/plugins/publishable.mjs']) {
+  for (const relative of ['scripts/pipeline/release/compute-versioned-component-changes.mjs', 'scripts/pipeline/release/lib/release-planning-remote-refs.mjs', 'scripts/pipeline/release/component-registry.mjs', 'scripts/plugins/publishable.mjs']) {
     await mkdir(resolve(dir, relative, '..'), { recursive: true });
     await copyFile(resolve(process.cwd(), relative), resolve(dir, relative));
   }

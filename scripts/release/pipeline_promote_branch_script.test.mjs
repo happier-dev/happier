@@ -118,7 +118,7 @@ function writeGitStub(binDir) {
   ].join('\n'));
 }
 
-function runPromoteBranch({ patchOutcome, sourceShaSequence = [AUTHORIZED_SOURCE_SHA], sourceReachable = true, mode = 'reset', compareStatus = 'ahead', preserveTargetDescendant = false }) {
+function runPromoteBranch({ source = 'dev', patchOutcome, sourceShaSequence = [AUTHORIZED_SOURCE_SHA], sourceReachable = true, mode = 'reset', compareStatus = 'ahead', preserveTargetDescendant = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-promote-branch-script-'));
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -148,7 +148,7 @@ function runPromoteBranch({ patchOutcome, sourceShaSequence = [AUTHORIZED_SOURCE
     [
       scriptPath,
       '--source',
-      'dev',
+      source,
       '--source-sha',
       AUTHORIZED_SOURCE_SHA,
       '--target',
@@ -158,7 +158,7 @@ function runPromoteBranch({ patchOutcome, sourceShaSequence = [AUTHORIZED_SOURCE
       '--allow-reset',
       'true',
       '--confirm',
-      mode === 'reset' ? 'reset main from dev' : 'promote main from dev',
+      `${mode === 'reset' ? 'reset' : 'promote'} main from ${source}`,
       ...(preserveTargetDescendant ? ['--preserve-target-descendant'] : []),
     ],
     { cwd: repoRoot, env, encoding: 'utf8' },
@@ -222,4 +222,16 @@ test('development synchronization preserves newer target commits only when expli
   assert.ok(!sync.calls.some((c) => c.includes('-X')), 'newer target history stays untouched');
   const divergent = runPromoteBranch({ ...args, compareStatus: 'diverged', preserveTargetDescendant: true });
   assert.notEqual(divergent.res.status, 0, 'synchronization still rejects divergence');
+});
+
+test('promotes an exact authorized candidate without requiring development ancestry', () => {
+  const { res, calls } = runPromoteBranch({ source: AUTHORIZED_SOURCE_SHA, sourceReachable: false, mode: 'fast_forward', patchOutcome: 'success' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(calls.find((call) => call.includes('PATCH'))?.includes(`sha=${AUTHORIZED_SOURCE_SHA}`));
+});
+
+test('refuses an exact source that differs from the authorized candidate', () => {
+  const { res, calls } = runPromoteBranch({ source: ADVANCED_SOURCE_SHA, patchOutcome: 'success' });
+  assert.notEqual(res.status, 0);
+  assert.ok(!calls.some((call) => call.includes('-X')));
 });

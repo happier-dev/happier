@@ -182,6 +182,9 @@ async function main() {
   if (authorizedSourceSha && !FULL_GIT_SHA.test(authorizedSourceSha)) {
     fail('--source-sha must be a full 40-character lowercase Git commit SHA.');
   }
+  if (FULL_GIT_SHA.test(source) && source !== authorizedSourceSha) {
+    fail('Exact source must equal --source-sha.');
+  }
   if (!dryRun && !authorizedSourceSha) {
     fail('--source-sha is required unless --dry-run is set.');
   }
@@ -219,7 +222,7 @@ async function main() {
       return (await resolveAuthorizedReleaseSource({
         repoRoot: process.cwd(),
         remoteUrl: 'origin',
-        sourceRef: `refs/heads/${source}`,
+        sourceRef: FULL_GIT_SHA.test(source) ? source : `refs/heads/${source}`,
         authorizedSha: authorizedSourceSha,
         allowSourceAncestor: true,
       })).sha;
@@ -227,7 +230,7 @@ async function main() {
       return fail(`Source branch '${source}' no longer contains authorized SHA '${authorizedSourceSha}': ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  const sourceSha = dryRun
+  const sourceSha = FULL_GIT_SHA.test(source) ? source : dryRun
     ? run('gh', ['api', sourceRefApi, '--jq', '.object.sha'], { env: ghEnv, dryRun }).trim() || authorizedSourceSha
     : await assertSourceStillAuthorized();
   const targetSha = run('gh', ['api', targetRefApi, '--jq', '.object.sha'], { env: ghEnv, dryRun }).trim();

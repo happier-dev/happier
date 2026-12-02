@@ -12,16 +12,17 @@ const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.
 test('ordinary source CI admits core E2E and routes UI integration through the affected gate on v0.3', () => {
   for (const [id, flag] of [['e2e-core', 'run_e2e_core'], ['ui-integration', 'run_ui']]) {
     const expression = workflow.jobs[id].if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-    const admitted = Function('inputs', 'github', `return (${expression});`);
+    const admitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${expression});`);
     for (const event_name of ['push', 'pull_request', 'schedule']) {
-      for (const branch of ['v0.3', 'dev']) {
+      for (const branch of ['v0.3', 'dev', 'hotfix/0.3.1']) {
         const github = { event_name, ref_name: branch, base_ref: branch };
-        const affectedGate = branch === 'v0.3' && event_name !== 'schedule';
+        const affectedGate = (branch === 'v0.3' && event_name !== 'schedule')
+          || (branch.startsWith('hotfix/') && event_name === 'push');
         const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
         assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
         for (const dependency of workflow.jobs[jobId].needs) {
           const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
-          const prerequisiteAdmitted = Function('inputs', 'github', `return (${dependencyExpression});`);
+          const prerequisiteAdmitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${dependencyExpression});`);
           assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);
         }
         for (const selected of [false, true]) {

@@ -21,6 +21,7 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
     publish_plugin_sdk: 'false', publish_sdk: 'false', publish_plugins: '[]',
     npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
   });
+  Object.assign(needs.verify_candidates.outputs, { cli_verified: 'true', stack_verified: 'true', server_verified: 'true' });
   needs.deploy_plan.outputs.deploy_ui_expo_action = 'native_submit';
   needs.publish_cli_binaries.outputs.version = '0.3.0-alpha.1';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
@@ -88,8 +89,8 @@ test('workflow changes run the condition contract before the v0.3 package and co
   assert.ok(index < buildIndex);
   assert.equal(prepare.steps[index].if, undefined);
   assert.notEqual(prepare.steps[index]['continue-on-error'], true);
-  const admitted = Function('inputs', 'github', `return (${prepare.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
-  for (const [event_name, ref_name, base_ref] of [['push', 'v0.3', ''], ['pull_request', '', 'v0.3']]) {
+  const admitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${prepare.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
+  for (const [event_name, ref_name, base_ref] of [['push', 'v0.3', ''], ['push', 'hotfix/0.3.1', ''], ['pull_request', '', 'v0.3']]) {
     assert.equal(admitted({}, { event_name, ref_name, base_ref }), true);
   }
   assert.ok(ci.jobs['release-contracts'].steps.some(step => step.run?.includes('test:release:contracts')));

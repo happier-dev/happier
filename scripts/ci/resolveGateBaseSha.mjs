@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveLatestStableReleaseBaseline } from '../pipeline/release/compute-versioned-component-changes.mjs';
 
 const commitSha = /^[0-9a-f]{40}$/u;
 
@@ -26,6 +27,11 @@ export async function resolveGateBaseSha({ repoRoot = process.cwd(), eventName, 
   repository = '', branch = '', runId = '', headSha, ghApi = ghApiCli, log = () => {} }) {
   if (eventName === 'pull_request') return pullRequestBaseSha;
   if (eventName !== 'push') return '';
+  if (branch.startsWith('hotfix/')) {
+    const baseline = resolveLatestStableReleaseBaseline({ repositoryRoot: repoRoot, head: headSha });
+    log(`Hotfix baseline: stable release ${baseline.tag} (${baseline.sha}).`);
+    return baseline.sha;
+  }
   // Keep the 100-run search window without buffering unused run metadata.
   const listing = await ghApi(
     `repos/${repository}/actions/workflows/tests.yml/runs?event=push&branch=${encodeURIComponent(branch)}&per_page=100`,

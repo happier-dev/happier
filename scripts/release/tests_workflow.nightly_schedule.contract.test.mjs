@@ -15,8 +15,8 @@ function evaluate(expression, context) {
       path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), context) ?? ''))
     .replace(/\b(always|failure|cancelled)\(\)/gu, (_, name) => String(name === 'always'))
     .replace(/!=/gu, '!==').replace(/([^!=])==/gu, '$1===');
-  assert.match(body, /^[\s"'A-Za-z0-9_./=|&()!-]*$/u, `unsupported condition: ${expression}`);
-  return Function(`return (${body});`)();
+  assert.match(body, /^[\s"'A-Za-z0-9_./=|&()!,\-]*$/u, `unsupported condition: ${expression}`);
+  return Function('startsWith', `return (${body});`)((value, prefix) => value.startsWith(prefix));
 }
 
 const schedule = {

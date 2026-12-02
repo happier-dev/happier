@@ -11,16 +11,23 @@ import { projectSourceSuiteReuse } from './source-suite-evidence.mjs';
 
 const TRUSTED_CI_EVENTS = new Set(['push', 'workflow_dispatch', 'merge_group']);
 
+function isAdmittedCiBranch(runBranch, expected) {
+  return runBranch === expected.sourceBranch
+    || (expected.sourceProfile === 'hotfix' && typeof runBranch === 'string'
+      && runBranch.startsWith('hotfix/') && runBranch.length > 'hotfix/'.length);
+}
+
 /**
  * @param {unknown[]} runs
- * @param {{ repository: string; sourceSha: string; sourceBranch: string }} expected
+ * @param {{ repository: string; sourceSha: string; sourceBranch: string; sourceProfile?: string }} expected
  */
 export function selectExactCanonicalCiRun(runs, expected) {
   const matches = runs.filter((value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const run = /** @type {Record<string, any>} */ (value);
     return run.head_sha === expected.sourceSha
-      && run.head_branch === expected.sourceBranch
+      && isAdmittedCiBranch(run.head_branch, expected)
+      && (expected.sourceProfile !== 'hotfix' || (run.path === '.github/workflows/tests.yml' && run.event === 'push'))
       && TRUSTED_CI_EVENTS.has(run.event)
       && run.head_repository?.full_name === expected.repository;
   }).sort((left, right) => Number(/** @type {any} */ (right).id) - Number(/** @type {any} */ (left).id));
@@ -38,8 +45,9 @@ export function selectExactSuccessfulCiRun(runs, expected) {
   return run;
 }
 
-export function buildWorkflowRunsEndpoint(repository, workflow, sourceBranch, sourceSha) {
-  return `repos/${repository}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(sourceBranch)}&head_sha=${encodeURIComponent(sourceSha)}&per_page=100`;
+export function buildWorkflowRunsEndpoint(repository, workflow, sourceBranch, sourceSha, sourceProfile = '') {
+  const branchQuery = sourceProfile === 'hotfix' ? '' : `branch=${encodeURIComponent(sourceBranch)}&`;
+  return `repos/${repository}/actions/workflows/${workflow}/runs?${branchQuery}head_sha=${encodeURIComponent(sourceSha)}&per_page=100`;
 }
 
 function fetchWorkflowRun(repository, runId) {
@@ -49,8 +57,8 @@ function fetchWorkflowRun(repository, runId) {
   return JSON.parse(String(result.stdout ?? ''));
 }
 
-function fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha) {
-  const endpoint = buildWorkflowRunsEndpoint(repository, workflow, sourceBranch, sourceSha);
+function fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, sourceProfile) {
+  const endpoint = buildWorkflowRunsEndpoint(repository, workflow, sourceBranch, sourceSha, sourceProfile);
   const result = spawnSync('gh', ['api', endpoint], { encoding: 'utf8', env: process.env });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(String(result.stderr || result.stdout || '').trim());
@@ -112,17 +120,18 @@ export async function main(argv = process.argv.slice(2)) {
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
   if (!['v0.3', 'dev', 'preview', 'main'].includes(sourceBranch)) throw new Error('--source-branch must be v0.3, dev, preview, or main');
   if (!/^[A-Za-z0-9_.-]+\.ya?ml$/u.test(workflow)) throw new Error('--workflow must be a workflow filename');
-  const expected = { repository, sourceSha, sourceBranch };
+  if (sourceProfile === 'hotfix' && workflow !== 'tests.yml') throw new Error('Hotfix source evidence requires canonical tests.yml');
+  const expected = { repository, sourceSha, sourceBranch, sourceProfile };
   const requestedRunId = String(values['run-id'] ?? '').trim();
   let run;
   if (requestedRunId) {
     if (!/^[1-9][0-9]*$/u.test(requestedRunId)) throw new Error('--run-id must be a positive integer');
     run = fetchWorkflowRun(repository, requestedRunId);
-    if (run.path !== '.github/workflows/' + workflow || run.head_sha !== sourceSha || run.head_branch !== sourceBranch || run.event !== 'push' || run.head_repository?.full_name !== repository || run.status !== 'completed' || run.conclusion !== 'success') {
+    if (run.path !== '.github/workflows/' + workflow || run.head_sha !== sourceSha || !isAdmittedCiBranch(run.head_branch, expected) || run.event !== 'push' || run.head_repository?.full_name !== repository || run.status !== 'completed' || run.conclusion !== 'success') {
       throw new Error('CI run ' + requestedRunId + ' is not a successful canonical push CI for the requested source');
     }
   } else {
-    let runs = fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha);
+    let runs = fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, sourceProfile);
     const observed = selectExactCanonicalCiRun(runs, expected);
     if (observed.status !== 'completed') {
       // The exact source's CI is still running: wait for it to settle instead of refusing the release.
@@ -130,7 +139,7 @@ export async function main(argv = process.argv.slice(2)) {
       const watched = spawnSync('gh', ['run', 'watch', String(observed.id), '--repo', repository, '--exit-status', '--interval', '60'], { stdio: 'inherit', env: process.env });
       if (watched.error) throw watched.error;
       if (watched.status !== 0) throw new Error(`Exact-SHA CI ${observed.id} did not complete successfully`);
-      runs = fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha);
+      runs = fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, sourceProfile);
     }
     run = selectExactSuccessfulCiRun(runs, expected);
   }

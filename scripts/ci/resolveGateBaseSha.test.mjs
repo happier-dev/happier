@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveGateBaseSha } from './resolveGateBaseSha.mjs';
+import { selectAffectedGatePackages } from './selectAffectedGatePackages.mjs';
 
 async function repository(t) {
   const repoRoot = await mkdtemp(join(tmpdir(), 'happier-gate-base-'));
@@ -17,7 +18,7 @@ async function repository(t) {
     git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', name);
     return git('rev-parse', 'HEAD');
   };
-  return { repoRoot, commit };
+  return { repoRoot, commit, git };
 }
 
 // The GitHub REST API is the external boundary. A pending run that concurrency
@@ -71,4 +72,26 @@ test('pull requests keep their merge base and a push without a usable started ru
   const missing = githubApi({ runs: [{ id: 10, head_sha: 'f'.repeat(40) }], jobsByRun: { 10: 3 } });
   assert.equal(await resolveGateBaseSha({ repoRoot, eventName: 'push', repository: 'o/r', branch: 'v0.3',
     runId: '40', headSha: head, ghApi: missing.ghApi }), '');
+});
+
+test('a first hotfix push selects changes since the canonical stable release rather than the whole tree', async t => {
+  const { repoRoot, commit, git } = await repository(t);
+  await mkdir(join(repoRoot, 'apps/ui'), { recursive: true });
+  await writeFile(join(repoRoot, 'package.json'), JSON.stringify({ private: true }));
+  await writeFile(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(join(repoRoot, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/app' }));
+  git('add', 'package.json', 'pnpm-workspace.yaml', 'apps/ui/package.json');
+  const stable = await commit('stable');
+  git('branch', 'main');
+  git('tag', 'cli-v0.3.0');
+  const head = await commit('apps/ui/fix.ts');
+  git('branch', 'hotfix/0.3.1');
+  const remote = join(repoRoot, 'remote.git');
+  git('clone', '--bare', '.', remote);
+  git('remote', 'add', 'origin', remote);
+  const { ghApi, requests } = githubApi({ runs: [], jobsByRun: {} });
+  const base = await resolveGateBaseSha({ repoRoot, eventName: 'push', repository: 'o/r', branch: 'hotfix/0.3.1', runId: '40', headSha: head, ghApi });
+  assert.equal(base, stable);
+  assert.deepEqual(await selectAffectedGatePackages({ rootDir: repoRoot, changedPaths: git('diff', '--name-only', base, head).split('\n') }), ['ui']);
+  assert.deepEqual(requests, [], 'hotfix changes use the stable release owner, not a prior CI run');
 });
