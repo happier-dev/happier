@@ -33,7 +33,7 @@ export function resolveUiWebCandidate(input) {
   const { tags } = resolveRemoteReleasePlanningRefs({ repoRoot: input.repoRoot, branchNames: [], tagPrefixes: [sourceTag] });
   const existingSha = tags[sourceTag];
   if (existingSha && existingSha !== input.sourceSha) {
-    throw new Error(`[release] planning refused: ${sourceTag} already exists at ${existingSha}; selected candidate is ${input.sourceSha}. Choose a new UI version before dispatch.`);
+    throw new Error(`UI_WEB_VERSION_SOURCE_CONFLICT: ${sourceTag} already exists at ${existingSha}; selected candidate is ${input.sourceSha}. Choose a new UI version before dispatch.`);
   }
   return { reuseVersion: existingSha ? version : '' };
 }

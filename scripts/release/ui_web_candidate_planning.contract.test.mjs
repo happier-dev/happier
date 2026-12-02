@@ -51,6 +51,7 @@ test('public planning rejects a selected immutable web version from another sour
     const result = plan(stub);
     assert.notEqual(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), '');
+    assert.match(result.stderr, /UI_WEB_VERSION_SOURCE_CONFLICT:/);
     assert.match(result.stderr, /ui-web-v0\.2\.99/);
     assert.match(result.stderr, new RegExp(otherSha));
     assert.match(result.stderr, new RegExp(sourceSha));
