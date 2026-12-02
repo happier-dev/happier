@@ -6,7 +6,7 @@ import type { PluginAccountActionContext, PluginActionDeclaration } from '@happi
 import { request, type DeploymentContext } from './deploymentHttp.js';
 import { isCloudflareTokenRefusal, isObject } from '../connectedAccounts/probe.js';
 import { pagesWritePermission, workersBuildsEditPermission } from '../connectedAccounts/permissions.js';
-import { resolveWorkerTag, verifyWorkerTag, workerEnvironmentKey } from './workers.js';
+import { verifyWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
@@ -150,17 +150,14 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (!isObject(native) || !text(native.id) || !text(native.name)
     || product === 'pages' && !text(native.production_branch)) return unknownOutcome();
   const environment = product === 'pages' ? { kind: 'production' as const } : { kind: 'script' as const, scriptName: native.name };
-  let providerResourceId = native.id;
+  const providerResourceId = native.id;
   let triggerUuid: string | undefined;
   let productionBranchOutcome: ProductionBranchOutcome | undefined;
   let repositoryAccess: DeploymentTargetRepositoryAccessV1 | undefined;
   if (source && repository) repositoryAccess = pagesRepositoryAccess(native.source, repository, accountId);
   if (repoConnectionUuid && buildTokenUuid && branch && repository) {
     try {
-      // The Builds API identifies the Worker by its immutable script tag.
-      const tag = existingTag ?? await resolveWorkerTag(accountId, native.name, io);
-      if (typeof tag !== 'string') refuseNative(tag);
-      providerResourceId = tag;
+      // The immutable Worker ID from Create is the tag used by the Builds API.
       // Configuring a trigger does not invoke the separate create-build endpoint.
       // https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/create/
       const trigger = await buildsWrite(io, accountId, '/builds/triggers', 'POST', {

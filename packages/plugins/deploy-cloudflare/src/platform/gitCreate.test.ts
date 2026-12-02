@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
@@ -126,7 +126,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
       const result = path.endsWith('/connections') ? workerConnection(kind)
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
-        : { id: 'worker-id', name: 'my-project' };
+        : { id: 'worker-tag', name: 'my-project' };
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
     } }),
   } });
@@ -140,7 +140,6 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
       { method: 'PUT', path: '/client/v4/accounts/account/builds/repos/connections',
         body: { provider_type: kind, provider_account_id: '101', provider_account_name: 'my-org', repo_id: '100', repo_name: 'my-repo' } },
       { method: 'POST', path: '/client/v4/accounts/account/workers/workers', body: expect.objectContaining({ name: 'my-project' }) },
-      { method: 'GET', path: '/client/v4/accounts/account/workers/scripts', body: undefined },
       { method: 'POST', path: '/client/v4/accounts/account/builds/triggers',
         body: expect.objectContaining({ external_script_id: 'worker-tag', repo_connection_uuid: repoConnectionUuid,
           branch_includes: ['main'], branch_excludes: [], build_token_uuid: buildTokenUuid, deploy_command: 'npx wrangler deploy' }) },
@@ -288,7 +287,7 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
         })) };
       }
       if (url.pathname.endsWith('/connections')) result = workerConnection('github');
-      if (url.pathname.endsWith('/workers/workers')) result = { id: 'worker-id', name: 'my-project' };
+      if (url.pathname.endsWith('/workers/workers')) result = { id: 'worker-tag', name: 'my-project' };
       if (url.pathname.endsWith('/workers/scripts')) result = [{ id: 'my-project', tag: 'worker-tag' }];
       if (url.pathname.endsWith('/builds/triggers')) {
         const body = JSON.parse(new TextDecoder().decode(request.body));
@@ -298,6 +297,7 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
     } }),
   } });
+  const digest = vi.spyOn(crypto.subtle, 'digest');
   try {
     const draft = workersGitInput('github');
     const { buildTokenUuid: _explicit, ...identity } = draft.providerEnvironment.selection.builds;
@@ -317,6 +317,7 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
     if (scenario === 'many') {
       await expect(create()).rejects.toMatchObject({ code: 'cloudflare_build_token_choice_required' });
       expect(calls).toEqual(['GET', 'GET']);
+      expect(digest).toHaveBeenCalledTimes(0);
       const result = await kit.invokeAction('target-options-read', { credentialRef,
         credentialPrincipal: { ...draft.credentialPrincipal, purpose: { ...draft.credentialPrincipal.purpose, consumer: {
           pluginId: entry.manifest.id, localId: 'target-options-read',
@@ -332,7 +333,11 @@ it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens be
     expect(usedExpectedToken).toBe(true);
     expect(result).toMatchObject({ preparedNative: { triggerUuid } });
     expect(JSON.stringify(result).includes(buildTokenUuid) || JSON.stringify(result).includes(otherToken)).toBe(false);
-  } finally { await kit.dispose(); }
+    if (scenario === 'one') expect(digest).toHaveBeenCalledTimes(0);
+  } finally {
+    digest.mockRestore();
+    await kit.dispose();
+  }
 });
 
 it.each([
@@ -374,7 +379,7 @@ it.each([
       const result = path.endsWith('/connections') ? connection
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
-        : { id: 'worker-id', name: 'my-project' };
+        : { id: 'worker-tag', name: 'my-project' };
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
     } }),
   } });
@@ -399,7 +404,7 @@ it.each([
         : new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: nativeCode }] })) };
       const result = path.endsWith('/connections') ? workerConnection('github')
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
-        : { id: 'worker-id', name: 'my-project' };
+        : { id: 'worker-tag', name: 'my-project' };
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
     } }),
   } });
