@@ -10,6 +10,7 @@ import { admitDaemonForegroundAgentRuntime, releaseDaemonForegroundAgentRuntime 
 import { FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH, FOREGROUND_AGENT_RUNTIME_RELEASE_PATH } from './agentRuntime/foregroundAdmissionContract';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -145,7 +146,8 @@ describe('daemon control server quiescing producer routes', () => {
     const releaseDrain = cause === 'temporary' || cause === 'unused-stop overlap' ? admissionDrain.beginTemporaryDrain() : () => {};
     if (cause === 'unused-stop overlap') { admissionDrain.beginUnusedStopDrain(); releaseDrain(); }
     if (cause === 'final') admissionDrain.beginShutdown();
-    const handleSessionConnectedServiceAuthSwitch = vi.fn(async () => ({ status: 'switched' }));
+    const handleSessionConnectedServiceAuthSwitch = vi.fn(async () =>
+      SessionConnectedServiceAuthSwitchReceiptSchema.parse({ ok: true, action: 'hot_applied' }));
     const handleSessionRunnerRestart = vi.fn(async () => ({
       ok: true as const,
       status: 'restarted' as const,

@@ -63,7 +63,9 @@ function createApp(overrides: Record<string, unknown> = {}) {
   const authenticate = vi.fn(
     (capability: unknown) => capability === 'scoped-capability' ? subject : null,
   );
-  const lookupRequestAuth = vi.fn(async (_input: Readonly<{ signal?: AbortSignal }>) => ({ headers: { authorization: 'Bearer ' + ('access-token') }, facts: {}, credentialContext }));
+  const lookupRequestAuth = vi.fn(async (_input: Readonly<{ signal?: AbortSignal }>): Promise<HeadersMaterial & {
+    credentialContext: typeof credentialContext;
+  }> => ({ headers: { authorization: 'Bearer ' + ('access-token') }, facts: {}, credentialContext }));
   const refreshAfterAuthFailure = vi.fn(async () => ({ status: 'current_changed' as const }));
   const reportQuotaFailure = vi.fn(async () => ({ status: 'current_changed' as const }));
   const app = createDaemonControlApp({

@@ -6,6 +6,7 @@ import { startDaemonControlServer } from './controlServer';
 import { requestDaemonSessionConnectedServiceAuthSwitch } from './controlClient';
 import { createConnectedServiceSwitchDeferralQueue } from './connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { createDeferred } from '@/testkit/async/deferred';
 
 async function reserveAvailablePort(): Promise<number> {
   const server = createServer();
@@ -35,7 +36,7 @@ describe('daemon control server E2E listen port', () => {
   });
 
   it('withdraws a disconnected switch before the turn boundary and accepts a fresh switch', async () => {
-    const admitted = Promise.withResolvers<void>();
+    const admitted = createDeferred();
     const emit = vi.fn((_sessionId: string, event: unknown) => {
       if ((event as { type: string }).type === 'connected_service_account_switch_deferred') admitted.resolve();
     });
