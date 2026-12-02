@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { projectDesignPromptText } from '../../artifacts/projectDesignPrompt.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { ProjectDesignPage, refineOutcome, type ProjectDesignPageProps } from './ProjectDesignPage.js';
@@ -53,6 +54,41 @@ const base = {
 };
 
 describe('Project Design tab', () => {
+    it('previews the published attachment even after the Design System head advances', async () => {
+        const source: ProjectSourceV1 = { ...SOURCE, attachments: [{
+            purpose: 'design_system', ref: { kind: 'design_system', serverId: 'server-1', artifactId: 'system' },
+            revision: { kind: 'published', bodyVersion: 1 },
+        }] };
+        const evidence = extractDesignEvidence({ source: 'registry', locator: 'catalog/meridian#design/meridian',
+            revision: 'a'.repeat(40), tokensCss: ':root{--primary:#3B5BDB}', designMarkdown: '## Voice\nPlain and warm.' });
+        const published = blendDesignSystem({ evidence: [evidence] }).system;
+        const revisions = new Map([
+            [1, JSON.stringify(published)],
+            [2, JSON.stringify({ ...published, designMarkdown: '## Voice\nFormal and distant.' })],
+        ]);
+        const { executeAction, calls } = transport({
+            ...base,
+            [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }),
+            'projects.sources.read': () => ({ ok: true, source, canManage: true }),
+            'artifact.get': input => {
+                const bodyVersion = (input as { revision?: { bodyVersion: number } }).revision?.bodyVersion ?? 2;
+                return { artifact: { header: { title: 'Design system' }, body: revisions.get(bodyVersion) } };
+            },
+        });
+        const page = await mount({ executeAction, source });
+        try {
+            await act(async () => page.button('Open preview').click());
+            const soul = [...page.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+                .find(tab => tab.textContent?.startsWith('Soul'));
+            await act(async () => soul!.click());
+            expect(page.container.textContent).toContain('Plain and warm.');
+            expect(projectDesignPromptText(revisions.get(source.attachments![0]!.revision.bodyVersion))).toContain('Plain and warm.');
+            expect(calls.filter(call => call.actionId === 'artifact.get').map(call => call.input)).toEqual([
+                { artifactId: 'system', projectSourceId: source.id, revision: { bodyVersion: 1 } },
+            ]);
+        } finally { await page.unmount(); }
+    });
+
     it('reads breakpoints Project first, and "Always include my personal breakpoints" saves the preference once', async () => {
         const { calls, executeAction } = transport({
             ...base,

@@ -45,6 +45,7 @@ import { createArtifactPublicLinkActionsV1, readArtifactPublicLinkHttpFailureV1,
 import { createCliArtifactSignedInLinkJoinAction } from './artifactSignedInLinkJoin';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
+import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1,
@@ -753,10 +754,13 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data;
   };
   type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{ ownerOnly?: boolean; bodyVersion?: number }>;
-  const selectArtifactRevision = async (artifactId: string, options?: ReadOptions, headerVersion?: number): Promise<StoredArtifact | null> => {
+  const selectArtifactRevision = async (artifactId: string, options?: ReadOptions & Readonly<{
+    headerVersion?: number; minimumHeaderVersion?: number;
+  }>): Promise<StoredArtifact | null> => {
     const stored = await readStoredArtifact(artifactId, options);
     if (!stored || (options?.ownerOnly && stored.access !== 'owner')) return null;
-    if (headerVersion !== undefined && stored.headerVersion !== headerVersion) {
+    if ((options?.headerVersion !== undefined && stored.headerVersion !== options.headerVersion)
+      || !isArtifactReadHeaderVersionAvailableV1(stored.headerVersion, options?.minimumHeaderVersion)) {
       throw Object.assign(new Error('The exact Artifact header revision is unavailable.'), { code: 'artifact_revision_unavailable' });
     }
     if (options?.bodyVersion === undefined || stored.bodyVersion === options.bodyVersion) return stored;
@@ -785,12 +789,15 @@ export function createAccountArtifactStore(params: Readonly<{
     bodyVersion?: number;
     /** Historical body rows carry no header. Only admit an exact header that still exists. */
     headerVersion?: number;
+    /** A body-selection Action can open the retained body with a newer admitted header. */
+    minimumHeaderVersion?: number;
+    openBinary?: boolean;
   }>) => {
-    const stored = await selectArtifactRevision(artifactId, options, options.headerVersion);
+    const stored = await selectArtifactRevision(artifactId, options);
     if (!stored) return null;
     const codec = await openStored(stored, undefined, options);
     const artifact = await projectStoredArtifact(stored, { ...options, prepareRecipients: false, includeSharedAudience: false }, codec);
-    const bytes = artifact.body === null || typeof artifact.body === 'string'
+    const bytes = options.openBinary === false || !isAddressedArtifactReadAllowedV1(artifact) || artifact.body === null || typeof artifact.body === 'string'
       ? undefined : await openArtifactBinary(artifactId, artifact.body, codec, options);
     return { artifact, bytes };
   };

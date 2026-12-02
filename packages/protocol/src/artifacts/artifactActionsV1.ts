@@ -259,6 +259,11 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.get': lazyZodSchema(() => z.strictObject({ ...subject.shape,
     /** Select the existing Source parent audience; grants no access by itself. */
     projectSourceId: z.optional(z.string().check(z.minLength(1))),
+    /** Opens the exact body with the current header, which must be at least as new as headerVersion when supplied. */
+    revision: z.optional(z.strictObject({
+      bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
+      headerVersion: z.optional(ArtifactRevisionV1Schema.shape.headerVersion),
+    })),
   })),
   'artifact.export': ArtifactExportInputV1Schema,
   'artifact.list': ArtifactListInputV1Schema,

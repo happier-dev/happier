@@ -265,12 +265,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     const readOnly = 'readOnly' in invocation && invocation.readOnly === true;
                     const view = options?.artifactView?.artifactId === args.artifactId ? options.artifactView : undefined;
-                    const capture = options?.hostedArtifactBinary?.captureFor(context, args.artifactId);
+                    const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args.artifactId, !!args.revision);
                     const opened = context.artifactBinaryTransfer?.opened;
-                    const artifact = await (readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
-                        projectSourceId: args.projectSourceId,
-                        ...(readOnly ? { prepareRecipientKeys: false } : {}) });
-                    view?.capture(artifact);
+                    const artifact = await (args.revision || readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
+                        projectSourceId: args.projectSourceId, revision: args.revision,
+                        ...(readOnly || args.revision ? { prepareRecipientKeys: false } : {}) });
+                    if (!args.revision) view?.capture(artifact);
                     if (!artifact) {
                         capture?.(null);
                         return { artifact: null };
@@ -282,12 +282,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } });
-                    if (capture || opened) {
-                        const allowed = isAddressedArtifactReadAllowedV1(document);
-                        capture?.(allowed ? artifact : null, allowed ? account.retainArtifactBinaryRead(artifact) : undefined);
-                        if (opened && allowed && document.body && typeof document.body !== 'string') {
-                            opened(document.artifactId, await account.readArtifactBinary(document.artifactId, document.body, signal, artifact));
-                        }
+                    if ((capture || opened) && isAddressedArtifactReadAllowedV1(document)) {
+                        const read = account.retainArtifactBinaryRead(artifact);
+                        capture?.(artifact, read);
+                        if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal));
                     }
                     return { artifact: document };
                 }

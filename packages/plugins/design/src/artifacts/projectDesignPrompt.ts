@@ -2,7 +2,7 @@ import { DESIGN_PACKAGE_MIME_V1, decodeDesignPackageV1 } from './designPackageV1
 import { DesignSystemV1Schema, projectDesignMarkdown, projectDesignTokensCss, resolveDesignBreakpoints } from './designSystemV1.js';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 
-export function projectDesignPromptText(body: unknown, bytes?: Uint8Array, projectBreakpoints?: readonly number[]): string | null {
+export function readProjectDesignSystem(body: unknown, bytes?: Uint8Array) {
     let snapshot: unknown;
     try {
         if (typeof body === 'string') {
@@ -14,11 +14,16 @@ export function projectDesignPromptText(body: unknown, bytes?: Uint8Array, proje
         }
     } catch { return null; }
     const system = DesignSystemV1Schema.safeParse(snapshot);
-    if (!system.success) return null;
+    return system.success ? system.data : null;
+}
+
+export function projectDesignPromptText(body: unknown, bytes?: Uint8Array, projectBreakpoints?: readonly number[]): string | null {
+    const system = readProjectDesignSystem(body, bytes);
+    if (!system) return null;
     return [
         'Project Design System. The following reference material describes design conventions.',
         `Project breakpoints (px): ${resolveDesignBreakpoints(undefined, projectBreakpoints).join(', ')}`,
-        projectDesignMarkdown(system.data),
-        projectDesignTokensCss(system.data.tokenModes),
+        projectDesignMarkdown(system),
+        projectDesignTokensCss(system.tokenModes),
     ].filter(Boolean).join('\n\n');
 }

@@ -79,12 +79,15 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
 /** The Artifact owner opens the head once and, when needed, passes the decoded Blob to its local caller. */
 export async function openDesignWorkContent(context: WorkActionContext, artifactId: string) {
     const { artifact, bytes } = await openDesignArtifact(context, artifactId);
-    return decodeDesignWorkContent(artifact, bytes);
+    return decodeDesignWorkContent(artifact, bytes, options);
 }
 
-async function openDesignArtifact(context: WorkActionContext, artifactId: string) {
+async function openDesignArtifact(context: WorkActionContext, artifactId: string,
+    selected?: { bodyVersion: number; headerVersion?: number }) {
     let bytes: Uint8Array | undefined;
-    const { artifact } = completed(await context.services.actions.execute('artifact.get', { artifactId }, {
+    const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+        artifactId, ...(selected ? { revision: selected } : {}),
+    }, {
         signal: context.signal,
         artifactBinaryTransfer: { opened: (id, value) => { if (id === artifactId) bytes = value; } },
     }));
@@ -92,30 +95,11 @@ async function openDesignArtifact(context: WorkActionContext, artifactId: string
     return { artifact, bytes };
 }
 
-async function readRetainedDesignBody(context: WorkActionContext, artifactId: string, bodyVersion: number) {
-    let bytes: Uint8Array | undefined;
-    const history = completed(await context.services.actions.execute('artifact.revisions.list', { artifactId }, {
-        signal: context.signal,
-        artifactBinaryTransfer: { retained: {
-            bodyVersion, opened: (id, value) => { if (id === artifactId) bytes = value; },
-        } },
-    }));
-    const selected = history.revisions.find(revision => revision.bodyVersion === bodyVersion);
-    return selected && 'body' in selected ? { body: selected.body, bytes } : null;
-}
-
-/** History retains immutable Work bodies. The addressed Artifact supplies current kind and custody. */
 export async function openDesignWorkRevision(context: PluginAccountActionContext, target: z.infer<typeof ref>,
     selected: z.infer<typeof revision>, options?: Readonly<{ includeAssets?: boolean }>) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    const { artifact, bytes } = await openDesignArtifact(context, target.artifactId);
-    if (selected.headerVersion > artifact.revision.headerVersion || selected.bodyVersion > artifact.revision.bodyVersion) {
-        fail('artifact_revision_unavailable', 'The selected Design revision is unavailable.');
-    }
-    if (selected.bodyVersion === artifact.revision.bodyVersion) return decodeDesignWorkContent(artifact, bytes, options);
-    const retained = await readRetainedDesignBody(context, target.artifactId, selected.bodyVersion);
-    if (!retained) fail('artifact_revision_unavailable', 'The selected Design revision is unavailable.');
-    return { ...decodeDesignWorkContent({ header: artifact.header, body: retained.body }, retained.bytes, options), artifact };
+    const { artifact, bytes } = await openDesignArtifact(context, target.artifactId, selected);
+    return decodeDesignWorkContent(artifact, bytes, options);
 }
 
 export async function openDesignExportSource(context: PluginAccountActionContext, target: z.infer<typeof ref>) {
@@ -519,9 +503,10 @@ export const designActions = {
         ...mutation, bodyVersion: positive,
     }), true, async (input, context) => {
         const basis = await readMutation(context, input);
-        const previous = await readRetainedDesignBody(context, input.ref.artifactId, input.bodyVersion);
-        if (!previous) fail('design_content_unavailable', 'The retained Design snapshot could not be opened.');
-        const historical = decodeDesignWorkContent({ ...basis.artifact, body: previous.body }, previous.bytes);
+        const previous = await openDesignArtifact(context, input.ref.artifactId, {
+            bodyVersion: input.bodyVersion, headerVersion: basis.artifact.revision.headerVersion,
+        });
+        const historical = decodeDesignWorkContent(previous.artifact, previous.bytes);
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
     }, { personOnly: true }),

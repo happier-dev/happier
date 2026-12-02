@@ -5,6 +5,35 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createHostedWebArtifactBinary } from './hostedWebArtifactBinary';
 
 describe('hosted Artifact staged package custody', () => {
+    it('releases the previous guest demand as soon as the guest selects another Artifact', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home', accountId: 'account' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const binary = createHostedWebArtifactBinary({ pluginId: 'example.design', accountLifetime });
+        const caller = {
+            surface: 'plugin' as const, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId,
+            actionCaller: { kind: 'plugin' as const, pluginId: 'example.design', occurrenceId: 'installed', contributionLocalId: 'editor' },
+        };
+        const mount = binary.mount();
+        const revision = { headerVersion: 1, bodyVersion: 2 };
+        const artifact = { id: 'previous', isDecrypted: true, ...revision, access: 'owner' } as DecryptedArtifact;
+        const capture = binary.captureFor(caller, artifact.id);
+        const read = { kind: 'data', operation: 'artifact.blob.read', arguments: [{ artifactId: artifact.id, revision }] } as const;
+        capture?.(artifact, async () => Uint8Array.of(1, 2, 3));
+        binary.captureFor(caller, 'next');
+        capture?.(artifact, async () => Uint8Array.of(4, 5, 6));
+        await expect(mount.handle({ ...read, arguments: [...read.arguments] }))
+            .rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
+        await expect(mount.handle({
+            kind: 'data', operation: 'artifact.blob.stage',
+            arguments: [{ artifactId: artifact.id, expectedRevision: revision, mime: 'application/octet-stream',
+                uploadHandle: '82b84c66-28d0-41bd-b5ac-e64ccfb7d2bb', base64: 'AQID' }],
+        })).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
+        mount.dispose();
+    });
+
     it('never accepts a package for an Artifact the frame has not opened', async () => {
         const binary = createHostedWebArtifactBinary({
             pluginId: 'example.design',

@@ -21,6 +21,7 @@ import {
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -259,18 +260,18 @@ describe('UI mounted and retained Artifact package custody', () => {
         const dataEncryptionKey = codec ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey,
             randomBytes: length => new Uint8Array(length).fill(31) })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const header = { v: 1, title: 'Private Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
-        const packages = await Promise.all([1, 2, 3].map(async version => {
+        const packages = await Promise.all([2, 3].map(async version => {
             const bytes = Uint8Array.of(version, 28, 255);
             const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
             const body = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
             const storedBody = codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
             return { blobId, bytes, body: storedBody, content: await sealArtifactBinaryContent(bytes, mode, codec) };
         }));
-        const [earlier, selected, head] = packages;
+        const [selected, head] = packages;
         const artifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
             publicAudience: 'none', dataEncryptionKey,
             header: codec ? await codec.encryptHeader(header) : encodePlainArtifactStoredContent(header),
-            body: head.body, bodyVersion: 3, headerVersion: 1, seq: 3, createdAt: 1, updatedAt: 3 };
+            body: head.body, bodyVersion: 3, headerVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 };
         const requests: string[] = [];
         let grant = true;
         setRuntimeFetch(async (url, init) => {
@@ -278,6 +279,9 @@ describe('UI mounted and retained Artifact package custody', () => {
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return Response.json(mode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture()
+                : createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: recipientSecret, publicKey: recipientPublicKey }));
             requests.push(target.pathname);
             if (target.pathname === '/v1/artifacts/read')
                 return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
@@ -288,9 +292,10 @@ describe('UI mounted and retained Artifact package custody', () => {
                     } };
                 });
             if (target.pathname === pathname) return Response.json(artifact);
-            if (target.pathname === `${pathname}/revisions`) return Response.json({ retentionCount: 2,
-                revisions: [selected, earlier].map((revision, index) => ({ body: revision.body, bodyVersion: 2 - index,
-                    createdAt: 2 - index, sizeBytes: decodeBase64(revision.body).length })) });
+            if (target.pathname === `${pathname}/revisions/2`) return Response.json({
+                body: selected.body, bodyVersion: 2, createdAt: 2, sizeBytes: decodeBase64(selected.body).length,
+            });
+            if (target.pathname === `${pathname}/revisions/1`) return Response.json({ error: 'Artifact not found' }, { status: 404 });
             for (const candidate of packages) {
                 if (target.pathname === `${pathname}/blobs/${candidate.blobId}`) {
                     return grant ? Response.json({ blobId: candidate.blobId, content: candidate.content })
@@ -308,27 +313,45 @@ describe('UI mounted and retained Artifact package custody', () => {
             actionCaller: { kind: 'plugin', pluginId, occurrenceId: 'fixture', contributionLocalId: 'editor' } } as const;
         const get = { actionId: 'artifact.get' as const, input: { artifactId }, context, signal: new AbortController().signal };
         const read = { kind: 'data' as const, operation: 'artifact.blob.read' as const,
-            arguments: [{ artifactId, revision: { headerVersion: 1, bodyVersion: 3 } }] as [{ artifactId: string; revision: { headerVersion: number; bodyVersion: number } }] };
+            arguments: [{ artifactId, revision: { headerVersion: 3, bodyVersion: 3 } }] as [{ artifactId: string; revision: { headerVersion: number; bodyVersion: number } }] };
         try {
-            expect(await execute(get.actionId, get.input, { ...context, signal: get.signal }))
-                .toMatchObject({ ok: true, result: { artifact: { artifactId, access: 'view' } } });
+            const headResult = await execute(get.actionId, get.input, { ...context, signal: get.signal });
+            expect(headResult, JSON.stringify(headResult)).toMatchObject({ ok: true, result: { artifact: { artifactId, access: 'view' } } });
             account.dispose();
             expect(decodeBase64(await mount.handle(read))).toEqual(head.bytes);
             expect(requests).toEqual([mode === 'plain' ? pathname : '/v1/artifacts/read', `${pathname}/blobs/${head.blobId}`]);
+            expect(await execute(get.actionId, { artifactId, revision: read.arguments[0].revision }, context)).toMatchObject({ ok: true });
             grant = false;
             await expect(mount.handle(read)).rejects.toThrow();
             expect(requests.at(-1)).toBe(`${pathname}/blobs/${head.blobId}`);
             grant = true;
             requests.length = 0;
+            const retained = { headerVersion: 2, bodyVersion: 2 };
+            const admitted = { headerVersion: 3, bodyVersion: 2 };
+            const retainedRead = { ...read, arguments: [{ artifactId, revision: admitted }] as typeof read.arguments };
+            expect(await execute(get.actionId, { artifactId, revision: retained }, { ...context, signal: get.signal }))
+                .toMatchObject({ ok: true, result: { artifact: { artifactId, revision: admitted, body: { blobId: selected.blobId } } } });
+            expect(decodeBase64(await mount.handle(retainedRead))).toEqual(selected.bytes);
+            await expect(mount.handle(retainedRead)).rejects.toThrow();
+            expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
+                `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+            ]);
+            expect(await execute(get.actionId, { artifactId, revision: { ...retained, headerVersion: 4 } }, context))
+                .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+            expect(await execute(get.actionId, { artifactId, revision: { ...retained, bodyVersion: 1 } }, context))
+                .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+            requests.length = 0;
             const revisionAccount = await captureLazyActionAccountContext(home.id);
             const opened = vi.fn();
             try {
-                const history = createUiArtifactAction(revisionAccount);
-                expect(await history({ ...get, actionId: 'artifact.revisions.list', input: { artifactId },
-                    context: { ...context, artifactBinaryTransfer: { retained: { bodyVersion: 2, opened } } } }))
-                    .toMatchObject({ revisions: [{ bodyVersion: 2 }, { bodyVersion: 1 }] });
+                const action = createUiArtifactAction(revisionAccount);
+                expect(await action({ ...get, input: { artifactId, revision: retained },
+                    context: { ...context, artifactBinaryTransfer: { opened } } }))
+                    .toMatchObject({ artifact: { revision: admitted } });
                 expect(opened.mock.calls).toEqual([[artifactId, selected.bytes]]);
-                expect(requests).toEqual([pathname, `${pathname}/revisions`, `${pathname}/blobs/${selected.blobId}`]);
+                expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
+                    `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+                ]);
             } finally { revisionAccount.dispose(); }
         } finally {
             mount.dispose();

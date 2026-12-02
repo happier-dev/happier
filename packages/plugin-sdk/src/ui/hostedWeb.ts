@@ -61,6 +61,7 @@ type ArtifactBinaryTransport = Readonly<{
 }>;
 export type HostedWebArtifactBinaryClient = Readonly<{
     read(input: ReadArtifactBinary, options?: TransferOptions): Promise<Uint8Array>;
+    releaseRead(input: ReadArtifactBinary): Promise<void>;
     withStagedUpload<T>(input: StageArtifactBinary, save: (uploadHandle: string) => Promise<T>, options?: TransferOptions): Promise<T>;
 }>;
 
@@ -77,10 +78,19 @@ export function createHostedWebArtifactBinaryClient(
         });
         return result.value;
     };
+    const releaseRead = async (input: ReadArtifactBinary) => {
+        await request({ kind: 'data', operation: 'artifact.blob.release', arguments: [input] });
+    };
     return Object.freeze<HostedWebArtifactBinaryClient>({
         async read(input, options) {
-            return decodeBase64(await request({ kind: 'data', operation: 'artifact.blob.read', arguments: [input] }, options));
+            try {
+                return decodeBase64(await request({ kind: 'data', operation: 'artifact.blob.read', arguments: [input] }, options));
+            } catch (error) {
+                void releaseRead(input).catch(() => undefined);
+                throw error;
+            }
         },
+        releaseRead,
         async withStagedUpload({ bytes, ...input }, save, options) {
             const uploadHandle = globalThis.crypto.randomUUID();
             const release = () => {

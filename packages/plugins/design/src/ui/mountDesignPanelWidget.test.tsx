@@ -190,12 +190,10 @@ describe('mounted Design panel result', () => {
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered), candidate(1, split)] } });
             if (id === 'artifact.get') return { artifact: {
                 artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant' }, ownerAccountId: 'account-a',
-                access: 'owner', body: JSON.stringify({ ...retained, nodes: {}, roots: [], frames: {} }),
-                revision: { headerVersion: 5, bodyVersion: 5 }, seq: 1, createdAt: 1, updatedAt: 2,
+                access: 'owner', body: JSON.stringify(value.revision ? retained : { ...retained, nodes: {}, roots: [], frames: {} }),
+                revision: { headerVersion: 5, bodyVersion: (value.revision as DesignPanelVariantRef['revision'] | undefined)?.bodyVersion ?? 5 },
+                seq: 1, createdAt: 1, updatedAt: 2,
             } };
-            if (id === 'artifact.revisions.list') return { artifactId: value.artifactId, retentionCount: 1,
-                revisions: [{ bodyVersion: value.artifactId === centered.artifactId ? centered.revision.bodyVersion : split.revision.bodyVersion,
-                    body: JSON.stringify(retained), createdAt: 1, sizeBytes: 100 }] };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1120, 520] } };
             if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
             if (id === DESIGN_ACTION_IDS.mixHandoff) return { kind: 'sendResult' };
@@ -214,6 +212,10 @@ describe('mounted Design panel result', () => {
         const button = (text: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
         expect(button('Open in Details'), element.querySelector('#status')?.textContent ?? '').toBeTruthy();
         expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, args]) => args)).toEqual([
+            { artifactId: centered.artifactId, revision: centered.revision },
+            { artifactId: split.artifactId, revision: split.revision },
+        ]);
         await act(async () => button('Select to Mix')!.click());
         expect(element.querySelector('[aria-label="Mix"]')).toBeTruthy();
         const mix = element.querySelector('#work > section');
@@ -230,7 +232,8 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Implement #1')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             sessionId: session.sessionId, variants: [],
-            destination: { ref: { serverId: session.serverId, artifactId: centered.artifactId }, revision: centered.revision,
+            destination: { ref: { serverId: session.serverId, artifactId: centered.artifactId },
+                revision: { ...centered.revision, headerVersion: 5 },
                 frameId: 'f1', frameRevision: retained.frames.f1!.frameRevision },
         }), expect.anything());
     });

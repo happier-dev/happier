@@ -6,6 +6,11 @@ export const ArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ArtifactRevisionV1 = z.infer<typeof ArtifactRevisionV1Schema>;
 
+/** Only body revisions are retained. The admitted current header must be at least as new as the requested header. */
+export function isArtifactReadHeaderVersionAvailableV1(current: number, requested?: number): boolean {
+  return requested === undefined || requested <= current;
+}
+
 /** Older Homes acknowledge only the versions; current Homes also return the write's persisted facts. */
 export const ArtifactRestoreHttpSuccessV1Schema = lazyZodSchema(() => z.object({
   ...ArtifactRevisionV1Schema.shape,

@@ -8,14 +8,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectDesignSystemAttachmentV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DesignSystemV1Schema, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import type { DesignSystemV1, DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import { readProjectDesignSystem } from '../../artifacts/projectDesignPrompt.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignRegistryBrowser, type DesignRegistryBrowserProps } from './DesignRegistryBrowser.js';
@@ -36,6 +39,7 @@ export type ProjectDesignView =
 
 export type ProjectDesignPageProps = Readonly<{
     executeAction: ExecuteDesignAction;
+    readArtifactBinary?: HostedWebArtifactBinaryClient['read'];
     signal: AbortSignal;
     serverId: string;
     projectKey: string;
@@ -96,7 +100,7 @@ export function refineOutcome(result: unknown): string {
 }
 
 export function ProjectDesignPage(props: ProjectDesignPageProps) {
-    const { executeAction, signal, serverId, projectKey, projectName, phone } = props;
+    const { executeAction, readArtifactBinary, signal, serverId, projectKey, projectName, phone } = props;
     const options = useMemo(() => ({ signal }), [signal]);
     const [view, setView] = useState<ProjectDesignView>(props.initialView ?? { kind: 'tab' });
     const [source, setSource] = useState<ProjectSourceV1 | undefined>(props.source);
@@ -151,16 +155,24 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
         const attachment = current?.attachments?.find(entry => entry.purpose === 'design_system');
         if (!current || !attachment) { setSystem({ state: 'none' }); return; }
         try {
-            const result = await executeAction('artifact.get', { artifactId: attachment.ref.artifactId, projectSourceId: current.id }, options) as {
-                artifact?: { header?: { title?: unknown }; body?: unknown; updatedAt?: number } | null };
+            const result = await executeAction('artifact.get', {
+                artifactId: attachment.ref.artifactId, projectSourceId: current.id,
+                revision: { bodyVersion: attachment.revision.bodyVersion },
+            }, options) as {
+                artifact?: { header?: { title?: unknown }; body?: unknown; revision?: unknown; updatedAt?: number } | null };
             const artifact = result.artifact;
-            if (!artifact || typeof artifact.body !== 'string') throw new Error('The design system could not be opened.');
-            const parsed = DesignSystemV1Schema.parse(JSON.parse(artifact.body));
+            if (!artifact) throw new Error('The design system could not be opened.');
+            const bytes = typeof artifact.body !== 'string' && artifact.body != null && readArtifactBinary
+                ? await readArtifactBinary({ artifactId: attachment.ref.artifactId,
+                    revision: ArtifactRevisionV1Schema.parse(artifact.revision) }, options)
+                : undefined;
+            const parsed = readProjectDesignSystem(artifact.body, bytes);
+            if (!parsed) throw new Error('The design system could not be opened.');
             presentSavedSystem(current, attachment, typeof artifact.header?.title === 'string' ? artifact.header.title : 'Design system', parsed, artifact.updatedAt);
         } catch (error) {
             setSystem({ state: 'failed', message: errorMessage(error, 'The design system could not be opened.') });
         }
-    }, [executeAction, options, presentSavedSystem]);
+    }, [executeAction, options, presentSavedSystem, readArtifactBinary]);
 
     useEffect(() => {
         void executeAction(DESIGN_ACTION_IDS.settings, {}, options).then(result => {

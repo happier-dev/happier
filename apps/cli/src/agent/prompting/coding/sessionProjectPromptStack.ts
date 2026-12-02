@@ -10,7 +10,6 @@ import { migrateProjectPromptStackSkillRules, readProjectAccountRows, readProjec
   type ProjectStackSkillMigrationResult, type ProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { projectSourceContextV1, readProjectContextEntriesV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import type { ProjectDesignSystemAttachmentV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -21,7 +20,7 @@ export type { SessionProjectPromptStackInput } from '@/workspaces/resolveSession
 type SessionProjectPromptStackResult = Readonly<{
   entries: readonly PromptStackEntryV1[]; projectKey: string | null; skillMigration: ProjectStackSkillMigrationResult;
   workspaceRef?: WorkspaceRefV1 | null;
-  designSystem?: ReturnType<typeof projectSourceContextV1>['designSystem'];
+  designSystem?: NonNullable<ReturnType<typeof projectSourceContextV1>['designSystem']> & Readonly<{ projectSourceId: string }>;
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
 const projectPending = (reason: 'project_association_unavailable' | 'project_source_unavailable'): never => {
@@ -105,7 +104,7 @@ export async function resolveSessionProjectPromptStack(input: SessionProjectProm
 }
 
 export async function readSessionProjectDesignPrompt(input: Readonly<{
-  designSystem: ProjectDesignSystemAttachmentV1 & Readonly<{ ref: Readonly<{ artifactId: string; serverId: string }> }>;
+  designSystem: NonNullable<SessionProjectPromptStackResult['designSystem']>;
   designBreakpoints?: SessionProjectPromptStackResult['designBreakpoints'];
   credentials: SessionProjectPromptStackInput['credentials']; serverId: string; signal?: AbortSignal;
   operationContext?: SessionProjectPromptStackInput['operationContext'];
@@ -113,7 +112,9 @@ export async function readSessionProjectDesignPrompt(input: Readonly<{
   const unavailable = () => Object.assign(new Error('artifact_unavailable'), { code: 'artifact_unavailable' });
   try {
     const opened = await withCliPromptLibraryArtifactReader(
-      reader => reader.readProjectRevision(input.designSystem.ref, input.designSystem.revision.bodyVersion), input);
+      reader => reader.readProjectRevision(input.designSystem.ref, {
+        bodyVersion: input.designSystem.revision.bodyVersion, projectSourceId: input.designSystem.projectSourceId,
+      }), input);
     if (!opened || opened.artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) throw unavailable();
     const { projectDesignPromptText } = await import('@happier-dev/plugins-design/project-prompt');
     const text = projectDesignPromptText(opened.artifact.body, opened.bytes, input.designBreakpoints);
@@ -144,7 +145,7 @@ async function readResolvedSessionProjectPromptStack(input: SessionProjectPrompt
     if (!source.success || !source.data.ok) return projectPending('project_source_unavailable');
     const context = projectSourceContextV1(source.data.source, serverId);
     entries = context.entries;
-    designSystem = context.designSystem;
+    designSystem = context.designSystem && { ...context.designSystem, projectSourceId: source.data.source.id };
     designBreakpoints = context.designBreakpoints;
   } else {
     try {

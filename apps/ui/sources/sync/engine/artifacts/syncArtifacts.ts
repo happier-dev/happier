@@ -61,6 +61,7 @@ import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactE
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { ArtifactPublicAudienceV1ReadSchema, type ArtifactRevisionV1, type ArtifactStoredBodyRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { isArtifactHtmlHeaderV1, artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
@@ -1529,6 +1530,30 @@ async function openRetainedArtifactBody(params: Readonly<{
     } catch {
         throw Object.assign(new Error('Artifact revision content is unavailable'), { code: 'content_unavailable' });
     }
+}
+
+/** Select a retained body using the header, access and key envelope of the same captured Artifact read. */
+export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionReadParams, current: DecryptedArtifact | null,
+    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>): Promise<DecryptedArtifact | null> {
+    if (!current) return null;
+    const unavailable = () => Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+    if (!isArtifactReadHeaderVersionAvailableV1(current.headerVersion, revision.headerVersion)) throw unavailable();
+    if (current.bodyVersion === revision.bodyVersion) return current;
+    assertArtifactDocumentReadAllowed(current);
+    const mode = current.storageMode;
+    if (!current.isDecrypted || !mode) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+    const key = params.artifactDataKeys.get(current.id);
+    if (mode === 'e2ee' && (!key || key.envelope !== current.storageIdentity?.contentKeyEnvelope
+        || (key.provenanceEnvelope ?? null) !== current.storageIdentity?.provenanceKeyEnvelope)) {
+        throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+    }
+    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, revision.bodyVersion, params);
+    if (!retained) throw unavailable();
+    const selected = await openRetainedArtifactBody({ artifactId: current.id, mode,
+        codec: mode === 'e2ee' && key ? new ArtifactEncryption(key.dataKey) : null,
+        provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
+    throwIfAborted(params.signal);
+    return { ...current, body: selected.body, bodyVersion: selected.bodyVersion, provenance: selected.provenance };
 }
 
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {

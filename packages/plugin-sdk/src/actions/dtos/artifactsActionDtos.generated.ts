@@ -22,6 +22,10 @@ export type ArtifactsActionInputById = {
     readonly "artifact.get": {
         artifactId: string;
         projectSourceId?: string | undefined;
+        revision?: undefined | {
+            bodyVersion: number;
+            headerVersion?: number | undefined;
+        };
     };
     readonly "artifact.export": ({
         destination: 'client';

@@ -45,7 +45,7 @@ import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/tran
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactWithBodyFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi,
-    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, type ArtifactDataKeyCache, type ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
+    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
@@ -94,7 +94,8 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     grants?: ArtifactAccessGrantsListResponseV1['grants'] | null;
 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
-type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean }>;
+type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean;
+    revision?: ArtifactActionInputV1<'artifact.get'>['revision'] }>;
 type ActionEffectClass = ReturnType<typeof getActionSpec>['sideEffectClass'];
 
 function requireArtifactAccessProjection(artifact: DecryptedArtifact) {
@@ -229,6 +230,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 _options?: Readonly<{ prepareRecipientKeys?: boolean }>): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => artifactUnavailable(),
             readArtifactHtmlBundle: async (_artifactId: string, _signal?: AbortSignal): Promise<ArtifactHtmlBundleRead> => artifactUnavailable(),
             retainArtifactBinaryRead: (_artifact: DecryptedArtifact) => undefined,
+            readCapturedArtifactBinary: async (_read: ArtifactBinaryReadContinuation, _signal?: AbortSignal): Promise<Uint8Array> => artifactUnavailable(),
             readArtifactBinary: async (_artifactId: string, _reference: ArtifactBlobReferenceV1, _signal?: AbortSignal,
                 _artifact?: DecryptedArtifact): Promise<Uint8Array> => artifactUnavailable(),
         } };
@@ -577,11 +579,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }
         };
         const readArtifact = async (artifactId: string, options?: ArtifactReadOptions) => {
-            return withArtifactReadSignal(options?.signal, async borrowerSignal =>
-                fetchArtifactWithBodyFromApi({ ...await artifactParams(), artifactId, signal: borrowerSignal,
+            return withArtifactReadSignal(options?.signal, async borrowerSignal => {
+                const params = { ...await artifactParams(), artifactId, signal: borrowerSignal,
                     projectSourceId: options?.projectSourceId,
                     projectSourcePatch: options?.projectSourcePatch,
-                    prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly }));
+                    prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly };
+                const artifact = await fetchArtifactWithBodyFromApi(params);
+                return options?.revision ? selectOpenedArtifactBodyRevision(params, artifact, options.revision) : artifact;
+            });
         };
         const fetchArtifact = async (artifactId: string, options?: ArtifactReadOptions) => {
             const artifact = await readArtifact(artifactId, options);
@@ -1063,6 +1068,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return retainOpenedArtifactBinaryRead(artifact, artifactDataKeys);
             },
+            readCapturedArtifactBinary: (read: ArtifactBinaryReadContinuation, operationSignal?: AbortSignal) =>
+                withArtifactReadSignal(operationSignal, async signal => read({ ...await artifactParams(), signal })),
             readArtifactBinary: (artifactId: string, reference: ArtifactBlobReferenceV1, operationSignal?: AbortSignal,
                 artifact?: DecryptedArtifact): Promise<Uint8Array> => withArtifactReadSignal(operationSignal, async borrowerSignal => {
                     const bytes = await fetchArtifactBinaryFromApi({ ...await artifactParams(), artifactId, reference,

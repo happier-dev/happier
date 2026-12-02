@@ -160,13 +160,15 @@ const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.rollback'), arguments: z.tuple([z.string().check(z.minLength(1))]) }),
 ]));
 
+const ArtifactBinaryReadAddressV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: z.string().check(z.minLength(1)),
+  revision: ArtifactRevisionV1Schema,
+}));
+
 export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({
     kind: z.literal('data'), operation: z.literal('artifact.blob.read'),
-    arguments: z.tuple([z.strictObject({
-      artifactId: z.string().check(z.minLength(1)),
-      revision: ArtifactRevisionV1Schema,
-    })]),
+    arguments: z.tuple([ArtifactBinaryReadAddressV1Schema]),
   }),
   z.strictObject({
     kind: z.literal('data'), operation: z.literal('artifact.blob.stage'),
@@ -180,7 +182,7 @@ export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() =
   }),
   z.strictObject({
     kind: z.literal('data'), operation: z.literal('artifact.blob.release'),
-    arguments: z.tuple([z.uuid()]),
+    arguments: z.tuple([z.union([z.uuid(), ArtifactBinaryReadAddressV1Schema])]),
   }),
 ]));
 export type PluginHostedWebArtifactBinaryOperationV1 = z.infer<typeof PluginHostedWebArtifactBinaryOperationV1Schema>;

@@ -40,7 +40,8 @@ export type CliPromptLibraryArtifactReader = Required<
   readArtifactHeaders(refs: readonly PromptArtifactRefV1[]): Promise<
     Awaited<ReturnType<NonNullable<PromptStackSystemAppendInputV1['readArtifactHeader']>>>[]
   >;
-  readProjectRevision(ref: Readonly<{ artifactId: string; serverId: string }>, bodyVersion: number):
+  readProjectRevision(ref: Readonly<{ artifactId: string; serverId: string }>,
+    selection: Readonly<{ bodyVersion: number; projectSourceId: string }>):
     ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readRevisionContent']>;
 }>;
 export type CliPromptLibraryArtifactReaderOptions = Readonly<{
@@ -202,13 +203,13 @@ export async function withCliPromptLibraryArtifactReader<T>(
     })));
   };
   return run({
-    readProjectRevision: async (ref, bodyVersion) => read('artifact', undefined, async () => {
+    readProjectRevision: async (ref, selection) => read('artifact', undefined, async () => {
       if (!options?.credentials || !await isServerProfileHomeIdentity(defaultServerId, ref.serverId)) return null;
       const { pending } = storeForHome(defaultServerId);
       const { store, serverUrl } = await pending;
       if (!store) throw new ArtifactEncryptionMaterialUnavailableError();
       return runWithServerHttpBaseUrl(serverUrl, () =>
-        store.readRevisionContent(ref.artifactId, { bodyVersion, signal: options?.signal }));
+        store.readRevisionContent(ref.artifactId, { ...selection, signal: options?.signal }));
     }),
     readScope: async () => read('scope', undefined, async () => {
       const { pending } = storeForHome(defaultServerId);

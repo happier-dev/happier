@@ -2,7 +2,8 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { configuration } from '@/configuration';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { createSessionProjectPromptStackPreparation, readCliProjectPromptStackContext, resolveSessionProjectPromptStack } from './sessionProjectPromptStack';
+import { createSessionProjectPromptStackPreparation, readCliProjectPromptStackContext, readSessionProjectDesignPrompt, resolveSessionProjectPromptStack } from './sessionProjectPromptStack';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -46,6 +47,51 @@ it('reads only same-Home checkout refs and the selected current Project context,
 
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot();
   for (const release of endpointReleases.splice(0)) release(); });
+
+it('inherits the selected Project Design System after the Artifact head advances', async () => {
+  const serverId = configuration.activeServerId;
+  const home = 'http://design-project-home.invalid';
+  endpointReleases.push(publishServerHttpRuntimeOrigin(home, 'https'));
+  const workspace = { id: 'checkout', serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
+    projectKey: 'project', source: { sourceId: 'source', revision: 1 } };
+  mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow(workspace)]);
+  const attachment = { purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'system', serverId },
+    revision: { kind: 'published', bodyVersion: 1 } };
+  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: false, source: {
+    id: 'source', revision: 2, name: 'Design Source', audience: [], createdByAccountId: 'publisher', attachments: [attachment],
+    repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' },
+  } } });
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'reader' })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null, requesterSessionCredentialScope: { serverId, serverHttpBaseUrl: home } };
+  const body = (designMarkdown: string) => encodePlainArtifactStoredContent({ body: JSON.stringify({
+    v: 1, kind: 'design_system.v1', designMarkdown, tokenModes: [], provenance: [], specimens: [], assets: [],
+  }) });
+  const read = vi.mocked(axios.get).mockImplementation(async (url: string, config) => {
+    const address = new URL(url);
+    if (address.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+    expect(address.origin).toBe(home);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+    if (address.pathname === '/v1/artifacts/system') return { status: 200, data: {
+      id: 'system', ownerAccountId: 'publisher', access: 'view', publicAudience: 'none', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ kind: 'design_system.v1', title: 'System' }),
+      headerVersion: 2, bodyVersion: 2, body: body('New head'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      seq: 2, createdAt: 1, updatedAt: 2,
+    } };
+    if (address.pathname === '/v1/artifacts/system/revisions/1') return { status: 200,
+      data: { bodyVersion: 1, body: body('Published design guidance'), createdAt: 1, sizeBytes: 120 } };
+    throw new Error(`Unexpected Project Design request: ${address.pathname}`);
+  });
+  const result = await resolveSessionProjectPromptStack({ credentials, serverId, machineId: 'machine',
+    metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' } });
+  expect(result.designSystem).toBeDefined();
+  await expect(readSessionProjectDesignPrompt({ credentials, serverId, designSystem: result.designSystem! }))
+    .resolves.toContain('Published design guidance');
+  expect(read.mock.calls.map(([url]) => url).filter(url => url.includes('/v1/artifacts/'))).toEqual([
+    `${home}/v1/artifacts/system?projectSourceId=source`,
+    `${home}/v1/artifacts/system/revisions/1`,
+  ]);
+});
 it('shares one finite checkout observation while reading each selected Project context exactly once', async () => {
   const serverId = 'finite-context-home';
   const rows: ProjectAccountRowV1[] = [];

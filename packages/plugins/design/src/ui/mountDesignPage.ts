@@ -5,7 +5,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -96,29 +96,18 @@ export async function mountDesignPage() {
 
     async function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
         breakpoints = breakpointReads(readOptions)) {
-        const result = await executeAction('artifact.get', { artifactId, ...projectSource }, readOptions);
+        const result = await executeAction('artifact.get', {
+            artifactId, ...projectSource, ...(requested ? { revision: requested } : {}),
+        }, readOptions);
         const artifact = ArtifactDocumentV1Schema.parse(isRecord(result) ? result.artifact : undefined);
         if (artifact.artifactId !== artifactId) throw new Error('This Design work could not be opened.');
-        const revision = requested ?? artifact.revision;
-        if (revision.headerVersion > artifact.revision.headerVersion || revision.bodyVersion > artifact.revision.bodyVersion) {
-            throw new Error('The saved Design revision is unavailable.');
+        if (isRecord(artifact.body) && artifact.body.mime !== DESIGN_PACKAGE_MIME_V1) {
+            void binary?.releaseRead({ artifactId, revision: artifact.revision }).catch(() => undefined);
         }
-        let body: unknown = artifact.body;
-        if (revision.bodyVersion !== artifact.revision.bodyVersion) {
-            const history = ArtifactActionOutputSchemasV1['artifact.revisions.list'].parse(
-                await executeAction('artifact.revisions.list', { artifactId }, readOptions));
-            const retained = history.revisions.find(entry => entry.bodyVersion === revision.bodyVersion);
-            if (history.artifactId !== artifactId || !retained || !('body' in retained)) {
-                throw new Error('The saved Design revision is unavailable.');
-            }
-            body = retained.body;
-        }
-        const bytes = isRecord(body) && body.mime === DESIGN_PACKAGE_MIME_V1
-            ? await binary?.read({
-                artifactId, revision: revision.bodyVersion === artifact.revision.bodyVersion ? artifact.revision : revision,
-            }, readOptions) : undefined;
+        const bytes = isRecord(artifact.body) && artifact.body.mime === DESIGN_PACKAGE_MIME_V1
+            ? await binary?.read({ artifactId, revision: artifact.revision }, readOptions) : undefined;
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
-        const decoded = decodeDesignWorkContent({ ...artifact, body, revision }, bytes, { admit: 'work-or-preview' });
+        const decoded = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
         const breakpointProjection = await readOpenedDesignBreakpoints(decoded, breakpoints);
         return { ...decoded, breakpointProjection };
     }
@@ -420,6 +409,7 @@ export async function mountDesignPage() {
         mountProjectDesignPage({
             element: page,
             executeAction: (actionId, input, actionOptions) => hostApi.executeAction(actionId, input, actionOptions),
+            readArtifactBinary: binary?.read,
             signal, serverId, projectKey: target.projectKey,
             projectName: target.source?.source.name ?? target.repository?.repository.split('/').at(-1) ?? 'This Project',
             ...(source?.serverId === serverId ? { source: source.source } : {}),

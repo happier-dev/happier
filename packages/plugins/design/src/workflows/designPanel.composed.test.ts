@@ -73,14 +73,11 @@ it.each([
                     if (judge === 'unreadable') throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
                     const artifactId = candidate.variant.artifactId;
                     const body = JSON.stringify(work('Variant', { ...pinned(artifactId), frameId: 'hero' }));
-                    if (id === 'artifact.revisions.list' && retained) return { artifactId, retentionCount: 10,
-                        revisions: [{ bodyVersion: candidate.variant.revision.bodyVersion, body, createdAt: 1, sizeBytes: 1 }],
-                    };
                     if (id !== 'artifact.get') throw new Error(`Unexpected Artifact read: ${id}`);
                     return { artifact: {
-                        artifactId, revision: retained ? { headerVersion: 2, bodyVersion: 2 } : candidate.variant.revision,
+                        artifactId, revision: retained ? { ...candidate.variant.revision, headerVersion: 2 } : candidate.variant.revision,
                         header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Variant' },
-                        body: retained ? JSON.stringify(work('New head')) : body,
+                        body,
                     } };
                 } } },
             } as unknown as PluginAccountActionContext;
@@ -194,12 +191,11 @@ it.each([
     expect(variants.filter(row => row.lifecycle === 'failed')).toHaveLength(allFailed ? 2 : repeated ? 0 : 1);
     expect(variants.filter(row => row.lifecycle === 'completed').map(row => row.result))
         .toEqual(allFailed ? [] : repeated ? [candidate, candidate] : [candidate]);
-    const artifactInput = { artifactId: candidate.variant.artifactId };
+    const artifactInput = { artifactId: candidate.variant.artifactId, revision: candidate.variant.revision };
     expect(candidateReads, JSON.stringify(store.list().filter(row => row.blockId === 'prepareJudge')
         .map(({ lifecycle, reason, reasonMessage }) => ({ lifecycle, reason, reasonMessage }))))
         .toEqual(judge === 'absent' || allFailed ? [] : [
             { id: 'artifact.get', input: artifactInput },
-            ...(retained ? [{ id: 'artifact.revisions.list', input: artifactInput }] : []),
         ]);
     const shouldCritique = judge !== 'absent' && judge !== 'unreadable' && !allFailed;
     expect(critiques).toEqual(shouldCritique ? [{ target: secondEngine, placement: 'detached_run' }] : []);

@@ -3230,7 +3230,19 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     await expect(store.readRevisionContent('shared', { headerVersion: 3, bodyVersion: 2 })).resolves.toMatchObject({
       artifact: { revision: { headerVersion: 3, bodyVersion: 2 } }, bytes,
     });
-    expect(requests).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/2', `/v1/artifacts/shared/blobs/${blobId}`]);
+    const exactReads = ['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/2', `/v1/artifacts/shared/blobs/${blobId}`];
+    expect(requests.splice(0)).toEqual(exactReads);
+    opened.mockClear();
+    const context = { surface: 'cli' as const, artifactBinaryTransfer: { opened } };
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { headerVersion: 2, bodyVersion: 2 } }, context })).resolves.toMatchObject({
+      artifact: { revision: { headerVersion: 3, bodyVersion: 2 }, body: reference },
+    });
+    expect(opened.mock.calls).toEqual([['shared', bytes]]);
+    expect(requests.splice(0)).toEqual(exactReads);
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { headerVersion: 4, bodyVersion: 2 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(requests).toEqual(['/v1/artifacts/shared']);
   });
 
   it.each(['plain', 'e2ee'] as const)('restores retained %s body custody without inferring new caller attribution', async mode => {

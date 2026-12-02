@@ -87,20 +87,18 @@ async function startFixture(input: {
                 projectReads.push('design-source');
                 return { ok: true, source: { id: 'design-source', designBreakpoints: input.projectBreakpoints } };
             }
-            if (id === 'artifact.revisions.list' && input.retainedSnapshot) {
-                const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
-                const retained = options?.artifactBinaryTransfer?.retained;
-                expect(artifactId).toBe(workRef.artifactId);
-                expect(retained?.bodyVersion).toBe(1);
-                retainedReads.push(retained!.bodyVersion);
-                retained?.opened(artifactId, encodeDesignPackageV1({ snapshot: JSON.stringify(input.retainedSnapshot),
-                    assets: [image, font], fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] }));
-                return { revisions: [{ bodyVersion: 1, body: { mime: DESIGN_PACKAGE_MIME_V1 } }] };
-            }
             if (id !== 'artifact.get') throw new Error(`Unexpected native Action ${id}`);
-            const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+            const { artifactId, revision: requested } = ArtifactActionInputSchemasV1[id].parse(value);
             reads.push(artifactId);
             if (artifactId === workRef.artifactId) {
+                if (requested?.bodyVersion === 1 && input.retainedSnapshot) {
+                    retainedReads.push(requested.bodyVersion);
+                    options?.artifactBinaryTransfer?.opened?.(artifactId,
+                        encodeDesignPackageV1({ snapshot: JSON.stringify(input.retainedSnapshot), assets: [image, font],
+                            fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] }));
+                    return { artifact: { artifactId, header: { kind: work.kind }, revision: requested,
+                        body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+                }
                 options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
                 return { artifact: { artifactId, header: { kind: work.kind,
                     ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision,
@@ -212,7 +210,7 @@ describe('Design export through the registered Actions', () => {
     });
 
     it('uses the requested retained body for both frame code Actions after the head advances', async () => {
-        const { kit, retainedReads } = await startFixture({ retainedSnapshot: {
+        const { kit, reads, retainedReads } = await startFixture({ retainedSnapshot: {
             ...work, frames: { ...work.frames, frame: { ...work.frames.frame!, frameRevision: 1,
                 layerTree: { ...tree, nodes: { ...tree.nodes, label: { kind: 'text', text: 'Retained label' } } } } },
         } });
@@ -228,6 +226,7 @@ describe('Design export through the registered Actions', () => {
             expect(retained.code).toContain('data:image/png;base64,iVBORw==');
             await expect(invoke(DESIGN_ACTION_IDS.code, selected)).resolves.toEqual({ format: input.format, code: retained.code });
             expect(retainedReads).toEqual([1, 1]);
+            expect(reads).toEqual(['work', 'work', 'work']);
         } finally { await kit.dispose(); }
     });
 

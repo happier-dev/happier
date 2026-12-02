@@ -1,7 +1,7 @@
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { getArtifactKindPolicyV1, isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -97,13 +97,15 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.get': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const opened = args.context.artifactBinaryTransfer?.opened;
-          if (opened) {
+          if (opened || input.revision) {
             const result = await params.store.readRevisionContent(input.artifactId, {
               signal, projectSourceId: input.projectSourceId,
+              bodyVersion: input.revision?.bodyVersion, minimumHeaderVersion: input.revision?.headerVersion, openBinary: !!opened,
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
             });
             const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
-            if (artifact && result?.bytes && isAddressedArtifactReadAllowedV1(artifact)) opened(artifact.artifactId, result.bytes);
+            if (input.revision && !result) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+            if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
             return { artifact };
           }
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,

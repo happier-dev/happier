@@ -219,15 +219,11 @@ export const designSourceActions = {
             const project = completed(await context.services.actions.execute('projects.sources.read', { serverId, sourceId }, options));
             if (!project.ok) unavailable(project.error, 'The Project Source could not be opened.');
             if (project.source.revision !== expectedRevision) unavailable('source_conflict', 'The Project Source changed. Open the latest version to continue.');
-            const { artifact } = completed(await context.services.actions.execute('artifact.get', { artifactId }, options));
+            const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+                artifactId, revision: { bodyVersion: revision.bodyVersion },
+            }, options));
             if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
             if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
-            if (artifact.revision.bodyVersion !== revision.bodyVersion) {
-                const history = completed(await context.services.actions.execute('artifact.revisions.list', { artifactId }, options));
-                if (!history.revisions.some(candidate => candidate.bodyVersion === revision.bodyVersion)) {
-                    unavailable('artifact_unavailable', 'The selected Design System revision is unavailable.');
-                }
-            }
             if (project.source.owner?.kind === 'team') {
                 const principal = project.source.owner;
                 const grants = completed(await context.services.actions.execute('artifact.access.grants.list', {
