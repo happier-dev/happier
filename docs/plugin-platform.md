@@ -9035,8 +9035,10 @@ review. The original Action execution envelope, including pending approval, oper
 details, returns to that invocation's controller through `onSettled`.
 
 A qualified Action reference from another plugin uses the referenced plugin's
-declaration and scoped Machine. The Action executor applies that plugin's
-declaration and Account enablement checks and records it for approval and audit.
+declaration and scoped Machine. When a targeted mount omits the Action, the
+contributor's Account declaration identifies daemon placement and Administration
+selects its Machine. The Action executor applies the contributor's declaration
+and Account enablement checks and records it for approval and audit.
 
 A same-realm `Action.Control` can supply the displayed operands as `reviewedInput`
 for an Action from its own plugin whose declaration sets

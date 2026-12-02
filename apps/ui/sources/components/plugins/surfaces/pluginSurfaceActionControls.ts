@@ -13,7 +13,8 @@ import {
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizePluginUiMountedContributedActionReferenceV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -87,6 +88,26 @@ type Binding = {
         resolve(preparation: PluginUiActionControlPreparationV1 | null, signal?: AbortSignal): Promise<PluginUiActionControlExecutionV1 | null>;
     };
 };
+
+async function acquireForeignControlMachine(scope: ServerAccountScope, action: PluginContributionIdentityV1, signal: AbortSignal) {
+    const [{ readPluginAccountAvailability }, { readCurrentAppShellPluginUiExecutionOriginCandidates },
+        { resolveFreshPluginMachineExecutionOrigin }, { readCurrentPluginMachineExecutionTargetPreference }] = await Promise.all([
+        import('@/sync/domains/plugins/availability/projection'),
+        import('@/components/appShell/plugins/committedPluginUiProjection'),
+        import('@/sync/domains/machines/administration/usePluginExecutionOriginSelection'),
+        import('@/sync/domains/machines/administration/selectionPreferences'),
+    ]);
+    const reader = readPluginAccountAvailability(scope);
+    const admission = await reader.ensureCurrentAccountExecution(action.pluginId);
+    if (signal.aborted || admission.kind !== 'available' || !admission.manifest.contributes.actions?.some(
+        declaration => declaration.id === action.localId && declaration.execution.target === 'daemon')) return null;
+    const selected = resolveFreshPluginMachineExecutionOrigin({ pluginId: action.pluginId, origin: null,
+        storedTarget: readCurrentPluginMachineExecutionTargetPreference(action.pluginId),
+        reader, classifyRelease: reader.classifyRelease,
+        ...readCurrentAppShellPluginUiExecutionOriginCandidates(action.pluginId, { scope, declarationsOnly: true }) });
+    return selected && { machineId: getPluginMachineExecutionOriginRef(selected.origin).machineId,
+        occurrenceId: selected.source?.occurrenceId };
+}
 
 /**
  * One mounted presentation owner. Author requests can bind, update, or answer a
@@ -208,19 +229,25 @@ export function createPluginSurfaceActionControls(input: Readonly<{
         else {
             const foreignContribution = contributed !== null && contributed.pluginId !== input.pluginId;
             const declaration = contributed ? input.resolveContributedAction?.(contributed) : null;
-            const occurrenceId = declaration?.execution.target === 'daemon' ? declaration.occurrenceId : undefined;
+            let occurrenceId = declaration?.execution.target === 'daemon' ? declaration.occurrenceId : undefined;
             const hostContext = input.hostAction.context;
-            // Only the contributor's scoped declaration can select a Machine for a foreign control.
-            // The Action front door still admits that exact contributor and occurrence.
+            const scope = input.projectionScope;
+            // Targeted publications may omit the callee. The contributor's own
+            // Account declaration and Administration selection can find its Machine.
+            // The Action front door still admits the exact contributor and occurrence.
             let machineId: string | undefined;
             if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;
+                if (!declaration && scope) {
+                    const acquired = await acquireForeignControlMachine(scope, contributed, signal);
+                    machineId = acquired?.machineId;
+                    occurrenceId = acquired?.occurrenceId;
+                }
             } else if (contributed && (!declaration || occurrenceId)) {
                 machineId = input.readMountedActionMachineId?.(occurrenceId);
             }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
-            const scope = input.projectionScope;
             const cancellationTarget = scope && machineId && contributed && declaration?.operation?.cancellation === 'supported'
                 ? { ...scope, machineId, actionId: buildQualifiedPluginContributionKey(contributed) }
                 : null;

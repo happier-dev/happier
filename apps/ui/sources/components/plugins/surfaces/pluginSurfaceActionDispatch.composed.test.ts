@@ -1121,7 +1121,7 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
         .toEqual({ describes: 0, projectionDecrypts: 0 });
 });
 
-it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
+it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
   'settles a mounted Workbench Preview through the Action front door (%s)', async mount => {
     const [
         { ReadAccessSetup }, { PLUGIN_MANIFEST }, { WORKBENCH_PAGE_VIEW_ID },
@@ -1146,7 +1146,9 @@ it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as con
         import('@happier-dev/plugin-ui'),
     ]);
     const home = rpcHomes.get('server-client-action')!;
-    const lifetime = clientAccountLifetime(home.id);
+    const useAccountDeclaration = mount === 'foreign cold' || mount === 'disabled' || mount === 'undeclared';
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const lifetime = clientAccountLifetime(useAccountDeclaration ? resolveServerProfileScopeIdForIdentifier(home.id) : home.id);
     const machineId = 'database-placement';
     const installationId = 'database-placement-installation';
     const pluginId = PLUGIN_MANIFEST.id;
@@ -1180,6 +1182,11 @@ it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as con
     });
     const previous = getStorage().getState();
     onTestFinished(() => { accountBrowserRelay.enabled = false; getStorage().setState(previous); });
+    if (useAccountDeclaration) {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const active = await activateStorageAccountScope(lifetime.scope);
+        onTestFinished(active.dispose);
+    }
     accountBrowserRelay.enabled = true;
     network.setHttpResponder(async (url, init) => {
         const request = new URL(String(url));
@@ -1224,17 +1231,24 @@ it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as con
     });
     // The foreign mount has the contributor's scoped declaration before AppShell discovers it.
     if (mount === 'own') onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    const contributorCandidates = {
+        establishingTargets: [], declaredDefaultOrigins: [], machineRejections: [], autoPick: true,
+        sourceCandidates: [{ source: { origin: executionOrigin, version: PLUGIN_MANIFEST.version,
+            occurrenceId, serverId: home.id }, releaseContent: 'matched', validation: { kind: 'admitted' } }],
+    } as const;
+    if (useAccountDeclaration) onTestFinished(publishCommittedAppShellPluginUiProjection(() => null,
+        candidate => candidate === pluginId ? contributorCandidates : null));
     const mountPluginId = mount === 'own' ? pluginId : CALLER_PLUGIN_ID;
     const mountMachineId = mount === 'own' ? machineId : CLIENT_ACTION_HOST_ORIGIN.machineId;
     const mountOrigin = mount === 'own' ? executionOrigin : CLIENT_ACTION_ORIGIN;
-    if (mount === 'disabled') {
+    if (useAccountDeclaration) {
         const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
         if (!manifest.ok) throw new Error('Expected the Workbench manifest to be valid');
-        publishClientActionAvailabilityFixture(lifetime.scope, manifest.manifest, false);
+        publishClientActionAvailabilityFixture(lifetime.scope, manifest.manifest, mount !== 'disabled');
         onTestFinished(() => clearPluginAccountAvailabilityProjection(lifetime.scope));
     }
     // The enclosing Machine is signed and reachable, but owns no projected origin for this Action.
-    const mountedProjection = mount === 'disabled' ? EMPTY_PLUGIN_UI_PROJECTION : mount === 'enclosing-machine'
+    const mountedProjection = mount === 'disabled' || mount === 'foreign cold' ? EMPTY_PLUGIN_UI_PROJECTION : mount === 'enclosing-machine'
         ? { ...projection, actionsById: { [qualifiedId]: daemonAction } } : projection;
     const resolveMountedAction = createPluginUiProjectedActionResolver(mountedProjection.actionsById);
     const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
@@ -1273,7 +1287,7 @@ it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as con
     if (mount !== 'own') {
         refusePreview = false;
         await pressPreview();
-        if (mount === 'foreign') {
+        if (mount === 'foreign' || mount === 'foreign cold') {
             await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, result: preview })));
             assertSignedTarget();
         } else {
