@@ -31,6 +31,11 @@ export const PluginListFilterFieldV1Schema = lazyZodSchema(() => z.strictObject(
         width: z.optional(z.number().check(z.gt(0))),
         align: z.optional(z.enum(['start', 'end'])),
         priority: z.optional(z.number()),
+        /**
+         * In workflow libraries, columns with `defaultHidden: false` appear once the client discovers
+         * plugin availability, which may happen after the first render. Omit this field to keep the
+         * column hidden by default.
+         */
         defaultHidden: z.optional(z.boolean()),
     })),
     byline: z.optional(z.literal(true)),

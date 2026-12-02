@@ -16,7 +16,10 @@ then point `rowMark.fieldId` to that field's ID and set `rowMark.slot` to
 In unreleased 0.3 development source, `ui.listExtensions` can target `service`
 rows and declare a field with `value: { kind: 'number', unit: '{request}' }`.
 Optional `column` metadata supplies `title`, `width`, `align` (`start` or `end`),
-`priority` and `defaultHidden`. It uses the same field identity and held
+`priority` and `defaultHidden`. In workflow libraries, columns with
+`defaultHidden: false` appear once the client discovers plugin availability,
+which may happen after the first render. Omit `defaultHidden` to keep a workflow
+column hidden by default. Column metadata uses the same field identity and held
 declaration projection as filter fields; discovering these choices never
 activates a plugin or reads its Resource. Numbers are display-only, with no
 numeric filter operators. Services' built-in Telemetry plugin offers the
