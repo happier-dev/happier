@@ -55,7 +55,7 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
         // captured owner resumes; scope replacement still retires the old one.
         controller.resume();
         const retirement = lifetime?.onRetire(() => { controller.retireCatalog(); controller.dispose(); });
-        if (options.enabled !== false && options.catalog !== false) void controller.load();
+        if (options.enabled !== false && options.catalog !== false) void controller.load(undefined, undefined, undefined, 'reuse-retained');
         return () => retirement?.dispose();
     }, [controller, options.enabled, options.catalog, lifetime]);
     React.useEffect(() => () => { controller.dispose(); }, [controller]);

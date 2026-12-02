@@ -11,6 +11,8 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { useProjectSources } = await import('./useProjectSources');
 const { buildProjectAccountRowPhysicalKeyV1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
 const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
 
 afterEach(standardCleanup);
 
@@ -52,6 +54,46 @@ it('joins last observed private checkout facts once for Sources without per-row 
         expect(hook.getCurrent().repositoryFacts?.get(source.id)).toEqual({ status: 'unknown' });
     } finally {
         await hook.unmount();
+        await fixture.dispose();
+    }
+});
+
+it('reuses the settled Source list on warm navigation, then fetches a dormant Source change on demand', async () => {
+    let reads = 0;
+    let rows = [{ id: 'source-a', revision: 1, name: 'Harbor Notes', audience: [], createdByAccountId: 'alice' }];
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://source-warm-navigation.test',
+        { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated', {
+            async handleRequest(path) {
+                if (!path.startsWith('/v1/projects/sources')) return null;
+                reads += 1;
+                return Response.json({ ok: true, sources: rows, coverage: { complete: true, nextCursor: null } });
+            },
+        });
+    const scope = storage.getState().profileScope!;
+    const open = () => renderHook(() => useProjectSources(scope));
+    let hook: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+        hook = await open();
+        await vi.waitFor(() => expect(hook?.getCurrent().state.rows).toHaveLength(1));
+        expect(reads).toBe(1);
+        await hook.unmount();
+
+        hook = await open();
+        await vi.waitFor(() => expect(hook?.getCurrent().state.status).toBe('ready'));
+        expect(hook.getCurrent().state.rows[0]?.name).toBe('Harbor Notes');
+        expect(reads, 'a warm revisit with no Source change adds no GET').toBe(1);
+        await hook.unmount();
+        hook = undefined;
+
+        rows = [];
+        await act(async () => publishHomeAccountChange(scope.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        expect(reads, 'an unpresented catalog never fetches on a Home wake').toBe(1);
+
+        hook = await open();
+        await vi.waitFor(() => expect(hook?.getCurrent().state.rows).toEqual([]));
+        expect(reads, 'a new reader sees the withdrawn Source').toBe(2);
+    } finally {
+        await hook?.unmount();
         await fixture.dispose();
     }
 });

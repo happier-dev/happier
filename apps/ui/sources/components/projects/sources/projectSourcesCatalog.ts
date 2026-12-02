@@ -1,4 +1,5 @@
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { observeProjectSources } from './observeProjectSources';
 import { createProjectSourcesController, type ProjectSourcesCatalog, type ReadProjectSourcesCatalog, type ProjectSourcesState } from './projectSourcesController';
 
@@ -8,7 +9,8 @@ type Query = {
     catalog: ProjectSourcesCatalog;
     subscribers: number;
     stopChanges(): void;
-    stopObserve: (() => void) | null;
+    observation: { demanded: boolean; stop(): void } | null;
+    retainedGeneration: number | undefined;
 };
 
 /** One authorized query owner per Account lifetime; editors never own its list transport. */
@@ -18,11 +20,22 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
         demand(): () => void; settle(): Promise<ProjectSourcesState['current']>; dispose(): void }>>();
     let demand = 0;
     function observe(entry: Query) {
-        if (demand > 0 && entry.subscribers > 0 && !entry.stopObserve) entry.stopObserve = observeProjectSources(entry.controller);
+        const demanded = demand > 0 && entry.subscribers > 0;
+        if (entry.observation?.demanded === demanded) return;
+        entry.observation?.stop();
+        // A retained focused-Home list can learn that it is stale without
+        // demanding a connection or reading rows while nobody presents it.
+        entry.observation = demanded || entry.retainedGeneration !== undefined ? {
+            demanded,
+            stop: observeProjectSources(entry.controller, undefined, () => {
+                entry.retainedGeneration = undefined;
+                if (demanded) void entry.catalog.load();
+            }, demanded),
+        } : null;
     }
     function disposeQueries() {
         for (const entry of queries.values()) {
-            entry.stopObserve?.(); entry.stopChanges();
+            entry.observation?.stop(); entry.stopChanges();
             entry.controller.retireCatalog(); entry.controller.dispose();
         }
         queries.clear();
@@ -45,7 +58,7 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
                     if (!subscribed) return;
                     subscribed = false; stop(); entry.subscribers -= 1;
                     if (entry.subscribers !== 0) return;
-                    entry.stopObserve?.(); entry.stopObserve = null;
+                    observe(entry);
                     // Keep the ordinary Account and Team catalogs available for navigation.
                     // Searches and audience filters have no reader after the last unsubscribe.
                     if ((query !== '' || audience !== undefined) && queries.get(key) === entry) {
@@ -53,7 +66,18 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
                     }
                 };
             },
-            load: async (...args) => { if (lifetime.isCurrent()) await owner.load(...args); },
+            async load(nextQuery = query, cursor, nextAudience = audience, readMode) {
+                if (!lifetime.isCurrent()) return;
+                const focusedHome = query === '' && audience === undefined && sharedWithTeamId === undefined && !cursor
+                    ? getActiveServerSnapshot() : null;
+                const generation = focusedHome && areServerProfileIdentifiersEquivalent(focusedHome.serverId, lifetime.scope.serverId)
+                    ? focusedHome.generation : undefined;
+                const { status } = owner.getSnapshot();
+                if (readMode === 'reuse-retained' && generation !== undefined && entry.retainedGeneration === generation && status === 'ready') return;
+                if (cursor || status !== 'loading') entry.retainedGeneration = generation;
+                observe(entry);
+                await owner.load(nextQuery, cursor, nextAudience);
+            },
             acknowledgeCatalog: (source, created) => {
                 if (!lifetime.isCurrent()) return;
                 for (const query of queries.values()) query.controller.acknowledgeCatalog(source, created);
@@ -75,7 +99,7 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
                 }
             }
         });
-        const entry: Query = { controller: owner, catalog, subscribers: 0, stopChanges, stopObserve: null };
+        const entry: Query = { controller: owner, catalog, subscribers: 0, stopChanges, observation: null, retainedGeneration: undefined };
         queries.set(key, entry);
         return catalog;
     };
@@ -137,7 +161,7 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
             if (demand === 1) for (const entry of queries.values()) observe(entry);
             return () => {
                 demand -= 1;
-                if (demand === 0) for (const entry of queries.values()) { entry.stopObserve?.(); entry.stopObserve = null; }
+                if (demand === 0) for (const entry of queries.values()) observe(entry);
             };
         },
         dispose() {

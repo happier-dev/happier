@@ -62,7 +62,7 @@ type Execute = (actionId: ActionId, input: unknown, context?: UiActionExecutorCo
 export type ProjectSourcesCatalog = Readonly<{
     getSnapshot(): ProjectSourcesState;
     subscribe(listener: () => void): () => void;
-    load(query?: string, cursor?: string, audience?: ProjectSourcesListInputV1['audience']): Promise<void>;
+    load(query?: string, cursor?: string, audience?: ProjectSourcesListInputV1['audience'], readMode?: 'reuse-retained'): Promise<void>;
     acknowledgeCatalog(source: ProjectSourceV1, created?: boolean): void;
     removeCatalogSource(sourceId: string, issue: string): void;
 }>;
@@ -311,7 +311,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 }
             } finally { if (addressRequest === request) addressRequest = null; }
         },
-        async load(query = state.query, cursor?: string, audience?: ProjectSourcesListInputV1['audience']) {
+        async load(query = state.query, cursor?: string, audience?: ProjectSourcesListInputV1['audience'], readMode?: 'reuse-retained') {
             if (disposed) return;
             if (uncertainDraft) { createRetryConfirmed = false; inspectedCreateAbsence = false; publish({ uncertainCreate: true }); }
             if (readCatalog) {
@@ -319,7 +319,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 const next = readCatalog(query, audience, sharedWithTeamId);
                 if (next !== catalog) { stopCatalog?.(); stopCatalog = null; catalog = next; }
                 connectCatalog();
-                await catalog.load(query, cursor, audience);
+                await catalog.load(query, cursor, audience, uncertainDraft ? undefined : readMode);
                 return;
             }
             if (uncertainDraft) createRetryConfirmed = false;
