@@ -126,8 +126,12 @@ function resolveUiFlowCompletion(value, identity) {
       ? [`Release ${identity.channel} channel / deploy_ui / `]
       : [`Release ${identity.channel} channel / deploy_ui / `, 'deploy_ui / ', 'Release single channel / deploy_ui / '];
   /** @param {string} name @param {string[]} stepNames */
-  const accepted = (name, stepNames) => {
-    const matches = jobs.filter((job) => prefixes.some(prefix => job.name === `${prefix}${name}`));
+  const accepted = (name, stepNames, parallelJob = '') => {
+    const names = prefixes.map((prefix) => `${prefix}${name}`);
+    if (parallelJob) {
+      for (const prefix of prefixes) names.push(`${prefix.replace(/deploy_ui \/ $/u, '')}${parallelJob}`);
+    }
+    const matches = jobs.filter((job) => names.includes(job.name));
     if (matches.length !== 1) return false;
     const job = matches[0];
     if (!Number.isSafeInteger(job.id) || Number(job.id) < 1 || job.run_id !== identity.runId || job.head_sha !== identity.workflowSha
@@ -141,9 +145,9 @@ function resolveUiFlowCompletion(value, identity) {
     completed.ota = accepted('promote', ['Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']);
   }
   if (['native', 'native_submit', 'full'].includes(identity.expoAction)) {
-    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (pipeline)']);
-    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (pipeline)']);
-    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control']);
+    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (pipeline)'], 'Publish native store builds / Build (ios)');
+    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (pipeline)'], 'Publish native store builds / Build (android)');
+    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], 'Publish native APK / Sign and publish Android APK');
   }
   return completed;
 }
@@ -499,10 +503,6 @@ export function resolveReleaseResume(input) {
   }
   return {
     sourceSha: statusSourceSha,
-    uiCompleted: resolveUiFlowCompletion(input.jobs, {
-      runId: Number(originRun.id), workflowSha: inspected.workflowSha, sourceSha: statusSourceSha,
-      expectedSourceSha: input.expected.sourceSha, operationId: expectedOperationId, workflowPath: inspected.workflowPath,
-      channel: input.expected.channel, statusArtifactName: inspected.statusArtifactName, requested: requested.deployUi, expoAction: resumeInputs.deployUi.expoAction,
     // Older release status artifacts omitted the admitted risks. Preserve their conservative
     // recovery behavior; snapshots from new runs retain both true and false decisions.
     verificationRisks: (() => {
@@ -512,6 +512,10 @@ export function resolveReleaseResume(input) {
         ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
         : parseReleaseVerificationRisks(snapshot);
     })(),
+    uiCompleted: resolveUiFlowCompletion(input.jobs, {
+      runId: Number(originRun.id), workflowSha: inspected.workflowSha, sourceSha: statusSourceSha,
+      expectedSourceSha: input.expected.sourceSha, operationId: expectedOperationId, workflowPath: inspected.workflowPath,
+      channel: input.expected.channel, statusArtifactName: inspected.statusArtifactName, requested: requested.deployUi, expoAction: resumeInputs.deployUi.expoAction,
     }),
     ...(input.expected.workflowPath === '.github/workflows/nightly-dev.yml' || (requested.deployUi && resumeInputs.deployUi.desktopMode !== 'none')
       ? { desktop: resolveDesktopArtifacts(input.artifacts, originRun, inspected.workflowSha, input.expected.channel,
@@ -675,11 +679,11 @@ export async function main(argv = process.argv.slice(2)) {
     });
     await writeOutputs(outputPath, {
       source_sha: resolved.sourceSha,
+      verification_risks_json: JSON.stringify(resolved.verificationRisks),
       desktop_run_number: resolved.desktop?.runNumber ?? '',
       desktop_artifacts: JSON.stringify(resolved.desktop?.artifacts ?? {}),
       desktop_finalized_artifacts: JSON.stringify(resolved.desktop?.finalizedArtifacts ?? {}),
       cli_version: resolved.versions.cli,
-      verification_risks_json: JSON.stringify(resolved.verificationRisks),
       stack_version: resolved.versions.stack,
       server_version: resolved.versions.server,
       ui_web_version: resolved.versions['ui-web'],

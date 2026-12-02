@@ -195,8 +195,8 @@ test('combined release resume reuses only exact-source, channel-scoped successfu
   const incomplete = { ota: false, nativeIos: false, nativeAndroid: false, apk: false };
   assert.deepEqual(resolveReleaseResume(input).uiCompleted, complete);
   const parallelJobs = jobs.map((job) => ({ ...job, name: job.name
-    .replace('deploy_ui / Mobile native (local runner) / ', 'publish_ui_native / ')
-    .replace('deploy_ui / Mobile APK release (local runner) / ', 'publish_ui_apk / ') }));
+    .replace('deploy_ui / Mobile native (local runner) / ', 'Publish native store builds / ')
+    .replace('deploy_ui / Mobile APK release (local runner) / ', 'Publish native APK / ') }));
   assert.deepEqual(resolveReleaseResume({ ...input, jobs: parallelJobs }).uiCompleted, complete);
 
   assert.equal(resolveReleaseResume(input).resumeInputs.deployUi.expoAction, 'full', 'reuse does not reduce the approved release intent');
