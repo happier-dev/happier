@@ -1913,14 +1913,19 @@ describe('Environment draft Machine Home', () => {
           // The press clones elsewhere and deploys: it says Deploy, never a name that reads as the folder; the taken folder
           // is named in its own row, where a phone shows it too, so the footer does not repeat it (R5 E4).
           expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
-          expect(frame().primary.disabled).toBe(true);
+          // A free sibling is suggested, so one press continues; the row says why it is not the taken folder (R6 D15).
+          expect(screen.findByTestId(location)?.props.value).toBe('~/app-2');
+          expect(frame().primary.disabled).toBe(false);
           expect(frame().waitingFor).toBeNull();
           expect(screen.getTextContent()).toContain(`~/app · ${t('projects.open.destinationExists')}`);
           await act(async () => screen.changeTextByTestId(location, 'app-recovery'));
           expect(frame().primary.disabled).toBe(true);
           expect(frame().waitingFor).toBe(t('errors.invalidFormat'));
+          expect(screen.getTextContent()).toContain(`~/app · ${t('projects.open.destinationExists')}`);
           await act(async () => screen.changeTextByTestId(location, '~/app-recovery'));
           expect(frame().primary.disabled).toBe(false);
+          // A path of the person's own that can be used ends the conflict line.
+          expect(screen.getTextContent()).not.toContain(t('projects.open.destinationExists'));
           await act(async () => frame().press());
         }
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));

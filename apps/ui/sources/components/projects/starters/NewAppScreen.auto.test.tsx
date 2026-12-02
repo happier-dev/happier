@@ -213,6 +213,12 @@ async function openDescribe(
   return { fixture, screen, onClose };
 }
 
+/** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
+async function searchStarter(screen: Awaited<ReturnType<typeof renderScreen>>, term = 'website') {
+  await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`newApp.starter:${term}`)).toBeTruthy());
+}
+
 const calls = (actionId: string) =>
   execute.mock.calls.filter((row) => row[0] === actionId);
 
@@ -363,7 +369,7 @@ it('a starter picked by hand after Use this setup is not the suggestion: the ste
     await screen.pressByTestIdAsync('newApp.back');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy());
     await screen.pressByTestIdAsync('newApp.back');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:website')).toBeTruthy());
+    await searchStarter(screen);
     await screen.pressByTestIdAsync('newApp.starter:website');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.nameField')).toBeTruthy());
@@ -1313,6 +1319,7 @@ it('keeps the manual forge inventory refusal and retries that read', async () =>
   suggestionBoundary({ deploymentSuggestionForges: readForges, deploymentSuggestionTargets: readTargets });
   const { fixture, screen } = await openDescribe('manual-forge-inventory-refusal');
   try {
+    await searchStarter(screen);
     await screen.pressByTestIdAsync('newApp.starter:website');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(readForges).toHaveBeenCalledTimes(1));
@@ -1347,6 +1354,7 @@ it('keeps the SCM describe refusal with the existing retry', async () => {
     const scope = storage.getState().settingsScope;
     if (!scope) throw new Error('Expected admitted Home Account');
     await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
+    await searchStarter(screen);
     await screen.pressByTestIdAsync('newApp.starter:website');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(describeTargets).toHaveBeenCalledTimes(1));

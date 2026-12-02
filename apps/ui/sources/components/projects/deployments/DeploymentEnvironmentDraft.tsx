@@ -360,6 +360,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       || platformTargets.some((target) => target.key === lastUsedTargetKey)) ? lastUsedTargetKey : null;
     const [platformProvider, setPlatformProvider] = React.useState<PreparedPlatformTargetLink | null>(null);
     const [platformWaitingFor, setPlatformWaitingFor] = React.useState<string | null>(null);
+    // The sheet's own answer to "is the person making a new resource": Setup's press keeps that name while the new
+    // resource's name is still being fixed (R6 D7), instead of falling back to Deploy.
+    const [platformCreating, setPlatformCreating] = React.useState(false);
     const [composePath, setComposePath] = React.useState(DEFAULT_COMPOSE_PATH);
     const [repositoryBuild, setRepositoryBuild] = React.useState<'compose' | 'railpack'>(props.prepareRailpack ? 'railpack' : 'compose');
     const [railpackBuilderId, setRailpackBuilderId] = React.useState<string | null>(null);
@@ -990,12 +993,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     const resultWhat = branch ?? appName ?? sourceTitle ?? '';
     // What Setup's one press does with the prepared link: its heading, press and result line say it once (R3 D1, D7).
     const platformSetup = onPlatform && platformTarget
-      ? describePreparedPlatformSetup(platformProvider, { platform: platformTarget.title, what: resultWhat }) : null;
+      ? describePreparedPlatformSetup(platformProvider, { platform: platformTarget.title, what: resultWhat, creating: platformCreating }) : null;
     // A Machine target that is not set up to host deploys cannot take this one yet: Deploy waits for its setup (R3 D9).
     const hostWaitsForSetup = stepped && !onPlatform && chosen !== null && Boolean(host.setup) && host.readiness !== 'ready';
     const checkoutResourceName = checkoutLocation.request?.createdResourceName;
     // Choosing another folder, the press clones there and deploys: it says Deploy, never a name that reads as the folder (R5 E4).
     const checkoutTitle = !reviewingCheckout && checkoutLocation.request ? t('newApp.deploy.deploy') : t('projects.open.submit');
+    const conflictingEnvironment = nameConflict?.place === targetKey && nameConflict.environment.name === name.trim()
+      && nameConflict.environment.projectSourceId === sourceId
+      && nameConflict.environment.protection === (production ? 'production' : 'nonProduction') ? nameConflict.environment : null;
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
@@ -1006,7 +1012,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             : platformSetup?.primary ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
             : useExisting ? saving
-            : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview),
+            // The same place and name already hold an Environment: pressing again only finds it again (R6 D10).
+            : saveAction.disabled || (stepped && conflictingEnvironment !== null)
+              || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? deployFailed ? { title: t('projects.deployments.openEnvironment'), disabled: false, loading: false,
           testID: 'project-deployments.draft.openEnvironment' }
@@ -1125,15 +1133,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
-    const conflictingEnvironment = nameConflict?.place === targetKey && nameConflict.environment.name === name.trim()
-      && nameConflict.environment.projectSourceId === sourceId
-      && nameConflict.environment.protection === (production ? 'production' : 'nonProduction') ? nameConflict.environment : null;
-    const refusalBanner = conflictingEnvironment ? (
+    const nameTakenStop = conflictingEnvironment ? (
       <SurfaceStateCard testID="project-deployments.draft.duplicateEnvironment" size="line" kind="error"
-        title={t('newApp.deploy.plan.nameTaken')} reason={conflictingEnvironment.name}
+        title={t('newApp.deploy.plan.nameTaken')}
+        // Stepped, it says the fix (the name is in More settings, just below); the other Environment stays one press away.
+        reason={stepped ? t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name }) : conflictingEnvironment.name}
         action={{ label: t('projects.deployments.openEnvironment'),
           onPress: () => openSavedEnvironment(conflictingEnvironment.id, conflictingEnvironment.projectSourceId) }} />
-    ) : createOutcomeUnknown ? (
+    ) : null;
+    // Setup's name-taken stop stands under the map, by the name it is about (R6 D10); elsewhere it leads the draft.
+    const refusalBanner = nameTakenStop && !stepped ? nameTakenStop : createOutcomeUnknown ? (
       <AttentionBanner testID="project-deployments.draft.outcome-unknown" tone="neutral"
         title={t(recoveryEnvironmentId ? 'projects.deployments.createResultUnknownTitle' : 'projects.deployments.createOutcomeUnknownTitle')}
         description={t('projects.deployments.createOutcomeUnknownBody')}
@@ -1369,7 +1378,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={preparePlatform}
               {...(stepped ? { onUseExistingEnvironment: chooseExisting } : {})}
-              onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} renderSetup={renderSetup}
+              onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
     const hostNeedsReview = !onPlatform && chosen !== null
@@ -1829,7 +1838,10 @@ export const DeploymentEnvironmentDraft = React.memo(
             ? t('newApp.deploy.resultExisting', { resource: checkoutContinuationResource, what: resultWhat }) : undefined} /> : null}
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
-        {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
+        {/* Its stop lines stand on the dialog's text edge, as a section's lines do (R6 D10). */}
+        {partialProgress ?? (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
+          {machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>}
+        </ItemGroup> : null)}
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
             above and what happened stand alone; the form stays mounted, out of sight, with the person's choices. */}
         <View style={handedOffRefused || checkoutLocation.request ? styles.hiddenStep : null}>
@@ -1850,6 +1862,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ? t('newApp.deploy.setupTitle', { name: resultResource, target: runsOnTitle }) : runsOnTitle ?? '' })}
               description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
           : stepReview ? reviewFacts : null}
+        {nameTakenStop ? <ItemGroup surface="none" header="none">{nameTakenStop}</ItemGroup> : null}
         {moreOpen ? <>
           <ItemGroup title={t('newApp.deploy.moreSettings')}>
             <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"

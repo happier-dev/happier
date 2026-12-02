@@ -68,7 +68,7 @@ import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happie
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import type { DeploymentNewDefinitionKind } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
-import { NewAppCodeSources } from './NewAppCodeSources';
+import { NEW_APP_TILE_MIN_WIDTH_PX, NewAppCodeSources } from './NewAppCodeSources';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
@@ -98,17 +98,18 @@ const STEPS: readonly Step[] = ['start', 'describe', 'create'];
 const DEPLOY_STEPS: readonly DeploymentDraftFrame['step'][] = ['where', 'configure'];
 /** Already built (a stored definition the Project draft picks a Project for) or a catalog app's listing. */
 type Door = `built:${DeploymentNewDefinitionKind}` | `catalog:${string}` | 'describe';
-/** The lab's From the catalog row: three apps, the rest one press away in the Store. */
-const CATALOG_TILES = 3;
+/** The lab's From the catalog row: two apps, the rest one press away in the Store (dt10-what-repo). */
+const CATALOG_TILES = 2;
 const REGISTRY_SEARCH_PAUSE_MS = 180;
-/** A source tile's narrowest width before its group drops to one column (the shared card variant's measured grid). */
-const NEW_APP_TILE_MIN_WIDTH_PX = 220;
 /** A catalog tile says what the app is in its listing's own lead clause (lab: a short line); the listing has the rest. */
 const leadSentence = (text: string) => {
   const clause = /^.+?(?:[.!?](?=\s|$)|(?=[:;]\s)|(?=\s[—–-]\s))/.exec(text.trim())?.[0] ?? text.trim();
   return clause.replace(/[.!?]$/, '');
 };
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
+/** A starter's tile among Something new or already built, whose other tiles are doors. */
+const starterOption = (itemId: string) => `starter:${itemId}`;
+const readStarterOption = (id: string): string | null => id.startsWith('starter:') ? id.slice('starter:'.length) : null;
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
 const CREATE_ACTION = 'projects.starters.create' as const;
@@ -337,6 +338,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   React.useEffect(() => {
     if (resolvingSuggestedStarter && starter) setPickedStarter(starter);
   }, [resolvingSuggestedStarter, starter]);
+  // Starters join Something new or already built while the step's search names them; at rest only the chosen one shows.
+  const searchingStarters = search !== '';
+  const otherTiles = React.useMemo((): Array<SelectionTile<string>> => [
+    { id: 'describe', testID: 'newApp.describeApp', icon: 'sparkle',
+      title: t('newApp.auto.entryTitle'), subtitle: t('newApp.auto.entrySubtitle') },
+    ...builtTiles,
+    ...(searchingStarters ? starters : starter ? [starter] : []).map((candidate) => ({
+      ...starterTile(candidate), id: starterOption(candidate.itemId), testID: `newApp.starter:${candidate.itemId}`,
+    })),
+  ], [builtTiles, searchingStarters, starter, starters]);
   const effectiveMachineId =
     machineId ??
     (machines.some((candidate) => candidate.id === thisComputerMachineId)
@@ -726,12 +737,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     // Setup: the named press is the answer, so the footer says nothing changes before it; after a refusal, that nothing
     // was created; once something exists, its own notice says what (lab dt8).
     deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
+    // A press that cannot happen yet is never named as the next step (R6 D7): the field that holds it says why.
     deployStep === 'configure' && deployFrame && !deployFrame.created
-      ? t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
+      ? deployFrame.primary.disabled ? null : t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
     making ? t('newApp.keepsGoing') :
     // A phone's start footer has room for its actions only (lab jdF-srcp), like the auto step's.
-    step === 'start' && !phone && !starter && codeSourceId === null && door === null && pastedRepository === null
-      ? t('newApp.startPick')
+    // Once something is chosen it says what the lab's step 1 says: nothing exists until Setup's press (dt10-what-repo).
+    step === 'start' && !phone
+      ? !starter && codeSourceId === null && door === null && pastedRepository === null ? t('newApp.startPick') : t('newApp.deploy.nothingCreated')
       : step === 'describe'
         ? createNeed ? t(`newApp.createNeeds.${createNeed}`) : t('newApp.reviewNote')
         : null;
@@ -808,120 +821,94 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       </View>
     );
   } else if (step === 'start') {
+    // Lab dt10-what-repo: the step asks its question under the dialog's title band, then one search and three sections
+    // of the same tiles, two per line: Your code, From the catalog, and Something new or already built.
+    const columns = phone ? 1 : 2;
     body = (
       <>
-        {header(t('newApp.startTitle'), t('newApp.startDescription'))}
+        {dialog ? <>
+          {header(t('newApp.title'), '')}
+          <NewAppStepHeading testID="newApp.start.hero" title={t('newApp.startTitle')} description={t('newApp.startDescription')} />
+        </> : header(t('newApp.startTitle'), t('newApp.startDescription'))}
         {scope ? (
           <View>
             <NewAppCodeSources scope={scope} projectSourceId={props.projectSourceId}
-              value={codeSourceId} onChange={chooseCode} columns={phone ? 1 : 2}
+              value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} />
           </View>
         ) : null}
-        {/* Until the catalog owner has an answer the gallery is reading, never empty (it held "Nothing here yet" for
-            ~40 s on #136 before its sources settled as unreachable). The states share the tiles' group and inset. */}
-        <View>
-        {starterState === 'noMatches' ? null : (
-        <ItemGroup surface="none" title={t('newApp.startNew')} titleRole="label"
+        {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store. */}
+        {scope ? (
+          <ItemGroup
+            testID="newApp.catalog"
+            surface="none"
+            title={t('newApp.fromCatalog')}
+            action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
+          >
+            <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogTiles.length > 0} testID="newApp.appCatalogFailure" />
+            {catalogTiles.length > 0 ? (
+              <View ref={catalogTilesRef} collapsable={false}>
+                <SelectionTiles
+                  density="compact"
+                  minimumColumns={columns} maximumColumns={columns} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
+                  // A listing's first clause fits whole (the longest seen, ~95 characters, takes four lines).
+                  subtitleLines={4}
+                  accessibilityLabel={t('newApp.fromCatalog')}
+                  value={door}
+                  onChange={chooseDoor}
+                  options={catalogTiles}
+                />
+              </View>
+            ) : null}
+          </ItemGroup>
+        ) : null}
+        {/* Something new or already built: Describe your app (it suggests a starter), an image, a Compose file or a
+            folder. Starters themselves are one press away (All starters) or found by the step's search. */}
+        <ItemGroup testID="newApp.other" surface="none" title={t('newApp.startNew')}
           action={<TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
-        {/* Describe your app sits a tile gap above the starters (lab .jd-descopt), not flush against them. */}
-        <View style={styles.startNewStack}>
-        {/* Describe your app: one full-width choice above the starters (lab src DESCRIBE_ENTRY), chosen like the rest. */}
-        <SelectionTiles
-          density="compact"
-          testIdPrefix="newApp.door"
-          maximumColumns={1}
-          subtitleLines={2}
-          accessibilityLabel={t('newApp.auto.entryTitle')}
-          value={door === 'describe' ? 'describe' : null}
-          onChange={(next) => chooseDoor(next === 'describe' ? 'describe' : null)}
-          options={[{ id: 'describe', testID: 'newApp.describeApp', icon: 'sparkle',
-            title: t('newApp.auto.entryTitle'), subtitle: t('newApp.auto.entrySubtitle') }]}
-        />
-        {starterState === 'loading' ? (
-          <SurfaceStateCard testID="newApp.loading" kind="loading" layout="inline" title={t('common.loading')} />
-        ) : null}
-        {/* One cause, one line: starters are read on a Machine, so a person without one online is offered the
-            Add a computer flow that keeps this draft, instead of one Retry card per source. */}
-        {starterState === 'needsMachine' ? (
-          // The same line anatomy as the catalog's outage line beneath it: tile-text type, the glyph on the tiles'
-          // icon column, the one recovery on its end (DESIGN-ACCEPT P4).
-          <SurfaceStateCard
-            testID="newApp.needsMachine"
-            kind="unavailable"
-            size="line"
-            title={t('newApp.startersNeedMachine')}
-            reason={t('newApp.startersNeedMachineBody')}
-            action={{ label: t('newApp.auto.addMachine'), onPress: addComputer }}
-          />
-        ) : null}
-        {starterState === 'results' ? <NewAppCatalogReadFailure read={starterCatalog}
-          hasVisibleItems={starters.length > 0} testID="newApp.catalogFailure" /> : null}
-        {starterState === 'empty' ? (
-          // Inside the picker an empty group is one quiet line; Describe your app above stays the way to start.
-          <EmptyState testID="newApp.startersEmpty" layout="line" title={t('newApp.noStarters')} />
-        ) : null}
-            {starters.length > 0 ? (
-              <SelectionTiles
-                density="compact"
-                testIdPrefix="newApp.starter"
-                // One rhythm: two columns in every section of the dialog (journey-deploy round 4).
-                maximumColumns={phone ? 1 : 2} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-                // A starter's one-sentence description reads whole, like a catalog listing's first clause.
-                subtitleLines={4}
-                accessibilityLabel={t('newApp.startNew')}
-                value={starterId}
-                onChange={chooseStarter}
-                options={starters.map((candidate) => starterTile(candidate))}
+          <View style={styles.startNewStack}>
+            <SelectionTiles
+              density="compact"
+              testIdPrefix="newApp.other"
+              minimumColumns={columns} maximumColumns={columns} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
+              subtitleLines={2}
+              accessibilityLabel={t('newApp.startNew')}
+              value={door ?? (starterId ? starterOption(starterId) : null)}
+              onChange={(next) => {
+                const picked = next ? readStarterOption(next) : null;
+                if (picked !== null) chooseStarter(picked);
+                else {
+                  chooseDoor(next as Door | null);
+                  if (next === null) chooseStarter(null);
+                }
+              }}
+              options={otherTiles}
+            />
+            {searchingStarters && starterState === 'loading' ? (
+              <SurfaceStateCard testID="newApp.loading" kind="loading" layout="inline" title={t('common.loading')} />
+            ) : null}
+            {/* One cause, one line: starters are read on a Machine, so a person without one online is offered the
+                Add a computer flow that keeps this draft, instead of one Retry card per source. These cause lines stand at
+                rest too: they say why All starters and the search have nothing to offer. */}
+            {starterState === 'needsMachine' ? (
+              <SurfaceStateCard
+                testID="newApp.needsMachine"
+                kind="unavailable"
+                size="line"
+                title={t('newApp.startersNeedMachine')}
+                reason={t('newApp.startersNeedMachineBody')}
+                action={{ label: t('newApp.auto.addMachine'), onPress: addComputer }}
               />
+            ) : null}
+            {starterState === 'results' ? <NewAppCatalogReadFailure read={starterCatalog}
+              hasVisibleItems={starters.length > 0} testID="newApp.catalogFailure" /> : null}
+            {starterState === 'empty' ? (
+              // Inside the picker an empty group is one quiet line; Describe your app above stays the way to start.
+              <EmptyState testID="newApp.startersEmpty" layout="line" title={t('newApp.noStarters')} />
             ) : null}
           </View>
         </ItemGroup>
-        )}
-        </View>
-        {/* Lab f1src Already built and From the catalog: an app that already exists runs without a repository. */}
-        {scope ? (
-          <View>
-            <ItemGroup testID="newApp.built" surface="none" title={t('newApp.alreadyBuilt')} titleRole="label">
-              <View>
-                <SelectionTiles
-                  density="compact"
-                  maximumColumns={phone ? 1 : 2} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-                  subtitleLines={2}
-                  accessibilityLabel={t('newApp.alreadyBuilt')}
-                  value={door}
-                  onChange={chooseDoor}
-                  options={builtTiles}
-                />
-              </View>
-            </ItemGroup>
-            <ItemGroup
-              testID="newApp.catalog"
-              surface="none"
-              title={t('newApp.fromCatalog')}
-              titleRole="label"
-              action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
-            >
-              <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogTiles.length > 0} testID="newApp.appCatalogFailure" />
-              {catalogTiles.length > 0 ? (
-                <View ref={catalogTilesRef} collapsable={false}>
-                  <SelectionTiles
-                    density="compact"
-                    // One rhythm: two columns in every section of the dialog (journey-deploy jdF-src).
-                    maximumColumns={phone ? 1 : 2} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-                    // A listing's first clause fits whole (the longest seen, ~95 characters, takes four lines).
-                    subtitleLines={4}
-                    accessibilityLabel={t('newApp.fromCatalog')}
-                    value={door}
-                    onChange={chooseDoor}
-                    options={catalogTiles}
-                  />
-                </View>
-              ) : null}
-            </ItemGroup>
-          </View>
-        ) : null}
         {props.onClone ? (
           <View style={styles.haveCode}>
             <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
@@ -954,8 +941,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : t('newApp.deploy.setupTitleUnnamed')), '']
       : [name ? t('newApp.deploy.whereTitle', { name }) : t('newApp.deploy.whereTitleUnnamed'), t('newApp.deploy.whereSub')];
     const repositoryName = deploySource.kind === 'repository' ? named ?? deploySource.projectName ?? null : null;
-    const repositoryProject = deploySource.kind !== 'repository' ? null : deploySource.createdProjectName
-      ? t('newApp.deploy.repositoryCreatedProject', { project: deploySource.createdProjectName })
+    // A repository kept from a pasted link makes a Project named like the app, so Where's question already names it
+    // (R6 D14); only a Project other than the one the wizard opened from is worth saying.
+    const repositoryProject = deploySource.kind !== 'repository' || deploySource.createdProjectName ? null
       : repositoryName && props.projectSourceId && props.projectSourceId !== deploySource.projectSourceId
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
     // Where says which Project it lands in; Setup carries no sub (lab dt12): its cards say what goes where.
@@ -1181,13 +1169,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }
 
   const settledHeading = heading as Readonly<{ title: string; description: string }> | null;
-  // Each step, and each settled phase of Describe your app, is its own screen. The source and starter steps hold the
-  // card's full bound from their first frame, so their sections settle inside it (PAGE-ACCEPT-176 R3-D3, R8-D8).
-  // Describe your app's answers and Making fit their content instead: a short answer never sits above an empty
-  // dialog, and a screen keeps its height while the person acts in it (DESIGN-ACCEPT-4 K1).
-  // The deploy steps hug their content too (lab deploy-target-step-1129 dt12; DESIGN-REVIEW-WIZARD-1130 D5): Where's
-  // tiles and Setup's map keep their places while their reads settle, so the card never sits over an empty band.
-  const fitsContent = !addingMachine && (step === 'auto' || step === 'create' || step === 'deploy');
+  // Each step, and each settled phase of Describe your app, is its own screen. The starter step holds the card's full
+  // bound from its first frame, so its sections settle inside it (PAGE-ACCEPT-176 R8-D8). The source step fits its
+  // three compact sections (lab dt10-what-repo; DESIGN-ACCEPT-WIZARD-R6 D1). Describe your app's answers and Making fit
+  // their content: a short answer never sits above an empty dialog, and a screen keeps its height while the person
+  // acts in it (DESIGN-ACCEPT-4 K1). The deploy steps hug their content too (lab dt12; DESIGN-REVIEW-WIZARD-1130 D5):
+  // Where's tiles and Setup's map keep their places while their reads settle, so the card never sits over an empty band.
+  const fitsContent = !addingMachine && step !== 'describe';
   const screenKey = step === 'auto' ? `auto:${adjustingNow ? 'adjust' : autoKind}`
     : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}`
     // Once the press made something and was refused, the hand-off is its own screen: it fits what happened instead of

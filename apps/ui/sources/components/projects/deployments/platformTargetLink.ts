@@ -277,7 +277,7 @@ export function readPreparedPlatformResourceName(prepared: PreparedPlatformTarge
  */
 export function describePreparedPlatformSetup(
   prepared: PreparedPlatformTargetLink | null,
-  input: Readonly<{ platform: string; what: string }>,
+  input: Readonly<{ platform: string; what: string; creating?: boolean }>,
 ): Readonly<{ kind: 'create' | 'addBuild' | 'deploy'; heading: string | null; primary: string; result: string | null }> {
   const resource = readPreparedPlatformResourceName(prepared, input.platform) ?? input.platform;
   if (prepared?.kind === 'create' && prepared.providerCreate.existingResource === true) return {
@@ -288,6 +288,8 @@ export function describePreparedPlatformSetup(
     kind: 'create', heading: null, primary: t('newApp.deploy.createAndDeploy'),
     result: t('newApp.deploy.resultCreate', { resource, platform: input.platform, what: input.what }),
   };
+  // A new resource whose name is not ready yet still creates when pressed: the press keeps its name (R6 D7).
+  if (!prepared && input.creating) return { kind: 'create', heading: null, primary: t('newApp.deploy.createAndDeploy'), result: null };
   return { kind: 'deploy', heading: null, primary: t('newApp.deploy.deploy'),
     result: prepared ? t('newApp.deploy.resultExisting', { resource, what: input.what }) : null };
 }
@@ -310,8 +312,7 @@ export function readPreparedPlatformAccount(prepared: PreparedPlatformTargetLink
 
 /**
  * The platform's own Review notice (`preparedNative.reviewNotice`), from its inspect reply: an inspected resource, or
- * a draft before Create, which names no resource and is answered with the notice alone. One field; the UI never
- * decides it per platform.
+ * a draft before Create, which asks for the consequences without naming a resource.
  */
 export function readPlatformReviewNotice(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || !('preparedNative' in value)) return null;
@@ -441,6 +442,32 @@ export function disclosePlatformFields(
     if (field.required && readHappierActionInputPath(values as Record<string, unknown>, field.path) === undefined) break;
   }
   return disclosed.length === fields.length ? fields : disclosed;
+}
+
+/**
+ * The place's own rows that wait on a choice above them (ORCH-TOP R6 D6): before an account is chosen, every row read
+ * through it; after, the rows a required choice above holds back. They keep their place, closed, and say what to choose
+ * first, so the card is never empty and never grows as the person answers. The connection's own scope (a Vercel team
+ * read from the account) is answered or read for the person, so nothing waits on it by name; More settings never waits.
+ */
+export function readWaitingPlatformFields(
+  effective: readonly EffectiveActionInputField[],
+  disclosed: readonly EffectiveActionInputField[],
+  values: Readonly<Record<string, unknown>>,
+  accountChosen: boolean,
+  /** The place's own resource (Vercel's Project): only a choice above it can be the connection's scope. */
+  resourcePath?: string,
+): Readonly<{ fields: readonly EffectiveActionInputField[]; waitsOn: 'account' | EffectiveActionInputField }> | null {
+  const resourceIndex = resourcePath === undefined ? -1 : effective.findIndex((field) => field.path === resourcePath);
+  const isScope = (field: EffectiveActionInputField) => isPlatformConnectionScopeField(field)
+    && (resourceIndex < 0 || effective.indexOf(field) < resourceIndex);
+  const primary = effective.filter((field) => field.visible && field.visibleWhenContextSlot !== 'moreSettings' && !isScope(field));
+  if (!accountChosen) return primary.length > 0 ? { fields: primary, waitsOn: 'account' } : null;
+  const parent = disclosed.at(-1);
+  if (!parent || !parent.required || isScope(parent)
+    || readHappierActionInputPath(values as Record<string, unknown>, parent.path) !== undefined) return null;
+  const fields = primary.filter((field) => !disclosed.includes(field));
+  return fields.length > 0 ? { fields, waitsOn: parent } : null;
 }
 
 type PlatformFieldChoices = Readonly<Pick<InputFieldOptionsState, 'status' | 'errorCode' | 'diagnostic' | 'nextCursor'> & {

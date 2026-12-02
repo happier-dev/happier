@@ -28,8 +28,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-/** The repository Projects shown as tiles (lab f1src "Your code", two per line); a search names the rest. */
-const SHOWN = 4;
+/** The repository Projects shown as tiles (lab dt10-what-repo "Your code": one line of two); a search names the rest. */
+const SHOWN = 2;
+/** A step-1 tile's narrowest width before its group drops to one column (the shared card variant's measured grid). */
+export const NEW_APP_TILE_MIN_WIDTH_PX = 220;
 const PASTED = 'pasted';
 const NO_ROWS: readonly ProjectSourceV1[] = Object.freeze([]);
 
@@ -174,14 +176,16 @@ export function NewAppCodeSources(
       </View>
       </ItemGroup>
       {tiles.length > 0 || (needle && withCode.length > 0) ? (
-    <ItemGroup testID="newApp.code" title={t('newApp.yourCode')} titleRole="label" surface="none">
+    <ItemGroup testID="newApp.code" title={t('newApp.yourCode')} surface="none">
       <View style={styles.column}>
         {tiles.length > 0 ? (
           <SelectionTiles
             testIdPrefix="newApp.code"
             accessibilityLabel={t('newApp.yourCode')}
             density="compact"
+            minimumColumns={props.columns}
             maximumColumns={props.columns}
+            minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
             subtitleLines={1}
             value={pasted ? PASTED : props.value}
             onChange={(id) => {

@@ -24,13 +24,17 @@ export function useDeploymentCheckoutLocation(lifetime: ServerAccountScopeLifeti
     setRequest(null);
     resolve?.(input);
   }, []);
+  const homeDirOf = React.useCallback((next: DeploymentCheckoutLocationRequest) => lifetime
+    ? resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, next.input.machineId)?.metadata?.homeDir
+    : undefined, [lifetime]);
   const chooseLocation = React.useCallback((next: DeploymentCheckoutLocationRequest) =>
     new Promise<OpenProjectInputV1 | null>(resolve => {
       if (!lifetime?.isCurrent()) { resolve(null); return; }
       resolveLocation.current = resolve;
-      setDestination('');
+      // A sibling of the taken folder is offered, so one press continues (R6 D15); the person can still type another.
+      setDestination(suggestDeploymentCheckoutPath(deploymentCheckoutOccupiedPath(next, homeDirOf(next))));
       setRequest(next);
-    }), [lifetime]);
+    }), [lifetime, homeDirOf]);
   React.useEffect(() => {
     const retirement = lifetime?.onRetire(() => answer(null));
     return () => {
@@ -39,12 +43,19 @@ export function useDeploymentCheckoutLocation(lifetime: ServerAccountScopeLifeti
       resolveLocation.current = null;
     };
   }, [lifetime, answer]);
-  const homeDir = request && lifetime
-    ? resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, request.input.machineId)?.metadata?.homeDir
-    : undefined;
+  const homeDir = request ? homeDirOf(request) : undefined;
   const input = request ? buildProjectOpenInput({ ...request.input, editing: { destination } }, [], homeDir) : null;
-  const occupied = request ? deploymentCheckoutOccupiedPath(request, homeDir) : null;
+  const taken = request ? deploymentCheckoutOccupiedPath(request, homeDir) : null;
+  // The taken folder stays named while the field holds the offered sibling, a path that cannot be used, or the taken one;
+  // a usable path of the person's own ends the conflict.
+  const typed = request && input ? deploymentCheckoutOccupiedPath({ ...request, input }, homeDir) : null;
+  const occupied = !input || typed === taken || destination === suggestDeploymentCheckoutPath(taken) ? taken : null;
   return { request, destination, setDestination, input, occupied, chooseLocation, answer };
+}
+
+/** A free-looking sibling of the taken folder (`~/src/app` → `~/src/app-2`); the clone still refuses one that is taken. */
+function suggestDeploymentCheckoutPath(occupied: string | null): string {
+  return occupied ? `${occupied}-2` : '';
 }
 
 /** The folder the refused clone found taken, as that Machine's home reads it (`~/src/app`). */
@@ -68,7 +79,7 @@ export function DeploymentCheckoutLocation({ request, destination, occupied, onC
   const title = t('projects.open.cloneInto');
   return <ItemGroup title={request.title} description={continuation}>
     <Item title={title} accessoryLayout="adaptive" showChevron={false} testID="project-deployments.draft.checkoutLocation.row"
-      subtitle={occupied ? `${occupied} · ${t('projects.open.destinationExists')}` : t('projects.open.destinationExists')}
+      subtitle={occupied ? `${occupied} · ${t('projects.open.destinationExists')}` : undefined}
       rightElement={<FieldTextInput testID="project-deployments.draft.checkoutLocation" accessibilityLabel={title}
         autoCapitalize="none" value={destination} onChangeText={onChange} />} />
   </ItemGroup>;

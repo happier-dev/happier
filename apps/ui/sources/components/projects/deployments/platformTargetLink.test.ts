@@ -16,6 +16,7 @@ import {
   disclosePlatformFields,
   applyPlatformFieldPatch,
   drawPlatformFields,
+  readWaitingPlatformFields,
 } from './platformTargetLink';
 
 const service = {
@@ -445,6 +446,29 @@ describe('platform choice disclosure', () => {
     // An optional choice never holds back the required one after it.
     expect(paths({ account: 'team-1' })).toEqual(['account', 'note', 'project']);
     expect(paths({ account: 'team-1', project: 'prj-1' })).toEqual(['account', 'note', 'project', 'environment']);
+  });
+
+  it('keeps the rows that wait on a choice above them, closed under it, so the card never grows as choices are made (R6 D6)', () => {
+    const scope: EffectiveActionInputField = { ...field('team'), optionsDraftDependencies: [] };
+    const more: EffectiveActionInputField = { ...field('protect', false), visibleWhenContextSlot: 'moreSettings' };
+    const all = [scope, field('project'), field('environment'), more];
+    const waiting = (values: Record<string, unknown>, accountChosen: boolean) => {
+      const result = readWaitingPlatformFields(all, disclosePlatformFields(all, values), values, accountChosen);
+      return result && { paths: result.fields.map((entry) => entry.path), waitsOn: result.waitsOn === 'account' ? 'account' : result.waitsOn.path };
+    };
+    // Several accounts and none chosen yet: the place's own rows wait on the account (the team is read from it).
+    expect(waiting({}, false)).toEqual({ paths: ['project', 'environment'], waitsOn: 'account' });
+    // The team is the connection's own scope, answered or read for the person: nothing waits on it by name.
+    expect(waiting({}, true)).toBeNull();
+    // The environment's choices read the project: it waits on the project, never under More settings.
+    expect(waiting({ team: 't' }, true)).toEqual({ paths: ['environment'], waitsOn: 'project' });
+    expect(waiting({ team: 't', project: 'p' }, true)).toBeNull();
+    // A resource read from the connection alone (Vercel's Project has no draft dependency either) still waits: only a
+    // choice above the place's resource is the connection's scope.
+    const project: EffectiveActionInputField = { ...field('project'), optionsDraftDependencies: [] };
+    const vercel = [scope, project, field('environment')];
+    expect(readWaitingPlatformFields(vercel, disclosePlatformFields(vercel, {}), {}, false, 'project')?.fields.map((entry) => entry.path))
+      .toEqual(['project', 'environment']);
   });
 
   it('keeps a first choice and clears the choices read for an old answer', () => {

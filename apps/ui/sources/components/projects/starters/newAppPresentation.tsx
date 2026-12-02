@@ -49,18 +49,17 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starterId?: strin
       props: { onClone: onClone ?? null, starterId: starterId ?? null, machine: machine ?? null,
         projectSourceId: context?.projectSourceId ?? null, startOn: context?.startOn ?? null,
         suggestion: context?.suggestion ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
-      ...newAppDialogPresentation(!context?.prepareRailpack && !context?.suggestion && context?.startOn !== 'describe'),
+      ...newAppDialogPresentation(),
     });
   }, [onClone]);
 }
 
 /**
- * The New app dialog's presentation, shared with the dev specimen that opens the same dialog over fixtures.
- * `sourceStep`: the dialog opens on the source step, which fills the card's bound once its sections settle, so the card
- * takes that height from its first frame (while the screen's code loads too) instead of growing as they arrive
- * (PAGE-ACCEPT-176 R3-D3). The screen keeps the same choice per step through its own chrome.
+ * The New app dialog's presentation, shared with the dev specimen that opens the same dialog over fixtures. Every way
+ * in opens on a step that fits its content inside the flow card's bound; the screen keeps the choice per step through
+ * its own chrome.
  */
-export function newAppDialogPresentation(sourceStep = true) {
+export function newAppDialogPresentation() {
   return {
     // The draft is the person's writing: a stray click outside never throws it away.
     closeOnBackdrop: false,
@@ -71,7 +70,7 @@ export function newAppDialogPresentation(sourceStep = true) {
       kind: 'card' as const,
       title: t('newApp.title'),
       testID: 'newApp.dialog',
-      scrollHost: sourceStep ? 'body' as const : 'bounded' as const,
+      scrollHost: 'bounded' as const,
       phonePresentation: 'sheet' as const,
       dimensions: FLOW_CARD_DIMENSIONS,
     },

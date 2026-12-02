@@ -98,6 +98,7 @@ import {
   applyPlatformFieldPatch,
   disclosePlatformFields,
   drawPlatformFields,
+  readWaitingPlatformFields,
   isPlatformConnectionScopeField,
 } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
@@ -270,6 +271,8 @@ export function DeploymentPlatformTargetEditor(
     /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
     platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
     onWaitingForChange?: (waitingFor: string | null) => void;
+    /** Whether the person is making a new resource here, so the host names its press by that even before it is ready. */
+    onCreatingChange?: (creating: boolean) => void;
   }>,
 ) {
   const shouldContinue = useMountedShouldContinue();
@@ -582,7 +585,8 @@ export function DeploymentPlatformTargetEditor(
   const pendingScope = fields.find(field => isPlatformConnectionScopeField(field)
     && !drawn.fields.includes(field) && getValueAtPath(values, field.path) === undefined);
   const resourcePath = create ? resourceField?.namePath : resourceField?.existingPath;
-  const reservedResource = pendingScope && !drawn.failure && resourcePath
+  // The scope is read from the chosen account: before one is chosen the place's rows wait on it instead (R6 D6).
+  const reservedResource = pendingScope && account && !drawn.failure && resourcePath
     ? effectiveFields.find(field => field.visible && field.path === resourcePath && !fields.includes(field))
     : undefined;
   const resourceFields = reservedResource ? [...drawn.fields, reservedResource] : drawn.fields;
@@ -929,6 +933,9 @@ export function DeploymentPlatformTargetEditor(
     runAutoCheck();
   }, [autoCheckKey, busy, runAutoCheck]);
   React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
+  const { onCreatingChange } = props;
+  const creating = Boolean(create);
+  React.useEffect(() => { onCreatingChange?.(creating); }, [onCreatingChange, creating]);
   React.useEffect(() => () => onWaitingForChange?.(null), [onWaitingForChange]);
   // Before Create, the platform's inspect says what making this resource means (deploy auto-mode U8): read once per
   // platform, account and source method, through the target's own inspect with no resource named.
@@ -1043,6 +1050,14 @@ export function DeploymentPlatformTargetEditor(
     ? visibleFields.filter(field => field.visibleWhenContextSlot !== 'moreSettings') : visibleFields;
   const moreSettings = props.renderSetup && showFields
     ? visibleFields.filter(field => field.visibleWhenContextSlot === 'moreSettings') : [];
+  // Setup's card keeps the rows that wait on a choice above them, closed under it with what to choose first (ORCH-TOP
+  // R6 D6): with several accounts the Project and Environment wait on the account instead of leaving the card empty.
+  const waiting = card && target && !connectionNeeded && !createRecovery && busy === null
+    ? readWaitingPlatformFields(effectiveFields, fields, values, showFields, resourcePath) : null;
+  const waitingFields = waiting ? waiting.fields.filter(field => !renderedFields.includes(field)
+    && !(usesDraftBranch && field.path === 'productionBranch') && !(hostMethod && field.path === 'sourceMethod')) : [];
+  const waitsOnLabel = !waiting ? undefined : waiting.waitsOn === 'account'
+    ? t('projects.deployments.platformLink.account') : fieldTitle(waiting.waitsOn);
   function fieldTitle(field: EffectiveActionInputField): string {
     if (newParent?.existingPath === field.path) return newParent.scopeLabel;
     const newName = create && resourceField?.namePath === field.path;
@@ -1055,7 +1070,8 @@ export function DeploymentPlatformTargetEditor(
     const parentName = newParent?.namePath === field.path;
     const newName = parentName || Boolean(create && resourceField?.namePath === field.path);
     const title = fieldTitle(field);
-    const editable = busy === null && !reviewingCreate && field !== reservedResource;
+    const waits = waitingFields.includes(field);
+    const editable = busy === null && !reviewingCreate && field !== reservedResource && !waits;
     const input = (
       <ActionInputFields
         fields={[newParent?.existingPath === field.path ? { ...field, title } : field]}
@@ -1071,6 +1087,7 @@ export function DeploymentPlatformTargetEditor(
           ? <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /> : undefined}
         resolveOptionsEmptyAction={field => resourceField?.existingPath !== field.path && field.required ? emptyChoiceLead : undefined}
         resolveFieldTestID={(entry) => `project-deployments.platform.field:${entry.path}`}
+        resolveFieldWaitsOn={waits ? () => waitsOnLabel : undefined}
         onPatch={patch}
       />
     );
@@ -1272,7 +1289,8 @@ export function DeploymentPlatformTargetEditor(
                 testID="project-deployments.platform.sourceMethod"
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
-              {showFields ? primaryFields.map(renderField) : !connectionNeeded && reservedResource ? renderField(reservedResource) : null}
+              {showFields ? primaryFields.map(renderField) : null}
+              {waitingFields.map(renderField)}
               {showFields && createRecovery ? <>
                 <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
                   title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />

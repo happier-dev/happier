@@ -224,14 +224,20 @@ it('narrows Your code to the repositories a search names, without asking any Mac
     />,
   );
   try {
+    // At rest Your code is one line of two (lab dt10-what-repo); the search names the rest.
     await waitForHomeGovernance(() =>
-      expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy(),
+      expect(screen.findByTestId('newApp.code:source-billing-api')).toBeTruthy(),
     );
+    expect(screen.findByTestId('newApp.code:source-docs')).toBeNull();
     const field = screen.root.findAll(
       (node) =>
         node.props.testID === 'newApp.code.address' &&
         typeof node.props.onChangeText === 'function',
     )[0]!;
+    await act(async () => {
+      field.props.onChangeText('doc');
+    });
+    expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy();
     await act(async () => {
       field.props.onChangeText('bill');
     });

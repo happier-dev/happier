@@ -156,8 +156,14 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
   }
 });
 
+/** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
+async function searchStarters(screen: Awaited<ReturnType<typeof renderScreen>>, term: string) {
+  await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });
+}
+
 async function describeApp(onClose: () => void) {
   const screen = await renderScreen(<NewAppScreen onClose={onClose} />);
+  await searchStarters(screen, 'static');
   await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
   await screen.pressByTestIdAsync('newApp.starter:static-website');
   await screen.pressByTestIdAsync('newApp.continue');
@@ -168,10 +174,14 @@ async function describeApp(onClose: () => void) {
   return screen;
 }
 
-it('offers only app starters under Start something new: a starter that declares no app deploy shape is not one (journey-deploy src)', async () => {
+it('offers only app starters when the search names them: a starter that declares no app deploy shape is not one (journey-deploy src)', async () => {
   const fixture = await starterHome('https://new-app-app-starters.test');
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    // At rest Something new or already built holds its four ways in; a search naming all three brings the app starters.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:static-website')).toBeNull();
+    await searchStarters(screen, 'e');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
     expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
     expect(screen.findByTestId('newApp.starter:coder-docker'), 'a workspace template is not an app starter').toBeNull();
@@ -241,6 +251,7 @@ it('shows the catalog loading state until its first registry response arrives', 
   const fixture = await starterHome('https://new-app-starter-loading.test', catalogResponse);
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'static');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.loading')).toBeTruthy());
     const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
     await act(async () => releaseCatalog(Response.json(catalog)));
@@ -269,8 +280,9 @@ it('searches starters with the same field as Your code (lab f1src: one search)',
   });
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy());
-    expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy();
+    // At rest the starters wait for the search (lab dt10-what-repo): only the step's ways in are tiles.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       for (const prefix of ['e', 'ex', 'exp', 'expo']) {
@@ -294,15 +306,18 @@ it('searches starters with the same field as Your code (lab f1src: one search)',
 
 // COR4B (UI refinements 11-15 17:35Z): a pasted repository link is not a search term. The starters and the catalog
 // stay as they were instead of searching for the link and showing nothing.
-it('keeps starters listed while the shared field holds a pasted repository link', async () => {
+it('reads a pasted repository link as a link, never as a starter search', async () => {
   const fixture = await starterHome('https://new-app-starter-pasted-link.test');
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'expo');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy());
     await act(async () => { screen.changeTextByTestId('newApp.code.address', 'https://github.com/acme/ops-tools'); });
     await flushHookEffects({ cycles: 8 });
-    expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy();
-    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
+    // The link ends the search: the step is back at rest, its ways in standing, with no "no matches" for the link.
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
+    expect(screen.findByTestId('newApp.describeApp')).toBeTruthy();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
   } finally {
     await standardCleanup();
     await fixture.dispose();
