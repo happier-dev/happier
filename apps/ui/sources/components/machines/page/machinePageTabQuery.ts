@@ -37,7 +37,9 @@ export type MachinePageTabParams =
     /** MACH-COMPOSE D1: who can do what on the Machine, or a page it pushes: Network, Sharing or Isolation (`page=isolation`). */
     | Readonly<{ id: 'security'; page?: 'network' | 'sharing' | 'isolation';
         /** Isolation only: open the add flow for this kind of work (`add=sessions`), from another door. */
-        add?: keyof MachineIsolationPolicyV1['workKinds'] }>
+        add?: keyof MachineIsolationPolicyV1['workKinds'];
+        /** The tab only: bring Administrator power into view once (`reveal=admin`), from a page whose read needs it. */
+        reveal?: 'admin' }>
     /** The sandboxes this Machine hosts for its work (machine sandboxes plan r3 F6, lab machine-sandboxes-1115). */
     | Readonly<{ id: 'sandboxes' }>
     /** pfc-redesign mSched: what runs on a schedule (MACH-SCHEDULED-READ-1112). */
@@ -89,7 +91,7 @@ const MACHINE_PAGE_TAB_PARAM_KEYS = Object.keys({
     sort: true, page: true, owner: true, process: true, app: true, scope: true, filter: true,
     view: true, categoryId: true, nodeId: true, files: true, prepare: true, volumeId: true,
     pluginId: true, localId: true, pluginPath: true,
-    service: true, add: true,
+    service: true, add: true, reveal: true,
 } satisfies Record<MachinePageTabParamKey, true>);
 
 /**

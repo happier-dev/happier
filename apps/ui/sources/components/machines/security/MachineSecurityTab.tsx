@@ -54,6 +54,10 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
   // Another door (the Sandboxes tab, a discovery offer) asks Isolation to open its add flow once.
   const addFor = props.params.id === 'security' && props.params.page === 'isolation' ? props.params.add : undefined;
   const clearAddIntent = React.useCallback(() => setParams({ id: 'security', page: 'isolation' }), [setParams]);
+  // A pushed page whose read needs administrator access leads back to the tab with Administrator power in view, once.
+  const revealAdmin = props.params.id === 'security' && page == null && props.params.reveal === 'admin';
+  const openAdminAccess = React.useCallback(() => setParams({ id: 'security', reveal: 'admin' }), [setParams]);
+  const clearRevealIntent = React.useCallback(() => setParams({ id: 'security' }), [setParams]);
   const back = React.useMemo(
     () => ({
       label: t('machineDetailPage.subPages.security'),
@@ -80,6 +84,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         refreshKey={refreshKey}
         needsManage={needsManage}
         back={back}
+        onOpenAdminAccess={openAdminAccess}
       />
     );
   }
@@ -131,6 +136,9 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         shared={machine.isShared === true}
         updates={security.updates}
         saidAbove={gradeView ? machineSecurityGradeSays(gradeView) : undefined}
+        // Reveal once the grade above has landed, so the page does not grow above the revealed section afterwards.
+        revealAdmin={revealAdmin && security.status !== 'reading'}
+        onRevealHandled={clearRevealIntent}
         onOpenRepair={repair => {
           if (repair.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) open('network');
           else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');
@@ -199,7 +207,7 @@ type PushedPageProps = Readonly<{
 
 /** Network leads with what its facts say (lab reachability: "shop-prod is open to the internet on 22, 80 and 443."). */
 function MachineSecurityNetworkPage(
-  props: PushedPageProps & Readonly<{ needsManage: boolean }>,
+  props: PushedPageProps & Readonly<{ needsManage: boolean; onOpenAdminAccess: () => void }>,
 ) {
   // Share one Network observation tree between the page lead and MachineNetworkSection.
   const network = useMachineNetwork({
@@ -245,7 +253,7 @@ function MachineSecurityNetworkPage(
         needsManage={props.needsManage}
         network={network}
         providerTitle={providerTitle}
-        onOpenSecurity={props.back.onPress}
+        onOpenSecurity={props.onOpenAdminAccess}
         ownerName={
           props.machine.isShared === true
             ? props.machine.access?.custodian.displayName?.trim() || null

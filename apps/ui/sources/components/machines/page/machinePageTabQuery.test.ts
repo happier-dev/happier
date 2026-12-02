@@ -41,3 +41,11 @@ describe('isMachinePageTabPushed', () => {
         expect(isMachinePageTabPushed({ id: 'storage', view: 'disk' })).toBe(false);
     });
 });
+
+describe('Security reveal intent', () => {
+    it('encodes the one-shot "bring Administrator power into view" and clears it when the tab switches', async () => {
+        const { machinePageTabQuery } = await import('./machinePageTabQuery');
+        expect(machinePageTabQuery({ id: 'security', reveal: 'admin' })).toEqual({ tab: 'security', reveal: 'admin' });
+        expect(machinePageTabRouteParams({ id: 'security' })).toHaveProperty('reveal', undefined);
+    });
+});

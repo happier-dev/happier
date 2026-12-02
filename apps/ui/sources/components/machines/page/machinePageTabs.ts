@@ -77,7 +77,8 @@ function parseSecurityParams(raw: Readonly<Record<string, string | undefined>>):
         const add = MACHINE_ISOLATION_WORK_KINDS.find(kind => kind === raw.add);
         return { id: 'security', page: 'isolation', ...(add ? { add } : {}) };
     }
-    return raw.page === 'network' || raw.page === 'sharing' ? { id: 'security', page: raw.page } : SECURITY_PARAMS;
+    if (raw.page === 'network' || raw.page === 'sharing') return { id: 'security', page: raw.page };
+    return raw.reveal === 'admin' ? { id: 'security', reveal: 'admin' } : SECURITY_PARAMS;
 }
 
 function parseGuardParams(raw: Readonly<Record<string, string | undefined>>): MachinePageTabParams {

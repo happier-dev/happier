@@ -114,6 +114,9 @@ export function MachineSecuritySection(
     onOpenRepair?: (repair: MachineSecurityRepair) => void;
     /** How the Machine is reached and who shares it, placed after administrator power (P-M2 order). */
     reach?: React.ReactNode;
+    /** Another page asked for Administrator power (its read needs it): bring it into view once, then hand the intent back. */
+    revealAdmin?: boolean;
+    onRevealHandled?: () => void;
   }>,
 ) {
   const router = useRouter();
@@ -186,7 +189,7 @@ export function MachineSecuritySection(
   const { prepare, apply, cancel } = updatesReview;
   // Each press of an admin recovery reveals Administrator power again, even when it is already the last one asked.
   const [adminReveal, setAdminReveal] = React.useState(0);
-  const adminHost = useSettingReveal(adminReveal > 0 ? String(adminReveal) : null, 0);
+  const adminHost = useSettingReveal(adminReveal > 0 ? String(adminReveal) : null, REVEAL_DELAY_MS);
   const controls: MachineSecurityControls = {
     review: updatesReview.review,
     onPrepare: (scope, hold) => {
@@ -208,6 +211,12 @@ export function MachineSecuritySection(
       openActionOperationDetail({ serverId: props.serverId, operationId }),
     onOpenAdminAccess: () => setAdminReveal((count) => count + 1),
   };
+  const { revealAdmin, onRevealHandled } = props;
+  React.useEffect(() => {
+    if (!revealAdmin) return;
+    setAdminReveal((count) => count + 1);
+    onRevealHandled?.();
+  }, [revealAdmin, onRevealHandled]);
   const fix: MachineSecurityRepairControls = {
     canFix: props.canManage && props.online === true,
     canRecheck: props.online === true,
