@@ -24,6 +24,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     'computer-use': () => import('./data/computer-use.js'),
     databases: () => import('./data/databases.js'),
     deployments: () => import('./data/deployments.js'),
+    design: () => import('./data/design.js'),
     desktop: () => import('./data/desktop.js'),
     discussions: () => import('./data/discussions.js'),
     extensibility: () => import('./data/extensibility.js'),

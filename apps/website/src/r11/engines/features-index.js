@@ -8,7 +8,7 @@
 import { featureHrefFor } from '../navigation';
 
 export const GROUPS = [
-  { id: 'build', label: 'Build with agents', say: 'Agents, Bots and Workflows that plan, build and review the work.', items: ['agents', 'sessions', 'actions', 'bots', 'workflows', 'reviews', 'issues'] },
+  { id: 'build', label: 'Build with agents', say: 'Agents, Bots and Workflows that plan, build and review the work.', items: ['agents', 'sessions', 'actions', 'bots', 'workflows', 'reviews', 'issues', 'design'] },
   { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'] },
   { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'] },
   { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
@@ -28,6 +28,7 @@ export const FEATURES = {
   workflows:           { label: 'Workflows', hint: 'Repeat a job on demand or on a trigger', icon: 'workflow', palette: 'glacier', sky: 'blue', brief: `${A} § Workflows and automations`, related: ['software-factory', 'reviews', 'bots'] },
   reviews:             { label: 'Reviews', hint: 'People and agents on the same change', icon: 'review', palette: 'indigo', sky: 'blue', brief: `${C} § 6. Reviews`, related: ['issues', 'workflows', 'files'] },
   issues:              { label: 'PRs and Issues', hint: 'Issues and alerts become sessions', icon: 'issue', palette: 'sand', sky: 'ember', brief: `${C} cross-cutting + docs code/prs-and-issues.mdx`, related: ['reviews', 'monitoring', 'software-factory'] },
+  design:              { label: 'Design', hint: 'Interfaces on your real tokens', icon: 'palette', palette: 'sand', sky: 'warm', brief: 'R19 copy deck § 1 (.project/plans/2026-12-01-happier-design)', related: ['artifacts', 'browser', 'agents'] },
   discussions:         { label: 'Discussions', hint: 'People, bots and sessions in one conversation', icon: 'chat', palette: 'daybreak', sky: 'warm', brief: `${A} § Discussions`, related: ['bots', 'channels', 'teams'] },
   boards:              { label: 'Boards & widgets', hint: 'Kanban, freeform dashboards & custom HTML', icon: 'apps', palette: 'daybreak', sky: 'warm', brief: 'R11 Boards & widgets', related: ['artifacts', 'sessions', 'software-factory'] },
   artifacts:           { label: 'Artifacts', hint: 'Versioned docs, comments & share links', icon: 'bookmark', palette: 'glacier', sky: 'calm', brief: 'R12 Artifacts', related: ['boards', 'files', 'teams'] },

@@ -20,6 +20,7 @@ import cliSdkData from './data/cli-sdk.js';
 import computerUseData from './data/computer-use.js';
 import databasesData from './data/databases.js';
 import deploymentsData from './data/deployments.js';
+import designData from './data/design.js';
 import desktopData from './data/desktop.js';
 import discussionsData from './data/discussions.js';
 import extensibilityData from './data/extensibility.js';
@@ -398,6 +399,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Searchable Action catalog, team Approval Profiles, and keyboard-first Hold-Cmd shortcuts across desktop, web, CLI, and MCP.',
         data: actionsData,
+    },
+    {
+        slug: 'design',
+        title: 'Design — interfaces on your real tokens | Happier',
+        description:
+            'Design responsive interfaces with your agents on your project’s real tokens: compare variants, preview every width, hand the layout to a coding agent.',
+        ogTitle: 'Design interfaces with your agents, using your real tokens',
+        ogDescription:
+            'One canvas beside your sessions or in Studio, linked desktop and phone previews, variants you can mix, and team reviews where agents propose and people decide.',
+        data: designData,
     },
 ];
 

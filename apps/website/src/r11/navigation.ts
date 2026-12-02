@@ -100,6 +100,7 @@ export const R11_MEGA_GROUPS: MegaGroup[] = [
             { slug: 'workflows', href: '/features/workflows', icon: 'workflow', label: 'Workflows', hint: 'Repeat a job on demand or trigger' },
             { slug: 'reviews', href: '/features/reviews', icon: 'review', label: 'Reviews', hint: 'People and agents on the same diff' },
             { slug: 'issues', href: '/features/issues', icon: 'issue', label: 'PRs and Issues', hint: 'Turn issues & alerts into sessions' },
+            { slug: 'design', href: '/features/design', icon: 'palette', label: 'Design', hint: 'Interfaces on your real tokens' },
         ],
     },
     {
