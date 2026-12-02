@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+
+import {
+  installWebLayoutBridge,
+  measureWebLayout,
+} from '@/dev/testkit/render/measureWebLayout';
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// `PRODUCT_ANALYTICS_THEME=dark` renders the same page on the dark theme for the side-by-side with the lab.
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(
+    process.env.PRODUCT_ANALYTICS_THEME === 'dark'
+      ? { theme: (await import('@/theme')).darkTheme as never }
+      : undefined,
+  ),
+);
+vi.mock(
+  'expo-router',
+  async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+);
+
+installWebLayoutBridge();
+
+const { ProductAnalyticsSpecimen } =
+  await import('@/components/dev/deployments/ProductAnalyticsSpecimen');
+const { ModalProvider } = await import('@/modal');
+const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+
+/** `PRODUCT_ANALYTICS_SHOTS=<dir>` keeps each measured frame as visual evidence beside the lab's. */
+const shot = (name: string) =>
+  process.env.PRODUCT_ANALYTICS_SHOTS
+    ? {
+        screenshotPath: `${process.env.PRODUCT_ANALYTICS_SHOTS}/${name}-${process.env.PRODUCT_ANALYTICS_THEME ?? 'light'}.png`,
+      }
+    : {};
+
+it('stands the breakdown cards two by two on a desktop and recomposes the page for a phone', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product';
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="overview" phone={false} /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const desk = await measureWebLayout(host, {
+      viewport: { width: 1440, height: 2000 },
+      settle: (replay) => act(replay),
+      ...shot('overview-desk'),
+    });
+    const pages = desk.rect(`${id}.card.pages`)!;
+    const sources = desk.rect(`${id}.card.sources`)!;
+    const devices = desk.rect(`${id}.card.devices`)!;
+    expect(Math.abs(pages.top - sources.top)).toBeLessThan(2);
+    expect(sources.left).toBeGreaterThan(pages.right - 2);
+    expect(devices.top).toBeGreaterThan(pages.bottom - 2);
+    // The KPI tiles share one row and the trend's deploy rail sits inside its card.
+    expect(
+      Math.abs(
+        desk.rect(`${id}.kpi.visitors`)!.top -
+          desk.rect(`${id}.kpi.conversionRate`)!.top,
+      ),
+    ).toBeLessThan(2);
+
+    const phone = await measureWebLayout(host, {
+      viewport: { width: 390, height: 2400 },
+      settle: (replay) => act(replay),
+      ...shot('overview-phone'),
+    });
+    const phonePages = phone.rect(`${id}.card.pages`)!;
+    const phoneSources = phone.rect(`${id}.card.sources`)!;
+    expect(phoneSources.top).toBeGreaterThan(phonePages.bottom - 2);
+    // Two by two, then Conversion rate across the strip (BRIEF §12 phone).
+    const visitors = phone.rect(`${id}.kpi.visitors`)!;
+    expect(
+      Math.abs(visitors.top - phone.rect(`${id}.kpi.visits`)!.top),
+    ).toBeLessThan(2);
+    expect(phone.rect(`${id}.kpi.pageviews`)!.top).toBeGreaterThan(
+      visitors.bottom - 2,
+    );
+    expect(phone.rect(`${id}`)!.right).toBeLessThanOrEqual(390);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

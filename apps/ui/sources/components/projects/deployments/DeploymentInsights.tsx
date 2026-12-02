@@ -1,0 +1,149 @@
+import * as React from 'react';
+import { EmptyState, usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { DeploymentEnvironmentReadCollectionV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import type { DeploymentInsightsPresentation } from '@happier-dev/plugin-ui/hostApi';
+
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
+import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { getPreferredLanguage } from '@/text/preferredLanguage';
+
+import { ServicesPaging } from './ServicesViews';
+import { DEPLOYMENT_INSIGHTS_LENSES, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights, type DeploymentInsightsLocation } from './deploymentInsightsNavigation';
+import { useDeploymentAccountController, useDeploymentProject } from './useDeploymentProject';
+import { projectDeploymentEnvironmentTabResult, useDeploymentCollection, useDeploymentEnvironmentRecord, useReceiptRead } from './useDeploymentReads';
+
+type EnvironmentLocation = Extract<DeploymentInsightsLocation, { kind: 'environment' }>;
+type InventoryRow = DeploymentEnvironmentReadCollectionV1['items'][number];
+type InsightsScope = Readonly<{ lifetime: ServerAccountScopeLifetime; demand: DeploymentReadDemandV1 }>;
+const EMPTY_ROWS: readonly InventoryRow[] = Object.freeze([]);
+const environmentKey = (row: InventoryRow) => row.environment.id;
+const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
+    default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentTelemetry,
+}));
+
+function insightsLensTitles(text: ReturnType<typeof usePluginTranslation>): Record<typeof DEPLOYMENT_INSIGHTS_LENSES[number], string> {
+    const join = new Intl.ListFormat(getPreferredLanguage(), { style: 'short', type: 'conjunction' });
+    return {
+        product: t('deploymentTelemetry.product.tab'),
+        errors: text('plugins.telemetry.insights.errors', 'Errors'),
+        traces: join.format([t('deploymentTelemetry.tabs.traces'), t('deploymentTelemetry.tabs.endpoints')]),
+        metrics: join.format([t('deploymentTelemetry.tabs.metrics'), t('deploymentTelemetry.tabs.llmCalls')]),
+    };
+}
+
+function InsightsInventory({ lifetime, demand, location, picker, column, open }: InsightsScope & Readonly<{
+    location: DeploymentInsightsLocation; picker: boolean; column: boolean; open: DeploymentInsightsPresentation['open'];
+}>) {
+    const text = usePluginTranslation();
+    const controller = useDeploymentAccountController(lifetime, true, demand);
+    const read = useDeploymentCollection(controller, demand, { namesOnly: true });
+    const page = read.snapshot.value;
+    const rows = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
+        environment.deletedAtMs === undefined && (picker
+            ? !environment.telemetryMachineId && environment.capabilities.manageBindings
+            : Boolean(environment.telemetryMachineId))), [page, picker]);
+    const state = projectDeploymentEnvironmentTabResult(read.snapshot, rows, read.refresh, page?.coverage);
+    const complete = page && page.coverage !== 'partial' && !read.hasNextPage && !read.hasPreviousPage;
+    const selected = location.kind === 'environment'
+        ? rows.find(({ environment }) => environment.id === location.environmentId && environment.projectSourceId === location.projectSourceId)
+        : undefined;
+    const labels = selected ? insightsLensTitles(text) : undefined;
+    const surface = column ? 'plane' : 'page';
+    const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => <>
+        <CollectionNavigationRow testID={`telemetry-insights.environment.${item.environment.id}`} title={item.title}
+            subtitle={item.projectSourceName ?? undefined} surface={surface} selected={selected === item}
+            onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : 'product'))} />
+        {selected === item && labels && location.kind === 'environment' ? DEPLOYMENT_INSIGHTS_LENSES.map(lens => (
+            <CollectionNavigationRow key={lens} testID={`telemetry-insights.lens.${lens}`} title={labels[lens]} surface={surface} child
+                selected={location.lens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
+        )) : null}
+    </>, [labels, location, open, picker, selected, surface]);
+
+    const pending = state.status === 'loading';
+    const unavailable = state.status === 'unavailable' || state.status === 'denied';
+    const emptyTitle = picker
+        ? text('plugins.telemetry.insights.noEnvironmentsToEnable', 'No environments available to enable')
+        : text('plugins.telemetry.insights.noEnabledEnvironments', 'No environments with telemetry on this page');
+    const stateRow = pending || unavailable || rows.length === 0 ? (
+        <SurfaceStateCard size="line" kind={pending ? 'loading' : unavailable ? (state.status === 'denied' ? 'denied' : 'unavailable') : 'empty'}
+            title={pending ? t('common.loading') : unavailable ? t('projects.deployments.allLoadErrorTitle') : emptyTitle}
+            diagnosticCode={unavailable ? state.reason : undefined}
+            action={state.status === 'unavailable' && state.retryable ? { label: t('common.retry'), onPress: state.retry } : undefined} />
+    ) : null;
+
+    return <CollectionList testID="telemetry-insights.inventory" surface={surface}
+        title={picker ? text('plugins.telemetry.insights.chooseEnvironment', 'Choose an environment') : t('projects.deployments.environments')}
+        count={complete && !unavailable ? rows.length : null}
+        create={picker ? null : { label: t('common.enable'), testID: 'telemetry-insights.enable', onPress: () => open('enable') }}
+        scrollContent={<VirtualizedList testID="telemetry-insights.environments" data={state.items}
+            keyExtractor={environmentKey} renderItem={renderEnvironment}
+            ListFooterComponent={<>
+                {stateRow}
+                <ServicesPaging testID="telemetry-insights.pages" page={read} onNewer={read.previousPage} onOlder={read.nextPage} />
+            </>} />}
+    />;
+}
+
+function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Readonly<{ location: EnvironmentLocation }>) {
+    const project = useDeploymentProject(lifetime, location.projectSourceId, demand);
+    const environment = useDeploymentEnvironmentRecord(project.controller, location.environmentId, demand);
+    const detail = environment.snapshot.value;
+    const activeId = detail?.runtimeTargetLink?.activeDeploymentId ?? null;
+    const receipt = useReceiptRead(project.controller, location.environmentId, activeId, demand);
+    const { serverId, accountId } = lifetime.scope;
+    const approval = useActionApprovalContinuation({ scopeKey: `${serverId}:${accountId}:insights:${location.environmentId}`,
+        serverId, onExecuted: () => { void environment.refresh(); } });
+    const router = useRouter();
+    const requestApproval = React.useCallback((id: string) => {
+        approval.requestApproval(id);
+        router.pushRetainingCurrent(buildApprovalHref(id, serverId));
+    }, [approval.requestApproval, router, serverId]);
+    const { refresh } = environment;
+    const onChanged = React.useCallback(() => { void refresh(); }, [refresh]);
+
+    const unavailable = environment.snapshot.status === 'unavailable';
+    if (!detail || !detail.content || detail.environment.contentRedacted || detail.environment.deletedAtMs !== undefined) {
+        return <SurfaceStateCard kind={unavailable || detail ? 'unavailable' : 'loading'}
+            title={unavailable || detail ? t('projects.deployments.allLoadErrorTitle') : t('common.loading')}
+            diagnosticCode={environment.snapshot.failure?.code}
+            action={environment.snapshot.failure?.retryable ? { label: t('common.retry'), onPress: environment.refresh } : undefined} />;
+    }
+
+    return <ItemList testID="telemetry-insights.environment">
+        <CollectionListGroupLabel title={detail.content.name} first />
+        <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+            <LazyDeploymentEnvironmentTelemetry detail={detail} environmentName={detail.content.name} lifetime={lifetime} active={demand.visible}
+                servingReceipt={receipt.snapshot.value}
+                initialTelemetryTab={telemetryTabForInsights(location.lens, detail.content.telemetry)}
+                openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryMachineId}
+                onChanged={onChanged} onApproval={requestApproval} />
+        </React.Suspense>
+    </ItemList>;
+}
+
+/** Native content mounted by the Telemetry plugin's ordinary App Page and column renderers. */
+export function DeploymentInsights({ lifetime, placement, subPath, columnVisible, open }: DeploymentInsightsPresentation & Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+}>) {
+    const text = usePluginTranslation();
+    const presented = useLayoutPresentationActive();
+    const demand = React.useMemo(() => ({ mounted: true, visible: presented, focused: presented }), [presented]);
+    const location = React.useMemo(() => readDeploymentInsightsPath(subPath), [subPath]);
+    if (!lifetime) return <SurfaceStateCard kind="unavailable" title={t('projects.deployments.allLoadErrorTitle')} />;
+    if (placement === 'column' || location.kind === 'enable' || (location.kind === 'index' && !columnVisible)) {
+        return <InsightsInventory lifetime={lifetime} demand={demand} location={location} open={open}
+            picker={placement === 'page' && location.kind === 'enable'} column={placement === 'column'} />;
+    }
+    if (location.kind === 'environment') {
+        return <InsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
+    }
+    return <EmptyState layout="page" icon="chart" title={text('plugins.telemetry.insights.chooseEnvironment', 'Choose an environment')} />;
+}

@@ -1,6 +1,8 @@
 import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import {
@@ -25,7 +27,6 @@ import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/se
 import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
@@ -153,7 +154,8 @@ async function settle() {
 function panel(
   invoke: ReturnType<typeof collector>['invoke'],
   detail: ReturnType<typeof setUpDetail>,
-  demand?: { telemetryApplied?: boolean; hostedServingDeploymentId?: string | null; active?: boolean; lifetime?: ServerAccountScopeLifetime },
+  demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
+    'telemetryApplied' | 'hostedServingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
 ) {
   return (
@@ -1293,10 +1295,86 @@ describe('Environment Telemetry capability views', () => {
       }
       return answers(call_);
     };
-  const detailWith = (telemetry: Readonly<{ metrics: boolean; appLlmCost: boolean; exceptions: boolean }>) => {
+  const detailWith = (telemetry: Readonly<{ metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean }>) => {
     const detail = setUpDetail();
     return { ...detail, content: { ...detail.content, telemetry } };
   };
+
+  it('refreshes Product on an events status push and follows the live stream only while open', async () => {
+    let metricAt = now;
+    let eventAt: number | null = null;
+    let events = 0;
+    const { invoke, calls } = collector(read => {
+      switch (read.actionId) {
+        case DATABASE_CAPTURE_STATUS_ACTION_ID_V1:
+          return { ok: true, source, coverage: { lostObservations: 0, reason: null },
+            lastReceivedAt: eventAt ?? metricAt, capabilityLastSampleAt: { metrics: metricAt, appLlmCost: null, exceptions: null, events: eventAt } };
+        case TELEMETRY_EVENTS_TREND_ACTION_ID_V1:
+          return { totalEvents: events, uniqueActors: events, buckets: [{ at: now - 60_000, events, uniqueActors: events }] };
+        case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
+          return { rows: [], hasMore: false };
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
+          return { definition: null, steps: [] };
+        case TELEMETRY_EVENTS_LIVE_ACTION_ID_V1:
+          return { since: now - 30 * 60_000, until: now, buckets: [{ at: now - 60_000, events, uniqueActors: events }],
+            activePages: [], recentEvents: [] };
+        default: return answers(read);
+      }
+    });
+    const transport = Object.assign(createTelemetryCaptureFixtureTransport(invoke), {
+      readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+    });
+    const detail = detailWith({ metrics: true, appLlmCost: false, exceptions: false, events: true });
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true }, transport));
+    const reads = (id: string) => calls.filter(call => call.actionId === id).length;
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
+      expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeNull();
+      expect(transport.watchers).toBe(1);
+      metricAt += 1;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
+      eventAt = metricAt + 1;
+      events = 1;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(6);
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(6);
+      expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(1);
+      expect(transport.watchers).toBe(2);
+      eventAt += 1;
+      events = 2;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(2);
+      expect(screen.getTextContent()).toContain('2 live now');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
+      await settle();
+      expect(transport.watchers).toBe(1);
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(2);
+    } finally { await screen.unmount(); }
+
+    calls.length = 0;
+    const direct = await renderScreen(panel(invoke, detail, { initialTelemetryTab: 'product' }, transport));
+    try {
+      await settle();
+      expect(direct.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
+      expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(5);
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
+    } finally { await direct.unmount(); }
+  });
 
   it('refreshes the open LLM tab on collector change and stops the reads when it closes', async () => {
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
@@ -1569,6 +1647,27 @@ describe('Environment Telemetry capability views', () => {
       });
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('offers the Product tab only while the Environment records product events, with no analytics read while off', async () => {
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: null, exceptions: null }));
+    const off = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: false }),
+      { active: true, telemetryApplied: true }));
+    try {
+      await settle();
+      expect(off.findByTestId('project-deployments.telemetry.tab:product')).toBeNull();
+      expect(calls.some(read => read.actionId.includes('/actions/events/') || read.actionId.includes('/actions/funnel/'))).toBe(false);
+    } finally {
+      await off.unmount();
+    }
+    const on = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true }),
+      { active: true, telemetryApplied: true }));
+    try {
+      await settle();
+      expect(on.findByTestId('project-deployments.telemetry.tab:product')).not.toBeNull();
+    } finally {
+      await on.unmount();
     }
   });
 

@@ -204,7 +204,7 @@ import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
 const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequests').then(module => ({ default: module.DeploymentSecretRequests })));
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
 const DeploymentDomainsPanel = React.lazy(() => import('./DeploymentDomainsPanel').then(module => ({ default: module.DeploymentDomainsPanel })));
-const DeploymentTelemetryPanel = React.lazy(() => import('./DeploymentTelemetryPanel').then(module => ({ default: module.DeploymentTelemetryPanel })));
+const DeploymentEnvironmentTelemetry = React.lazy(() => import('./DeploymentEnvironmentTelemetry').then(module => ({ default: module.DeploymentEnvironmentTelemetry })));
 const DeploymentPermissionsPanel = React.lazy(() => import('./DeploymentPermissionsPanel').then(module => ({ default: module.DeploymentPermissionsPanel })));
 const DeploymentEnvironmentSettingsPanel = React.lazy(() => import('./DeploymentEnvironmentSettingsPanel').then(module => ({ default: module.DeploymentEnvironmentSettingsPanel })));
 const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompanion').then(module => ({ default: module.EnvironmentLogsCompanion })));
@@ -537,22 +537,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const onEnvironmentChanged = React.useCallback(() => {
       void refreshEnvironment();
     }, [refreshEnvironment]);
-    const servingTelemetryFacts = React.useMemo(() => {
-      if (tab !== 'telemetry' || !detail || activeReceipt?.deployment.id !== activeId) return [];
-      return activeReceipt.content.machineResults.flatMap(member => {
-        const version = detail.memberVersions[member.machineId];
-        return member.currentDeploymentId === activeId && version?.state === 'active' && !version.uncertain
-          && version.installationId === member.installationId && version.deploymentId === activeId
-          ? member.telemetrySampling ?? [] : [];
-      });
-    }, [tab, detail, activeReceipt, activeId]);
-    const appAuthoredSampling = servingTelemetryFacts.some(fact => fact.provenance === 'authored');
-    const appCollectorServicesKey = [...new Set(servingTelemetryFacts
-      .filter(fact => fact.collectorOrigin === 'appOwned').map(fact => fact.service))].join('\0');
-    const appCollectorServices = React.useMemo(
-      () => appCollectorServicesKey === '' ? EMPTY_APP_COLLECTOR_SERVICES : appCollectorServicesKey.split('\0'),
-      [appCollectorServicesKey],
-    );
 
     if (!detail) {
       // Shaped like the page while the Environment read settles (R5); a failed read is one card with Retry.
@@ -1824,16 +1808,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             </React.Suspense>
           ) : tab === 'telemetry' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.telemetry.loading" />}>
-            <DeploymentTelemetryPanel detail={detail} lifetime={props.lifetime ?? null}
-              appAuthoredSampling={appAuthoredSampling}
-              appCollectorServices={appCollectorServices}
+            <DeploymentEnvironmentTelemetry detail={detail} lifetime={props.lifetime ?? null} servingReceipt={activeReceipt}
               active={props.demand.mounted && props.demand.visible && props.demand.focused}
-              hostedServingDeploymentId={runtime?.source.kind === 'plugin' ? activeId : undefined}
-              telemetryApplied={runtime?.source.kind === 'plugin' ? undefined : activeId === null ? false
-                : activeReceipt?.deployment.id === activeId ? activeReceipt.content.machineResults.some(member =>
-                  member.activation === 'succeeded' && member.currentDeploymentId === activeId
-                  && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))
-                : undefined}
               environmentName={detail.content.name} onApproval={review.request} onChanged={onEnvironmentChanged} />
             </React.Suspense>
           ) : tab === 'permissions' ? (
@@ -2165,7 +2141,6 @@ const styles = StyleSheet.create((theme) => ({
 type DeploymentService = Readonly<{ name: string; reference: string | null }>;
 const NO_SERVICES: readonly DeploymentService[] = [];
 const NO_STARTED_SERVICES: readonly string[] = [];
-const EMPTY_APP_COLLECTOR_SERVICES: readonly string[] = Object.freeze([]);
 const LOGS_COMPANION: readonly EnvironmentCompanionId[] = Object.freeze(['logs']);
 const NO_COMPANION: readonly EnvironmentCompanionId[] = Object.freeze([]);
 

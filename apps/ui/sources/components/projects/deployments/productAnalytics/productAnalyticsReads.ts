@@ -1,0 +1,424 @@
+import type {
+  TelemetryAnalyticsInput,
+  TelemetryAnalyticsResult,
+  TelemetryCaptureReads,
+} from '../telemetryCaptureReads';
+import type {
+  ProductAnalyticsData,
+  ProductBreakdownList,
+  ProductDeployMarker,
+  ProductDeployImpact,
+  ProductDeviceKind,
+  ProductFilter,
+  ProductFilterDimension,
+  ProductFunnel,
+  ProductKpi,
+  ProductLiveNow,
+  ProductReadiness,
+  ProductTrendBucket,
+} from './productAnalyticsModel';
+import type { ProductFunnelStepDraft } from './ProductFunnelCard';
+import type { ProductBreakdownSegment } from './ProductBreakdownCard';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { HappyError } from '@/utils/errors/errors';
+
+const PAGEVIEW = '$pageview';
+const ROWS = 8;
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+
+type Filters = NonNullable<TelemetryAnalyticsInput<'trend'>['filters']>;
+type Breakdown = TelemetryAnalyticsResult<'breakdown'>;
+type Dimension = TelemetryAnalyticsInput<'breakdown'>['dimension'];
+
+/** The page's filter dimensions in the analytics contract's own words (`AnalyticsFilterV1.kind`). */
+const FILTER_KIND: Readonly<
+  Record<ProductFilterDimension, Filters[number]['kind']>
+> = {
+  page: 'path',
+  source: 'referrer',
+  utmSource: 'utm_source',
+  campaign: 'utm_campaign',
+  event: 'event',
+  device: 'device',
+  browser: 'browser',
+  os: 'os',
+  release: 'release',
+};
+
+export function toAnalyticsFilters(filters: readonly ProductFilter[]): Filters {
+  return filters.map(
+    (filter) =>
+      ({
+        kind: FILTER_KIND[filter.dimension],
+        operator: filter.operator,
+        value: filter.value,
+      }) as Filters[number],
+  );
+}
+
+/** The store's bucket for a window: minutes inside an hour, hours up to a week, days beyond. */
+export function productBucketMs(windowMs: number): number {
+  return windowMs <= HOUR ? MINUTE : windowMs <= 7 * DAY ? HOUR : DAY;
+}
+
+const actorsOf = (row: Breakdown['rows'][number]) =>
+  row.uniqueActors ?? row.events;
+
+function listOf(
+  result: Breakdown,
+  visitors: number | null,
+  exclude?: string,
+): ProductBreakdownList {
+  const rows = result.rows
+    .filter((row) => row.key !== exclude)
+    .slice(0, ROWS)
+    .map((row) => ({
+      key: row.key,
+      value: actorsOf(row),
+      share: visitors ? actorsOf(row) / visitors : null,
+      // The breakdown Action reads one window; a row's change needs the previous window's read (not in the contract yet).
+      change: null,
+    }));
+  return { rows, total: result.hasMore ? null : rows.length };
+}
+
+const isDevice = (key: string): key is ProductDeviceKind =>
+  key === 'desktop' || key === 'mobile' || key === 'tablet';
+
+function readiness(
+  trend: TelemetryAnalyticsResult<'trend'>,
+  lastEventAt: number | null,
+  collector: ProductReadiness | null,
+): ProductReadiness {
+  if (collector === 'redeploy_required') return 'redeploy_required';
+  return trend.totalEvents > 0 || lastEventAt !== null
+    ? 'receiving'
+    : 'waiting_for_first_data';
+}
+
+function funnelOf(
+  result: TelemetryAnalyticsResult<'funnelRead'>,
+): ProductFunnel | null {
+  if (!result.definition || result.steps.length < 2) return null;
+  const definition = result.definition.steps;
+  return {
+    medianSecondsToConvert: result.steps
+      .slice(1)
+      .every((step) => step.medianSecondsFromPrevious !== null)
+      ? result.steps
+          .slice(1)
+          .reduce((sum, step) => sum + (step.medianSecondsFromPrevious ?? 0), 0)
+      : null,
+    steps: result.steps.map((step, index) => {
+      const filter = definition[index]?.propertyFilter;
+      const path =
+        step.event === PAGEVIEW && filter?.key === 'path'
+          ? String(filter.value)
+          : null;
+      return {
+        event: step.event,
+        path,
+        condition:
+          filter && !path
+            ? { key: filter.key, value: String(filter.value) }
+            : null,
+        actors: step.actors,
+        conversionFromStart: step.conversionFromStart,
+        dropoffFromPrevious: step.dropoffFromPrevious,
+        medianSecondsFromPrevious: step.medianSecondsFromPrevious,
+        previousConversionFromStart: null,
+      };
+    }),
+  };
+}
+
+export function readProductLiveSnapshot(bytes: Uint8Array): ProductLiveNow {
+  const snapshot = JSON.parse(new TextDecoder().decode(bytes));
+  const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.live.result.parse(snapshot.result);
+  const last = result.buckets[result.buckets.length - 1];
+  return {
+    activeVisitors: last ? (last.uniqueActors ?? last.events) : 0,
+    eventsPerMinute: last?.events ?? 0,
+    minutes: result.buckets
+      .slice(-30)
+      .map((bucket) => bucket.uniqueActors ?? bucket.events),
+    activePages: result.activePages.map((row) => ({
+      key: row.key,
+      value: actorsOf(row),
+    })),
+    incoming: result.recentEvents.map((event) => ({
+      id: event.id,
+      event: event.name,
+      path: event.path,
+      detail: '',
+      at: event.at,
+    })),
+  };
+}
+
+type ProductSelection = Readonly<{
+  now: number;
+  windowMs: number;
+  filters: readonly ProductFilter[];
+}>;
+
+function analyticsSelection(input: ProductSelection) {
+  const filters = toAnalyticsFilters(input.filters);
+  return {
+    since: input.now - input.windowMs,
+    until: input.now,
+    ...(filters.length ? { filters } : {}),
+  };
+}
+
+const EMPTY_BREAKDOWN: ProductBreakdownList = Object.freeze({ rows: [], total: 0 });
+const BREAKDOWN_DIMENSION = {
+  top: { kind: 'path' },
+  entry: { kind: 'entry' },
+  exit: { kind: 'exit' },
+  referrers: { kind: 'referrer' },
+  utmSource: { kind: 'utm_source' },
+  campaign: { kind: 'utm_campaign' },
+  events: { kind: 'event' },
+  properties: null,
+  browser: { kind: 'browser' },
+  os: { kind: 'os' },
+} as const satisfies Record<ProductBreakdownSegment, Dimension | null>;
+
+export async function readProductBreakdown(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection,
+  segment: ProductBreakdownSegment,
+  visitors: number | null,
+  signal: AbortSignal,
+): Promise<ProductBreakdownList> {
+  const dimension = BREAKDOWN_DIMENSION[segment];
+  if (!dimension) return EMPTY_BREAKDOWN;
+  const result = await reads.analytics('breakdown', { ...analyticsSelection(input), dimension, limit: ROWS + 1 }, signal);
+  const list = listOf(result, visitors, segment === 'events' ? PAGEVIEW : undefined);
+  if (segment !== 'events') return list;
+  return {
+    ...list,
+    rows: list.rows.map((row) => ({
+      ...row,
+      share: null,
+      conversion: visitors ? row.value / visitors : null,
+    })),
+  };
+}
+
+/**
+ * One Product page read: each analytics Action admitted once by its owner, run together. The page shows only the
+ * KPIs the contract backs (Unique visitors, Pageviews, Conversion rate); Visits and Bounce rate need sessions, which the
+ * store does not model.
+ */
+export async function readProductAnalytics(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection & Readonly<{
+    lastEventAt: number | null;
+    collectorReadiness: ProductReadiness | null;
+    signal?: AbortSignal;
+  }>,
+): Promise<Readonly<{ data: Omit<ProductAnalyticsData, 'funnel'>; visitors: number | null }>> {
+  const bucketMs = productBucketMs(input.windowMs);
+  const selection = analyticsSelection(input);
+  const { since } = selection;
+  const { signal } = input;
+  const [
+    trend,
+    previous,
+    pageviews,
+    device,
+  ] = await Promise.all([
+    reads.analytics('trend', { ...selection, bucketMs }, signal),
+    reads.analytics(
+      'trend',
+      {
+        ...selection,
+        since: since - input.windowMs,
+        until: since,
+        bucketMs,
+      },
+      signal,
+    ),
+    reads.analytics(
+      'trend',
+      { ...selection, bucketMs, event: PAGEVIEW },
+      signal,
+    ),
+    reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'device' } }, signal),
+  ]);
+  const visitors = trend.uniqueActors;
+  const kpis: ProductKpi[] = [
+    {
+      id: 'visitors',
+      value: visitors,
+      previous: previous.uniqueActors,
+      spark: trend.buckets.map((bucket) => bucket.uniqueActors),
+    },
+    {
+      id: 'pageviews',
+      value: pageviews.totalEvents,
+      previous: null,
+      spark: pageviews.buckets.map((bucket) => bucket.events),
+    },
+  ];
+  const pageviewAt = new Map(
+    pageviews.buckets.map((bucket) => [bucket.at, bucket.events]),
+  );
+  const buckets: ProductTrendBucket[] = trend.buckets.map((bucket, index) => ({
+    at: bucket.at,
+    values: {
+      visitors: bucket.uniqueActors,
+      visits: null,
+      pageviews: pageviewAt.get(bucket.at) ?? 0,
+      bounceRate: null,
+      conversionRate: null,
+    },
+    previous: {
+      visitors: previous.buckets[index]?.uniqueActors ?? null,
+      visits: null,
+      pageviews: null,
+      bounceRate: null,
+      conversionRate: null,
+    },
+  }));
+  const deviceTotal = device.rows.reduce((sum, row) => sum + actorsOf(row), 0);
+  const data: Omit<ProductAnalyticsData, 'funnel'> = {
+    readiness: readiness(trend, input.lastEventAt, input.collectorReadiness),
+    lastEventAt: input.lastEventAt,
+    offlineSince: null,
+    actorsAvailable: visitors !== null,
+    kpis,
+    trend: buckets,
+    markers: [],
+    breakdowns: {
+      pages: {
+        top: EMPTY_BREAKDOWN,
+        entry: EMPTY_BREAKDOWN,
+        exit: EMPTY_BREAKDOWN,
+      },
+      sources: {
+        referrers: EMPTY_BREAKDOWN,
+        utmSource: EMPTY_BREAKDOWN,
+        campaign: EMPTY_BREAKDOWN,
+      },
+      events: {
+        events: EMPTY_BREAKDOWN,
+        properties: EMPTY_BREAKDOWN,
+      },
+      devices: {
+        kinds: device.rows
+          .filter((row) => isDevice(row.key))
+          .map((row) => ({
+            id: row.key as ProductDeviceKind,
+            share: deviceTotal ? actorsOf(row) / deviceTotal : 0,
+          })),
+        browser: EMPTY_BREAKDOWN,
+        os: EMPTY_BREAKDOWN,
+      },
+    },
+    live: null,
+    releases: [],
+  };
+  return { data, visitors };
+}
+
+export async function readProductFunnel(reads: TelemetryCaptureReads, selection: ProductSelection, signal: AbortSignal) {
+  const result = await reads.analytics('funnelRead', analyticsSelection(selection), signal);
+  const funnel = funnelOf(result);
+  const kpi: ProductKpi = {
+    id: 'conversionRate',
+    value: funnel?.steps.at(-1)?.conversionFromStart ?? null,
+    previous: null,
+    spark: [],
+  };
+  return { funnel, kpi, revision: result.definition?.revision ?? 0 };
+}
+
+export async function readProductMarkers(
+  reads: TelemetryCaptureReads,
+  servingDeploymentId: string | null | undefined,
+  signal: AbortSignal,
+): Promise<readonly ProductDeployMarker[]> {
+  const receipts = await reads.productReceipts(signal);
+  const settled = receipts.flatMap((receipt) =>
+    receipt.operation !== 'teardown' && receipt.settledAtMs !== undefined
+      ? [{ id: receipt.id, at: receipt.settledAtMs, version: receipt.id, commit: null }]
+      : [],
+  ).sort((a, b) => b.at - a.at);
+  const liveId = servingDeploymentId === undefined ? settled[0]?.id : servingDeploymentId;
+  return settled.map((marker) => ({ ...marker, live: marker.id === liveId }));
+}
+
+export async function readProductImpact(
+  reads: TelemetryCaptureReads,
+  marker: ProductDeployMarker,
+  markers: readonly ProductDeployMarker[],
+  windowMs: number,
+  signal?: AbortSignal,
+): Promise<ProductDeployImpact> {
+  const events = await reads.compareProduct(windowMs, signal);
+  const funnel = events.funnelConversion;
+  const previous = markers.find((item) => item.id === events.previousDeploymentId);
+  const sinceMs = Date.now() - marker.at;
+  const comparison = events.status === 'comparable' ? events : funnel?.status === 'comparable' ? funnel : null;
+  if (!comparison) {
+    return {
+      kind: 'inconclusive',
+      reason: events.status === 'inconclusive' ? events.reasons[0] ?? 'telemetry_unavailable' : 'telemetry_unavailable',
+      version: marker.version,
+      previousVersion: previous?.version ?? null,
+      sinceMs,
+      previousLiveMs: previous ? marker.at - previous.at : null,
+    };
+  }
+  if (comparison.liveDeploymentId !== marker.id) {
+    throw new HappyError('deployment_unavailable', false, { code: 'deployment_unavailable' });
+  }
+  const metrics = [
+    { id: 'events', result: events },
+    { id: 'conversionRate', result: funnel },
+  ] as const;
+  const window = comparison.after?.measurements?.window;
+  return {
+    kind: 'compared',
+    before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: previous?.commit ?? null },
+    after: marker,
+    windowMs: window ? window.until - window.since : windowMs,
+    metrics: metrics.flatMap(({ id, result }) => {
+      if (result?.status !== 'comparable') return [];
+      const before = result.before?.measurements?.value;
+      const after = result.after?.measurements?.value;
+      return before !== undefined && after !== undefined ? [{ id, before, after }] : [];
+    }),
+    shifts: [],
+    commits: null,
+    trend: [],
+    rows: {},
+    devices: [],
+    funnel: null,
+    medianSecondsToConvert: null,
+  };
+}
+
+/** `telemetry.funnel.set`: the editor's steps in the contract's words; a page step is `$pageview` with a path filter. */
+export async function saveProductFunnel(
+  reads: TelemetryCaptureReads,
+  expectedRevision: number,
+  steps: readonly ProductFunnelStepDraft[],
+) {
+  await reads.analytics('funnelSet', {
+    expectedRevision,
+    steps: steps.map((step) =>
+      step.event === PAGEVIEW && step.path
+        ? {
+            event: step.event,
+            propertyFilter: { key: 'path', value: step.path },
+          }
+        : { event: step.event },
+    ) as TelemetryAnalyticsInput<'funnelSet'>['steps'],
+  });
+}

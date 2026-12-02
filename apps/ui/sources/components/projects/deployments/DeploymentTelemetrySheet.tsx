@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { buildTelemetrySamplingVariablesV1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments';
 import type { DeploymentBindingsSetResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -42,6 +43,7 @@ import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { createDeploymentReadTransport, type PublicCollectorDomainPage } from './deploymentReadTransport';
 import type { TelemetryCaptureReads } from './telemetryCaptureReads';
+import { PRODUCT_EVENTS_ENDPOINT_PENDING, ProductEventsSnippet, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
 import { useOpenTelemetryRegressionWorkflow } from './useOpenTelemetryRegressionWorkflow';
 
@@ -57,6 +59,7 @@ export type DeploymentTelemetrySheetInput = Readonly<{
   /** The Action settled: the Environment re-reads its revision and the tab says what applies next. */
   onSaved: (result: Extract<SaveResult, { ok: true }>) => void;
   onApproval?: (artifactId: string) => void;
+  eventsEndpoint?: ProductEventsEndpoint;
 }>;
 
 const NO_MACHINES: readonly never[] = Object.freeze([]);
@@ -130,6 +133,7 @@ export function DeploymentTelemetrySheet(
   const [exceptions, setExceptions] = React.useState(initial.exceptions);
   const [appLlmCost, setAppLlmCost] = React.useState(initial.appLlmCost);
   const [metrics, setMetrics] = React.useState(initial.metrics);
+  const [events, setEvents] = React.useState(initial.events);
   const { readCaptureStatus } = props;
   const [capabilityLastSampleAt, setCapabilityLastSampleAt] = React.useState<
     Awaited<ReturnType<TelemetryCaptureReads['status']>>['capabilityLastSampleAt']
@@ -220,7 +224,7 @@ export function DeploymentTelemetrySheet(
     if (!ready) return;
     void submit(() => props.setTelemetry({
       collector: requests && collectorId ? { machineId: collectorId } : null,
-      ...(requests ? { capabilities: { metrics, appLlmCost, exceptions } } : {}),
+      ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } } : {}),
       ...(requests && publicCollectorDomain ? { publicCollectorDomain } : {}),
       ...(confirmingDelete ? { confirmDelete: true as const } : {}),
     }));
@@ -428,6 +432,27 @@ export function DeploymentTelemetrySheet(
               />
             }
           />
+          <Item
+            testID="project-deployments.telemetry.events"
+            title={t('deploymentTelemetry.product.sheet.events')}
+            subtitle={t('deploymentTelemetry.product.sheet.eventsDescription')}
+            disabled={saving || !canManage || !requests}
+            rightElement={
+              <Switch
+                testID="project-deployments.telemetry.events.switch"
+                value={requests && events}
+                onValueChange={change(setEvents)}
+                disabled={saving || !canManage || !requests}
+              />
+            }
+          />
+          {requests && events ? (
+            // Saved and on, the snippet is the next step: the app sends its first event with it (BRIEF §9).
+            <View style={styles.snippet} testID="project-deployments.telemetry.events.snippet">
+              <Text variant="meta" style={styles.snippetTitle}>{t('deploymentTelemetry.product.sheet.snippet')}</Text>
+              <ProductEventsSnippet endpoint={props.eventsEndpoint ?? PRODUCT_EVENTS_ENDPOINT_PENDING} testID="project-deployments.telemetry.events.code" />
+            </View>
+          ) : null}
           {requests && !offerTeamCollector ? (
             <Item
               testID="project-deployments.telemetry.sampling"
@@ -603,3 +628,9 @@ export function showDeploymentTelemetrySheet(
     testID: 'project-deployments.telemetry.sheet',
   });
 }
+
+const styles = StyleSheet.create((theme) => ({
+  // The snippet stands on the group's row edge, under the switch that turned it on.
+  snippet: { gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 },
+  snippetTitle: { color: theme.colors.text.secondary },
+}));

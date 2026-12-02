@@ -175,6 +175,9 @@ const LazyDeploymentWorkbenchProductionBackup = retryableLazy(async () => ({
 const LazyDeploymentWorkbenchWriteSetup = retryableLazy(async () => ({
     default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchWriteSetup,
 }));
+const LazyDeploymentInsights = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentInsights')).DeploymentInsights,
+}));
 
 // The finding host mounts PluginSurfaceHost, which supplies this presentation host.
 const LazyReviewFindingPluginContent = retryableLazy(async () => ({
@@ -917,6 +920,9 @@ export function createPluginUiPrivatePresentationHost(
         ...presentationRenderers,
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(automations ? {
+            renderDeploymentInsights: input => <React.Suspense fallback={null}>
+                <LazyDeploymentInsights {...input} lifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+            </React.Suspense>,
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),

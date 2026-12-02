@@ -12,6 +12,7 @@ import {
   standardCleanup,
   waitForTestEvent,
 } from '@/dev/testkit';
+import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -72,7 +73,7 @@ async function open(
     typeof showDeploymentTelemetrySheet
   >[0]['setTelemetry'],
   onSaved = vi.fn(),
-  status: Pick<Parameters<typeof showDeploymentTelemetrySheet>[0], 'readCaptureStatus' | 'onApproval'> = {},
+  status: Pick<Parameters<typeof showDeploymentTelemetrySheet>[0], 'readCaptureStatus' | 'onApproval' | 'eventsEndpoint'> = {},
 ) {
   const screen = await renderScreen(
     <ModalProvider>
@@ -325,7 +326,7 @@ describe('Environment telemetry sheet', () => {
       await screen.pressByTestIdAsync('project-deployments.telemetry.save');
       expect(setTelemetry).toHaveBeenCalledWith({
         collector: { machineId: 'collector-default' },
-        capabilities: { metrics: false, appLlmCost: false, exceptions: false },
+        capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: false },
       });
     } finally {
       await screen.unmount();
@@ -422,11 +423,39 @@ describe('Environment telemetry sheet', () => {
       await screen.pressByTestIdAsync('project-deployments.telemetry.save');
       expect(setTelemetry).toHaveBeenCalledWith({
         collector: { machineId: 'collector-old' },
-        capabilities: { metrics: false, appLlmCost: true, exceptions: true },
+        capabilities: { metrics: false, appLlmCost: true, exceptions: true, events: false },
       });
       expect(onSaved).toHaveBeenCalledWith(
         expect.objectContaining({ ok: true, state: 'redeploy_required' }),
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('turns Product events on beside the other capabilities and shows the snippet to send them', async () => {
+    const saved = {
+      ok: true as const, environmentId: 'production', revision: 8, state: 'redeploy_required' as const,
+      eventsPublicKey: 'pub_live_123',
+    };
+    const setTelemetry = vi.fn(async () => saved);
+    const onSaved = vi.fn();
+    const screen = await open(setTelemetry, onSaved, {
+      eventsEndpoint: { origin: 'https://t.acme.dev', publicKey: 'pub_live_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN' },
+    });
+    try {
+      expect(screen.findByTestId('project-deployments.telemetry.events.snippet')).toBeNull();
+      await act(async () => {
+        invokeTestInstanceHandler(screen.findByTestId('project-deployments.telemetry.events.switch'), 'onValueChange', true, 'events switch');
+      });
+      expect(screen.findByTestId('project-deployments.telemetry.events.snippet')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('pub_live_123');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledWith({
+        collector: { machineId: 'collector-old' },
+        capabilities: { metrics: false, appLlmCost: true, exceptions: true, events: true },
+      });
+      expect(onSaved).toHaveBeenCalledWith(saved);
     } finally {
       await screen.unmount();
     }

@@ -46,6 +46,8 @@ import { AddCheckSetup } from './AddCheckSetup';
 import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
+import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
+import { PRODUCT_EVENTS_ENDPOINT_PENDING, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
@@ -60,6 +62,7 @@ import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createDeploymentActions } from './deploymentActions';
 import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
@@ -90,6 +93,8 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     lifetime: ServerAccountScopeLifetime | null;
     environmentName: string;
     active?: boolean;
+    initialTelemetryTab?: TelemetryTab;
+    openTelemetrySetup?: boolean;
     /** Whether the serving native deployment delivered this collector's bindings, when observed. */
     telemetryApplied?: boolean;
     /** The hosted selection also demands status while a serving deployment is pending. */
@@ -108,6 +113,13 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
   const appCollectorLabel = props.appCollectorServices?.length
     ? t('deploymentTelemetry.recording.appCollector', { name: props.appCollectorServices.join(', ') })
     : undefined;
+  const [issuedEventsKey, setIssuedEventsKey] = React.useState<Readonly<{ environmentId: string; key: string }> | null>(null);
+  const eventsEndpoint = React.useMemo<ProductEventsEndpoint>(
+    () => (issuedEventsKey && issuedEventsKey.environmentId === environment.id
+      ? { ...PRODUCT_EVENTS_ENDPOINT_PENDING, publicKey: issuedEventsKey.key }
+      : PRODUCT_EVENTS_ENDPOINT_PENDING),
+    [environment.id, issuedEventsKey],
+  );
   const open = React.useCallback((readCaptureStatus?: TelemetryCaptureReads['status']) => {
     if (!lifetime) return;
     showDeploymentTelemetrySheet({
@@ -116,12 +128,23 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       environmentName: props.environmentName,
       appAuthoredSampling: props.appAuthoredSampling,
       readCaptureStatus,
+      eventsEndpoint,
       setTelemetry: input => createDeploymentActions(lifetime, environment.projectSourceId).setTelemetry(environment, input),
       setBindings: input => createDeploymentActions(lifetime, environment.projectSourceId).setBindings(input),
-      onSaved: props.onChanged,
+      onSaved: (result) => {
+        if ('eventsPublicKey' in result && typeof result.eventsPublicKey === 'string' && result.eventsPublicKey.length > 0) {
+          setIssuedEventsKey({ environmentId: environment.id, key: result.eventsPublicKey });
+        }
+        props.onChanged();
+      },
       onApproval: props.onApproval,
     });
-  }, [detail, environment, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
+  }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
+  const openSetupOnRoute = useEventCallback(() => open());
+  const setupRequested = props.openTelemetrySetup === true && props.active !== false && canManage && lifetime !== null;
+  React.useEffect(() => {
+    if (setupRequested) openSetupOnRoute();
+  }, [setupRequested, openSetupOnRoute]);
   if (!collectorId) {
     return (
       <EmptyState
@@ -152,9 +175,12 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       lifetime={lifetime}
       collectorId={collectorId}
       active={props.active ?? true}
+      initialTelemetryTab={props.initialTelemetryTab}
       telemetryApplied={props.telemetryApplied}
       hostedServingDeploymentId={props.hostedServingDeploymentId}
       appCollectorLabel={appCollectorLabel}
+      environmentName={props.environmentName}
+      eventsEndpoint={eventsEndpoint}
       onOpenSettings={canManage && lifetime ? open : null}
     />
   );
@@ -163,7 +189,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
 type WindowId = 'hour' | 'day' | 'week';
 const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
 /** The capture lists, then a view per enabled capability (P7 J4 LLM calls, J5 Metrics; lab p7Cost-env, p7Flows-metrics). */
-type TelemetryTab = TelemetryCaptureList | 'llmCalls' | 'metrics';
+export type TelemetryTab = TelemetryCaptureList | 'llmCalls' | 'metrics' | 'product';
 const CAPTURE_TAB_IDS: readonly TelemetryCaptureList[] = ['endpoints', 'traces', 'logs', 'queries'];
 const isCaptureTab = (tab: TelemetryTab): tab is TelemetryCaptureList => (CAPTURE_TAB_IDS as readonly string[]).includes(tab);
 const TAB_LABELS: Readonly<Record<TelemetryTab, () => string>> = {
@@ -173,6 +199,7 @@ const TAB_LABELS: Readonly<Record<TelemetryTab, () => string>> = {
   queries: () => t('deploymentTelemetry.tabs.queries'),
   llmCalls: () => t('deploymentTelemetry.tabs.llmCalls'),
   metrics: () => t('deploymentTelemetry.tabs.metrics'),
+  product: () => t('deploymentTelemetry.product.tab'),
 };
 
 /** Only presence decides the offline words; an unanswered presence (null) is never offline. */
@@ -290,9 +317,12 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   lifetime: ServerAccountScopeLifetime | null;
   collectorId: string;
   active: boolean;
+  initialTelemetryTab?: TelemetryTab;
   telemetryApplied: boolean | undefined;
   hostedServingDeploymentId: string | null | undefined;
   appCollectorLabel?: string;
+  environmentName: string;
+  eventsEndpoint: ProductEventsEndpoint;
   onOpenSettings: ((readStatus?: TelemetryCaptureReads['status']) => void) | null;
 }>) {
   const { detail, lifetime, collectorId, active, telemetryApplied, hostedServingDeploymentId } = props;
@@ -311,13 +341,14 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   ) : null, [lifetime]);
   const invoke = fixtures.invoke ?? transport?.invoke;
   const readPrices = fixtures.readPrices ?? transport?.readPrices;
+  const readReceipts = fixtures.readReceipts ?? transport?.readReceipts;
   const reads = React.useMemo(() => lifetime && invoke
     ? createTelemetryCaptureReads(invoke, { scope: lifetime.scope, environmentId: environment.id,
-      serverIdentityId: environment.serverId, collectorMachineId: collectorId })
-    : null, [invoke, lifetime, environment.id, environment.serverId, collectorId]);
-  const capabilities = resolveDeploymentTelemetryCapabilitiesV1(detail.content.telemetry);
+      serverIdentityId: environment.serverId, collectorMachineId: collectorId }, readReceipts)
+    : null, [invoke, lifetime, environment.id, environment.serverId, collectorId, readReceipts]);
+  const capabilities = resolveDeploymentTelemetryCapabilitiesV1(detail.content?.telemetry);
   const tabIdsKey = [...CAPTURE_TAB_IDS, ...(capabilities.appLlmCost ? ['llmCalls'] : []),
-    ...(capabilities.metrics ? ['metrics'] : [])].join(',');
+    ...(capabilities.metrics ? ['metrics'] : []), ...(capabilities.events ? ['product'] : [])].join(',');
   const tabIds = React.useMemo<readonly TelemetryTab[]>(
     () => tabIdsKey.split(',') as TelemetryTab[],
     [tabIdsKey],
@@ -331,7 +362,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     { id: 'day', label: t('deploymentTelemetry.window.day') },
     { id: 'week', label: t('deploymentTelemetry.window.week') },
   ], [locale]);
-  const [chosenTab, setTab] = React.useState<TelemetryTab>('endpoints');
+  const [selection, setSelection] = React.useState<{ entry: TelemetryTab | undefined; tab: TelemetryTab } | null>(null);
+  const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
   // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
   const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
   const [windowId, setWindowId] = React.useState<WindowId>('day');
@@ -339,7 +371,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     reads: TelemetryCaptureReads;
     selection: TelemetryAppLlmCallSelection;
   }> | null>(null);
-  const onSelectTab = React.useCallback((id: TelemetryTab) => { setTab(id); setOpenTrace(null); }, []);
+  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); }, [props.initialTelemetryTab]);
   const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
   const onOpenSettingsProp = props.onOpenSettings;
   const onOpenSettingsMenu = React.useMemo(
@@ -348,7 +380,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   );
   const collectorStatus = useMachineServiceResource({
     accountLifetime: lifetime,
-    reference: active && demandCollectorStatus ? reads?.statusReference() ?? null : null,
+    reference: active && (demandCollectorStatus || tab === 'product') ? reads?.statusReference() ?? null : null,
     targetMachineId: reads?.targetMachineId,
     admissionKey: JSON.stringify([environment.revision, hostedServingDeploymentId]),
     active,
@@ -474,6 +506,14 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       reads={reads} readPrices={readPrices} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
       selection={llmFilter?.reads === reads ? llmFilter.selection : ALL_LLM_CALLS}
       onSelect={selection => setLlmFilter({ reads, selection })} />
+  ) : tab === 'product' && reads ? (
+    <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
+      reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
+      window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+      refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
+      lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={hostedServingDeploymentId}
+      collectorReadiness={readiness === 'redeploy_required' ? 'redeploy_required' : null}
+      endpoint={props.eventsEndpoint} canEditFunnel={environment.capabilities.manage} />
   ) : tab === 'metrics' && reads ? (
     <TelemetryMetrics key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
       reads={reads} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} />

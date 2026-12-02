@@ -1,0 +1,609 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import {
+  CollectionConditionTokens,
+  CollectionFilterMenu,
+  useCollectionConditionEditorLabels,
+  type CollectionConditionEdit,
+  type CollectionFilter,
+} from '@happier-dev/plugin-ui/components';
+
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
+import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+
+import { TelemetryCard } from '../TelemetryCard';
+import {
+  PRODUCT_BREAKDOWN_CARDS,
+  ProductBreakdownCard,
+  type ReadProductBreakdown,
+} from './ProductBreakdownCard';
+import { formatProductWindow } from './productAnalyticsFormat';
+import {
+  removeProductFilter,
+  setProductFilter,
+  type ProductAnalyticsData,
+  type ProductDeployImpact,
+  type ProductDeployMarker,
+  type ProductFilter,
+  type ProductMarkerCluster,
+  type ProductMetricId,
+} from './productAnalyticsModel';
+import {
+  ProductFunnelCard,
+  type ProductFunnelStepDraft,
+} from './ProductFunnelCard';
+import { ProductKpiStrip } from './ProductKpiStrip';
+import { ProductLiveNowButton } from './ProductLiveNow';
+import { ProductOnboarding } from './ProductOnboarding';
+import type { ProductEventsEndpoint } from './ProductEventsSnippet';
+import {
+  applyProductConditionEdit,
+  buildProductConditionModel,
+  PRODUCT_STATED_FILTER_DIMENSIONS,
+} from './productFilters';
+import { ProductTrendChart, type ProductChartForm } from './ProductTrendChart';
+
+/** Below this page width the tab recomposes for a phone (BRIEF §10). */
+export const PRODUCT_PHONE_BELOW_PX = 600;
+/** At this width the four breakdown cards stand two by two: the Telemetry tab's content column (~820 px) holds two. */
+const TWO_UP_FROM_PX = 760;
+const ALL_RELEASES = '';
+
+type ImpactState =
+  | Readonly<{ kind: 'closed' }>
+  | Readonly<{ kind: 'reading'; marker: ProductDeployMarker }>
+  | Readonly<{
+      kind: 'open';
+      marker: ProductDeployMarker;
+      impact: ProductDeployImpact;
+    }>
+  | Readonly<{ kind: 'failed'; marker: ProductDeployMarker; code: string }>;
+
+export type ProductAnalyticsViewProps = Readonly<{
+  /** Null while the first read is in flight. */
+  data: ProductAnalyticsData | null;
+  /** The owner's typed failure, passed through unchanged (plan P02). */
+  failure: Readonly<{ code: string; message?: string }> | null;
+  onRetry?: () => void;
+  environmentName: string;
+  collectorName: string;
+  window: Readonly<{ label: string; ms: number }>;
+  /** The time the page reads ages against; the host advances it on its pushes, never on a timer here. */
+  now: number;
+  filters: readonly ProductFilter[];
+  onFiltersChange: (filters: readonly ProductFilter[]) => void;
+  readBreakdown?: ReadProductBreakdown;
+  onLiveOpenChange?: (open: boolean) => void;
+  liveFailure?: string | null;
+  onLiveRetry?: () => void;
+  receiptFailure?: string | null;
+  /** `telemetry.regressions.compare` for the live release; absent where the reader cannot compare. */
+  readImpact:
+    | ((marker: ProductDeployMarker) => Promise<ProductDeployImpact>)
+    | null;
+  /** The commit diff for a compared pair (`DeploymentVersionComparison`), drawn in place under the chart. */
+  renderCommitDiff?: (
+    impact: Extract<ProductDeployImpact, { kind: 'compared' }>,
+  ) => React.ReactNode;
+  /** An older release's identity and diff (BRIEF §8: only the live release compares). */
+  onOpenRelease?: (marker: ProductDeployMarker) => void;
+  onSaveFunnel:
+    | ((steps: readonly ProductFunnelStepDraft[]) => Promise<void>)
+    | null;
+  endpoint: ProductEventsEndpoint;
+  testID?: string;
+}>;
+
+/**
+ * The canonical Product analytics page (plan U3, lab `native-analytics-1202`): one owner for the Environment's
+ * Telemetry → Product tab and the Insights column. It renders its owners' typed results (trend, breakdowns, funnel,
+ * receipts, compare) and keeps only presentation state: the chosen KPI, the chart form, the previous-period overlay,
+ * and which deploy is being compared.
+ */
+export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
+  const testID = props.testID ?? 'project-deployments.telemetry.product';
+  const locale = getPreferredLanguage();
+  const [width, setWidth] = React.useState<number | null>(null);
+  const phone = width !== null && width < PRODUCT_PHONE_BELOW_PX;
+  const twoUp = width !== null && width >= TWO_UP_FROM_PX;
+  const [metric, setMetric] = React.useState<ProductMetricId>('visitors');
+  const [form, setForm] = React.useState<ProductChartForm>('line');
+  const [vsPrevious, setVsPrevious] = React.useState(true);
+  const [impactState, setImpactState] = React.useState<ImpactState>({
+    kind: 'closed',
+  });
+  const [diffOpen, setDiffOpen] = React.useState(false);
+  const impactRead = React.useRef<symbol | null>(null);
+  const { readImpact, onFiltersChange, filters, onOpenRelease } = props;
+
+  const closeImpact = React.useCallback(() => {
+    impactRead.current = null;
+    setImpactState({ kind: 'closed' });
+    setDiffOpen(false);
+  }, []);
+  const onPressCluster = React.useCallback(
+    (cluster: ProductMarkerCluster) => {
+      const live = cluster.markers.find((marker) => marker.live);
+      if (!live || !readImpact) {
+        onOpenRelease?.(cluster.newest);
+        return;
+      }
+      if (impactState.kind !== 'closed' && impactState.marker.id === live.id) {
+        closeImpact();
+        return;
+      }
+      const read = Symbol('impact');
+      impactRead.current = read;
+      setImpactState({ kind: 'reading', marker: live });
+      readImpact(live).then(
+        (impact) => {
+          if (impactRead.current === read)
+            setImpactState({ kind: 'open', marker: live, impact });
+        },
+        (error: unknown) => {
+          if (impactRead.current !== read) return;
+          const code =
+            typeof error === 'object' &&
+            error !== null &&
+            'code' in error &&
+            typeof error.code === 'string'
+              ? error.code
+              : 'unknown_error';
+          setImpactState({ kind: 'failed', marker: live, code });
+        },
+      );
+    },
+    [readImpact, onOpenRelease, impactState, closeImpact],
+  );
+  useEscapeLayer({
+    priority: ESCAPE_LAYER_PRIORITIES.overlay,
+    enabled: impactState.kind !== 'closed',
+    onEscape: () => {
+      closeImpact();
+      return true;
+    },
+  });
+
+  const onFilter = React.useCallback(
+    (filter: ProductFilter) => {
+      const current = filters.find(
+        (entry) => entry.dimension === filter.dimension,
+      );
+      // Pressing the chosen row again takes its filter off; pressing a sibling replaces it (BRIEF §4).
+      onFiltersChange(
+        current &&
+          current.value === filter.value &&
+          current.operator === filter.operator
+          ? removeProductFilter(filters, filter.dimension)
+          : setProductFilter(filters, filter),
+      );
+    },
+    [filters, onFiltersChange],
+  );
+
+  const labels = useCollectionConditionEditorLabels();
+  const model = React.useMemo(
+    () => buildProductConditionModel(props.data, filters),
+    [props.data, filters],
+  );
+  const onConditionChange = React.useCallback(
+    (edit: CollectionConditionEdit) => {
+      onFiltersChange(applyProductConditionEdit(filters, edit));
+    },
+    [filters, onFiltersChange],
+  );
+  const filter = React.useMemo<CollectionFilter>(
+    () => ({
+      model,
+      labels,
+      onChange: onConditionChange,
+      statedFieldIds: PRODUCT_STATED_FILTER_DIMENSIONS,
+      testID: `${testID}.filter`,
+    }),
+    [model, labels, onConditionChange, testID],
+  );
+
+  const data = props.data;
+  const body = (() => {
+    if (!data) {
+      return props.failure ? (
+        <SurfaceStateCard
+          testID={`${testID}.unavailable`}
+          kind="unavailable"
+          title={t('deploymentTelemetry.product.unavailable')}
+          diagnosticCode={props.failure.code}
+          {...(props.onRetry
+            ? { action: { label: t('common.retry'), onPress: props.onRetry } }
+            : {})}
+        />
+      ) : (
+        <SurfaceStateCard
+          testID={`${testID}.reading`}
+          kind="loading"
+          size="line"
+          title={t('deploymentTelemetry.product.reading')}
+        />
+      );
+    }
+    if (data.readiness !== 'receiving') {
+      return (
+        <ProductOnboarding
+          machine={props.collectorName}
+          endpoint={props.endpoint}
+          redeployRequired={data.readiness === 'redeploy_required'}
+          testID={`${testID}.onboarding`}
+        />
+      );
+    }
+    return null;
+  })();
+  if (body) {
+    return (
+      <View
+        style={styles.page}
+        testID={testID}
+        onLayout={(event) =>
+          setWidth(Math.round(event.nativeEvent.layout.width))
+        }
+      >
+        {body}
+      </View>
+    );
+  }
+  const ready = data!;
+  const impact =
+    impactState.kind === 'open' && impactState.impact.kind === 'compared'
+      ? impactState.impact
+      : null;
+  const inconclusive =
+    impactState.kind === 'open' && impactState.impact.kind === 'inconclusive'
+      ? impactState.impact
+      : null;
+  const eachSide = impact
+    ? t('deploymentTelemetry.product.impact.eachSide', {
+        window: formatProductWindow(impact.windowMs, locale),
+      })
+    : null;
+  const release =
+    filters.find((entry) => entry.dimension === 'release') ?? null;
+  const visitors =
+    ready.kpis.find((kpi) => kpi.id === 'visitors')?.value ?? null;
+  const filteredEmpty =
+    filters.length > 0 &&
+    (visitors === 0 ||
+      ready.trend.every((bucket) => (bucket.values.pageviews ?? 0) === 0));
+  const allReleases = t('deploymentTelemetry.product.filter.allReleases');
+  const filterLine = impact ? (
+    <View style={styles.filterLine} testID={`${testID}.impact-line`}>
+      {/* The versions and the way back keep their width; only the explanation gives way on a narrow line. */}
+      <Text
+        variant="meta"
+        style={[styles.mono, styles.keep]}
+        numberOfLines={1}
+      >{`${impact.before.version} → ${impact.after.version}`}</Text>
+      <Text variant="meta" style={[styles.quiet, styles.give]} numberOfLines={1}>
+        {phone ? eachSide : `${eachSide} · ${t('deploymentTelemetry.product.impact.everyCard')}`}
+      </Text>
+      <View style={styles.keep}>
+        <TextLinkButton
+          testID={`${testID}.back-to-trend`}
+          label={t('deploymentTelemetry.product.impact.backToTrend')}
+          tone="quiet"
+          size="meta"
+          onPress={closeImpact}
+        />
+      </View>
+    </View>
+  ) : (
+    <View style={styles.filterLine} testID={`${testID}.filter-line`}>
+      <CollectionFilterMenu
+        filter={filter}
+        trigger="well"
+        activeCount={filters.length}
+        testID={`${testID}.filter-menu`}
+      />
+      {ready.releases.length > 0 ? (
+        <SelectionListFilterChip
+          filter={{
+            id: `${testID}.release`,
+            testID: `${testID}.release`,
+            label: t('deploymentTelemetry.product.filter.release'),
+            valueLabel: release
+              ? `${release.operator === 'is_not' ? `${labels.operators.is_not} ` : ''}${release.value}`
+              : allReleases,
+            selectedId: release?.value ?? ALL_RELEASES,
+            options: [
+              { id: ALL_RELEASES, label: allReleases },
+              ...ready.releases.map((version) => ({
+                id: version,
+                label: version,
+              })),
+            ],
+            onChange: (id: string) =>
+              onFiltersChange(
+                id === ALL_RELEASES
+                  ? removeProductFilter(filters, 'release')
+                  : setProductFilter(filters, {
+                      dimension: 'release',
+                      operator: 'is',
+                      value: id,
+                    }),
+              ),
+          }}
+        />
+      ) : null}
+      <View style={styles.tokens}>
+        <CollectionConditionTokens
+          filter={filter}
+          testIDPrefix={`${testID}.token`}
+        />
+      </View>
+      {filters.length > 0 ? (
+        <TextLinkButton
+          testID={`${testID}.clear-all`}
+          label={t('deploymentTelemetry.product.filter.clearAll')}
+          tone="quiet"
+          size="meta"
+          onPress={() => onFiltersChange([])}
+        />
+      ) : null}
+    </View>
+  );
+  return (
+    <View
+      style={styles.page}
+      testID={testID}
+      onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
+    >
+      <View style={[styles.topLine, phone ? styles.topLinePhone : null]}>
+        {phone && (ready.live || props.onLiveOpenChange) ? (
+          <ProductLiveNowButton
+            live={ready.live}
+            lastEventAt={ready.lastEventAt}
+            onOpenChange={props.onLiveOpenChange}
+            failure={props.liveFailure}
+            onRetry={props.onLiveRetry}
+            now={props.now}
+            scopeName={props.environmentName}
+            locale={locale}
+            phone
+            testID={`${testID}.live`}
+          />
+        ) : null}
+        {filterLine}
+        {!phone && (ready.live || props.onLiveOpenChange) ? (
+          <ProductLiveNowButton
+            live={ready.live}
+            lastEventAt={ready.lastEventAt}
+            onOpenChange={props.onLiveOpenChange}
+            failure={props.liveFailure}
+            onRetry={props.onLiveRetry}
+            now={props.now}
+            scopeName={props.environmentName}
+            locale={locale}
+            phone={false}
+            testID={`${testID}.live`}
+          />
+        ) : !phone && ready.lastEventAt !== null ? (
+          <Text variant="meta" style={styles.quiet}>
+            {t('deploymentTelemetry.product.live.lastEvent', {
+              age: formatRelativeTimeShort(ready.lastEventAt, props.now),
+            })}
+          </Text>
+        ) : null}
+      </View>
+      {ready.offlineSince !== null ? (
+        <Text variant="meta" style={styles.quiet} testID={`${testID}.offline`}>
+          {t('deploymentTelemetry.product.filter.showingUntil', {
+            time: formatWithCachedDateTimeFormatter(
+              ready.offlineSince,
+              locale,
+              { hour: 'numeric', minute: '2-digit' },
+            ),
+          })}
+        </Text>
+      ) : null}
+      {filteredEmpty ? (
+        <View style={styles.emptyLine} testID={`${testID}.filtered-empty`}>
+          <Text variant="meta" style={styles.quiet}>
+            {t('deploymentTelemetry.product.filter.empty', {
+              window: props.window.label,
+            })}
+          </Text>
+          <TextLinkButton
+            label={t('deploymentTelemetry.product.filter.clear')}
+            size="meta"
+            onPress={() => onFiltersChange([])}
+            testID={`${testID}.clear-filters`}
+          />
+        </View>
+      ) : null}
+      <TelemetryCard testID={`${testID}.hero`} title={null}>
+        <View style={styles.hero}>
+          <ProductKpiStrip
+            kpis={ready.kpis}
+            selected={metric}
+            onSelect={setMetric}
+            windowLabel={props.window.label}
+            locale={locale}
+            actorsAvailable={ready.actorsAvailable}
+            impact={impact}
+            diffOpen={diffOpen}
+            onToggleDiff={
+              props.renderCommitDiff ? () => setDiffOpen((open) => !open) : null
+            }
+            testID={`${testID}.kpi`}
+          />
+          {inconclusive ? (
+            <SurfaceStateCard
+              testID={`${testID}.inconclusive`}
+              kind="empty"
+              size="line"
+              title={
+                inconclusive.reason === 'previous_deployment_required'
+                  ? t(
+                      'deploymentTelemetry.product.impact.reasons.previous_deployment_required',
+                      { name: props.environmentName },
+                    )
+                  : inconclusive.reason === 'observation_window_empty'
+                    ? t(
+                        'deploymentTelemetry.product.impact.reasons.observation_window_empty',
+                        {
+                          version: inconclusive.version,
+                          age: formatRelativeTimeShort(
+                            props.now - inconclusive.sinceMs,
+                            props.now,
+                          ),
+                        },
+                      )
+                    : inconclusive.reason === 'previous_window_incomplete' ? t(
+                        'deploymentTelemetry.product.impact.reasons.previous_window_incomplete',
+                        {
+                          previous: inconclusive.previousVersion ?? '',
+                          version: inconclusive.version,
+                          live: formatProductWindow(
+                            inconclusive.previousLiveMs ?? 0,
+                            locale,
+                          ),
+                        },
+                      ) : t('deploymentTelemetry.product.unavailable')
+              }
+              diagnosticCode={inconclusive.reason}
+              action={{
+                label: t('deploymentTelemetry.product.impact.backToTrend'),
+                onPress: closeImpact,
+              }}
+            />
+          ) : impactState.kind === 'failed' ? (
+            <SurfaceStateCard
+              testID={`${testID}.impact-failed`}
+              kind="unavailable"
+              size="line"
+              title={t('deploymentTelemetry.product.unavailable')}
+              diagnosticCode={impactState.code}
+              action={{
+                label: t('deploymentTelemetry.product.impact.backToTrend'),
+                onPress: closeImpact,
+              }}
+            />
+          ) : null}
+          {props.receiptFailure ? (
+            <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.product.unavailable')}
+              diagnosticCode={props.receiptFailure}
+              action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined} />
+          ) : null}
+          <ProductTrendChart
+            metric={metric}
+            trend={ready.trend}
+            markers={ready.markers}
+            form={form}
+            onFormChange={setForm}
+            vsPrevious={vsPrevious}
+            onVsPreviousChange={setVsPrevious}
+            impact={impact?.trend.length ? impact : null}
+            onPressCluster={onPressCluster}
+            onCloseImpact={closeImpact}
+            offlineSince={ready.offlineSince}
+            locale={locale}
+            phone={phone}
+            testID={`${testID}.trend`}
+          />
+          {impact && diffOpen && props.renderCommitDiff ? (
+            <View testID={`${testID}.commit-diff`}>
+              {props.renderCommitDiff(impact)}
+            </View>
+          ) : null}
+        </View>
+      </TelemetryCard>
+      <View style={[styles.cards, twoUp ? styles.cardsTwoUp : null]}>
+        {PRODUCT_BREAKDOWN_CARDS.map((card) => (
+          <View key={card.id} style={twoUp ? styles.half : null}>
+            <TelemetryCard testID={`${testID}.card.${card.id}`} title={null}>
+              <ProductBreakdownCard
+                card={card}
+                breakdowns={ready.breakdowns}
+                readBreakdown={props.readBreakdown}
+                filters={filters}
+                onFilter={onFilter}
+                locale={locale}
+                impact={
+                  impact && eachSide && impact.rows[card.id]
+                    ? {
+                        rows: impact.rows[card.id]!,
+                        eachSide,
+                        devices: impact.devices,
+                      }
+                    : null
+                }
+                testID={`${testID}.${card.id}`}
+              />
+            </TelemetryCard>
+          </View>
+        ))}
+      </View>
+      <TelemetryCard testID={`${testID}.card.funnel`} title={null}>
+        <ProductFunnelCard
+          funnel={ready.funnel}
+          actorsAvailable={ready.actorsAvailable}
+          windowLabel={props.window.label}
+          impact={impact?.funnel ? impact : null}
+          eachSide={eachSide}
+          locale={locale}
+          phone={phone}
+          onFilter={onFilter}
+          onSaveSteps={props.onSaveFunnel}
+          testID={`${testID}.funnel`}
+        />
+      </TelemetryCard>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  page: { gap: theme.space.s12 },
+  topLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
+  },
+  topLinePhone: { flexDirection: 'column', alignItems: 'flex-start' },
+  // The filter line keeps one height whatever is on, so nothing below moves (BRIEF §12).
+  filterLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    minHeight: 36,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  tokens: { flexShrink: 1, minWidth: 0, overflow: 'hidden' },
+  keep: { flexShrink: 0 },
+  give: { flexShrink: 1, minWidth: 0 },
+  quiet: { color: theme.colors.text.secondary },
+  mono: { ...Typography.mono(), color: theme.colors.text.primary },
+  emptyLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+  },
+  hero: { gap: theme.space.s16 },
+  cards: { gap: theme.space.s12 },
+  cardsTwoUp: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    rowGap: theme.space.s12,
+    columnGap: 0,
+  },
+  half: { flexBasis: '50%', flexGrow: 0, minWidth: 0 },
+}));

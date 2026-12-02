@@ -28,10 +28,21 @@ import {
   type DatabaseCaptureSourceV1,
   type DatabaseCaptureTracesListInputV1,
   TELEMETRY_COSTS_READ_ACTION_ID_V1,
+  TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+  TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+  TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+  TELEMETRY_ANALYTICS_SCHEMAS_V1,
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
+  TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { projectCapturedLogBody } from '@happier-dev/plugins-telemetry/capture-views';
+import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
+import { DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { decodeDeploymentReceiptHistoryPageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -58,7 +69,26 @@ export type TelemetryCaptureActionId =
   | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
   | typeof DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1
   | typeof TELEMETRY_METRICS_READ_ACTION_ID_V1
-  | typeof TELEMETRY_COSTS_READ_ACTION_ID_V1;
+  | typeof TELEMETRY_COSTS_READ_ACTION_ID_V1
+  | typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+  | (typeof TELEMETRY_ANALYTICS_ACTION_IDS)[TelemetryAnalyticsRead];
+
+/** The Product tab's analytics Actions (plan F3/F4), keyed by the schema owner's own names. */
+const TELEMETRY_ANALYTICS_ACTION_IDS = {
+  names: TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+  properties: TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+  trend: TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  breakdown: TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+  live: TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+} as const satisfies Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>;
+export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1;
+/** One analytics Action's operand without the Environment address the reads add, and its parsed result. */
+export type TelemetryAnalyticsInput<K extends TelemetryAnalyticsRead> =
+  Omit<ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['input']['parse']>, 'serverId' | 'environmentId'>;
+export type TelemetryAnalyticsResult<K extends TelemetryAnalyticsRead> =
+  ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['result']['parse']>;
 
 export type TelemetryCaptureInvoke = (
   request: Readonly<{
@@ -74,11 +104,13 @@ export type TelemetryCaptureInvoke = (
 export type TelemetryUsagePricesRead = (
   request: Readonly<{ scope: ServerAccountScope; modelIds: readonly string[]; signal?: AbortSignal }>,
 ) => Promise<unknown>;
+type TelemetryReceiptsRead = (input: Readonly<{ serverId: string; environmentId: string; state: 'succeeded' }>, signal?: AbortSignal) => Promise<unknown>;
 
 /** Both reads use the same front door scoped to the mounted caller. */
 export function createTelemetryCaptureTransport(execute: ReturnType<typeof createFrontDoorUiActionExecutor>): Readonly<{
   invoke: TelemetryCaptureInvoke;
   readPrices: TelemetryUsagePricesRead;
+  readReceipts: TelemetryReceiptsRead;
 }> {
   return {
     invoke: request => execute('action.invoke',
@@ -89,6 +121,7 @@ export function createTelemetryCaptureTransport(execute: ReturnType<typeof creat
       }),
     readPrices: request => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds: [...request.modelIds] },
       request.signal ? { signal: request.signal } : undefined),
+    readReceipts: (input, signal) => execute(DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, input, { signal }),
   };
 }
 
@@ -97,6 +130,7 @@ export const TelemetryCaptureTransportContext = React.createContext<Readonly<{
   invoke?: TelemetryCaptureInvoke;
   createResourceClient?: MachineResourceClientFactory;
   readPrices?: TelemetryUsagePricesRead;
+  readReceipts?: TelemetryReceiptsRead;
 }>>({});
 
 /** The costs read's bucket: hours for a day or less, so a day's chart has bars; days for longer windows. */
@@ -246,6 +280,7 @@ function source(environment: TelemetryCaptureEnvironment): DatabaseCaptureSource
 export function createTelemetryCaptureReads(
   invoke: TelemetryCaptureInvoke,
   environment: TelemetryCaptureEnvironment,
+  readReceipts?: TelemetryReceiptsRead,
 ) {
   const call = async (
     actionId: TelemetryCaptureActionId,
@@ -266,6 +301,36 @@ export function createTelemetryCaptureReads(
   const window = (since: number, until: number) => ({ since, until });
   return {
     targetMachineId: environment.collectorMachineId,
+    analyticsLiveReference(): PluginUiTelemetryCaptureReadReferenceV1 | null {
+      if (environment.worktree) return null;
+      return {
+        hostRead: 'telemetry.capture',
+        input: {
+          action: parseQualifiedPluginActionId(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)!,
+          input: { serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+        },
+      };
+    },
+    async productReceipts(signal?: AbortSignal) {
+      if (!readReceipts || environment.worktree) return [];
+      const raw = await readReceipts({
+        serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
+      }, signal);
+      const failure = parseActionExecuteFailure(raw);
+      if (failure) throw createActionExecuteFailureError(failure);
+      const page = decodeDeploymentReceiptHistoryPageV1(raw, environment.environmentId);
+      if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
+      return page.items;
+    },
+    async compareProduct(windowMs: number, signal?: AbortSignal) {
+      if (environment.worktree) throw unreadableCapture();
+      const raw = await call(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, {
+        serverId: environment.serverIdentityId, environmentId: environment.environmentId, measure: { kind: 'product' }, windowMs,
+      }, signal);
+      const result = regressionCompareResultSchema.safeParse(raw);
+      if (!result.success) throw unreadableCapture();
+      return result.data;
+    },
     listReference(list: TelemetryCaptureList, windowMs: number, appLlmCalls?: TelemetryAppLlmCallSelection): PluginUiTelemetryCaptureReadReferenceV1 {
       return {
         hostRead: 'telemetry.capture',
@@ -412,6 +477,18 @@ export function createTelemetryCaptureReads(
       return settle(DatabaseCaptureTraceGetResultV1Schema.safeParse(
         await call(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, traceRead, signal),
       ));
+    },
+    /**
+     * One analytics Action on the collector, admitted once by its owner (`admitTelemetryRead`); a result this build
+     * cannot read is the same typed `telemetry_unavailable` the capture reads raise.
+     */
+    async analytics<K extends TelemetryAnalyticsRead>(kind: K, input: TelemetryAnalyticsInput<K>, signal?: AbortSignal): Promise<TelemetryAnalyticsResult<K>> {
+      if (environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      const raw = await call(TELEMETRY_ANALYTICS_ACTION_IDS[kind],
+        { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId }, signal);
+      const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
+      if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      return parsed.data as TelemetryAnalyticsResult<K>;
     },
     /** A cut log line's whole body, only when the person opens it. */
     async logBody(id: string, signal?: AbortSignal) {

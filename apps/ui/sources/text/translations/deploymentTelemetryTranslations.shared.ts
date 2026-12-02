@@ -4,6 +4,141 @@
  */
 type Name = Readonly<{ name: string }>;
 type MachineName = Readonly<{ machine: string }>;
+type Count = Readonly<{ count: number }>;
+type Window = Readonly<{ window: string }>;
+/** A count as the reader sees it: exact ("214") or a known floor ("8+") when the store says more exist. */
+type Shown = Readonly<{ count: string }>;
+
+/** The Product tab: KPIs, the trend and its deploys, breakdowns, the funnel, Live now and deploy impact. */
+type ProductCopy = Readonly<{
+  tab: string;
+  metrics: Readonly<{ visitors: string; visits: string; pageviews: string; bounceRate: string; conversionRate: string }>;
+  vsPrevious: (p: Window) => string;
+  noChange: string;
+  points: (p: Readonly<{ value: string }>) => string;
+  perBucket: (p: Readonly<{ metric: string; bucket: string }>) => string;
+  bucket: Readonly<{ minute: string; hour: string; day: string }>;
+  deploy: string;
+  comparePrevious: string;
+  chartForm: string;
+  chartLine: string;
+  chartBar: string;
+  releaseLive: (p: Readonly<{ version: string }>) => string;
+  live: Readonly<{
+    count: (p: Readonly<{ count: string }>) => string;
+    lastEvent: (p: Readonly<{ age: string }>) => string;
+    title: string;
+    scope: (p: Name) => string;
+    activeVisitors: string;
+    eventsPerMinute: string;
+    activePages: string;
+    visitors: string;
+    incoming: string;
+    now: string;
+    minutesAgo: (p: Count) => string;
+    close: string;
+  }>;
+  filter: Readonly<{
+    release: string;
+    allReleases: string;
+    clearAll: string;
+    dimensions: Readonly<{
+      page: string; source: string; utmSource: string; campaign: string; event: string; device: string; browser: string; os: string;
+      release: string;
+    }>;
+    empty: (p: Window) => string;
+    clear: string;
+    showingUntil: (p: Readonly<{ time: string }>) => string;
+  }>;
+  cards: Readonly<{
+    pages: string;
+    sources: string;
+    events: string;
+    devices: string;
+    segments: Readonly<{
+      top: string; entry: string; exit: string; referrers: string; utmSource: string; campaign: string;
+      events: string; properties: string; browser: string; os: string;
+    }>;
+    columns: Readonly<{
+      page: string; source: string; event: string; property: string; browser: string; os: string;
+      visitors: string; actors: string; conversion: string; change: string;
+      beforeAfter: (p: Readonly<{ unit: string }>) => string;
+    }>;
+    all: Readonly<{
+      top: (p: Shown) => string; entry: (p: Shown) => string; exit: (p: Shown) => string;
+      referrers: (p: Shown) => string; utmSource: (p: Shown) => string; campaign: (p: Shown) => string;
+      events: (p: Shown) => string; properties: (p: Shown) => string; browser: (p: Shown) => string; os: (p: Shown) => string;
+    }>;
+    deviceKinds: Readonly<{ desktop: string; mobile: string; tablet: string }>;
+    search: string;
+    noMatch: string;
+  }>;
+  funnel: Readonly<{
+    title: string;
+    steps: (p: Count) => string;
+    thisPeriod: string;
+    previous: (p: Window) => string;
+    edit: string;
+    visited: (p: Readonly<{ path: string }>) => string;
+    drop: (p: Readonly<{ share: string }>) => string;
+    median: (p: Readonly<{ time: string }>) => string;
+    converted: string;
+    medianToConvert: string;
+    scope: (p: Window) => string;
+    noActors: string;
+    noneTitle: string;
+    noneBody: string;
+    define: string;
+    editorTitle: string;
+    editorDescription: string;
+    stepEvent: string;
+    stepPath: string;
+    addStep: string;
+    removeStep: string;
+    moveUp: string;
+    moveDown: string;
+    minimumSteps: string;
+    save: string;
+  }>;
+  impact: Readonly<{
+    eachSide: (p: Window) => string;
+    everyCard: string;
+    backToTrend: string;
+    biggestShifts: string;
+    commits: (p: Readonly<{ count: number; files: number }>) => string;
+    viewDiff: string;
+    hideDiff: string;
+    before: string;
+    after: string;
+    windowAverage: string;
+    eachWindow: (p: Window) => string;
+    beforeAverage: (p: Readonly<{ value: string }>) => string;
+    afterAverage: (p: Readonly<{ value: string }>) => string;
+    deploy: string;
+    now: string;
+    compare: (p: Readonly<{ version: string }>) => string;
+    olderRelease: string;
+    reasons: Readonly<{
+      previous_deployment_required: (p: Name) => string;
+      observation_window_empty: (p: Readonly<{ version: string; age: string }>) => string;
+      previous_window_incomplete: (p: Readonly<{ previous: string; live: string; version: string }>) => string;
+    }>;
+  }>;
+  onboarding: Readonly<{
+    title: string;
+    promise: (p: MachineName) => string;
+    listening: (p: MachineName) => string;
+    snippet: string;
+    copy: string;
+    copied: string;
+    serverNote: string;
+    values: Readonly<{ deploys: string; private: string; agents: string }>;
+  }>;
+  offline: Readonly<{ noEventsSince: (p: Readonly<{ time: string }>) => string }>;
+  unavailable: string;
+  reading: string;
+  sheet: Readonly<{ events: string; eventsDescription: string; snippet: string }>;
+}>;
 
 export type Copy = Readonly<{
   tab: string;
@@ -92,6 +227,8 @@ export type Copy = Readonly<{
     queries: (p: Readonly<{ count: number }>) => string;
   }>;
   addCheck: string;
+  /** Telemetry → Product (native product analytics, lab `native-analytics-1202`). */
+  product: ProductCopy;
   /** A worktree's own capture on its Dev servers page (P5 F7, lab dbCapture). */
   local: Readonly<{
     views: string;
@@ -263,6 +400,160 @@ const en: Copy = {
     queries: ({ count }) => (count === 1 ? '1 query' : `${count} queries`),
   },
   addCheck: 'Add a check…',
+  product: {
+    tab: 'Product',
+    metrics: {
+      visitors: 'Unique visitors',
+      visits: 'Visits',
+      pageviews: 'Pageviews',
+      bounceRate: 'Bounce rate',
+      conversionRate: 'Conversion rate',
+    },
+    vsPrevious: ({ window }) => `vs previous ${window}`,
+    noChange: 'No change',
+    points: ({ value }) => `${value} pts`,
+    perBucket: ({ metric, bucket }) => `${metric} · per ${bucket}`,
+    bucket: { minute: 'minute', hour: 'hour', day: 'day' },
+    deploy: 'Deploy',
+    comparePrevious: 'vs previous',
+    chartForm: 'Chart form',
+    chartLine: 'Line',
+    chartBar: 'Bar',
+    releaseLive: ({ version }) => `${version} was live`,
+    live: {
+      count: ({ count }) => `${count} live now`,
+      lastEvent: ({ age }) => `last event ${age}`,
+      title: 'Live now',
+      scope: ({ name }) => `${name} · last 30 min`,
+      activeVisitors: 'active visitors',
+      eventsPerMinute: 'events/min',
+      activePages: 'Active pages',
+      visitors: 'Visitors',
+      incoming: 'Incoming',
+      now: 'now',
+      minutesAgo: ({ count }) => `−${count}m`,
+      close: 'Close Live now',
+    },
+    filter: {
+      release: 'Release',
+      allReleases: 'All releases',
+      clearAll: 'Clear all',
+      dimensions: {
+        page: 'Page', source: 'Source', utmSource: 'UTM source', campaign: 'Campaign', event: 'Event', device: 'Device',
+        browser: 'Browser', os: 'OS', release: 'Release',
+      },
+      empty: ({ window }) => `Nothing matches these filters in the last ${window}.`,
+      clear: 'Clear filters',
+      showingUntil: ({ time }) => `Showing events up to ${time}`,
+    },
+    cards: {
+      pages: 'Pages',
+      sources: 'Sources',
+      events: 'Events',
+      devices: 'Devices',
+      segments: {
+        top: 'Top pages', entry: 'Entry', exit: 'Exit', referrers: 'Referrers', utmSource: 'UTM Source', campaign: 'Campaign',
+        events: 'Events', properties: 'Properties', browser: 'Browser', os: 'OS',
+      },
+      columns: {
+        page: 'Page', source: 'Source', event: 'Event', property: 'Property', browser: 'Browser', os: 'OS',
+        visitors: 'Visitors', actors: 'Actors', conversion: 'Conv.', change: 'Change',
+        beforeAfter: ({ unit }) => `${unit}, before → after`,
+      },
+      all: {
+        top: ({ count }) => `All ${count} pages`,
+        entry: ({ count }) => `All ${count} entry pages`,
+        exit: ({ count }) => `All ${count} exit pages`,
+        referrers: ({ count }) => `All ${count} sources`,
+        utmSource: ({ count }) => `All ${count} UTM sources`,
+        campaign: ({ count }) => `All ${count} campaigns`,
+        events: ({ count }) => `All ${count} events`,
+        properties: ({ count }) => `All ${count} properties`,
+        browser: ({ count }) => `All ${count} browsers`,
+        os: ({ count }) => `All ${count} systems`,
+      },
+      deviceKinds: { desktop: 'Desktop', mobile: 'Mobile', tablet: 'Tablet' },
+      search: 'Search',
+      noMatch: 'Nothing matches',
+    },
+    funnel: {
+      title: 'Funnel',
+      steps: ({ count }) => `${count} steps, in order`,
+      thisPeriod: 'This period',
+      previous: ({ window }) => `Previous ${window}`,
+      edit: 'Edit steps',
+      visited: ({ path }) => `Visited ${path}`,
+      drop: ({ share }) => `${share} drop`,
+      median: ({ time }) => `median ${time}`,
+      converted: 'Converted',
+      medianToConvert: 'Median time to convert',
+      scope: ({ window }) => `Visitors who did each step in order · last ${window}`,
+      noActors: 'Send actorId on events to measure unique actors and funnels.',
+      noneTitle: 'See where people drop off',
+      noneBody: 'Pick the steps people take, in order. Each step shows how many got there and how long it took.',
+      define: 'Choose steps…',
+      editorTitle: 'Funnel steps',
+      editorDescription: 'People who do each step in order, within the chosen window.',
+      stepEvent: 'Event',
+      stepPath: 'Page (for $pageview)',
+      addStep: 'Add a step',
+      removeStep: 'Remove step',
+      moveUp: 'Move up',
+      moveDown: 'Move down',
+      minimumSteps: 'A funnel needs at least two steps.',
+      save: 'Save',
+    },
+    impact: {
+      eachSide: ({ window }) => `${window} each side`,
+      everyCard: 'every card below compares the same two windows',
+      backToTrend: 'Back to trend',
+      biggestShifts: 'Biggest shifts',
+      commits: ({ count, files }) => `${count === 1 ? '1 commit' : `${count} commits`} · ${files === 1 ? '1 file' : `${files} files`}`,
+      viewDiff: 'View commit diff',
+      hideDiff: 'Hide commit diff',
+      before: 'Before',
+      after: 'After',
+      windowAverage: 'Window average',
+      eachWindow: ({ window }) => `each window ${window}`,
+      beforeAverage: ({ value }) => `before ${value}`,
+      afterAverage: ({ value }) => `after ${value}`,
+      deploy: 'deploy',
+      now: 'now',
+      compare: ({ version }) => `Compare ${version} with the release before`,
+      olderRelease: 'Deploy impact compares the live release with the one before it.',
+      reasons: {
+        previous_deployment_required: ({ name }) =>
+          `This is ${name}’s first deploy. Deploy impact compares each release with the one before it, so it starts with your next deploy.`,
+        observation_window_empty: ({ version, age }) =>
+          `${version} went out ${age}. Deploy impact reads as soon as visitors arrive after it, and fills in on this chart without a reload.`,
+        previous_window_incomplete: ({ previous, live, version }) =>
+          `${previous} was live for only ${live}, shorter than the time since ${version}.`,
+      },
+    },
+    onboarding: {
+      title: 'See how people use your app',
+      promise: ({ machine }) =>
+        `Visitors, pages and events from your app, kept on ${machine} and lined up with every deploy. No cookies and no third party: a visitor is a hash that changes every day.`,
+      listening: ({ machine }) => `Listening on ${machine} · this tab fills in the moment the first event arrives.`,
+      snippet: 'Add to your app',
+      copy: 'Copy',
+      copied: 'Copied',
+      serverNote: 'Server events use the collector credential and need one redeploy.',
+      values: {
+        deploys: 'Every deploy marks the trend, so you see what each release changed.',
+        private: 'Raw IP addresses are never stored.',
+        agents: 'Agents can read the same numbers to check their own changes.',
+      },
+    },
+    offline: { noEventsSince: ({ time }) => `No events since ${time}` },
+    unavailable: 'Product analytics aren’t available right now',
+    reading: 'Reading product analytics',
+    sheet: {
+      events: 'Product events',
+      eventsDescription: 'Pageviews and the events your app sends, kept apart from traces and lined up with every deploy.',
+      snippet: 'Add to your app',
+    },
+  },
   local: {
     views: 'What this checkout ran',
     servers: 'Servers',
