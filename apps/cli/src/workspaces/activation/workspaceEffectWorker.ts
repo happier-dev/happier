@@ -3,21 +3,24 @@ import { join } from 'node:path';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProcessFrame, parseBackgroundServiceProcessMessage } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol';
 import { createBackgroundServiceProcessServiceClient, type BackgroundServiceProcessBridgeValue } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBridge';
-import { executeWorkspaceCheckoutEffect, type WorkspaceCheckoutEffect, type WorkspaceCheckoutEffectContext } from './workspaceEffect';
+import type { WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
-import { privateProjectCheckoutRefusal } from './privateProjectCheckout';
-import { runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
-import { executePrivateProjectSyncEffect, privateSyncEffectError, type PrivateProjectNativeSyncProcessPort,
-  type PrivateProjectSyncEffectConfiguration, type PrivateProjectSyncNetwork, type WorkspaceNativeSyncEffect, type WorkspaceNativeCopyBaselineEffect } from './privateProjectSyncEffect';
-import { readWorkspaceSyncNativeCopyOnceBaseline } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
+import { privateSyncEffectError } from './privateSyncEffectError';
+import type { PrivateProjectNativeSyncProcessPort,
+  PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork, WorkspaceNativeSyncEffect, WorkspaceNativeCopyBaselineEffect } from './privateProjectSyncEffect';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
-import { executeMemberScmRead, type MemberScmReadEffect, type MemberScmRemovalService } from '@/scm/rpc/memberScmRead';
-import { executeMemberSessionImport, type MemberSessionImportEffect, type MemberSessionImportRecord, type ReadMemberSessionImportBundleChunk } from '@/session/handoff/agentBundle/memberImportEffect';
-import { executeMemberSessionExport, type MemberSessionExportEffect, type MemberSessionExportRecord, type WriteMemberSessionExportBundleChunk } from '@/session/handoff/agentBundle/memberExportEffect';
-import { executeMemberSessionDirectoryRemoval, type MemberSessionDirectoryRemovalEffect, type MemberSessionDirectoryRemovalService } from '@/session/creation/memberSessionDirectoryRemoval';
+import type { MemberScmReadEffect, MemberScmRemovalService } from '@/scm/rpc/memberScmRead';
+import type { MemberSessionImportEffect, MemberSessionImportRecord, ReadMemberSessionImportBundleChunk } from '@/session/handoff/agentBundle/memberImportEffect';
+import type { MemberSessionExportEffect, MemberSessionExportRecord, WriteMemberSessionExportBundleChunk } from '@/session/handoff/agentBundle/memberExportEffect';
+import type { MemberSessionDirectoryRemovalEffect, MemberSessionDirectoryRemovalService } from '@/session/creation/memberSessionDirectoryRemoval';
 
-import { executeMemberScmComparison, type MemberScmComparisonEffect, type MemberScmComparisonServices } from '@/scm/rpc/memberScmComparison';
-import { executeMemberProjectRead, type MemberProjectReadEffect, type MemberProjectReadService } from './memberProjectInspection';
+import type { MemberScmComparisonEffect, MemberScmComparisonServices } from '@/scm/rpc/memberScmComparison';
+import type { MemberProjectReadEffect, MemberProjectReadService } from './memberProjectInspection';
+
+async function checkoutRefusal() {
+  const { privateProjectCheckoutRefusal } = await import('./privateProjectCheckout');
+  return privateProjectCheckoutRefusal();
+}
 
 export type WorkspaceEffectServices = Partial<MemberScmComparisonServices> & Readonly<{
   connectedAccounts?: WorkspaceCheckoutEffectContext['connectedAccounts'];
@@ -50,7 +53,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
   /** OS boundary override for stream-composition tests, never a request field. */
   currentDirectory?: () => string;
 }>): Promise<void> {
-  if (args.length) throw privateProjectCheckoutRefusal();
+  if (args.length) throw await checkoutRefusal();
   const decoder = createBackgroundServiceProcessFrameDecoder();
   let client: ReturnType<typeof createBackgroundServiceProcessServiceClient<WorkspaceEffectServices>> | undefined;
   const operation = new AbortController();
@@ -71,7 +74,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
         const dispatched = message.context as WorkspaceCheckoutEffect | WorkspaceNativeSyncEffect | WorkspaceNativeCopyBaselineEffect | MemberScmReadEffect | MemberScmComparisonEffect | MemberSessionImportEffect | MemberSessionExportEffect | MemberSessionDirectoryRemovalEffect | MemberProjectReadEffect;
         const effect = 'kind' in dispatched && dispatched.kind === 'native_sync' ? dispatched.checkout : dispatched;
         if (effect.workspaceRoot !== (io.currentDirectory ?? process.cwd)()) {
-          throw privateProjectCheckoutRefusal();
+          throw await checkoutRefusal();
         }
         runId = message.id;
         client = createBackgroundServiceProcessServiceClient<WorkspaceEffectServices>({
@@ -83,49 +86,60 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
           let effectsIssued = false;
           try {
             if ('kind' in dispatched && dispatched.kind === 'project_read') {
-              if (!services.readProject) throw privateProjectCheckoutRefusal();
+              if (!services.readProject) throw await checkoutRefusal();
+              const { executeMemberProjectRead } = await import('./memberProjectInspection');
               await executeMemberProjectRead(dispatched, signal, { readProject: services.readProject });
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'scm_comparison') {
-              if (!services.completeScmRead || !services.comparisonShelf) throw privateProjectCheckoutRefusal();
+              if (!services.completeScmRead || !services.comparisonShelf) throw await checkoutRefusal();
+              const { executeMemberScmComparison } = await import('@/scm/rpc/memberScmComparison');
               await services.completeScmRead(await executeMemberScmComparison(dispatched, signal,
                 { ...services, comparisonShelf: services.comparisonShelf }));
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'scm_read') {
-              if (!services.completeScmRead) throw privateProjectCheckoutRefusal();
+              if (!services.completeScmRead) throw await checkoutRefusal();
+              const { executeMemberScmRead } = await import('@/scm/rpc/memberScmRead');
               const read = () => executeMemberScmRead(dispatched, signal, services);
               // Another person's network or hosting work: the same requester scope as the daemon's, with only the
               // accounts the daemon brokered for them (none: every credential use settles authentication required).
-              await services.completeScmRead(await (dispatched.requesterCredentials
-                ? runWithAdmittedScmRequesterCredentials(services.connectedAccounts ?? null, read) : read()));
+              if (dispatched.requesterCredentials) {
+                const { runWithAdmittedScmRequesterCredentials } = await import('@/scm/accountScope');
+                await services.completeScmRead(await runWithAdmittedScmRequesterCredentials(services.connectedAccounts ?? null, read));
+              } else {
+                await services.completeScmRead(await read());
+              }
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'session_import') {
-              if (!services.completeSessionImport) throw privateProjectCheckoutRefusal();
+              if (!services.completeSessionImport) throw await checkoutRefusal();
+              const { executeMemberSessionImport } = await import('@/session/handoff/agentBundle/memberImportEffect');
               await services.completeSessionImport(await executeMemberSessionImport(dispatched, signal, services.readSessionImportBundleChunk));
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'session_export') {
-              if (!services.completeSessionExport || !services.writeSessionExportBundleChunk) throw privateProjectCheckoutRefusal();
+              if (!services.completeSessionExport || !services.writeSessionExportBundleChunk) throw await checkoutRefusal();
+              const { executeMemberSessionExport } = await import('@/session/handoff/agentBundle/memberExportEffect');
               await services.completeSessionExport(await executeMemberSessionExport(dispatched, signal, services.writeSessionExportBundleChunk));
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'session_directory_remove') {
-              if (!services.removeSessionDirectory || !services.completeSessionDirectoryRemoval) throw privateProjectCheckoutRefusal();
+              if (!services.removeSessionDirectory || !services.completeSessionDirectoryRemoval) throw await checkoutRefusal();
+              const { executeMemberSessionDirectoryRemoval } = await import('@/session/creation/memberSessionDirectoryRemoval');
               await executeMemberSessionDirectoryRemoval(dispatched, signal, { removeSessionDirectory: services.removeSessionDirectory });
               await services.completeSessionDirectoryRemoval();
               send({ kind: 'settled', id: runId });
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'native_sync') {
-              if (!services.readNativeSyncConfiguration || !services.completeNativeSync) throw privateProjectCheckoutRefusal();
+              if (!services.readNativeSyncConfiguration || !services.completeNativeSync) throw await checkoutRefusal();
+              const { executePrivateProjectSyncEffect } = await import('./privateProjectSyncEffect');
               const configuration = await services.readNativeSyncConfiguration();
               nativeSync = await executePrivateProjectSyncEffect(dispatched, configuration.configuration, configuration.network, { signal,
                 connectedAccounts: services.connectedAccounts,
@@ -135,7 +149,8 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
               return;
             }
             if ('kind' in dispatched && dispatched.kind === 'native_copy_baseline') {
-              if (!services.completeNativeCopyBaseline) throw privateProjectCheckoutRefusal();
+              if (!services.completeNativeCopyBaseline) throw await checkoutRefusal();
+              const { readWorkspaceSyncNativeCopyOnceBaseline } = await import('@/workspaces/sync/workspaceSyncTargetBootstrap');
               await services.completeNativeCopyBaseline(await readWorkspaceSyncNativeCopyOnceBaseline({
                 materializationDirectory: join(dispatched.memberHome, '.happier', 'workspace-sync', 'materialization'),
                 owner: dispatched.owner, policyDigest: dispatched.policyDigest,
@@ -143,6 +158,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
               send({ kind: 'settled', id: runId });
               return;
             }
+            const { executeWorkspaceCheckoutEffect } = await import('./workspaceEffect');
             const result = await executeWorkspaceCheckoutEffect(effect as WorkspaceCheckoutEffect, { signal,
               connectedAccounts: services.connectedAccounts,
               onEffectsIssued: () => { effectsIssued = true; void services.onEffectsIssued().catch(() => {}); },

@@ -1,10 +1,7 @@
 import { dirname, join } from 'node:path';
 import { realpath } from 'node:fs/promises';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TransferEndpointCandidate, WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createWorkspaceSyncTargetAuthority, isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget, type WorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthorityDependencies, type WorkspaceSyncConflictRecoveryContext } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createWorkspaceRootOwnershipManager, type WorkspaceRootOwnershipHandle, type WorkspaceRootOwnershipRequest, type WorkspaceRootOwnershipResult } from '@/workspaces/sync/workspaceSyncRootOwnership';
@@ -21,7 +18,8 @@ import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSy
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { launchWorkspaceSyncLocalAgent } from '@/daemon/startup/workspaceSyncNativeProcessLaunchers';
 import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
-import { createWorkspaceEffectScmRegistry, executeWorkspaceCheckoutEffect, type WorkspaceCheckoutEffect, type WorkspaceCheckoutEffectContext } from './workspaceEffect';
+import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
+import { privateSyncEffectError } from './privateSyncEffectError';
 import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
 import type { WorkspaceSyncSourceRootLoan } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncNativeCopyOwner } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
@@ -138,16 +136,6 @@ export type WorkspaceNativeCopyBaselineEffect = Readonly<{
   policyDigest: WorkspaceContentPolicyV1['policyDigest'];
 }>;
 
-/** Private same-binary boundary preserves the canonical owner's typed refusal. */
-export function privateSyncEffectError(error: unknown): Error {
-  if (isPluginError(error)) return error;
-  const code = readRpcErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'action_failed';
-  const message = error instanceof Error ? redactBugReportSensitiveText(error.message) : 'Private workspace Sync is unavailable';
-  return new PluginError({ code, message,
-    failureCause: projectActionFailureCauseV1(error, 'native_execution_effect', { allowUnknownErrorCode: true }),
-    details: { reason: code, phase: 'native_execution_effect' } });
-}
-
 /** Placement only: canonical target authority, SCM and native launcher all run
  * inside the one admitted member process, with their ordinary custody maps. */
 export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyncEffect,
@@ -198,11 +186,17 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     snapshot = next;
   };
   replaceSnapshot(snapshot);
-  const createRegistry = () => createWorkspaceEffectScmRegistry(checkout, { ...context,
-    managedGuestHome: configuration.localManagedTarget ? effect.memberHome : undefined });
-  const registry = guestTiming
-    ? await measureSessionLaunchPhase('guest_scm_registry', guestTiming, createRegistry)
-    : await createRegistry();
+  const createRegistry = async () => {
+    const { createWorkspaceEffectScmRegistry } = await import('./workspaceEffect');
+    return createWorkspaceEffectScmRegistry(checkout, { ...context,
+      managedGuestHome: configuration.localManagedTarget ? effect.memberHome : undefined });
+  };
+  let registryPromise: ReturnType<typeof createWorkspaceEffectScmRegistry> | undefined;
+  const readScmRegistry = async () => {
+    context.signal.throwIfAborted();
+    registryPromise ??= guestTiming ? measureSessionLaunchPhase('guest_scm_registry', guestTiming, createRegistry) : createRegistry();
+    return (await registryPromise).registry;
+  };
   const nativeResolutionExport = network.requestNativeResolutionExport;
   const requestResolutionExport: WorkspaceSyncTargetAuthorityDependencies['requestResolutionExport'] = nativeResolutionExport
     ? async request => {
@@ -219,7 +213,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   const authority = createWorkspaceSyncTargetAuthority({
     localServerId: configuration.serverId, localMachineId: configuration.machineId, localAccountId: configuration.accountId,
     localWorkspaceRefId: checkout.workspaceRefId,
-    scmRegistry: registry.registry,
+    readScmRegistry,
     ...(configuration.localManagedTarget ? { localManagedTarget: configuration.localManagedTarget } : {}),
     ...(network.assertConflictResolutionAuthorized ? { assertConflictResolutionAuthorized: network.assertConflictResolutionAuthorized } : {}),
     ...(requestResolutionExport ? { requestResolutionExport } : {}),
@@ -251,12 +245,12 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       prepareGitTarget: input => {
         if (input.sourceRootPath) assertLocalRoot(input.sourceRootPath);
         return prepareWorkspaceSyncGitTarget(input, {
-          inspectWorkspaceLocation: input => {
-            if (!configuration.localManagedTarget) return inspectWorkspaceLocationWithScmWorkspace({ ...input, registry: registry.registry });
+          inspectWorkspaceLocation: async input => {
+            if (!configuration.localManagedTarget) return inspectWorkspaceLocationWithScmWorkspace({ ...input, registry: await readScmRegistry() });
             if (!network.inspectNativeWorkspaceLocation) throw Object.assign(new Error('Native SCM target transport is unavailable'), { code: 'workspace_sync_unavailable' });
             return network.inspectNativeWorkspaceLocation({ signal: context.signal });
           },
-          realizeWorkspaceCheckout: input => realizeWorkspaceCheckoutWithScmWorkspace({ ...input, registry: registry.registry }),
+          realizeWorkspaceCheckout: async input => realizeWorkspaceCheckoutWithScmWorkspace({ ...input, registry: await readScmRegistry() }),
         });
       },
       materializeLocalSeed: async input => {
@@ -264,7 +258,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
         // Same-machine source must be readable by the already selected member;
         // it never borrows daemon traversal or a different OS identity.
         return materializeLocalWorkspaceSyncSeed({ ...input, activeServerDir: stateDirectory,
-          targetPath: input.canonicalRoot, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(input.contentPolicy, input.exclusionCandidates), registry: registry.registry });
+          targetPath: input.canonicalRoot, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(input.contentPolicy, input.exclusionCandidates), registry: await readScmRegistry() });
       },
       materializeRemoteSeed: async input => {
         let prepared: Awaited<ReturnType<PrivateProjectSyncNetwork['prepareSourceSeed']>> | undefined;
@@ -298,7 +292,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
                 await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
               }
             },
-            materializeWorkspaceExportArtifacts: request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry: registry.registry,
+            materializeWorkspaceExportArtifacts: async request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry: await readScmRegistry(),
               ...(configuration.localManagedTarget && network.reconcileNativeWorkspaceIntegration ? {
                 reconcilePostMaterialization: async ({ workspaceIntegrationMetadata }) =>
                   network.reconcileNativeWorkspaceIntegration!({ workspaceIntegrationMetadata, signal: input.signal }),
@@ -401,7 +395,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     prepareSourceSeedExport: request => call(async () => {
       assertLocalRoot(request.sourcePath);
       const built = await createWorkspaceSyncSeedExport({ operationId: request.operationId, activeServerDir: stateDirectory,
-        sourcePath: request.sourcePath, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(request.contentPolicy, request.exclusionCandidates), registry: registry.registry });
+        sourcePath: request.sourcePath, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(request.contentPolicy, request.exclusionCandidates), registry: await readScmRegistry() });
       sourceSeeds.set(request.operationId, { scope: built.onDemandScope, ...(built.payloadSource.dispose ? { dispose: built.payloadSource.dispose } : {}) });
       return new Uint8Array(built.payloadSource.payload);
     }),
@@ -419,7 +413,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
             await source.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Captured seed payload cleanup failed'));
           }
         },
-        materializeWorkspaceExportArtifacts: payload => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...payload, registry: registry.registry }),
+        materializeWorkspaceExportArtifacts: async payload => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...payload, registry: await readScmRegistry() }),
       });
       const custody = capturedSeed;
       return { dispose: async () => { await custody.abort(); if (capturedSeed === custody) capturedSeed = undefined; } };
@@ -479,20 +473,25 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
         return materializeProjectCheckout({ materialization: { kind: 'attach' }, sourceDirectory: targetRoot,
           sourceRootPath: targetRoot, subdir, signal: context.signal });
       }
+      const { executeWorkspaceCheckoutEffect } = await import('./workspaceEffect');
       return executeWorkspaceCheckoutEffect({ ...checkout, existingRootPath: targetRoot,
         request: { ...checkout.request, source: { kind: 'workspace', workspaceId: checkout.workspaceRefId }, materialization: { kind: 'attach' }, subdir } }, context);
     }),
     dispose: () => disposal ??= (async () => {
-      const retainedSeeds = [...sourceSeeds.values()];
-      sourceSeeds.clear();
-      await Promise.allSettled(retainedSeeds.map(entry => entry.dispose?.()));
-      await authority.releaseAllRetainedBootstraps();
-      for (const root of localRoots.values()) {
-        await root.ownership?.release();
-        delete root.ownership;
+      try {
+        const retainedSeeds = [...sourceSeeds.values()];
+        sourceSeeds.clear();
+        await Promise.allSettled(retainedSeeds.map(entry => entry.dispose?.()));
+        await authority.releaseAllRetainedBootstraps();
+        for (const root of localRoots.values()) {
+          await root.ownership?.release();
+          delete root.ownership;
+        }
+        await capturedSeed?.abort();
+      } finally {
+        await registryPromise?.then(registry => registry.dispose(), () => undefined)
+          .catch(() => logger.warnLocalFile('[Workspace Sync] SCM registry cleanup failed'));
       }
-      await capturedSeed?.abort();
-      await registry.dispose();
     })(),
   };
 }

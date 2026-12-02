@@ -78,7 +78,7 @@ it.each([
     });
     const read = { relationshipId, workspaceRefId: targetWorkspace.id, path: 'payload.txt', maxBytes: 128 };
     const createTarget = () => createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: target.machineId,
-      localAccountId: 'owner', scmRegistry: createScmBackendRegistry([]), getProjectSnapshot: () => rows, callMachineRpc: async () => { throw new Error('Unexpected remote effect'); },
+      localAccountId: 'owner', readScmRegistry: async () => createScmBackendRegistry([]), getProjectSnapshot: () => rows, callMachineRpc: async () => { throw new Error('Unexpected remote effect'); },
       resolutionMaterialDirectory: join(fixture, 'resolution'), bootstrap: {
         materializationDirectory: join(fixture, 'materialization'),
         rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
@@ -151,7 +151,7 @@ it.each([false, true])('retains signed native target admission at the carrier wh
     let carrierSnapshot: ActiveProjectAccountRowsSnapshot | null = snapshot;
     const guest = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: 'carrier', localAccountId: 'owner',
       localManagedTarget: { managedId: target.managedId, controller }, getProjectSnapshot: () => guestSnapshot,
-      scmRegistry: registry,
+      readScmRegistry: async () => registry,
       resolutionMaterialDirectory: join(fixture, 'guest-resolution'),
       callMachineRpc: async () => { throw new Error('No Machine RPC expected'); },
       bootstrap: { materializationDirectory: join(fixture, 'guest-materialization'),

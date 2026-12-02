@@ -318,7 +318,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   localAccountId?: string;
   /** Captured native child owns this one admitted local endpoint. */
   localWorkspaceRefId?: string;
-  scmRegistry?: ScmBackendRegistry;
+  readScmRegistry?(): Promise<ScmBackendRegistry>;
   getProjectSnapshot?: (operationId?: string) => ActiveProjectAccountRowsSnapshot | null;
   /** Passive preview reads current Home rows, never the daemon's retained row cache. */
   refreshProjectSnapshot?(signal?: AbortSignal, context?: RpcHandlerContext): Promise<ActiveProjectAccountRowsSnapshot>;
@@ -2325,7 +2325,7 @@ export function createWorkspaceSyncTargetAuthority(
   // decided by the same selection owner as the seed export.
   const assertWriterReadSelection = async (root: string, path: string, policy: WorkspaceContentPolicyV1) => {
     const selected = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({ sourcePath: root,
-      workspaceTransfer: resolveWorkspaceSyncSeedTransfer(policy), registry: dependencies.scmRegistry });
+      workspaceTransfer: resolveWorkspaceSyncSeedTransfer(policy), registry: await dependencies.readScmRegistry?.() });
     if (!selected.entries.some(entry => entry.relativePath === path)) {
       throw authorityError('forbidden', 'Workspace Sync read is outside the target content policy');
     }

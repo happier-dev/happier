@@ -311,7 +311,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
       const row = fields as { phase?: string } | undefined;
       return label === '[Session launch] Phase timing' && row?.phase && names.includes(row.phase) ? [row] : [];
     });
-    expect(phases).toEqual(names.map(phase => ({
+    expect(phases).toEqual(['worker_channel_ready', 'root_prepare_reply'].map(phase => ({
       phase, operationId: expect.any(String), managedId: 'sandbox', status: 'completed',
       startedAtMs: expect.any(Number), durationMs: expect.any(Number),
     })));

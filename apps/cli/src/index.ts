@@ -53,6 +53,15 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
     await runDaemonDatabaseWorkerChild();
     process.exit(0);
   }).catch(() => { process.stderr.write('daemon_database_worker_unavailable\n'); process.exitCode = 1; });
+} else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'self' && readCliProcessArgs()[1] === '__prepare-workspace-sync-engine') {
+  void (async () => {
+    const { normalizePublicReleaseRingId } = await import('@happier-dev/release-runtime/releaseRings');
+    const args = readCliProcessArgs();
+    const releaseChannel = normalizePublicReleaseRingId(args[2]);
+    if (args.length !== 3 || !releaseChannel) throw new Error('workspace_sync_engine_channel_invalid');
+    const { resolveWorkspaceSyncNativeRuntime } = await import('./workspaces/sync/workspaceSyncNativeRuntime');
+    await resolveWorkspaceSyncNativeRuntime({ releaseChannel });
+  })().catch(() => { process.stderr.write('workspace_sync_engine_prepare_failed\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'workspace-effect') {
   // Native private pipe only; never enter Account/daemon/bootstrap under member UID.
   void import('./cli/compileCache').then(({ enableCliCompileCache }) => {

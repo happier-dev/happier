@@ -26,7 +26,7 @@ import { prepareManagedGuestCliLocalBuildPayload, readManagedGuestCliLocalBuildP
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
-import { selectManagedPresetPreparationCliDelivery } from '@/machines/managed/presetPreparationCli';
+import { selectManagedPresetPreparationCliDelivery, withManagedPresetWorkspaceSyncEngine } from '@/machines/managed/presetPreparationCli';
 import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal } from '@/machines/managed/controllerErrors';
 import { prepareMachineSetupPreparationV1 } from '@/machines/setup/prepareMachineSetupPreparation';
 import { createManagedBootstrapTaskRunner } from '@/machines/managed/enrollmentTask';
@@ -210,7 +210,8 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 const setup = capturedContent.setup ? prepareMachineSetupPreparationV1({ operationId: acceptance.operationId,
                     setup: capturedContent.setup, recipes: (host.registry.contributes.machineRecipes ?? []).flatMap(entry =>
                         entry.pluginId ? [{ pluginId: entry.pluginId, definition: entry.definition }] : []) }) : undefined;
-                return composeManagedMachinePresetPreparationBuildInputV1({ operationId: acceptance.operationId, launch, cli,
+                return composeManagedMachinePresetPreparationBuildInputV1({ operationId: acceptance.operationId, launch,
+                    cli: withManagedPresetWorkspaceSyncEngine(cli),
                     ...(setup ? { setup } : {}) });
             },
             native: {

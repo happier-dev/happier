@@ -358,9 +358,12 @@ describe('daemon managed Machine Action factory', () => {
                     nativeFacts: { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } } },
                     dimensions: { size: [], image: [], location: [], network: [], duration: [] } };
                 if (action.id === 'prepare-build') {
+                    const request = MachineProvisionerPreparationBuildInputV1Schema.parse(body);
+                    const { cli } = ManagedMachinePresetPreparationBuildInputV1Schema.parse(request.input);
+                    expect(cli.installScript).toContain(
+                        `HAPPIER_FIRST_PARTY_INSTALL_HOME='/opt/happier' '${cli.binaryPath}' self __prepare-workspace-sync-engine publicdev`,
+                    );
                     if (cloud) {
-                        const request = MachineProvisionerPreparationBuildInputV1Schema.parse(body);
-                        const { cli } = ManagedMachinePresetPreparationBuildInputV1Schema.parse(request.input);
                         expect(cli).toMatchObject({ identity: `home-payload:${archiveDigest}`, files: [] });
                         expect(cli.installScript).toContain(`${remoteHome}${archivePath}`);
                         expect(cli.installScript).toContain(archiveDigest);

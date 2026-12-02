@@ -2,7 +2,7 @@ import { projectWorkspaceSyncRpcError } from './workspaceSyncRpcErrors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createPrivateWorkspaceSyncSourceSeedPreparation } from '@/daemon/startup/workspaceSyncPrivateExecution';
-import { privateSyncEffectError } from '@/workspaces/activation/privateProjectSyncEffect';
+import { privateSyncEffectError } from '@/workspaces/activation/privateSyncEffectError';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';

@@ -1,8 +1,9 @@
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { computeWorkspaceSyncPolicyDigest, deriveWorkspaceSyncConflictOperationId } from '@happier-dev/protocol';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -25,7 +26,11 @@ import type { ScmWorkspaceIntegrationWorkspaceTransferMetadata } from '@/scm/wor
 import { resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 
-it.each([false, true])('reuses a committed native finite seed across admitted child operations while preserving local edits and the original base (Git=%s)', async git => {
+it.each([
+  { git: false, selection: 'all_files' },
+  { git: false, selection: 'git_worktree' },
+  { git: true, selection: 'git_worktree' },
+] as const)('prepares native Copy once (Git=$git, selection=$selection)', async ({ git, selection }) => {
   await withTempDir('managed-sync-seed-', async fixture => {
     const parent = await realpath(fixture);
     const sourcePath = join(parent, 'carrier-source'); await mkdir(sourcePath);
@@ -43,7 +48,7 @@ it.each([false, true])('reuses a committed native finite seed across admitted ch
     }
     const root = join(parent, 'native-target');
     const controller = { machineId: 'host', installationId: 'host-installation' };
-    const policyInput = { v: 1 as const, selection: 'git_worktree' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
+    const policyInput = { v: 1 as const, selection, extraIncludePatterns: [], extraIgnorePatterns: [] };
     const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
     const operation = { v: 1 as const, operationId: 'finite-native-seed', controllerMachineId: 'remote',
       alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'native', contentPolicy,
@@ -52,6 +57,10 @@ it.each([false, true])('reuses a committed native finite seed across admitted ch
       { id: 'source', serverId: 'home', machineId: 'remote', rootPath: '/remote/source', createdAtMs: 1 },
       { id: 'native', serverId: 'home', v: 2, kind: 'managed', managedId: 'guest', controller, rootPath: root, createdAtMs: 1 },
     ], relationships: [], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    const timing = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => { timing.mockRestore(); });
+    const registryCreations = () => timing.mock.calls.filter(([label, fields]) =>
+      label === '[Session launch] Phase timing' && (fields as { phase?: string })?.phase === 'guest_scm_registry').length;
     const port = await executePrivateProjectSyncEffect({ kind: 'native_sync', memberHome: parent, checkout: {
       workspaceRefId: 'native', workspaceRoot: parent, existingRootPath: root, generation: 1, plugins: [], contributions: {},
       request: { serverId: 'home', machineId: 'host', source: { kind: 'workspace', workspaceId: 'source' },
@@ -80,9 +89,18 @@ it.each([false, true])('reuses a committed native finite seed across admitted ch
       },
     }, { signal: new AbortController().signal, onEffectsIssued() {} });
     try {
+      expect(await port.resolveLocalRoot(root)).toBe(root);
+      expect(registryCreations()).toBe(0);
       const result = await port.prepareBootstrapHere({ v: 1, bootstrapOperationId: operation.operationId,
         owner: { kind: 'copy_once', operation }, targetWorkspaceRefId: 'native', endpointRole: 'beta',
         policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' });
+      if (selection === 'all_files') {
+        expect(result).toMatchObject({ state: 'ready', created: true, targetWorkspaceRefId: 'native' });
+        expect(await readdir(root)).toEqual([]);
+        expect(result.copyOnceBaseline).toBeUndefined();
+        expect(registryCreations()).toBe(0);
+        return;
+      }
       expect(result).toMatchObject({ state: 'ready', copyOnceBaseline: { entries: expect.arrayContaining([expect.objectContaining({ relativePath: 'work.bin' })]) } });
       expect(await readFile(join(root, 'work.bin'))).toEqual(await readFile(join(sourcePath, 'work.bin')));
       if (git) {
@@ -100,6 +118,7 @@ it.each([false, true])('reuses a committed native finite seed across admitted ch
         policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' }))
         .resolves.toMatchObject({ state: 'ready', copyOnceBaseline: result.copyOnceBaseline });
       expect(await readFile(join(root, 'work.bin'))).toEqual(edited);
+      expect(registryCreations()).toBe(1);
       const processBoundary = createWorkspaceSyncNativeProcessTestBoundary();
       const workers: Promise<void>[] = [];
       let baselineTransportUnavailable = false;

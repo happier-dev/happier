@@ -14,13 +14,13 @@ import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/re
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import { buildManagedWorkspaceEffectArgv } from './workspaceEffectArgv';
 
-it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
-    'resolves SCM custody and acquires a missing Copy once engine on a %s guest', async placement => {
+it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as const)(
+    'resolves SCM custody and verifies the Copy once engine on a %s guest', async placement => {
         const scratch = await mkdtemp(join(tmpdir(), 'managed-workspace-effect-'));
         const home = join(scratch, 'home', 'happier-bootstrap.guest');
-        const installHome = placement === 'prepared' ? join(scratch, 'opt', 'happier') : join(home, '.happier');
+        const installHome = placement !== 'cold' ? join(scratch, 'opt', 'happier') : join(home, '.happier');
         onTestFinished(async () => {
-            if (placement === 'prepared') await chmod(installHome, 0o755);
+            if (placement !== 'cold') await chmod(installHome, 0o755);
             await rm(scratch, { recursive: true, force: true });
         });
         const channel = 'publicdev';
@@ -70,7 +70,7 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
             const runtime = await resolveWorkspaceSyncNativeRuntime({
                 ...{ guestTiming },
                 releaseChannel: channel,
-                managedGuestHome: home,
+                ...(placement === 'baked' ? {} : { managedGuestHome: home }),
                 ensureInstalled: input => ensureInstalledFirstPartyComponent(input, {
                     preparePayload: async ({ componentId, channel }) => ({
                         componentId, channel, payloadRoot, versionId: MUTAGEN_ENGINE_VERSION, source: null, cleanup: async () => {},
@@ -82,14 +82,19 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
                     return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
                 },
             });
+            // The builder installs into the baked CLI tree. Only the clone's worker
+            // sets managedGuestHome, for the case where that tree has no engine.
+            if (placement === 'baked') await chmod(installHome, 0o555);
             const guestEngine = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel,
-                processEnv: { HAPPIER_HOME_DIR: join(home, '.happier') } });
+                processEnv: placement === 'baked' ? processEnv : { HAPPIER_HOME_DIR: join(home, '.happier') } });
             expect(await realpath(runtime.agentPath)).toBe(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION, 'bin', 'happier-mutagen-agent'));
             const installed = await resolveWorkspaceSyncNativeRuntime({
                 releaseChannel: channel,
                 managedGuestHome: home,
                 ...{ guestTiming },
-                resolveInstalled: () => ({ currentPath: guestEngine.currentPath, resolvedCurrentPath: null }),
+                ...(placement === 'baked' ? {} : {
+                    resolveInstalled: () => ({ currentPath: guestEngine.currentPath, resolvedCurrentPath: null }),
+                }),
                 assertPayload: async ({ payloadRoot }) => {
                     const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
                     expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
