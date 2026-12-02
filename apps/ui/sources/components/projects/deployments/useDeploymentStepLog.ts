@@ -57,6 +57,7 @@ export function useDeploymentStepLog(
         reference.ref,
       ])
     : null;
+  const active = input.active && reference !== null && readLogs !== null;
   const [record, setRecord] = React.useState<
     Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readForFailedStep: boolean }>
   >({ key, state: { kind: 'idle' }, readForFailedStep: false });
@@ -64,9 +65,23 @@ export function useDeploymentStepLog(
   React.useEffect(
     () => () => {
       generation.current += 1;
+      setRecord((previous) =>
+        previous.state.kind === 'reading'
+          ? { ...previous, state: { kind: 'idle' } }
+          : previous,
+      );
     },
     [key],
   );
+  React.useEffect(() => {
+    if (active) return;
+    generation.current += 1;
+    setRecord((previous) =>
+      previous.state.kind === 'reading'
+        ? { ...previous, state: { kind: 'idle' } }
+        : previous,
+    );
+  }, [active]);
   const read = React.useCallback(async () => {
     if (!reference || !readLogs) return;
     const current = ++generation.current;
@@ -88,8 +103,8 @@ export function useDeploymentStepLog(
   // Follow detaches when a step fails. Read its final tail while the viewer keeps its last good lines.
   const needsFailedTail = failedStep && record.key === key && record.state.kind !== 'idle' && !record.readForFailedStep;
   React.useEffect(() => {
-    if (input.active && needsFailedTail) void read();
-  }, [input.active, needsFailedTail, read]);
+    if (active && needsFailedTail) void read();
+  }, [active, needsFailedTail, read]);
   // A newly selected step is unread in this render, before any reset effect can run.
   const first: MachineServiceFirstLogRead =
     needsFailedTail ? { kind: 'reading' } : record.key === key ? record.state : { kind: 'idle' };
@@ -118,7 +133,7 @@ export function useDeploymentStepLog(
     accountLifetime: input.lifetime,
     reference: follow,
     sourceKey: key ?? '',
-    active: input.active && reference !== null && readLogs !== null,
+    active,
     followable,
   });
   const latest = React.useRef({

@@ -600,4 +600,129 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
       await homes.reset();
     }
   });
+
+  it('re-issues deployments.logs.read instead of sticking on Reading when a step is collapsed and re-expanded while the first read is in flight', async () => {
+    const { DeploymentReceiptLogBand } = await import('./DeploymentStepLogs');
+    const serverId = await homes.addHome({
+      name: 'Step Log Re-expand Home',
+      serverUrl: 'https://step-log-reexpand.test',
+      serverIdentityId: 'srv_step_log_reexpand',
+      accountId: 'alice',
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const machine = {
+      id: 'machine-reexpand',
+      seq: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      active: true,
+      activeAt: 1,
+      metadata: { host: 'reexpand-box', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/tmp', homeDir: '/tmp' },
+      metadataVersion: 1,
+      daemonState: null,
+      daemonStateVersion: 0,
+    };
+    const receipt = createDeploymentReceiptDetailV1();
+    const reference = {
+      environmentId: receipt.deployment.environmentId,
+      deploymentId: receipt.deployment.id,
+      targetLinkId: receipt.deployment.targetLinkId,
+      machineId: machine.id,
+      installationId: 'reexpand-installation',
+    };
+    const facts = {
+      ...projectDeploymentReceiptFactsV1(receipt),
+      placement: 'machine' as const,
+      logs: [{ scope: 'operation' as const, reference, excerpt: null }],
+    };
+
+    type ReadLogsFn = NonNullable<React.ComponentProps<typeof DeploymentReceiptLogBand>['readLogs']>;
+    type ReadLogsResult = Awaited<ReturnType<ReadLogsFn>>;
+    let resolveFirst!: (value: ReadLogsResult) => void;
+    let callCount = 0;
+    const readLogs = vi.fn<ReadLogsFn>(async (input) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return await new Promise<ReadLogsResult>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return {
+        ...input,
+        ok: true,
+        kind: 'build',
+        logs: {
+          kind: 'page',
+          page: {
+            sourceRevision: 'page-2',
+            text: 'Missing entry-point to Worker script.\n',
+            truncated: false,
+            nextCursor: null,
+          },
+        },
+      };
+    });
+    const controller = createDeploymentReadControllerV1({
+      scope: { serverId, accountId: 'alice', projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      },
+    });
+    const renderBand = (demand: { mounted: boolean; visible: boolean; focused: boolean }, openedFacts: typeof facts | null) => (
+      <DeploymentReceiptLogBand
+        testID="receipt-reexpand"
+        serverId={serverId}
+        controller={controller}
+        environmentId={receipt.deployment.environmentId}
+        deploymentId={receipt.deployment.id}
+        demand={demand}
+        running={false}
+        facts={openedFacts}
+        readLogs={readLogs}
+        lines={3}
+      />
+    );
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+      screen = await renderScreen(renderBand({ mounted: true, visible: true, focused: true }, facts));
+      await vi.waitFor(() => expect(readLogs).toHaveBeenCalledTimes(1));
+
+      // Collapse/hide while the first read is still in flight, then re-open.
+      await screen.update(renderBand({ mounted: true, visible: false, focused: false }, facts));
+      await screen.update(renderBand({ mounted: true, visible: true, focused: true }, facts));
+
+      // Resolving the stale first read must not populate stale data; a fresh second read must settle with the build error line.
+      resolveFirst({
+        ...reference,
+        ok: true,
+        kind: 'build',
+        logs: {
+          kind: 'page',
+          page: {
+            sourceRevision: 'page-1-stale',
+            text: 'stale first line\n',
+            truncated: false,
+            nextCursor: null,
+          },
+        },
+      });
+      await vi.waitFor(() => expect(readLogs).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => {
+        const linesNode = screen!.findByTestId('receipt-reexpand.log.lines');
+        expect(linesNode).not.toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('Missing entry-point to Worker script.');
+      expect(screen.getTextContent()).not.toContain('stale first line');
+    } finally {
+      await screen?.unmount();
+      controller.retire();
+      account.dispose();
+      await homes.reset();
+    }
+  });
 });
