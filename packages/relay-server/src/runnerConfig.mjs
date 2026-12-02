@@ -1,5 +1,6 @@
 import {
   getReleaseRingCatalogEntry,
+  getReleaseRingRetirement,
   normalizePublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 
@@ -59,7 +60,15 @@ export function parseRunnerInvocation(argv = []) {
   const withUiWeb =
     !(flags.has('--without-ui') || parseBooleanFlag(kv.get('--with-ui'), true) === false);
 
+  const retirement = getReleaseRingRetirement(channel);
+  const retirementNotice = retirement ? [
+    retirement.message,
+    ...retirement.replacementRingIds.map((ring) => `happier-server --channel ${getReleaseRingCatalogEntry(ring).publicLabel}`),
+    'Restart with the chosen channel and keep your existing server arguments. Remove preview --tag and --ui-tag overrides.',
+  ].join('\n') : null;
+
   return {
+    retirementNotice,
     channel,
     serverTag,
     uiWebTag,

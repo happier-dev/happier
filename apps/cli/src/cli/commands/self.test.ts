@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   computeSelfUpdateSpec,
+  handleSelfCliCommand,
   detectInstallSource,
   packageJsonPathForNodeModules,
   parseSelfChannel,
@@ -86,5 +87,26 @@ describe('self command helpers', () => {
   it('detects binary install source from standalone executable paths', () => {
     expect(detectInstallSource('/usr/local/bin/happier')).toBe('binary');
     expect(detectInstallSource('/opt/happier/bin/happier')).toBe('binary');
+  });
+});
+
+
+describe('npm channel switching', () => {
+  it('keeps stable on npm and directs dev to the supported binary installer', async () => {
+    const argv = process.argv;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      process.argv = ['node', '/usr/local/lib/node_modules/@happier-dev/cli/bin/happier.mjs'];
+      for (const [channel, expected] of [['stable', 'npm install -g @happier-dev/cli@latest'], ['dev', 'https://happier.dev/install']] as const) {
+        log.mockClear();
+        await handleSelfCliCommand({
+          args: ['self', 'update', `--channel=${channel}`],
+          rawArgv: [...process.argv, 'self', 'update', `--channel=${channel}`], terminalRuntime: null,
+        });
+        const output = log.mock.calls.flat().join('\n');
+        expect(output).toContain(expected);
+        expect(output).not.toContain('npm install -g @happier-dev/cli@dev');
+      }
+    } finally { process.argv = argv; log.mockRestore(); }
   });
 });

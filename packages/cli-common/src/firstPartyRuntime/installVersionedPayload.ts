@@ -291,6 +291,19 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
   });
 
   params.onProgress?.({ phase: 'finalizing' });
+  await finalizeInstalledFirstPartyActivation(params);
+
+  return promotion;
+}
+
+/** Finalize command shims and the default selection, also when the payload is already installed. */
+export async function finalizeInstalledFirstPartyActivation(params: Readonly<{
+  componentId: FirstPartyComponentId;
+  channel?: PublicReleaseRingId;
+  releaseRing?: PublicReleaseRingId;
+  processEnv?: NodeJS.ProcessEnv;
+  selectAsDefaultReleaseChannel?: boolean;
+}>): Promise<void> {
   const releaseChannel = params.channel ?? params.releaseRing ?? 'stable';
   const defaultReleaseChannel = await resolveDefaultReleaseChannelAfterInstall({
     componentId: params.componentId,
@@ -314,7 +327,6 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     });
   }
 
-  return promotion;
 }
 
 /** Retention after an activation is committed: keep current + previous, prune the rest best-effort. */

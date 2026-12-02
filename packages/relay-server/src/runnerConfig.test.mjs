@@ -35,3 +35,13 @@ test('parseRunnerInvocation supports --without-ui', () => {
   const parsed = parseRunnerInvocation(['--without-ui']);
   assert.equal(parsed.withUiWeb, false);
 });
+
+
+test('preview runner exposes channel-switch guidance while stable and dev stay quiet', () => {
+  const preview = parseRunnerInvocation(['--channel', 'preview']);
+  assert.match(preview.retirementNotice, /no longer receives updates/);
+  assert.match(preview.retirementNotice, /happier-server --channel stable/);
+  assert.match(preview.retirementNotice, /happier-server --channel dev/);
+  assert.equal(parseRunnerInvocation([]).retirementNotice, null);
+  assert.equal(parseRunnerInvocation(['--channel', 'dev']).retirementNotice, null);
+});

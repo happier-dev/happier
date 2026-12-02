@@ -17,9 +17,11 @@ export async function maybeRunDoctorRepair(params: Readonly<{
 
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',
+    channel: params.channel,
   });
   const repairState = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
     preferredMode: 'user',
+    channel: params.channel,
     includeAllModes: runtime.platform === 'linux',
     systemUser: '',
   });

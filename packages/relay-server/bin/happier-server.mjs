@@ -43,6 +43,7 @@ async function pathExists(p) {
 async function main() {
   const parsed = parseRunnerInvocation(process.argv.slice(2));
   const { serverTag: tag, uiWebTag, withUiWeb, positionals } = parsed;
+  if (parsed.retirementNotice) process.stderr.write(`${parsed.retirementNotice}\n`);
 
   const target = resolveTarget();
   const githubRepo = `${OWNER}/${REPO}`;

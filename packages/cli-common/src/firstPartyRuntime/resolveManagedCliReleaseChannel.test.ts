@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -41,6 +41,21 @@ async function withDefaultChannelMarkerAsync<T>(
 }
 
 describe('resolveManagedCliReleaseChannelSync', () => {
+  it('uses the installed npm prerelease identity before the managed default marker', () => {
+    withDefaultChannelMarker('stable', (processEnv) => {
+      const packageDir = join(processEnv.HAPPIER_HOME_DIR!, 'node_modules', '@happier-dev', 'cli');
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.2.26-preview.1' }));
+      const params = {
+        argv: ['node', join(packageDir, 'dist', 'index.mjs')],
+        packageVersion: '0.2.26-preview.1', processEnv,
+      };
+      expect(resolveManagedCliReleaseChannelSync(params)).toMatchObject({ ringId: 'preview', source: 'package-version' });
+      expect(resolveManagedCliReleaseChannelSync({ ...params, args: ['--channel=stable'] }).ringId).toBe('stable');
+      expect(resolveManagedCliReleaseChannelSync({ ...params, packageVersion: '0.2.26' }).ringId).toBe('stable');
+    });
+  });
+
   it('uses explicit channel flags before env and runtime hints', () => {
     const resolved = resolveManagedCliReleaseChannelSync({
       args: ['--dev'],
