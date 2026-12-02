@@ -9,6 +9,7 @@ import { readExternalBrokerOperation, readExternalBrokerOperationKeyInTx } from 
 import { projectTeamCredentialUsageSourceMemberKey } from './sourceResolution';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { recordTeamCredentialExternalTerminalUsageEventInTx } from '@/app/usage/usageWriteService';
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx } from './externalApiKey';
 
 type ExternalAdmissionFailure = Extract<TeamCredentialExternalProviderAdmissionResponseV1, { ok: false }>;
@@ -221,7 +222,7 @@ export async function recordTeamCredentialExternalProviderTerminalUsageInTx(
             id: request.admissionUsageEventId,
             externalKey: request.requestId,
             brokerMachineId: request.brokerMachineId,
-            source: 'team_credential_admission',
+            source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             requestCount: 1,
             teamCredentialExternalApiKeyId: { not: null },
             teamCredentialResourceId: { not: null },

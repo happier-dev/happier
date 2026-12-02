@@ -12,6 +12,7 @@ import type { UsageObservationTokens } from '@happier-dev/protocol/usage/usageAn
 import { resolveScopedUsageContributions } from '@/app/usage/query/resolveScopedUsageContributions';
 import { toScopedUsageEventRow } from '@/app/usage/query/scopedUsageEventRow';
 import { resolveEffectiveUsageCostUsd } from '@/app/usage/query/resolveUsageCostMode';
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import {
     isEffectiveTeamGroupMembership,
 } from '@/app/teams/groups/effectiveGroupMembership';
@@ -330,7 +331,7 @@ export async function evaluateResourcesFromDatabaseInTx(
         const usageEvent = resourceRowsById.get(row.usageEventId);
         if (
             !usageEvent
-            || usageEvent.source !== 'team_credential_admission'
+            || usageEvent.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE
             || (usageEvent.credentialDeliveryMode !== 'brokered' && usageEvent.credentialDeliveryMode !== 'external_api')
         ) continue;
         const admissions = groupAdmissionsByEventId.get(row.usageEventId) ?? new Map<string, number>();
@@ -407,7 +408,7 @@ export async function evaluateResourcesFromDatabaseInTx(
             totalTokens: row.tokens.total,
             tokens: row.tokens,
             effectiveCostUsd: row.cost.costSource === 'none' ? null : resolveEffectiveUsageCostUsd(row.cost, 'auto'),
-            costMeasurementExpected: row.source !== 'team_credential_admission',
+            costMeasurementExpected: row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             deliveryMode: row.credentialDeliveryMode ?? null,
             groupAdmissions: [...groupAdmissions.values()],
             turnStartedAtMs: row.sessionId && row.turnId

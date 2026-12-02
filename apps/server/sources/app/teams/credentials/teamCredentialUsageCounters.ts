@@ -1,4 +1,5 @@
 import { usageAccountingProjectionKey } from '@/app/usage/query/usageAccountingProjectionKey';
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { z } from 'zod/mini';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -288,7 +289,7 @@ export async function recordTeamCredentialAdmissionCountersInTx(tx: Tx, input: R
         const previous = await tx.usageEventTeamCredentialGroupAttribution.findFirst({
             where: { teamGroupId: limit.subjectId, usageEvent: {
                 id: { not: input.usageEventId }, sessionId: input.sessionId, turnId: input.turnId,
-                teamCredentialResourceId: input.resourceId, source: 'team_credential_admission',
+                teamCredentialResourceId: input.resourceId, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
                 credentialDeliveryMode: { in: ['brokered', 'external_api'] },
                 observedAt: { gte: new Date(Math.max(bounds.bucketStartMs, limit.createdAt.getTime())),
                     lt: new Date(bounds.bucketEndMs) },

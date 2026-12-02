@@ -10,6 +10,7 @@ import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from 
 import type { Prisma, UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE } from "./usageSourceClassifier";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, isRetryableTransactionError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
@@ -175,7 +176,7 @@ async function resolveSessionUsageAttributionInTx(
             accountId: params.accountId,
             sessionId: params.sessionId,
             turnId: params.turnId,
-            source: "team_credential_admission",
+            source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             requestCount: { gt: 0 },
             ...(turnAttribution?.resourceId
                 ? { teamCredentialResourceId: turnAttribution.resourceId }
@@ -281,8 +282,6 @@ export function buildTeamCredentialAdmissionIdempotencyKey(params: Readonly<{
     return `usage_event:v2:${digest}`;
 }
 
-export const TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE = "team_credential_admission";
-
 type TeamCredentialAdmissionUsageIdentity = Readonly<{
     accountId: string;
     sessionId: string | null;
@@ -319,7 +318,7 @@ function isSameTeamCredentialAdmissionUsageIdentity(
         && event.sessionId === params.sessionId
         && event.turnId === params.turnId
         && event.externalKey === params.externalKey
-        && event.source === "team_credential_admission"
+        && event.source === TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE
         && event.requestCount === 1
         && event.modelId === (params.modelId ?? null)
         && event.machineId === params.authority.workerMachineId
@@ -347,7 +346,7 @@ export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
         actorAccountId: params.authority.requestingAccountId,
         externalApiKeyId: params.authority.externalApiKeyId,
         requestIdentity: params.externalKey,
-        source: "team_credential_admission",
+        source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
     });
     const event = await tx.usageEvent.findUnique({
         where: { idempotencyKey },
@@ -1220,7 +1219,7 @@ export async function recordTeamCredentialExternalTerminalUsageEventInTx(
             teamCredentialActorAccountId: params.authority.requestingAccountId,
             brokerMachineId: params.authority.brokerMachineId,
             externalKey: params.requestId,
-            source: "team_credential_admission",
+            source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             requestCount: 1,
             teamCredentialExternalApiKeyId: { not: null },
         },
@@ -1249,7 +1248,7 @@ export async function recordTeamCredentialExternalTerminalUsageEventInTx(
     if (costValues.some((value) => value != null && (!Number.isFinite(value) || value < 0))) {
         throw new Error("invalid team credential terminal cost usage");
     }
-    const source = "team_credential_external_terminal";
+    const source = TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE;
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,
         resourceId: params.authority.resourceId,

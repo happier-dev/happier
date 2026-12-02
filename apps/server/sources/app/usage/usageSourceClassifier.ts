@@ -1,6 +1,9 @@
+export const TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE = "team_credential_admission";
+export const TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE = "team_credential_external_terminal";
+
 export const TEAM_CREDENTIAL_ONLY_USAGE_SOURCES = Object.freeze([
-    "team_credential_admission",
-    "team_credential_external_terminal",
+    TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+    TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE,
 ] as const);
 
 export function isTeamCredentialOnlyUsageSource(source: string | null): boolean {
@@ -19,7 +22,7 @@ export type TeamCredentialUsageObservationClass =
 export function classifyTeamCredentialUsageObservationSource(
     source: string | null,
 ): TeamCredentialUsageObservationClass {
-    if (source === "team_credential_admission") return "request_admission";
-    if (source === "team_credential_external_terminal") return "external_terminal";
+    if (source === TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE) return "request_admission";
+    if (source === TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE) return "external_terminal";
     return "agent_observed";
 }
