@@ -12,7 +12,7 @@ vi.mock('@/api/session/sockets', async importOriginal => ({
   createUserScopedSocketConnection: sockets.connect,
 }));
 
-import { acquireRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, type RunFollowAvailability } from './accountEncryptionCurrentnessObservation';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -133,14 +133,12 @@ describe('requester Account follow observation wakes', () => {
     const observation = acquireRequesterAccountEncryptionCurrentness({
       accountId: 'account-full-follow-page', token: 'token-full-follow-page', serverBaseUrl: 'http://home.test',
     });
-    const machines: string[] = [];
-    const release = observation.subscribeRunFollowAvailability(change => {
-      if (change.kind === 'machine') machines.push(change.machineId);
-    });
+    const availability: RunFollowAvailability[] = [];
+    const release = observation.subscribeRunFollowAvailability(change => { availability.push(change); });
     try {
       await vi.waitFor(() => expect(socket).toBeDefined());
       socket!.trigger('connect');
-      await vi.waitFor(() => expect(machines).toEqual(['target-machine']));
+      await vi.waitFor(() => expect(availability).toEqual([{ kind: 'machine', machineId: 'target-machine' }]));
       expect(pages).toEqual([0, 2]);
     } finally {
       release();
