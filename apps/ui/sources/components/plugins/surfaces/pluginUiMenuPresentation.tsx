@@ -10,11 +10,9 @@ import { Avatar, Icon, TaskStatusGlyph, HappierStatusDot, Text } from '@happier-
 
 type PopoverInput = Parameters<PluginUiPresentationHost['renderPopover']>[0];
 type MenuInput = PopoverInput & Readonly<{ menu: NonNullable<PopoverInput['menu']> }>;
+type MenuProjectionInput = Pick<MenuInput['menu'], 'items' | 'groups' | 'radioGroups' | 'keepOpen'>;
 
-/** Data projection only: DropdownMenu retains all submenu interaction, dismissal and phone push state. */
-export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: MenuInput; controls?: PluginSurfaceActionControls }>): React.ReactElement {
-    const theme = useHappierUiTheme();
-    const menu = input.menu;
+function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme: ReturnType<typeof useHappierUiTheme>) {
     const source = resolveHappierMenuContent(menu);
     const allItems: MenuItem[] = [];
     const collect = (items: readonly MenuItem[]) => {
@@ -30,7 +28,7 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
         id: item.id,
         title: item.label,
         subtitle: item.subtitle,
-        disabled: item.disabled || Boolean(item.action && !controls),
+        disabled: item.disabled || Boolean(item.action && !canCommitActions),
         destructive: item.destructive,
         category,
         ...(item.taskStatus !== undefined ? { icon: <TaskStatusGlyph category={item.taskStatus} /> }
@@ -71,7 +69,19 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
         ...source.ungroupedEntries.map(entry => project(entry.item)),
         ...source.groups.flatMap(group => group.entries.map(entry => project(entry.item, group.accessibilityLabel))),
     ];
-    // The menu's own search field, keyboard and filtering (the same match the package uses) serve a searchable menu.
+    return { items, allItems, separateCategories: source.groups.length > 0 };
+}
+
+/** Data projection only: DropdownMenu retains search, dismissal and submenu interaction. */
+export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: MenuInput; controls?: PluginSurfaceActionControls }>): React.ReactElement {
+    const theme = useHappierUiTheme();
+    const menu = input.menu;
+    const { items: menuItems, groups, radioGroups, keepOpen } = menu;
+    const canCommitActions = controls !== undefined;
+    const { items, allItems, separateCategories } = React.useMemo(
+        () => projectMenu({ items: menuItems, groups, radioGroups, keepOpen }, canCommitActions, theme),
+        [menuItems, groups, radioGroups, keepOpen, canCommitActions, theme],
+    );
     return <DropdownMenu open={input.open} onOpenChange={open => { if (!open) input.onRequestClose(); }}
         trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search}
         {...(menu.search?.placeholder === undefined ? {} : { searchPlaceholder: menu.search.placeholder })} matchTriggerWidth={input.width === 'anchor'}
@@ -81,7 +91,7 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
         {...(input.sheet ? { popoverPhonePresentation: 'sheet' as const } : {})}
         showCategoryTitles={menu.showGroupLabels}
         // A named group is its own section, parted from the rows above it as the package's Menu draws it (R16-D6).
-        separateCategories={source.groups.length > 0}
+        separateCategories={separateCategories}
         onSelect={id => {
             const item = allItems.find(item => item.id === id);
             if (item?.action) {

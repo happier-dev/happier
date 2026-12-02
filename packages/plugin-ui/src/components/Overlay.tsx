@@ -931,10 +931,12 @@ function bindMenuActionItems(
   });
 }
 
+const EMPTY_MENU_INPUTS = [] as const;
+
 function MenuPresentation({
-  items: ungroupedItems = [],
-  groups = [],
-  radioGroups = [],
+  items: ungroupedItems = EMPTY_MENU_INPUTS,
+  groups = EMPTY_MENU_INPUTS,
+  radioGroups = EMPTY_MENU_INPUTS,
   showGroupLabels = false,
   search: requestedSearch,
   onSelect,

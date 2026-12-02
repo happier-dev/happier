@@ -519,6 +519,58 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         });
     });
 
+    it('does not normalize an unchanged menu choice source when the controlled query changes', async () => {
+        let sourceIdReads = 0;
+        const rows = [
+            { id: 'report', label: 'Fix broken reports', subtitle: 'TRI-135' },
+            { id: 'sync', label: 'Review sync errors', subtitle: 'TRI-246' },
+        ].map(row => ({
+            ...row,
+            get id() {
+                sourceIdReads++;
+                return row.id;
+            },
+        }));
+        const onSelect = vi.fn();
+        const trigger = await renderDropdown(<PlainMenuHarness component={Menu} onSelect={onSelect}
+            searchItems={() => rows} />, 'plugin-plain');
+        await act(async () => { dispatchPointerPress(trigger); await waitForPopoverCommit(); });
+        const option = (id: string) => document.querySelector<HTMLElement>(`[data-testid="dropdown-option-${id}"]`);
+        await vi.waitFor(() => expect(option('report')).not.toBeNull());
+        expect(option('sync')).not.toBeNull();
+        expect(sourceIdReads).toBeGreaterThan(0);
+
+        const search = document.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
+        const applyQuery = async (value: string) => {
+            sourceIdReads = 0;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, value);
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        // Access to an original row's ID detects validation and normalization without mocking either.
+        await applyQuery('no such blocker');
+        expect(option('report')).toBeNull();
+        expect(option('sync')).toBeNull();
+        expect(sourceIdReads).toBe(0);
+
+        await applyQuery('broken reports');
+        expect(option('report')).not.toBeNull();
+        expect(option('sync')).toBeNull();
+        expect(sourceIdReads).toBe(0);
+
+        await applyQuery('TRI-246');
+        expect(option('report')).toBeNull();
+        expect(option('sync')).not.toBeNull();
+        expect(sourceIdReads).toBe(0);
+
+        await act(async () => {
+            search.focus();
+            search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        await vi.waitFor(() => expect(onSelect).toHaveBeenCalledExactlyOnceWith('sync', expect.anything()));
+    });
+
     it('lets the public menu owner supply search results absent from its loaded rows', async () => {
         const onSelect = vi.fn();
         const trigger = await renderDropdown(<PlainMenuHarness component={Menu} onSelect={onSelect}
@@ -535,6 +587,68 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         await vi.waitFor(() => expect(document.querySelector('[data-testid="dropdown-option-remote"]')).not.toBeNull());
         await act(async () => { document.querySelector<HTMLElement>('[data-testid="dropdown-option-remote"]')!.click(); });
         await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith('remote', expect.anything()));
+    });
+
+    it('updates controlled radio checks and uses the current menu Action binding after search', async () => {
+        const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+        const { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+        const lifetime = new AbortController();
+        const sessionList = vi.fn(async () => ({ sessions: [] }));
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({ sessionList }), 'account-a');
+        const controls = createPluginSurfaceActionControls({
+            pluginId: 'acme.test', surfaceId: 'menu-search',
+            hostAction: { execute: executor.execute, context: { serverId: 'home-a' } },
+            signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+        });
+        const context = createSurfaceContext();
+        const hostApi = createHostApiStub(context);
+        const host = createPluginUiPrivatePresentationHost(undefined, { actionControls: controls });
+        const originalPreparation = vi.fn(() => null);
+        const prepare = vi.fn((_id: string, _options: Readonly<{ signal: AbortSignal }>) => ({ input: { limit: 1 } }));
+        const onSettled = vi.fn();
+        const makeRows = (prepareAction: typeof prepare | typeof originalPreparation) => [
+            { id: 'mine', label: 'Mine', kind: 'radio' as const, radioGroupId: 'scope' },
+            { id: 'everyone', label: 'Everyone', kind: 'radio' as const, radioGroupId: 'scope' },
+            { id: 'sessions', label: 'Load sessions', action: { action: 'session.list' as const, prepare: prepareAction, onSettled } },
+        ];
+        const initialRows = makeRows(originalPreparation);
+        const updatedRows = makeRows(prepare);
+        function AuthorMenu({ rows, selectedId }: { rows: ReturnType<typeof makeRows>; selectedId: string }) {
+            const [open, setOpen] = React.useState(true);
+            const [query, setQuery] = React.useState('');
+            const radioGroups = React.useMemo(() => [{ id: 'scope', accessibilityLabel: 'Scope', selectedId }], [selectedId]);
+            return <PluginUiProvider hostApi={hostApi} context={context}>
+                <PluginUiPresentationHostProviderInternal host={host}>
+                    <Menu open={open} onOpenChange={setOpen} trigger="More" triggerAccessibilityLabel="More"
+                        items={rows} radioGroups={radioGroups}
+                        search={{ value: query, onValueChange: setQuery }} onSelect={() => {}} />
+                </PluginUiPresentationHostProviderInternal>
+            </PluginUiProvider>;
+        }
+        const option = (id: string) => document.querySelector<HTMLElement>(`[data-testid="dropdown-option-${id}"]`);
+        const checks = () => ['mine', 'everyone'].map(id => option(id)?.getAttribute('aria-checked'));
+
+        try {
+            await renderContent(<AuthorMenu rows={initialRows} selectedId="mine" />);
+            await vi.waitFor(() => expect(checks()).toEqual(['true', 'false']));
+            await act(async () => { root?.render(<AuthorMenu rows={initialRows} selectedId="everyone" />); });
+            expect(checks()).toEqual(['false', 'true']);
+            await act(async () => { root?.render(<AuthorMenu rows={updatedRows} selectedId="everyone" />); });
+            const search = document.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, 'sessions');
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(option('mine')).toBeNull();
+            expect(option('sessions')).not.toBeNull();
+            await act(async () => { dispatchPointerPress(option('sessions')!); });
+            await vi.waitFor(() => expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ ok: true })));
+            expect(prepare).toHaveBeenCalledExactlyOnceWith('sessions', expect.anything());
+            expect(originalPreparation).not.toHaveBeenCalled();
+            expect(sessionList).toHaveBeenCalledTimes(1);
+        } finally {
+            lifetime.abort();
+        }
     });
 
     it('pushes public submenu choices inside one phone menu and Back returns to the parent', async () => {
