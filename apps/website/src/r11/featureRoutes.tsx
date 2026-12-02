@@ -30,6 +30,7 @@ import machinesData from './data/machines.js';
 import mobileData from './data/mobile.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
+import insightsData from './data/insights.js';
 import pluginsData from './data/plugins.js';
 import profilesData from './data/profiles.js';
 import providersData from './data/providers.js';
@@ -339,6 +340,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'OpenTelemetry kept on your own machine, request capture while you build, Triage exceptions with Regressed tracking, Canary checks and scheduled deploy comparisons.',
         data: telemetryData,
+    },
+    {
+        slug: 'insights',
+        title: 'Insights — product analytics tied to deploys | Happier',
+        description:
+            'Cookieless pageviews, sources and one funnel per Environment, kept on your own Home beside your traces, with each deploy compared before and after.',
+        ogTitle: 'Product analytics tied to every deploy, on your own Home',
+        ogDescription:
+            'Cookieless pageviews and events, live traffic, click-to-filter breakdowns, funnels and automatic before-and-after deploy comparison, with agents to investigate a drop.',
+        data: insightsData,
     },
     {
         slug: 'self-hosting',

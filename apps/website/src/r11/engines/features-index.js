@@ -12,7 +12,7 @@ export const GROUPS = [
   { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'] },
   { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'] },
   { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
-  { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'self-hosting'] },
+  { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'self-hosting'] },
 ];
 
 /** The two larger doors beside the groups. */
@@ -55,6 +55,7 @@ export const FEATURES = {
   servers:             { label: 'Servers', hint: 'Set up and run the servers you own', icon: 'server', palette: 'moss', sky: 'blue', brief: `${C} § 2 + ${B} § 3`, related: ['machines', 'deployments', 'monitoring'] },
   databases:           { label: 'Databases', hint: 'The database behind your app', icon: 'database', palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
   monitoring:          { label: 'Monitoring', hint: 'Know when it breaks, hand over the evidence', icon: 'pulse', palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },
+  insights:            { label: 'Insights', hint: 'Product analytics tied to every deploy', icon: 'chart', palette: 'indigo', sky: 'blue', brief: 'R19 copy deck § 3 (.project/plans/2026-12-02-native-analytics)', related: ['telemetry', 'deployments', 'monitoring'] },
   telemetry:           { label: 'Telemetry', hint: 'Traces, logs and queries from your apps', icon: 'capture', palette: 'lagoon', sky: 'calm', brief: 'R13 Telemetry (packages/plugins/telemetry)', related: ['monitoring', 'databases', 'deployments'] },
   'self-hosting':      { label: 'Self-hosting & Homes', hint: 'Run a Personal Home or company cluster on your own infra', icon: 'server', palette: 'moss', sky: 'calm', brief: 'R11 Self-hosting', related: ['servers', 'teams', 'secrets'] },
   // Featured doors

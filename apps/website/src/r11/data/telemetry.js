@@ -639,6 +639,12 @@ export default {
           title: 'Widgets &amp; full Action parity',
           text: 'Pin App vitals, Metric or Slowest routes on Home and boards; every Telemetry read, check, comparison and Triage transition is an Action agents and the CLI can call.',
         },
+        {
+          icon: 'chart',
+          href: '/features/insights',
+          title: 'Product analytics in Insights',
+          text: 'Cookieless pageviews, sources, one funnel per Environment and a before-and-after comparison of each deploy, kept by the same collector.',
+        },
       ],
     },
 

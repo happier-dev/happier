@@ -166,5 +166,6 @@ export const DOT_ICONS = {
   factory: '<path d="M2.8 20.6V10.2l5.2 3.2v-3.2l5.2 3.2V5.2h3.4V3.2h2.8v17.4z"/><path d="M6.4 17.2h1.8M10.6 17.2h1.8M14.8 17.2h1.8"/>',
   capture: '<path d="M3.2 8V5.2a2 2 0 0 1 2-2H8M16 3.2h2.8a2 2 0 0 1 2 2V8M20.8 16v2.8a2 2 0 0 1-2 2H16M8 20.8H5.2a2 2 0 0 1-2-2V16"/><circle cx="12" cy="12" r="3.6"/>',
   heart: '<path d="M12 20.2 4.6 13a4.7 4.7 0 0 1 6.6-6.7l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.7z"/>',
+  chart: '<path d="M3 20.6h18"/><rect x="4.4" y="12.2" width="4.2" height="6.4" rx="1.3"/><rect x="9.9" y="7.6" width="4.2" height="11" rx="1.3"/><rect x="15.4" y="3.4" width="4.2" height="15.2" rx="1.3"/>',
   apps: '<rect x="3.2" y="3.2" width="7.4" height="7.4" rx="2"/><rect x="13.4" y="3.2" width="7.4" height="7.4" rx="2"/><rect x="3.2" y="13.4" width="7.4" height="7.4" rx="2"/><path d="M17.1 13.6v7M13.6 17.1h7"/>',
 };
