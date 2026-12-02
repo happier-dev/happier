@@ -19,11 +19,12 @@ async function setup(failProjection?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-frontier-')); roots.push(root);
   const file = join(root, 'native.jsonl');
   await writeFile(file, line('first', 10));
-  const read = (cursor?: string, changedFiles?: readonly string[]) => {
+  const read = (cursor?: string, changedFiles?: readonly string[], maxSerializedBytes?: number) => {
     const observation = changedFiles === undefined ? {} : { changedFiles };
     return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
     invocation: {
       ...observation,
+      ...(maxSerializedBytes === undefined ? {} : { maxSerializedBytes }),
       signal: new AbortController().signal,
       managedEndpointRead: unavailableService,
       exec: {
@@ -118,4 +119,51 @@ it('stats only the witnessed JSONL append after an initial inventory census', as
   expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: {
     complete: false, reason: 'native_source_history_unavailable',
   } } });
+});
+
+it('sizes bounded appends without re-encoding the retained inventory for each record', async () => {
+  const { root, file, read } = await setup();
+  await Promise.all(Array.from({ length: 499 }, (_, index) =>
+    writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10))));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const ids = Array.from({ length: 20 }, (_, index) => `append-${index}`);
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+
+  const stringify = JSON.stringify;
+  let serializedBytes = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    const serialized = stringify(value);
+    if (serialized !== undefined) serializedBytes += Buffer.byteLength(serialized);
+    return serialized;
+  });
+  const result = await read(initial.value.nextCursor, [file], 1024 * 1024).finally(() => spy.mockRestore());
+
+  expect(result).toEqual(await read(initial.value.nextCursor, [file]));
+  expect(result.ok && result.value.outcome === 'advanced' && result.value.observations.map(row => row.inferenceId)).toEqual(ids);
+  // One census and a constant number of result encodes are allowed per page.
+  expect(serializedBytes).toBeLessThan(4 * Buffer.byteLength(stringify(result)));
+});
+
+it('fits bounded pages and resumes exactly at the first unread multibyte observation', async () => {
+  const { file, read } = await setup();
+  const ids = Array.from({ length: 12 }, (_, index) => `append-${index}-発行-🗃`);
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+  const all = await read();
+  if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const budget = Buffer.byteLength(JSON.stringify(all)) - 1;
+  const first = await read(undefined, undefined, budget);
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected a bounded accounting page');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(first.value.observations).toHaveLength(all.value.observations.length - 1);
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(budget);
+  const resumed = await read(first.value.nextCursor, undefined, budget);
+  expect(resumed).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', coverage: { complete: true }, observations: [{ inferenceId: ids.at(-1) }],
+  } });
+  if (resumed.ok && resumed.value.outcome === 'advanced') {
+    expect([...first.value.observations, ...resumed.value.observations]).toEqual(all.value.observations);
+    expect(resumed.value.nextCursor).toBe(all.value.nextCursor);
+  }
+  expect(await read(undefined, undefined, 1)).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
 });

@@ -29,6 +29,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 function hash(value: string): string { return createHash('sha256').update(value).digest('base64url'); }
+function jsonBytes(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)); }
 function encode(cursor: Cursor): string { return Buffer.from(JSON.stringify(cursor)).toString('base64url'); }
 function decode(raw: string): Cursor | null {
   try {
@@ -150,11 +151,13 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   const observations: AgentExternalSessionAccountingObservation[] = [];
   let changed = !previous;
   let partial = false;
-  const result = (pagePending = false) => ok({ outcome: 'advanced', observations, nextCursor: encode(cursor),
-    coverage: { complete: !cursor.incomplete && !partial && !pagePending,
-      ...(cursor.incomplete ? { reason: cursor.incompleteReason ?? 'unrecognized_accounting_record' } : partial ? { reason: 'partial_appended_record' } : pagePending ? { reason: 'reading' } : {}) } });
-  const fits = (value: unknown) => params.invocation.maxSerializedBytes === undefined
-    || Buffer.byteLength(JSON.stringify(value)) <= params.invocation.maxSerializedBytes;
+  const budget = params.invocation.maxSerializedBytes;
+  const advanced = (nextCursor: string, rows: readonly AgentExternalSessionAccountingObservation[], pagePending: boolean) =>
+    ok({ outcome: 'advanced', observations: rows, nextCursor,
+      coverage: { complete: !cursor.incomplete && !partial && !pagePending,
+        ...(cursor.incomplete ? { reason: cursor.incompleteReason ?? 'unrecognized_accounting_record' } : partial ? { reason: 'partial_appended_record' } : pagePending ? { reason: 'reading' } : {}) } });
+  const result = (pagePending = false) => advanced(encode(cursor), observations, pagePending);
+  const fits = (value: unknown) => budget === undefined || jsonBytes(value) <= budget;
   try {
     type File = { path: string; key: string; info?: Stats };
     let files: File[] | undefined;
@@ -220,6 +223,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       })();
       stateReads.set(canonical, read); return read;
     } };
+    // Count the contents of the files object and observations array, excluding their brackets.
+    let fileBytes = budget === undefined ? 0 : jsonBytes(cursor.files) - 2;
+    let observationBytes = 0;
     for (const { path, key, info: observedInfo } of files) {
       const interrupted = getAgentExternalSessionsInvocationFailure(params.invocation); if (interrupted) return interrupted;
       const info = observedInfo ?? await stat(path); const prior = cursor.files[key];
@@ -237,34 +243,51 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       changed = true;
       const frontier: Frontier = { identity: identity(info), size: info.size, mtime: info.mtimeMs, offset: prior?.offset ?? 0, state: { ...prior?.state },
         ...(prior?.lastRecord ? { lastRecord: prior.lastRecord } : {}) };
+      let frontierBytes = 0;
+      if (budget !== undefined) {
+        frontierBytes = jsonBytes(frontier);
+        if (!prior) fileBytes += jsonBytes(key) + 1 + (fileBytes === 0 ? 0 : 1);
+        fileBytes += frontierBytes - (prior ? jsonBytes(prior) : 0);
+      }
       cursor.files[key] = frontier;
       if (frontier.offset === info.size) continue;
       for await (const item of completeRecords(path, frontier.offset, info.size, params.invocation.signal, () => { partial = true; })) {
-          const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
-            const oldState = params.invocation.maxSerializedBytes === undefined ? frontier.state : { ...frontier.state };
-            const oldOffset = frontier.offset; const oldIncomplete = cursor.incomplete; const oldReason = cursor.incompleteReason;
-            const oldWitness = frontier.lastRecord;
-            let projection: AgentAccountingJsonlProjection = { state: frontier.state, observations: [] };
-            if (item.malformed) projection = { state: frontier.state, observations: [], incomplete: true };
-            else if (item.value !== null) {
-              projection = await params.projectRecord(item.value, frontier.state, path, item.offset, context);
-            }
-            frontier.state = projection.state; frontier.offset = item.endOffset;
-            if (item.hash) frontier.lastRecord = { start: item.offset, end: item.endOffset, hash: item.hash };
-            cursor.incomplete ||= projection.incomplete === true;
-            if (projection.incompleteReason) cursor.incompleteReason = projection.incompleteReason;
-            observations.push(...projection.observations);
-            if (params.invocation.maxSerializedBytes !== undefined && !fits(result(true))) {
-              observations.splice(observations.length - projection.observations.length);
-              frontier.state = oldState; frontier.offset = oldOffset; cursor.incomplete = oldIncomplete;
-              frontier.lastRecord = oldWitness;
-              cursor.incompleteReason = oldReason;
-              // A budget pause is ready work, unlike an unchanged partial tail.
-              frontier.size = oldOffset;
-              const page = result(true);
-              return fits(page) && (observations.length > 0 || oldOffset > (prior?.offset ?? 0))
-                ? page : createAgentExternalSessionsProducerOverflowFailure('Accounting record or source frontier exceeds the admitted result budget.');
-            }
+        const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
+        const oldState = budget === undefined ? frontier.state : { ...frontier.state };
+        const oldOffset = frontier.offset; const oldIncomplete = cursor.incomplete; const oldReason = cursor.incompleteReason;
+        const oldWitness = frontier.lastRecord;
+        let projection: AgentAccountingJsonlProjection = { state: frontier.state, observations: [] };
+        if (item.malformed) projection = { state: frontier.state, observations: [], incomplete: true };
+        else if (item.value !== null) {
+          projection = await params.projectRecord(item.value, frontier.state, path, item.offset, context);
+        }
+        frontier.state = projection.state; frontier.offset = item.endOffset;
+        if (item.hash) frontier.lastRecord = { start: item.offset, end: item.endOffset, hash: item.hash };
+        cursor.incomplete ||= projection.incomplete === true;
+        if (projection.incompleteReason) cursor.incompleteReason = projection.incompleteReason;
+        if (budget !== undefined && projection.observations.length > 0) {
+          observationBytes += jsonBytes(projection.observations) - 2 + (observations.length === 0 ? 0 : 1);
+        }
+        observations.push(...projection.observations);
+        if (budget === undefined) continue;
+
+        const nextFrontierBytes = jsonBytes(frontier);
+        fileBytes += nextFrontierBytes - frontierBytes;
+        frontierBytes = nextFrontierBytes;
+        // Base64url is unpadded and its alphabet needs no JSON escaping.
+        const cursorBytes = jsonBytes({ ...cursor, files: {} }) + fileBytes;
+        const pageBytes = jsonBytes(advanced('', [], true)) + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
+        if (pageBytes <= budget) continue;
+
+        observations.splice(observations.length - projection.observations.length);
+        frontier.state = oldState; frontier.offset = oldOffset; cursor.incomplete = oldIncomplete;
+        frontier.lastRecord = oldWitness;
+        cursor.incompleteReason = oldReason;
+        // A budget pause is ready work, unlike an unchanged partial tail.
+        frontier.size = oldOffset;
+        const page = result(true);
+        return fits(page) && (observations.length > 0 || oldOffset > (prior?.offset ?? 0))
+          ? page : createAgentExternalSessionsProducerOverflowFailure('Accounting record or source frontier exceeds the admitted result budget.');
       }
       const after = await stat(path);
       if (identity(after) !== frontier.identity) return ok({ outcome: 'source_replaced' });
