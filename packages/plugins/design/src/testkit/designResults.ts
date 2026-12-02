@@ -3,7 +3,7 @@
  * (three variants of one screen) and the "Checkout flow" result (flow › step › state › case, in two variants).
  * Built through the real import path and schema.
  */
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import {

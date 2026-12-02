@@ -8,11 +8,11 @@ describe('Design media acquisition', () => {
         const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const refusal = Object.assign(new Error('Path escaped its root'), { code: 'plugin_fs_path_denied' });
         const readFile = vi.fn().mockResolvedValueOnce(bytes).mockRejectedValueOnce(refusal);
-        const fileSystem = { readFile };
-        const asset = await readDesignWorkspaceImage(fileSystem, { path: 'media/logo.png', mime: 'image/png' });
+        const services = { fs: { readFile } };
+        const asset = await readDesignWorkspaceImage(services, { path: 'media/logo.png', mime: 'image/png' });
         expect(readFile).toHaveBeenCalledWith({ root: 'workspace', relativePath: 'media/logo.png' }, undefined);
         expect(asset.bytes).toEqual(bytes);
-        await expect(readDesignWorkspaceImage(fileSystem, { path: '../outside.png', mime: 'image/png' })).rejects.toBe(refusal);
+        await expect(readDesignWorkspaceImage(services, { path: '../outside.png', mime: 'image/png' })).rejects.toBe(refusal);
     });
 
     it('keeps WOFF2 subsets and their descriptors available without a font request on reopen', async () => {

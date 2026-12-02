@@ -9,6 +9,8 @@ import type { PluginOperationAvailability } from '../availability.js';
 import type { BackgroundServicesService } from '../backgroundServices.js';
 export type { BackgroundServiceDemandHandle, BackgroundServicesService } from '../backgroundServices.js';
 import type { ActionsService } from '../actions/service.js';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { CanvasEditDecisionInputV1, DocEditDecisionResultV1, PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { ComposerContentService } from './composerContent.js';
 import type { InteractionsService } from '../interactions.js';
@@ -344,6 +346,7 @@ export type PluginServiceId =
     | 'settings'
     | 'secrets'
     | 'machineConnectorSecrets'
+    | 'decideCanvasEditProposal'
     | 'events'
     | 'http'
     | 'healthChecks'
@@ -386,10 +389,18 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
         Readonly<{ path: string }>): Promise<string | undefined>;
 }>;
 
+/** Settles a committed proposal through the present person's keyholding Artifact host. */
+export type DecideCanvasEditProposalService = (
+    input: CanvasEditDecisionInputV1,
+    prepare: PrepareCanvasEditCandidateV1,
+) => Promise<DocEditDecisionResultV1 | ActionExecuteFailure>;
+
 export interface PluginServices {
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
     readonly machineConnectorSecrets?: MachineConnectorSecretsService;
+    /** Bound only on Account Action invocation by the keyholding host. */
+    readonly decideCanvasEditProposal?: DecideCanvasEditProposalService;
     readonly logger: LoggerService;
     readonly backgroundServices: BackgroundServicesService;
     readonly storage: StorageService;

@@ -1,4 +1,4 @@
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
 

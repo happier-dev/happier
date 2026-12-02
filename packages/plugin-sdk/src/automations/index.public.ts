@@ -1,3 +1,17 @@
+export {
+    document,
+    formatWorkflowDefinitionRefV1,
+    input,
+    literal,
+    parseWorkflowLiteralEngineSelectionV1,
+    result,
+} from './workflowAuthoring.js';
+export {
+    WorkflowDirectRunAdmissionIdV1Schema,
+    WorkflowRunIdV1Schema,
+} from './workflowRuns.js';
+export type { WorkflowRunSummaryV1 } from './workflowRuns.js';
+
 export type { AutomationIdV1 } from '../automations.js';
 export type { AutomationSubjectV1, AutomationSubjectKind } from '../automations.js';
 export type { PluginSubjectKindContributionV1, PluginSubjectProjectionV1, PluginSubjectKindListInputV1, PluginSubjectKindListResultV1 } from '../automations.js';

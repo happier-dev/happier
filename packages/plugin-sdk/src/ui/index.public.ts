@@ -1,3 +1,11 @@
+export { classifyAccountActorLabelV1 } from './accountDisplay.js';
+export {
+    compositeThemeColor,
+    parseThemeColorValue,
+    themeContrastRatio,
+    themeRelativeLuminance,
+} from './themeColor.js';
+
 export { FailureAgentActionV1Schema, FailureActionOutcomeV1Schema, FailureActionPlacementV1Schema, FailureActionPlacementReasonV1Schema } from './publicContract.js';
 export type { FailureActionOutcome, FailureActionPlacement, FailureAgentAction } from './publicContract.js';
 export { THEME_SURFACE_REGISTRY, themeSurfaceDataSet, isThemeSurfaceAddress, getThemeSurfacePaintMap, getThemeSurfaceReference } from './themeSurfaceRegistry.js';

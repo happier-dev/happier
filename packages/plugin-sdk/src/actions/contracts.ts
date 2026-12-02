@@ -1,7 +1,5 @@
 import type { CurrentUiContextSnapshotV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import type { CanvasEditDecisionInputV1, DocEditDecisionResultV1, PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 export { databaseActionMetadata, databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
 export { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
@@ -21,6 +19,7 @@ import type { PluginAccountStorageScope } from '../storage.js';
 import type { TargetedContributionsService } from '../services/targetedContributions.js';
 import type { Disposable } from '../lifecycle.js';
 import type { ScopedSettingsService } from '../services/core.js';
+import type { DecideCanvasEditProposalService } from '../services/index.js';
 import type { HttpService } from '../services/io.js';
 import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
@@ -109,7 +108,7 @@ export type PluginAccountActionContext = Readonly<{
     ui?: PluginClientActionUi;
     services: Readonly<{
         /** The present person's keyholding Artifact host settles the committed proposal. */
-        decideCanvasEditProposal?: (input: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1) => Promise<DocEditDecisionResultV1 | ActionExecuteFailure>;
+        decideCanvasEditProposal?: DecideCanvasEditProposalService;
         /** Invocation-bound connector sink; the host captures the controller, receiver and operation. @realm cli */
         machineConnectorSecrets?: MachineConnectorSecretsService;
         /** Privately admitted managed-resource byte custody; native file APIs may be unavailable. */

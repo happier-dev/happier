@@ -237,6 +237,7 @@ export type { PluginMachineMaterializationRefV1 } from './invocation.js';
 export type { PluginOperationAvailability } from './availability.js';
 export type { PluginPath } from './services/io.js';
 export type { PluginReference } from './identity.js';
+export type { DecideCanvasEditProposalService } from './services/index.js';
 export type { PluginRemediationData } from './availability.js';
 export type { PluginServiceId } from './services/index.js';
 export type { PluginServices } from './services/index.js';

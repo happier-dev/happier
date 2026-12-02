@@ -1,6 +1,6 @@
 import { DESIGN_PACKAGE_MIME_V1, decodeDesignPackageV1 } from './designPackageV1.js';
 import { DesignSystemV1Schema, projectDesignMarkdown, projectDesignTokensCss, resolveDesignBreakpoints } from './designSystemV1.js';
-import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBlobReferenceV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 export function readProjectDesignSystem(body: unknown, bytes?: Uint8Array) {
     let snapshot: unknown;

@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { compile } from 'css-select';
 import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';

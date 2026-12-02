@@ -21,7 +21,7 @@ describe('a frame’s width queries mean the frame’s width', () => {
     expect(rewritten).not.toMatch(/@media[^{]*width/u);
   });
 
-  it('the canvas and the render document read the same rewritten stylesheet', () => {
+  it('the canvas and the render document read the same rewritten stylesheet', async () => {
     const work = createPricingWork();
     const frame = work.frames['pricing-page']!;
     expect(frame.stylesheet).toMatch(/@media[^{]*max-width/u);
@@ -31,9 +31,10 @@ describe('a frame’s width queries mean the frame’s width', () => {
     document.body.append(host);
     const renderer = attachDesignFrameRenderer(host, {});
     renderer.render({ frame, width: 390, height: 844, tokens: {} });
-    const sheets = [...host.shadowRoot!.querySelectorAll('style')].map((style) => style.textContent ?? '').join('\n');
-    expect(sheets).toContain('@container (max-width');
-    expect(sheets).not.toMatch(/@media[^{]*max-width/u);
+    const sheet = host.shadowRoot!.querySelector<HTMLLinkElement>('link[data-sc-frame-css]')!;
+    const css = await (await fetch(sheet.href)).text();
+    expect(css).toContain('@container (max-width');
+    expect(css).not.toMatch(/@media[^{]*max-width/u);
     renderer.dispose();
     host.remove();
   });

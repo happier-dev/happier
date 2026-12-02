@@ -4,9 +4,9 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
-import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
@@ -14,10 +14,7 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
-import { mountDesignPage } from './mountDesignPage.js';
-
-const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
-vi.mock('@happier-dev/plugin-sdk/ui/client', () => ({ createPluginUiRenderContext: renderContext }));
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 
 it('does not subscribe to the mounted renderer in Session Details before Work opens', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -46,13 +43,11 @@ it('does not subscribe to the mounted renderer in Session Details before Work op
     };
     const context = { surface, signal: lifetime.signal, hostApi: { executeAction },
         [PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY]: { subscribe, send: posted } };
-    renderContext.mockResolvedValue(context);
-    await act(mountDesignPage);
+    await act(() => mountDesignPageFixture(context));
     expect(root.querySelector('#status')?.textContent).toContain('Open a Design work');
     expect(subscribe).not.toHaveBeenCalled();
 
-    renderContext.mockResolvedValue({ ...context, launchInput: { artifactId: 'work' } });
-    await act(mountDesignPage);
+    await act(() => mountDesignPageFixture({ ...context, launchInput: { artifactId: 'work' } }));
     expect(subscribe).toHaveBeenCalledOnce();
     expect(posted).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ready' }));
     await act(async () => lifetime.abort());
@@ -120,14 +115,13 @@ it('sends a media-bearing Studio edit through the same revision-bound Action as 
         if (id === DESIGN_ACTION_IDS.edit) return runEdit(input);
         throw new Error(id);
     });
-    renderContext.mockResolvedValue({
+    await act(() => mountDesignPageFixture({
         [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
             kind: 'available', acquireTransport: async () => ({ request }),
         },
         surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' }, accountScope },
         subPath: 'work/work', signal: lifetime.signal, hostApi: { executeAction },
-    });
-    await act(mountDesignPage);
+    }));
     await runEdit({ ref, expectedRevision: revision, frameId: checkout.frameId, expectedFrameRevision: checkout.frameRevision,
         mutationId: 'other-editor', operations: [{ op: 'set_text', nodeId: checkoutTextId, text: 'Remote checkout' }] });
     const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
@@ -182,12 +176,11 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
         if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         throw new Error(id);
     });
-    renderContext.mockResolvedValue({
+    await mountDesignPageFixture({
         surface: { mount: { kind: 'page' }, target: { kind: 'session', sessionId: 'session', project: { projectKey: 'project' } },
             accountScope: { serverId: 'home', accountId: 'owner' } },
         signal: lifetime.signal, hostApi: { executeAction },
     });
-    await mountDesignPage();
     expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.list]);
     const [first, second] = root.querySelectorAll<HTMLButtonElement>('#works button');
     await act(async () => first!.click());
@@ -226,13 +219,12 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
         if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         throw new Error(id);
     });
-    renderContext.mockResolvedValue({
+    await act(() => mountDesignPageFixture({
         surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' },
             accountScope: { serverId: 'home', accountId: 'owner' } },
         subPath: 'work/original', signal: lifetime.signal,
         hostApi: { executeAction, replacePageLocation: async () => {} },
-    });
-    await act(mountDesignPage);
+    }));
     async function importFigma() {
         const input = root.querySelector<HTMLInputElement>('input[type=file]')!;
         Object.defineProperty(input, 'files', { value: [{ name: 'design.json', text: async () => '{}' }], configurable: true });

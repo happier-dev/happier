@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { projectDesignPromptText } from '../../artifacts/projectDesignPrompt.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';

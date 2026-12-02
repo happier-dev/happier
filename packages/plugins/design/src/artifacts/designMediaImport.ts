@@ -1,7 +1,7 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 

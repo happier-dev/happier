@@ -1,3 +1,52 @@
+export {
+    PROJECT_SOURCE_READ_ACTION_ID_V1,
+    PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+    REGISTRY_ITEMS_LIST_ACTION_ID_V1,
+    REGISTRY_SOURCE_CREATE_ACTION_ID_V1,
+    REGISTRY_SOURCE_DETECT_ACTION_ID_V1,
+    SESSION_BOARD_ACTION_IDS_V1,
+    SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+    WORKFLOW_RUN_GET_ACTION_ID_V1,
+    WORKFLOW_RUN_START_ACTION_ID_V1,
+} from './hostActionIds.js';
+export {
+    CanvasCommentAskAgentInputV1Schema,
+    CanvasCommentListInputV1Schema,
+    CanvasCommentReplyInputV1Schema,
+    CanvasEditDecisionInputV1Schema,
+    CanvasEditProposeInputV1Schema,
+    DocEditDecisionResultV1Schema,
+    prepareCanvasDiscussionMutationV1,
+} from './canvasCollaboration.js';
+export type { PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
+export {
+    DiscussionCreateResultV1Schema,
+    DiscussionListResultV1Schema,
+    DiscussionMessageRefV1Schema,
+    DiscussionPostResultV1Schema,
+    DiscussionReadResultV1Schema,
+} from './discussion.js';
+export type { DiscussionOpenedMessageV1, DiscussionReadInputV1 } from './discussion.js';
+export {
+    ProjectDesignBreakpointsV1Schema,
+    ProjectDesignSystemAttachmentV1Schema,
+    ProjectSourceV1Schema,
+    ProjectsListOutputV1Schema,
+    WorkspaceAddressV1Schema,
+} from './projects.js';
+export type {
+    ProjectDesignSystemAttachmentV1,
+    ProjectSourceV1,
+    ProjectsListOutputV1,
+    QualifiedProjectKeyV1,
+    WorkspaceAddressV1,
+} from './projects.js';
+export { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from './registry.js';
+export {
+    WorkflowRunGetResultV1Schema,
+    WorkflowRunWaitResultV1Schema,
+} from './workflowRuns.js';
+
 export { pluginActionDeclarationIsReadOnlyForInput } from './service.js';
 export type { ActionContract } from './service.js';
 export { SavedHealthAlertTestResultSchema } from './notificationTest.js';

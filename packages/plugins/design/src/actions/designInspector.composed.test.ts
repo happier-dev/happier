@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActions } from './designActions.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';

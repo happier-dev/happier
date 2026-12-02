@@ -2,11 +2,11 @@ import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import type { BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol/browser/context/v1';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import type { BrowserScreenshotMediaReferenceV1 } from '@happier-dev/plugin-sdk/browser';
 import { RenderStyleObservationV1Schema, type MountedRenderRequestV1, type MountedRenderResponseV1,
-    type RenderStyleObservationResultV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+    type RenderStyleObservationResultV1 } from '@happier-dev/plugin-sdk/ui/client';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
@@ -65,7 +65,7 @@ function failure(code: string, message: string, cleanupFailed?: true): never {
 
 async function compileFrame(snapshot: OpenedDesignSnapshot, requested: RenderTarget) {
     const { artifact, bytes } = snapshot;
-    if (artifact.artifactId !== requested.ref.artifactId || !sameStrictJsonValue(artifact.revision, requested.revision)) {
+    if (artifact.artifactId !== requested.ref.artifactId || !pluginJsonValuesEqual(artifact.revision, requested.revision)) {
         failure('stale_renderer', 'The exact Design Artifact revision is unavailable.');
     }
     const { work, media } = decodeDesignWorkContent(artifact, bytes);

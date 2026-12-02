@@ -1,11 +1,14 @@
-import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
-import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/contributions/workflowDeclarationV1';
-import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
-import { document, input, literal, result } from '@happier-dev/protocol/workflows/builtins/definitionParts';
+import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
+import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
+import { document, input, literal, result } from '@happier-dev/plugin-sdk/automations';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
 import { DesignPanelCandidateSchema, DesignPanelCritiqueSchema, designPanelJsonSchema } from './designPanelResults.js';
+
+type DesignPanelBoardItem = Extract<PluginActionInputById['session.board.item.upsert'], { item: unknown }>['item'];
+type DesignPanelWidgetInstance = Extract<DesignPanelBoardItem['source'], { kind: 'widget' }>['instance'];
 
 export function designPanelPublication(runId: string, session: { serverId: string; sessionId: string }) {
     return {
@@ -17,7 +20,7 @@ export function designPanelPublication(runId: string, session: { serverId: strin
                 session: { kind: 'value', value: { serverId: session.serverId, sessionId: session.sessionId } },
                 panelRunId: { kind: 'value', value: runId },
             },
-        } satisfies WidgetInstanceV1 },
+        } satisfies DesignPanelWidgetInstance },
     };
 }
 

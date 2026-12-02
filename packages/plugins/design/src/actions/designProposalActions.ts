@@ -1,8 +1,8 @@
 import { parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
-    type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+    type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';

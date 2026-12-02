@@ -1,3 +1,35 @@
+export { openZipEntriesV1 } from './zipEntries.js';
+export {
+    ArtifactBlobReferenceV1Schema,
+    ArtifactDocumentV1Schema,
+    ArtifactRevisionV1Schema,
+    CanvasArtifactRefV1Schema,
+    CanvasDesignIdV1Schema,
+    CanvasEditOperationV1Schema,
+    CanvasInsertLayersV1Schema,
+    CanvasLayerElementV1Schema,
+    CanvasLayerTextV1Schema,
+    CanvasLayerTreeV1Schema,
+    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+    DESIGN_WORK_ARTIFACT_KIND_V1,
+} from './artifacts.js';
+export type {
+    ArtifactRevisionV1,
+    CanvasEditOperationV1,
+    CanvasNodeRefV1,
+} from './artifacts.js';
+export {
+    DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    readDesignMdDocumentV1,
+} from './registrySources.js';
+export type {
+    RegistryItemSummaryV1,
+    RegistryListPageV1,
+    RegistrySourceDescriptorV1,
+} from './registrySources.js';
+
 export {
     MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1,
     MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1,

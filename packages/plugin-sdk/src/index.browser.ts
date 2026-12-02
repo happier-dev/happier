@@ -38,6 +38,7 @@ export type { ContributionSurfaceHandles } from './targetedContributionAuthoring
 export { DOCKER_ENGINE_RECIPE_REF_V1 } from './machineSetup.js';
 export type { DatabaseEngineConnectionV1 } from './databaseEngines.js';
 export type { DatabaseEnginesServiceV1 } from './databaseEngines.js';
+export type { DecideCanvasEditProposalService } from './services/index.js';
 export type { DefinePluginInput } from './definePlugin.js';
 export type { DefinedContributionPointRef } from './targetedContributionAuthoring.js';
 export type { DefinedContributionPoints } from './targetedContributionAuthoring.js';

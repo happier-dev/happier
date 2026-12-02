@@ -2,7 +2,7 @@ import { parseDocument } from 'htmlparser2';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
-import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Schema, CanvasLayerTreeV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Schema, CanvasLayerTreeV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 export const designId = CanvasDesignIdV1Schema;
 const words = (value: string) => new Set(value.split(' '));

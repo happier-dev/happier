@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { SessionInputHandoffInputV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
+import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { createDesignMixFixture, frameId, parentMessageRef, pinned, revision, selection, session, work } from '../../testkit/designMixFixture.js';

@@ -11,12 +11,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
-  DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/protocol/discussions/actions';
+  DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
+import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';

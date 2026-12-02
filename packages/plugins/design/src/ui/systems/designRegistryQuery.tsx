@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries/registryItemsV1';
-import type { RegistryListPageV1 } from '@happier-dev/protocol/registries/registryListV1';
-import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
-import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import type { RegistryItemSummaryV1 } from '@happier-dev/plugin-sdk/resources';
+import type { RegistryListPageV1 } from '@happier-dev/plugin-sdk/resources';
+import type { RegistrySourceDescriptorV1 } from '@happier-dev/plugin-sdk/resources';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignIcon } from '../editor/designIcons.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
 

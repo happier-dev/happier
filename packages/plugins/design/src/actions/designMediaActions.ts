@@ -1,9 +1,9 @@
 import { z } from 'zod/v4';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { WorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import {
     decodeDesignPackageV1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
@@ -29,7 +29,7 @@ export async function addDesignPackageMedia<T>(input: Readonly<{
     acquire(): Promise<AcquiredMedia>;
     save(bytes: Uint8Array): Promise<T>;
 }>) {
-    if (!sameStrictJsonValue(input.revision, input.expectedRevision)) conflict(input.expectedRevision, input.revision);
+    if (!pluginJsonValuesEqual(input.revision, input.expectedRevision)) conflict(input.expectedRevision, input.revision);
     const work = DesignWorkV1Schema.parse(JSON.parse(input.snapshot.snapshot));
     const added = await input.acquire();
     const assets = new Map(input.snapshot.assets);
@@ -39,7 +39,7 @@ export async function addDesignPackageMedia<T>(input: Readonly<{
     }
     const faces = [...input.snapshot.fontFaces];
     for (const face of added.faces) {
-        if (!faces.some(existing => sameStrictJsonValue(existing, face))) faces.push(face);
+        if (!faces.some(existing => pluginJsonValuesEqual(existing, face))) faces.push(face);
     }
     const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
     const snapshot = JSON.stringify({ ...work, assets: [...new Set([...work.assets, ...assetIds])] });

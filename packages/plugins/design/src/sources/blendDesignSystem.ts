@@ -1,5 +1,5 @@
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/protocol/account/settings/themeColor';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DesignSystemV1Schema, projectDesignMarkdown, projectDesignTokensCss, type DesignSystemV1, type DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { DESIGN_ASPECTS, type DesignAspectV1, type DesignEvidenceV1 } from './designEvidenceV1.js';

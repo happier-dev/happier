@@ -5,12 +5,12 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { SessionInputHandoffInputV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
-import { runSessionInputHandoffV1 } from '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1';
+import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { runSessionInputHandoffV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerAttachmentResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1';
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../src/artifacts/designPackageV1.js';
@@ -85,27 +85,26 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
             switch (id) {
                 case 'artifact.get': {
-                    const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                    const { artifactId, revision: selected } = ArtifactActionInputSchemasV1[id].parse(value);
                     if (inaccessible.has(artifactId)) throw new PluginError({ code: 'artifact_not_found', message: 'Artifact unavailable' });
-                    return ArtifactActionOutputSchemasV1[id].parse({ artifact: rows.has(artifactId) ? {
+                    const current = revisions.get(artifactId);
+                    if (!current) return ArtifactActionOutputSchemasV1[id].parse({ artifact: null });
+                    if (selected?.headerVersion !== undefined && selected.headerVersion > current.headerVersion) {
+                        throw new PluginError({ code: 'artifact_revision_unavailable', message: 'Header revision unavailable' });
+                    }
+                    const bodyVersion = selected?.bodyVersion ?? current.bodyVersion;
+                    const previous = retained.get(artifactId)?.get(bodyVersion);
+                    if (bodyVersion !== current.bodyVersion && !previous) {
+                        return ArtifactActionOutputSchemasV1[id].parse({ artifact: null });
+                    }
+                    if (previous?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, previous.bytes);
+                    return ArtifactActionOutputSchemasV1[id].parse({ artifact: {
                         artifactId, ownerAccountId: team && artifactId === 'destination' ? 'installed-owner' : accountScope.accountId,
                         access: team && artifactId === 'destination' ? 'edit' : 'owner', publicAudience: 'none',
-                        header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, revision: revisions.get(artifactId),
-                        body: JSON.stringify(rows.get(artifactId)), seq: 1, createdAt: 1, updatedAt: 1, storedSizeBytes: 1,
-                    } : null });
-                }
-                case 'artifact.revisions.list': {
-                    const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
-                    if (inaccessible.has(artifactId)) throw new PluginError({ code: 'artifact_not_found', message: 'Artifact unavailable' });
-                    const history = retained.get(artifactId);
-                    const transfer = options?.artifactBinaryTransfer?.retained;
-                    const bytes = transfer ? history?.get(transfer.bodyVersion)?.bytes : undefined;
-                    if (bytes) transfer?.opened(artifactId, bytes);
-                    return ArtifactActionOutputSchemasV1[id].parse({ artifactId, retentionCount: 10,
-                        revisions: [...(history ?? [])].map(([bodyVersion, { body }]) => ({
-                            bodyVersion, body, createdAt: 1, sizeBytes: 1,
-                        })),
-                    });
+                        header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, revision: { headerVersion: current.headerVersion, bodyVersion },
+                        body: previous?.body ?? JSON.stringify(rows.get(artifactId)),
+                        seq: 1, createdAt: 1, updatedAt: 1, storedSizeBytes: 1,
+                    } });
                 }
                 case 'artifact.access.grants.list':
                     return ArtifactAccessActionOutputSchemasV1[id].parse({

@@ -1,10 +1,10 @@
 import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
-import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
+import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
+import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { designPanelPublication, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';

@@ -1,8 +1,8 @@
 import { z } from 'zod/v4';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue } from './designMarkup.js';
 
-export { ProjectDesignBreakpointsV1Schema as DesignBreakpointsV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+export { ProjectDesignBreakpointsV1Schema as DesignBreakpointsV1Schema } from '@happier-dev/plugin-sdk/actions';
 export const DEFAULT_DESIGN_BREAKPOINTS = [1440, 390] as const;
 
 export function resolveDesignBreakpoints(work?: readonly number[], project?: readonly number[], account?: readonly number[]): readonly number[] {

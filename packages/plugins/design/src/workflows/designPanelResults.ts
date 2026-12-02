@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { PluginJsonSchemaV2Schema } from '@happier-dev/plugin-sdk/manifest';
 
 import { designId } from '../artifacts/designMarkup.js';
 

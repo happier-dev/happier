@@ -3,15 +3,15 @@ import { defineComposerAttachment, type JsonValue } from '@happier-dev/plugin-sd
 import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import {
     CanvasArtifactRefV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, type CanvasEditOperationV1,
-} from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
-import { CanvasEditProposeInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+} from '@happier-dev/plugin-sdk/resources';
+import { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { collectDesignLayerSubtree, editLayers, remapDesignLayerIds, type DesignFrameV1 } from '../artifacts/designWorkV1.js';

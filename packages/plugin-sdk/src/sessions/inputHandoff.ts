@@ -104,3 +104,5 @@ export const resolveSessionInputHandoffSelectionV1: (input: Pick<SessionInputHan
     destination: Readonly<{ kind: 'existing'; session: SessionTargetV1 }> | SessionInputHandoffNewDestinationV1 | undefined;
     delivery: 'compose' | 'send' | undefined; authoring: boolean;
 }> = /* @__PURE__ */ projectProtocolValue(canonicalResolve);
+
+export { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';

@@ -1,4 +1,4 @@
-import type { RenderTargetV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import type { RenderTargetV1 } from '@happier-dev/plugin-sdk/ui/client';
 
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';

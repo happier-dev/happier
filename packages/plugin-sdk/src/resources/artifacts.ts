@@ -1,0 +1,20 @@
+export { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+export { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+export {
+    CanvasArtifactRefV1Schema,
+    CanvasDesignIdV1Schema,
+    CanvasEditOperationV1Schema,
+    CanvasInsertLayersV1Schema,
+    CanvasLayerElementV1Schema,
+    CanvasLayerTextV1Schema,
+    CanvasLayerTreeV1Schema,
+    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
+} from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+export {
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+    DESIGN_WORK_ARTIFACT_KIND_V1,
+} from '@happier-dev/protocol/artifacts/artifactKindV1';
+export { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+export type { CanvasEditOperationV1, CanvasNodeRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+export type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';

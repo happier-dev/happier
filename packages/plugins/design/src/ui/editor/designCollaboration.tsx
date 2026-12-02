@@ -8,7 +8,7 @@
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';

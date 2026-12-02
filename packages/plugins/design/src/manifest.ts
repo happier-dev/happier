@@ -1,4 +1,4 @@
-import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 } from '@happier-dev/plugin-sdk/resources';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';

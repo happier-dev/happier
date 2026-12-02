@@ -1,14 +1,14 @@
-import { createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -20,13 +20,12 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { mountDesignHome } from './systems/mountDesignHome.js';
 import { mountProjectDesignPage } from './systems/mountProjectDesignPage.js';
 
-export async function mountDesignPage() {
+export async function mountDesignPage(context: RenderContext) {
     const status = document.querySelector<HTMLElement>('#status')!;
     const retry = document.querySelector<HTMLButtonElement>('#retry')!;
     const more = document.querySelector<HTMLButtonElement>('#more')!;
     const list = document.querySelector<HTMLUListElement>('#works')!;
     const selected = document.querySelector<HTMLElement>('#work')!;
-    const context = await createPluginUiRenderContext();
     const { hostApi, surface: { target, accountScope, mount: surfaceMount }, launchInput, signal, subPath } = context;
     const binary = readHostedWebArtifactBinaryClient(context);
     const project = target.kind === 'project' ? target : target.kind === 'session' ? target.project : undefined;

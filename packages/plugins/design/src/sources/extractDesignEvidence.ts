@@ -1,6 +1,6 @@
 import postcss from 'postcss';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
-import { readDesignMdDocumentV1 } from '@happier-dev/protocol/registries/formats/designMdDocumentV1';
+import { readDesignMdDocumentV1 } from '@happier-dev/plugin-sdk/resources';
 import { type DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { isDesignCssValue } from '../artifacts/designMarkup.js';
 import { DESIGN_ASPECTS, DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from './designEvidenceV1.js';

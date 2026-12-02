@@ -9,12 +9,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { ProjectDesignSystemAttachmentV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
+import type { ProjectDesignSystemAttachmentV1, ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1, DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';

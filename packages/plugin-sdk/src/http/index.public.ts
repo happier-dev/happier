@@ -1,3 +1,5 @@
+export { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from './requestBodyBounds.js';
+
 export type { HttpMethod } from '../http.js';
 export type { PluginInterceptedRequest } from '../http.js';
 export type { PluginInterceptorRegistrationApi } from '../http.js';

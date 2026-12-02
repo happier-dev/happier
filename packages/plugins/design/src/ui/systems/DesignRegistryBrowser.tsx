@@ -4,8 +4,8 @@
  * owner (`sources/extract`, kind `registry`); the page then proposes and previews it like any other source.
  */
 import { useState } from 'react';
-import { REGISTRY_SOURCE_CREATE_ACTION_ID_V1, REGISTRY_SOURCE_DETECT_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
+import { REGISTRY_SOURCE_CREATE_ACTION_ID_V1, REGISTRY_SOURCE_DETECT_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';

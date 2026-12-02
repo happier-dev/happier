@@ -5,9 +5,9 @@ import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext }
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -76,7 +76,7 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
     services: { actions: Pick<PluginInvocationContext['services']['actions'], 'execute'> };
 };
 
-/** The Artifact owner opens the head once and, when needed, passes the decoded Blob to its local caller. */
+/** The Artifact owner opens the selected body and passes its decoded Blob to the local caller. */
 export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1) {
     const { artifact, bytes } = await openDesignArtifact(context, artifactId);
     return decodeDesignWorkContent(artifact, bytes, options);
@@ -170,7 +170,8 @@ function designPackageUpload(context: WorkActionContext, artifactId: string, byt
     const artifactBinaryTransfer: NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> = {
         consume(input) {
             if (context.signal.aborted || input.artifactId !== artifactId || input.uploadHandle !== uploadHandle
-                || !sameStrictJsonValue(input.expectedRevision, expectedRevision)) return undefined;
+                || (input.expectedRevision !== expectedRevision
+                    && !pluginJsonValuesEqual(input.expectedRevision, expectedRevision))) return undefined;
             const binary = pending;
             pending = undefined;
             return binary;
@@ -199,7 +200,7 @@ async function saveSnapshot(context: PluginAccountActionContext, artifact: OpenW
 
 export async function readMutation(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof mutation>>) {
     const basis = await openWork(context, input.ref);
-    if (!sameStrictJsonValue(basis.artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, basis.artifact.revision);
+    if (!pluginJsonValuesEqual(basis.artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, basis.artifact.revision);
     return basis;
 }
 
@@ -209,7 +210,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     function apply(basis: OpenWork) {
         const { artifact, work } = basis;
         const frame = work.frames[input.frameId];
-        if ((touchesMode && !sameStrictJsonValue(input.expectedRevision, artifact.revision))
+        if ((touchesMode && !pluginJsonValuesEqual(input.expectedRevision, artifact.revision))
             || input.expectedRevision.bodyVersion > artifact.revision.bodyVersion
             || input.expectedRevision.headerVersion > artifact.revision.headerVersion
             || frame?.frameRevision !== input.expectedFrameRevision) {
@@ -226,13 +227,13 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     catch (error) {
         if (!isPluginError(error) || error.code !== 'version_mismatch') throw error;
         const latest = await openWork(context, input.ref, packageRead);
-        if (sameStrictJsonValue(latest.artifact.revision, basis.artifact.revision)) throw error;
+        if (pluginJsonValuesEqual(latest.artifact.revision, basis.artifact.revision)) throw error;
         basis = latest;
         next = apply(basis);
         saved = await save(context, basis, next.work);
     }
     return { ...saved, frameRevision: next.work.frames[input.frameId]!.frameRevision, result: { inverse: next.inverse },
-        rebased: !sameStrictJsonValue(input.expectedRevision, basis.artifact.revision) };
+        rebased: !pluginJsonValuesEqual(input.expectedRevision, basis.artifact.revision) };
 }
 
 const storage = (context: PluginAccountActionContext) => requireAccountStorage(context, {
@@ -410,7 +411,7 @@ export const designActions = {
     }), true, async (input, context) => {
         const basis = await readMutation(context, input);
         const previous = new Map(basis.work.viewports.map(viewport => [viewport.id, viewport]));
-        const changed = new Set(input.viewports.filter(viewport => !sameStrictJsonValue(viewport, previous.get(viewport.id)))
+        const changed = new Set(input.viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
             .map(viewport => viewport.id));
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, basis.artifact.revision.bodyVersion + 1,
             frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
@@ -421,7 +422,7 @@ export const designActions = {
     }), true, async (input, context) => {
         const basis = await readMutation(context, input);
         const previous = new Map(basis.work.themeModes.map(mode => [mode.id, mode]));
-        const changed = new Set(input.themeModes.filter(mode => !sameStrictJsonValue(mode, previous.get(mode.id))).map(mode => mode.id));
+        const changed = new Set(input.themeModes.filter(mode => !pluginJsonValuesEqual(mode, previous.get(mode.id))).map(mode => mode.id));
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, basis.artifact.revision.bodyVersion + 1,
             frame => frame.modeId !== undefined && changed.has(frame.modeId)),
             themeModes: input.themeModes });
@@ -464,7 +465,7 @@ export const designActions = {
     }), true, async (input, context) => {
         if (input.ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
         const { artifact, bytes } = await openDesignArtifact(context, input.ref.artifactId);
-        if (!sameStrictJsonValue(artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, artifact.revision);
+        if (!pluginJsonValuesEqual(artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, artifact.revision);
         if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
             const system = decode(DesignSystemV1Schema, artifact.body);
             if (!system.tokenModes.some(mode => mode.id === input.modeId)) fail('design_invalid_edit', 'The selected Design mode is missing.');
@@ -496,7 +497,7 @@ export const designActions = {
         const include = input.alwaysIncludePersonalBreakpoints ?? current.alwaysIncludePersonalBreakpoints;
         const preferences = { ...(breakpoints ? { breakpoints } : {}),
             ...(include === undefined ? {} : { alwaysIncludePersonalBreakpoints: include }) };
-        if (!sameStrictJsonValue(current, preferences)) {
+        if (!pluginJsonValuesEqual(current, preferences)) {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }
         return { preferences };

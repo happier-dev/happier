@@ -4,7 +4,7 @@
  * `system/blend` returns after reading. Pure: every decision here comes from an owner's result (`projectDesignBreakpoints`,
  * `sources/extract`, `system/blend`); the hosted page only executes the owners' Actions.
  */
-import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/protocol/account/settings/themeColor';
+import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/plugin-sdk/ui';
 
 import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ASPECTS, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';

@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { designId, DesignLayerTreeV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';

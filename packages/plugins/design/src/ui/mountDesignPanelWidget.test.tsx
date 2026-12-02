@@ -2,21 +2,16 @@
 import { act } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
-import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
-
-const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
-vi.mock('@happier-dev/plugin-sdk/ui/client', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@happier-dev/plugin-sdk/ui/client')>(),
-    createPluginUiRenderContext: renderContext,
-}));
 
 const runId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab';
 const session = { serverId: 'home', sessionId: 'design-session' };
@@ -208,14 +203,13 @@ describe('mounted Design panel result', () => {
             if (id === DESIGN_ACTION_IDS.mixHandoff) return { kind: 'sendResult' };
             throw new Error(id);
         });
-        renderContext.mockResolvedValue({
+        const context = {
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope: { serverId: session.serverId, accountId: 'account-a' } },
             launchInput, signal: lifetime.signal, hostApi: { executeAction, openSurface },
-        });
+        };
         await act(async () => {
-            const { mountDesignPage } = await import('./mountDesignPage.js');
-            await mountDesignPage();
+            await mountDesignPageFixture(context);
             await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.settings, {}, expect.anything()));
         });
         const button = (text: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === text);

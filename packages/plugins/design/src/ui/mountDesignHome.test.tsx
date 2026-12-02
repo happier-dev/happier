@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import type { ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
-import { mountDesignPage } from './mountDesignPage.js';
-
-const { renderContext } = vi.hoisted(() => ({ renderContext: vi.fn() }));
-vi.mock('@happier-dev/plugin-sdk/ui/client', () => ({ createPluginUiRenderContext: renderContext }));
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 
 async function mountHome(populated = false, projects: ProjectsListOutputV1['items'] = []) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -45,11 +42,10 @@ async function mountHome(populated = false, projects: ProjectsListOutputV1['item
         throw new Error(id);
     });
     const replacePageLocation = vi.fn(async (subPath: string) => ({ subPath }));
-    renderContext.mockResolvedValue({
+    await act(() => mountDesignPageFixture({
         surface: { mount: { kind: 'page' }, target: { kind: 'app' }, accountScope: { serverId: 'home', accountId: 'person' } },
         signal: lifetime.signal, hostApi: { executeAction, replacePageLocation },
-    });
-    await act(mountDesignPage);
+    }));
     return { root, executeAction, replacePageLocation };
 }
 

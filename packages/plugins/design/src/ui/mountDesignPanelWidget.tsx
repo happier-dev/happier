@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client';
 
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
+import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
 import type { z } from 'zod/v4';
 
 import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';

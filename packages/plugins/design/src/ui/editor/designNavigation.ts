@@ -5,7 +5,7 @@
  * axis has a choice, a breadcrumb of dropdown crumbs for two or more axes (outer crumbs fold into `…` first). The
  * variant axis is its own short segmented control. Pure: the Details pane, the Studio and the phone read the same.
  */
-import type { CanvasEditProposeInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import type { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { designLayerName } from './designWorkProjection.js';
 

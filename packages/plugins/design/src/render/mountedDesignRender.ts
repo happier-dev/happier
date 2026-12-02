@@ -1,5 +1,5 @@
-import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
-import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import { collectFixedRenderStyles } from '@happier-dev/plugin-sdk/ui/client';
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import {
     HostedMountedRenderHostMessageV1Schema,
     mountedRenderMethodV1,
@@ -7,7 +7,7 @@ import {
     type MountedRenderRequestV1,
     type MountedRenderResponseV1,
     type RenderTargetV1,
-} from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+} from '@happier-dev/plugin-sdk/ui/client';
 
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';

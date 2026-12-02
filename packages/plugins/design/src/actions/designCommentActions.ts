@@ -3,12 +3,12 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     CanvasCommentAskAgentInputV1Schema, CanvasCommentListInputV1Schema, CanvasCommentReplyInputV1Schema,
     prepareCanvasDiscussionMutationV1,
-} from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
-import type { CanvasNodeRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
-import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+} from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
+import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';

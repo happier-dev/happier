@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';

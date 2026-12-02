@@ -1,3 +1,5 @@
+export { PluginJsonSchemaV2Schema } from './pluginJsonSchema.js';
+
 export type { AgentUiBehaviorDeclarationV1 } from '../manifest.js';
 export type { AgentUiConditionV1 } from '../manifest.js';
 export type { AgentUiSettingReferenceV1 } from '../manifest.js';

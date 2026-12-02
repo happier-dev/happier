@@ -13,7 +13,7 @@
  * Drawing is imperative and keyed: each layer id owns one DOM node for as long as it keeps its parent and tag. The
  * reducer returns structured clones, so every node is compared by value; DOM work is O(changed layers).
  */
-import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';

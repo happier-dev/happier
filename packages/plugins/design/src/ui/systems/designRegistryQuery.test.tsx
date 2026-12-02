@@ -2,11 +2,11 @@
 import { act } from 'react';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { RegistryListPageV1 } from '@happier-dev/protocol/registries/registryListV1';
-import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
+import type { RegistryListPageV1 } from '@happier-dev/plugin-sdk/resources';
+import type { RegistrySourceDescriptorV1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';

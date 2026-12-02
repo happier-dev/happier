@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ProjectsListOutputV1Schema, type ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { ProjectsListOutputV1Schema, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignSystemV1Schema } from '../../artifacts/designSystemV1.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';

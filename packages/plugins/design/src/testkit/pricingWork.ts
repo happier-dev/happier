@@ -3,7 +3,7 @@
  * linked viewports plus an independent Checkout scene, an Onboarding page and a Components page), built through the
  * real import path and schema so it is a Work the product could hold.
  */
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
   importDesignHtml,

@@ -7,10 +7,10 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
-import type { QualifiedProjectKeyV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+import { SessionListActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import type { QualifiedProjectKeyV1, WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
+import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessions';
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
