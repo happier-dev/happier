@@ -8,6 +8,9 @@ test('native fingerprint changes require a fixed runtime bump; JS-only changes d
     nativeChanged: false, runtimeBumped: false, storeBuildRequired: false,
   });
   assert.throws(() => compareMobileNativeRuntime({ ...baseline, currentFingerprint: 'native-b', currentRuntimeVersion: 'runtime-a' }), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });
+  assert.deepEqual(compareMobileNativeRuntime({ ...baseline, currentFingerprint: 'native-a', currentRuntimeVersion: 'runtime-b' }), {
+    nativeChanged: false, runtimeBumped: true, storeBuildRequired: true,
+  });
   assert.deepEqual(compareMobileNativeRuntime({ ...baseline, currentFingerprint: 'native-b', currentRuntimeVersion: 'runtime-b' }), {
     nativeChanged: true, runtimeBumped: true, storeBuildRequired: true,
   });
@@ -43,6 +46,8 @@ console.log(JSON.stringify({hash:'a'.repeat(40),sources:[{type:'contents',id:'na
     assert.equal(admitted.status, 0, admitted.stderr);
     assert.equal(JSON.parse(admitted.stdout).storeBuildRequired, true);
     fs.writeFileSync(path.join(roots[1], 'apps/ui/native-input'), 'native-a');
+    assert.equal(JSON.parse(run().stdout).storeBuildRequired, true, 'a new runtime needs a store binary even with identical native inputs');
+    fs.writeFileSync(path.join(roots[1], 'apps/ui/package.json'), JSON.stringify({ happierExpoRuntimeVersion: 'runtime-a' }));
     assert.equal(JSON.parse(run().stdout).storeBuildRequired, false);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

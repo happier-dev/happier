@@ -911,7 +911,8 @@ Source CI compares canonical production iOS and Android fingerprints using indep
 base/head dependency installations and the current normalization on both sources.
 A native fingerprint change without a fixed runtime bump fails with
 `NATIVE_RUNTIME_BUMP_REQUIRED`. Release labels and build counters are excluded from
-native compatibility; unchanged native inputs require OTA only.
+native compatibility. Unchanged native inputs and runtime require OTA only; changing
+the fixed runtime itself requires a store build so that binaries can receive it.
 
 ### Mobile and OTA current-origin recovery
 
