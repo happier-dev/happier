@@ -78,6 +78,21 @@ describe('production collector assignment lifecycle', () => {
         } finally { await collector.stop(); expect(subscribed).toBe(0); await runtime.ingest.settled(); database.close(); }
     });
 
+    it('clears offline-withdrawn environment partitions represented only by captureDatabaseFindings', async () => {
+        const database = await fixture();
+        const { runtime } = database;
+        await runtime.store.retainDatabaseFinding('environment:offline-finding-only', 'finding-1', 100);
+        await runtime.store.retainDatabaseFinding('environment:active', 'finding-1', 100);
+        const collector = await startTelemetryCollector({ port: 0, runtime,
+            readAssignments: async () => [{ environmentId: 'active', tokenHash: hash('token-active') }],
+            subscribeAssignmentsChanged: () => () => {},
+        });
+        try {
+            expect(await runtime.store.hasDatabaseFinding('environment:offline-finding-only', 'finding-1')).toBe(false);
+            expect(await runtime.store.hasDatabaseFinding('environment:active', 'finding-1')).toBe(true);
+        } finally { await collector.stop(); await runtime.ingest.settled(); database.close(); }
+    });
+
     it('coalesces overlapping concurrent misses into one read, fences sequential misses per change epoch, and resets on change event', async () => {
         const database = await fixture();
         const requests = 4;

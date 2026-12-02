@@ -15,7 +15,6 @@ import { databaseEndpointKey } from '@happier-dev/database-protocol';
 export type CapturePartition = Readonly<{ partition: string; physicalRootIdentity?: string;
  capabilities?: DeploymentTelemetryAssignmentV1['capabilities']; isAssigned?: () => boolean }>;
 const writerUnavailable = { status: 503, message: 'OTLP store write failed' } as const;
-const storageFull = { status: 503, message: 'collector storage full' } as const;
 
 function exceptionEvent(input: Readonly<{ id: string; context: CapturePartition; origin: 'span' | 'log';
  resource: NormalizedResourceIdentity; exception: NormalizedException; traceId?: string; spanId?: string }>): CaptureExceptionEvent {
@@ -81,7 +80,6 @@ export async function createCaptureRuntime(input: {
     const partitions = new Set([...persistedPartitions, ...ingest.pendingWorktreePartitions(physicalRoot)]);
     for (const partition of partitions) {
      await store.clear(partition);
-    ingest.storageFreed();
      ingest.clearCoverage(partition, ingest.coverage(partition).lostObservations);
      await store.forgetWorktree(partition);
     }
@@ -128,7 +126,7 @@ export async function createCaptureRuntime(input: {
    onTraceBatchCommitted?: (context: CapturePartition, traceIds: readonly string[]) => void }) {
    const { startOtlpReceiver } = await import('./otlp/receiver.js');
    const checkWriter = (context: CapturePartition) => options.writerAvailable?.() === false || context.isAssigned?.() === false
-    ? writerUnavailable : ingest.isStorageFull() ? storageFull : undefined;
+    ? writerUnavailable : undefined;
    const receiver = await startOtlpReceiver({ ...options, normalizeStatement: input.normalizeStatement,
     async admit(request, signal): Promise<OtlpAdmission<CapturePartition>> {
      const admission = options.admit ? await options.admit(request, signal) : { accepted: true as const, context: options.context };
@@ -170,7 +168,6 @@ export async function createCaptureRuntime(input: {
   clear(partition: string) { return ingest.exclusive(async () => {
    const before = ingest.coverage(partition).lostObservations;
    await store.clear(partition);
-   ingest.storageFreed();
    ingest.clearCoverage(partition, before);
   }); },
  };

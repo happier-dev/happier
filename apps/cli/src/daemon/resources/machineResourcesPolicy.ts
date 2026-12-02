@@ -107,9 +107,10 @@ export async function resolveMachineDatabaseAllocation(input: Readonly<{
   const capacity = await input.readCapacity(input.directory);
   if (capacity.status !== 'known') return null;
   const threshold = snapshot.policy.alerts.disk.threshold;
-  // Percentage thresholds describe disk pressure for alerts. An explicit
-  // byte threshold can reserve a fixed amount of space on the database volume.
-  const reservedBytes = 'freeBytes' in threshold ? threshold.freeBytes : 0;
+  if ('freeFraction' in threshold && capacity.totalBytes === undefined) return null;
+  const reservedBytes = 'freeBytes' in threshold
+    ? threshold.freeBytes
+    : Math.floor(threshold.freeFraction * capacity.totalBytes!);
   const allocation = input.retainedBytes + Math.max(0, capacity.freeBytes - reservedBytes);
   return Number.isSafeInteger(allocation) ? allocation : null;
 }

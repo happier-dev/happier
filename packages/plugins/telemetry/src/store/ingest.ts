@@ -20,7 +20,6 @@ export function createCaptureIngest(
  let pending: Promise<void> | null = null;
  let nextBatch: PendingCaptureBatch | null = null;
  let pendingBytes = 0;
- let storageFull = false;
  const partitions = new Map<string, PartitionCoverage>(retainedCoverage.map(({ partition, ...marker }) => [partition, marker]));
  const dirtyPartitions = new Set<string>();
  function coverage(partition?: string): CaptureCoverage {
@@ -64,19 +63,39 @@ export function createCaptureIngest(
   if (!events.length && !dirtyPartitions.size) return { accepted: true, changedTraceIds: [] };
   // Accepted and rejected records share the admitted OTLP partition. On failure,
   // reportLoss publishes the loss for that same partition.
-  const snapshots = [...dirtyPartitions].map(partition => ({ partition, snapshot: partitions.get(partition)! }));
+  const recovered = new Map<string, { previous: PartitionCoverage; cleared: PartitionCoverage }>();
+  for (const event of events) {
+   if (event.kind === 'coverage' || event.worktree === rejected?.partition || recovered.has(event.worktree)) continue;
+   const current = partitions.get(event.worktree);
+   if (current && current.coverage.reason !== null) {
+    recovered.set(event.worktree, { previous: current, cleared: { ...current, coverage: { ...current.coverage, reason: null } } });
+   }
+  }
+  const markerPartitions = new Set([...dirtyPartitions, ...recovered.keys()]);
+  const snapshots = [...markerPartitions].map(partition => ({
+   partition,
+   previous: partitions.get(partition)!,
+   snapshot: recovered.get(partition)?.cleared ?? partitions.get(partition)!,
+  }));
   const at = Date.now();
   const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at,
    physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
   try {
    const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, rejected?.partition);
-   storageFull = false;
+   const clearedPartitions: string[] = [];
    // A loss arriving while this batch commits belongs to the next snapshot.
-   for (const { partition, snapshot } of snapshots) if (partitions.get(partition) === snapshot) dirtyPartitions.delete(partition);
+   for (const { partition, previous, snapshot } of snapshots) {
+    if (partitions.get(partition) !== previous) continue;
+    if (snapshot !== previous) {
+     partitions.set(partition, snapshot);
+     clearedPartitions.push(partition);
+    }
+    dirtyPartitions.delete(partition);
+   }
+   if (clearedPartitions.length) publish(clearedPartitions);
    return { accepted: true, changedTraceIds };
   } catch (error: unknown) {
    const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
-   if (code === 'daemon_database_quota_exceeded') storageFull = true;
    if (events.length) {
     const counts = new Map<string, ObservationLoss>();
     countLoss(counts, events);
@@ -96,8 +115,6 @@ export function createCaptureIngest(
  return {
   /** Called inside the exclusive writer. */
   write: persist,
-  isStorageFull: () => storageFull,
-  storageFreed() { storageFull = false; },
   /** The relay never waits. Only adjacent offers can share a queue slot. */
   offer(events: readonly CaptureEvent[]): boolean {
    if (!events.length) return true;

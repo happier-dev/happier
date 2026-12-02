@@ -3656,10 +3656,10 @@ into a Machine allocation resolved once at preparation. On daemon cold startup,
 the registry publishes its declarations for Machine registration. These databases
 prepare after the Machine resource policy loads and before plugin background
 services start. The owner adds retained plugin database bytes to the measured
-free bytes on that exact filesystem,
-subtracting any explicit fixed-byte disk threshold from the free bytes and
-clamping the resulting growth allowance to zero. Percentage thresholds govern
-disk alerts. At or below the fixed floor, attempts to grow the database report
+free bytes on that exact filesystem, subtracting the Machine's disk threshold
+(either an explicit fixed-byte floor or the percentage threshold of the
+filesystem's total bytes) from the free bytes and clamping the resulting growth
+allowance to zero. At or below that reserve, attempts to grow the database report
 `daemon_database_quota_exceeded`. Prepared stores still serve reads and
 non-growth deletion. Unknown policy or capacity yields
 `daemon_database_policy_unavailable`. When the Machine resource policy or

@@ -52,6 +52,20 @@ describe('Machine retained database allocation', () => {
         expect(await policy.resolvePluginLimits('acme.capture')).toEqual(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1);
         expect(reads).toBe(2);
     });
+    it('reserves percentage disk headroom from totalBytes and allows zero growth when already below threshold', async () => {
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const totalBytes = 1_000 * 1024 * 1024;
+        let freeBytes = 500 * 1024 * 1024;
+        const policy = createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, alerts: { disk: { threshold: { freeFraction: 0.1 } } } }) }),
+            readCapacity: async (path) => ({ status: 'known', path, observedAt: 1, freeBytes, totalBytes }),
+        });
+        const context = { directory: '/exact/database', retainedBytes: 8192, declarations: [{ id: 'capture', migrations: [], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }] };
+        const expectedReserve = Math.floor(0.1 * totalBytes);
+        expect(await policy.resolvePluginLimits('acme.capture', context)).toMatchObject({ maximumDatabaseBytes: 8192 + freeBytes - expectedReserve });
+        freeBytes = 50 * 1024 * 1024;
+        expect(await policy.resolvePluginLimits('acme.capture', context)).toMatchObject({ maximumDatabaseBytes: 8192 });
+    });
     it('refuses unknown policy or capacity for retained stores', async () => {
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const context = { directory: '/exact/database', retainedBytes: 0, declarations: [{ id: 'capture', migrations: [], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }] };

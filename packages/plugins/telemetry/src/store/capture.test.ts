@@ -352,4 +352,61 @@ describe('capture store through SQLite', () => {
   } finally { f.close(); }
  });
 
+ it('visibly truncates oversized exception and summary fields to the host input bound without rolling back sibling rows', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const enforceInputBound = (sql: string, params: readonly DaemonDatabaseValue[] = []) => {
+    let total = Buffer.byteLength(sql, 'utf8');
+    for (const value of params) {
+     total += value === null ? 1 : typeof value === 'string' ? Buffer.byteLength(value, 'utf8')
+      : typeof value === 'number' ? 8 : typeof value === 'bigint' ? Buffer.byteLength(value.toString(), 'utf8') : value.byteLength;
+    }
+    if (total > limits.maximumInputBytes) {
+     throw Object.assign(new Error('SQLite statement input exceeds the daemon database limit'), { code: 'daemon_database_input_too_large' });
+    }
+   };
+   const wrapTx = (tx: Parameters<Parameters<DaemonDatabase['transaction']>[0]>[0]) => ({
+    query: <T extends DaemonDatabaseRow>(sql: string, params: readonly DaemonDatabaseValue[] = []) => {
+     enforceInputBound(sql, params);
+     return tx.query<T>(sql, params);
+    },
+    execute: (sql: string, params: readonly DaemonDatabaseValue[] = []) => {
+     enforceInputBound(sql, params);
+     return tx.execute(sql, params);
+    },
+   });
+   const boundedDb: DaemonDatabase = {
+    query: <T extends DaemonDatabaseRow>(sql: string, params: readonly DaemonDatabaseValue[] = []) => {
+     enforceInputBound(sql, params);
+     return f.db.query<T>(sql, params);
+    },
+    execute: (sql: string, params: readonly DaemonDatabaseValue[] = []) => {
+     enforceInputBound(sql, params);
+     return f.db.execute(sql, params);
+    },
+    transaction: <T>(run: Parameters<DaemonDatabase['transaction']>[0]) => f.db.transaction(tx => run(wrapTx(tx)) as Promise<T>),
+   };
+   const store = createCaptureStore(boundedDb, () => {});
+   const huge = 'e'.repeat(20_000);
+   await store.write([
+    { id: 'healthy-log', worktree: 'environment:env-1', kind: 'log', source: 'otlp', at: 10, detail: { log: { body: 'ok' } } },
+    { id: 'huge-exc', worktree: 'environment:env-1', kind: 'exception', origin: 'log', at: 11, fingerprint: 'orig-fp-1',
+     type: huge, message: huge, topFrame: huge, detail: { exception: { message: huge } } },
+    { id: 'huge-query', worktree: 'environment:env-1', kind: 'query', source: 'otlp', at: 12,
+     shape: huge, callsite: huge, endpointRoute: huge, detail: { sql: 'SELECT 1' } },
+   ]);
+   const logs = await store.list({ worktree: 'environment:env-1', kind: 'log', limit: 10 });
+   expect(logs.map(row => row.id)).toEqual(['healthy-log']);
+   const groups = await store.exceptionGroups({ worktree: 'environment:env-1', limit: 10 });
+   expect(groups).toHaveLength(1);
+   expect(groups[0]!.fingerprint).toBe('orig-fp-1');
+   expect(groups[0]!.message?.endsWith('…')).toBe(true);
+   expect(Buffer.byteLength(groups[0]!.message ?? '', 'utf8')).toBeLessThan(limits.maximumInputBytes);
+   const queries = await store.list({ worktree: 'environment:env-1', kind: 'query', limit: 10 });
+   expect(queries).toHaveLength(1);
+   expect(queries[0]!.shape?.endsWith('…')).toBe(true);
+  } finally { f.close(); }
+ });
+
 });

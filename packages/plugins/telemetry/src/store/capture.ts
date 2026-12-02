@@ -72,9 +72,77 @@ const summaryUpsert = captureUpsert('captureSummaries', summaryWriteFields,
  `ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`);
 const detailUpsert = captureUpsert('captureDetails', ['id', 'worktree', 'at', 'body'],
  'ON CONFLICT(worktree,id) DO UPDATE SET at=excluded.at,body=excluded.body WHERE body IS NOT excluded.body');
+const summaryFreeTextFields = ['shape', 'callsite', 'endpointRoute'] as const;
+const exceptionFreeTextFields = ['message', 'type', 'topFrame'] as const;
+const captureRetentionTables = [
+ ...metricRetention,
+ productionFindingRetention,
+ databaseFindingRetention,
+ { table: 'captureSummaries', timeColumn: 'at', changeKeyColumn: 'worktree' },
+ { table: 'captureDetails', timeColumn: 'at', changeKeyColumn: 'worktree' },
+ { table: 'captureExceptions', timeColumn: 'at', changeKeyColumn: 'worktree' },
+] as const;
+
+function fitUtf8Text(value: string, maxBytes: number): string {
+ if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+ const suffix = '…';
+ const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+ if (maxBytes < suffixBytes) return '';
+ const points = Array.from(value);
+ let low = 0, high = points.length;
+ while (low < high) {
+  const middle = Math.ceil((low + high) / 2);
+  if (Buffer.byteLength(points.slice(0, middle).join(''), 'utf8') + suffixBytes <= maxBytes) low = middle;
+  else high = middle - 1;
+ }
+ return `${points.slice(0, low).join('')}${suffix}`;
+}
+
+function fitRowFreeText(
+ singleSql: string,
+ fields: readonly string[],
+ values: readonly (DaemonDatabaseValue | undefined)[],
+ freeTextFields: readonly string[],
+): DaemonDatabaseValue[] {
+ const row = values.map(value => value ?? null);
+ let fixedBytes = Buffer.byteLength(singleSql, 'utf8');
+ const freeIndices: number[] = [];
+ let freeBytes = 0;
+ for (let index = 0; index < fields.length; index++) {
+  const value = row[index]!;
+  const size = value === null ? 1 : typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 8;
+  if (typeof value === 'string' && freeTextFields.includes(fields[index]!)) {
+   freeIndices.push(index);
+   freeBytes += size;
+  } else fixedBytes += size;
+ }
+ let remaining = Math.max(0, limits.maximumInputBytes - fixedBytes);
+ if (freeBytes <= remaining) return row;
+ // Water-fill shortest free-text fields first so small fields stay intact while oversized ones truncate visibly.
+ const ordered = freeIndices
+  .map(index => ({ index, text: row[index] as string, bytes: Buffer.byteLength(row[index] as string, 'utf8') }))
+  .sort((left, right) => left.bytes - right.bytes);
+ for (let pos = 0; pos < ordered.length; pos++) {
+  const entry = ordered[pos]!;
+  const share = Math.floor(remaining / (ordered.length - pos));
+  if (entry.bytes <= share) {
+   remaining -= entry.bytes;
+  } else {
+   const fitted = fitUtf8Text(entry.text, share);
+   row[entry.index] = fitted;
+   remaining -= Buffer.byteLength(fitted, 'utf8');
+  }
+ }
+ return row;
+}
+
 function summaryValues(event: CaptureSummaryEvent) {
- return summaryWriteFields.map(field => field === 'genAi'
-  ? event.genAi ? JSON.stringify(event.genAi) : null : event[field] ?? null);
+ return fitRowFreeText(
+  summaryUpsert.single,
+  summaryWriteFields,
+  summaryWriteFields.map(field => field === 'genAi' ? event.genAi ? JSON.stringify(event.genAi) : null : event[field] ?? null),
+  summaryFreeTextFields,
+ );
 }
 
 const exceptionFields = ['id','worktree','at','fingerprint','origin','serviceName','serviceVersion','type','message','topFrame','traceId','spanId','escaped'] as const;
@@ -285,7 +353,8 @@ FROM selected ORDER BY at DESC,id DESC`;
    while (true) {
     // Retention can remove summaries before the matching detail chunk. Include
     // every owned table so an offline assignment withdrawal clears all history.
-    const { rows: page, pageSize } = await queryPage('SELECT worktree FROM (SELECT worktree FROM captureSummaries UNION SELECT worktree FROM captureDetails UNION SELECT worktree FROM captureExceptions UNION SELECT worktree FROM metricPoints UNION SELECT worktree FROM metricBuckets UNION SELECT worktree FROM captureFindingRepresentatives) WHERE worktree > ? ORDER BY worktree LIMIT ?', [after], limits.maximumResultRows);
+    const unionTables = captureRetentionTables.map(({ table }) => `SELECT worktree FROM ${table}`).join(' UNION ');
+    const { rows: page, pageSize } = await queryPage(`SELECT worktree FROM (${unionTables}) WHERE worktree > ? ORDER BY worktree LIMIT ?`, [after], limits.maximumResultRows);
     for (const row of page) partitions.push(String(row.worktree));
     if (page.length < pageSize) return partitions;
     after = partitions[partitions.length - 1]!;
@@ -342,8 +411,13 @@ FROM selected ORDER BY at DESC,id DESC`;
      if (!exceptions.size) return;
      const inserted = new Set<string>();
      function* rows() {
-      for (const event of exceptions.values()) yield exceptionWriteFields.map(field => field === 'escaped'
-       ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null);
+      for (const event of exceptions.values()) yield fitRowFreeText(
+       exceptionUpsert.single,
+       exceptionWriteFields,
+       exceptionWriteFields.map(field => field === 'escaped'
+        ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null),
+       exceptionFreeTextFields,
+      );
      }
      await writeCaptureRows(tx, exceptionUpsert, rows(), inserted);
      function* details() {
@@ -685,7 +759,7 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
   async clear(worktree: string) {
    let changed = 0;
    await db.transaction(async tx => {
-    for (const table of [...metricRetention.map(({ table }) => table), 'captureDetails', 'captureSummaries', 'captureExceptions', productionFindingRetention.table, databaseFindingRetention.table]) {
+    for (const { table } of captureRetentionTables) {
      let count: number;
      do { const result = await tx.execute(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE worktree = ? LIMIT ?)`, [worktree, limits.maximumAffectedRows]); count = result.changes; changed += count; } while (count === limits.maximumAffectedRows);
     }
@@ -742,6 +816,5 @@ export const captureDatabaseDefinition = {
   await tx.query('SELECT id,worktree,at FROM metricPoints LIMIT 1');
   await tx.query('SELECT pointId,worktree,at FROM metricBuckets LIMIT 1');
  } },
- retention: [...metricRetention, productionFindingRetention, databaseFindingRetention, { table: 'captureSummaries', timeColumn: 'at', changeKeyColumn: 'worktree' }, { table: 'captureDetails', timeColumn: 'at', changeKeyColumn: 'worktree' },
-  { table: 'captureExceptions', timeColumn: 'at', changeKeyColumn: 'worktree' }],
+ retention: captureRetentionTables,
 } as const;
