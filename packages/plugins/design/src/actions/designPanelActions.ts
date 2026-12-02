@@ -1,4 +1,6 @@
 import { z } from 'zod/v4';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -28,6 +30,17 @@ const input = z.strictObject({
     engines: z.array(engineSelection).min(1),
     judgeEngine: engineSelection.optional(),
 });
+
+export function designPanelRegenerationInput(accepted: unknown, sessionId: string) {
+    if (!isRecord(accepted) || !Array.isArray(accepted.judgeSelection)) {
+        throw new Error('The original Design panel inputs are unavailable.');
+    }
+    const { brief, target, system, evidence, engines, judgeSelection: [judgeEngine] } = accepted;
+    const next = input.parse({ runId: globalThis.crypto.randomUUID(), sessionId, brief, target,
+        ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
+        ...(judgeEngine === undefined ? {} : { judgeEngine }) });
+    return projectNativeJsonValueForTransport(next);
+}
 
 function selectEngine(engine: z.infer<typeof engineSelection>) {
     const parsed = parseWorkflowLiteralEngineSelectionV1(engine);

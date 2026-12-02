@@ -187,6 +187,10 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 
 /* floating chrome: tool pill, menus, focus chip, floating panels */
 .dce-flt{position:absolute;z-index:20;background:var(--dce-float);box-shadow:var(--dce-rim)}
+.dce-thread.dce-history-popover{right:16px;top:16px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto}
+.dce-history-popover>.dce-ib{align-self:flex-end;margin:6px 6px 0}
+.dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
+.dce-history-selection{display:flex;flex-direction:column;gap:8px}
 .dce-tools{left:50%;bottom:16px;transform:translateX(-50%);height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 6px}
 .dce-tools .tb{position:relative;width:36px;height:36px;border-radius:18px;display:grid;place-items:center;color:var(--dce-text)}
 .dce-tools .tb:hover:not(.on){background:var(--dce-row-sel)}

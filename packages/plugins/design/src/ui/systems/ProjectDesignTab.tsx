@@ -56,6 +56,7 @@ export type ProjectDesignTabProps = Readonly<{
     onOpenPreview?(): void;
     onReextract?(): void;
     onChange?(): void;
+    onRegistryAddUrl?(): void;
 }>;
 
 export const SOURCE_GLYPH = { repo: 'repo', website: 'globe', window: 'desktop', screenshot: 'image', registry: 'registry' } as const;
@@ -231,7 +232,11 @@ export function ProjectDesignTab(props: ProjectDesignTabProps) {
     const { system, phone } = props;
     return (
         <div className="dss-col">
-            <Section title="Design system" description="How this product looks, and the rules agents follow when they build its UI.">
+            <Section title="Design system" description="How this product looks, and the rules agents follow when they build its UI."
+                action={props.onRegistryAddUrl ? <span className="dss-system-actions">
+                    <button type="button" className="dce-btn secondary sm" onClick={() => props.onNewSystem(false)}><DesignIcon name="wand" />Extract from Source</button>
+                    <button type="button" className="dce-btn secondary sm" onClick={props.onRegistryAddUrl}><DesignIcon name="link" />Registry Add URL</button>
+                </span> : null}>
                 {system.state === 'ready' ? (
                     <SystemCard card={system.card} phone={phone} mode={props.mode} projectName={props.projectName}
                         onOpenPreview={props.onOpenPreview} onReextract={props.onReextract} onChange={props.onChange} />

@@ -179,10 +179,11 @@ export async function mountDesignPage(context: RenderContext) {
         showHome();
     }
 
-    async function open(artifactId: string, { followLocation = false, revision, frameId, diagnostics = [] }: Readonly<{
+    async function open(artifactId: string, { followLocation = false, revision, frameId, panelRunId, diagnostics = [] }: Readonly<{
         followLocation?: boolean;
         revision?: ArtifactRevisionV1;
         frameId?: string;
+        panelRunId?: string;
         diagnostics?: readonly unknown[];
     }> = {}) {
         openRequest?.abort();
@@ -211,6 +212,28 @@ export async function mountDesignPage(context: RenderContext) {
             basis = await readWork(artifactId);
             return opened();
         }
+        let regenerating = false;
+        async function regenerate(runId: string, sessionId: string) {
+            if (regenerating) return;
+            regenerating = true;
+            status.textContent = 'Starting Design panel…';
+            try {
+                const { regenerateDesignPanel } = await import('./mountDesignPanelWidget.js');
+                const result = await regenerateDesignPanel(executeAction, runId, sessionId, options);
+                if (signal.aborted) return;
+                if (isPluginActionApprovalRequestCreated(result)) {
+                    status.textContent = 'Approve the new Design panel to start it.';
+                } else if (isRecord(result) && isRecord(result.run) && typeof result.run.id === 'string') {
+                    status.textContent = 'Design panel started.';
+                } else {
+                    throw new Error('The Design panel could not be started.');
+                }
+            } catch (error) {
+                unavailable(error);
+            } finally {
+                regenerating = false;
+            }
+        }
         // The canvas editor owns the opened Work from here: Studio on a Project page, Details in a Session, touch on a phone.
         detachHome?.();
         detachEditor?.();
@@ -235,6 +258,7 @@ export async function mountDesignPage(context: RenderContext) {
             }),
             editorOptions: {
                 ...(frameId ? focusFrame(opened(), frameId) : {}),
+                ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
                 ...(target.kind === 'app' ? { onBack: () => { void backToHome().catch(unavailable); } } : {}),
             },
             // The pushed room for this work; a host without presence simply shows nobody.
@@ -345,6 +369,7 @@ export async function mountDesignPage(context: RenderContext) {
                 panelBreakpointReads ??= breakpointReads(readOptions))),
             onOpenInDetails: candidate => hostApi.openSurface(DESIGN_DETAILS_ID, {
                 artifactId: candidate.ref.artifactId, revision: candidate.ref.revision, frameId: candidate.frameId,
+                ...(isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? { panelRunId: launchInput.panelRunId } : {}),
             }, options),
             onImplement: candidate => sendToAgent(candidate.opened, candidate.frameId),
             onSelectToMix: (candidate, candidates, onClose) => {
@@ -405,7 +430,8 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (artifactId) {
         const revision = launch?.revision === undefined ? undefined : ArtifactRevisionV1Schema.parse(launch.revision);
         const frameId = typeof launch?.frameId === 'string' ? launch.frameId : undefined;
-        await open(artifactId, { followLocation: true, revision, frameId });
+        const panelRunId = typeof launch?.panelRunId === 'string' ? launch.panelRunId : undefined;
+        await open(artifactId, { followLocation: true, revision, frameId, panelRunId });
     } else if (target.kind === 'app') {
         const routedSystem = /^system\/([^/]+)$/u.exec(subPath ?? '')?.[1];
         showHome(routedSystem ? decodeURIComponent(routedSystem) : undefined);

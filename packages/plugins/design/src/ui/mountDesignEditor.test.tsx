@@ -547,3 +547,139 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-addvp')).toBeNull();
     });
 });
+
+describe('hosted Studio parity', () => {
+    it.each(['studio', 'touch'] as const)('opens and restores a retained Work revision from %s', async chrome => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 2, bodyVersion: 3 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const prior = { headerVersion: 2, bodyVersion: 1 };
+        let refuseRestore = chrome === 'studio';
+        const executeAction = vi.fn(async (id: string) => {
+            if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
+                revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: 1, sizeBytes: 100 }] };
+            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
+            if (id === DESIGN_ACTION_IDS.restore) {
+                if (refuseRestore) throw new Error('The Work has changed.');
+                return { revision: { headerVersion: 2, bodyVersion: 4 } };
+            }
+            if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+            return emptyDiscussions;
+        });
+        const opened = { artifactId: 'work', revision, title: 'Pricing', work, canEdit: true };
+        const reopen = vi.fn(async () => ({ ...opened, revision: { headerVersion: 2, bodyVersion: 4 } }));
+        const openWorkShare = vi.fn(async () => undefined);
+        const onStatus = vi.fn();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome, opened, reopen,
+            openWorkShare, onStatus, editorOptions: { initialSelection: { frameId: 'pricing-page',
+                layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } },
+        }); });
+        const button = (label: string, parent: ParentNode = host) => [...parent.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        if (chrome === 'touch') {
+            const more = () => button('More', host.querySelector('[aria-label=Selection]')!);
+            await act(async () => more().click());
+            const menu = () => host.querySelector('[role=dialog][aria-label=More]')!;
+            await act(async () => button('Share', menu()).click());
+            expect(openWorkShare).toHaveBeenCalledOnce();
+            await act(async () => more().click());
+            await act(async () => button('Export / Code', menu()).click());
+            expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
+            await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Inspector]')!).click());
+            await act(async () => more().click());
+            await act(async () => button('History', menu()).click());
+        } else await act(async () => button('History').click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
+        const history = host.querySelector('[role=dialog][aria-label=History]')!;
+        await act(async () => button('Version 1', history).click());
+        expect(history.textContent).toContain('Original pricing');
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
+        await act(async () => button('Restore version 1', history).click());
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
+            { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());
+        if (refuseRestore) {
+            expect(onStatus).toHaveBeenCalledWith('The Work has changed.');
+            expect(host.querySelector('[role=dialog][aria-label=History]')).toBe(history);
+            refuseRestore = false;
+            await act(async () => button('Close History', history).click());
+            await act(async () => button('History').click());
+            const refreshed = host.querySelector('[role=dialog][aria-label=History]')!;
+            await act(async () => button('Version 1', refreshed).click());
+            await act(async () => button('Restore version 1', refreshed).click());
+            expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
+                { ref, expectedRevision: { ...revision, bodyVersion: 4 }, bodyVersion: 1 }, expect.anything());
+        }
+        expect(reopen).toHaveBeenCalledTimes(chrome === 'studio' ? 2 : 1);
+        expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
+    });
+
+    it.each([true, false])('asks from the selected layer on phone (committed thread: %s)', async hasThread => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const nodeId = layerIdByName(work, frameId, 'Start a Team');
+        const revision = { headerVersion: 1, bodyVersion: 2 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'thread';
+        const parentMessageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'root' };
+        const target = { v: 1, ref, baseRevision: revision, frameId, nodeId, frameRevision: work.frames[frameId]!.frameRevision };
+        const firstMessage = {
+            id: 'root', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [], messageRef: parentMessageRef,
+            content: { kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast.' }] } },
+        };
+        const discussion = {
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+            recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: 'root', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+        };
+        const executeAction = vi.fn(async (id: string) => {
+            if (id === DESIGN_ACTION_IDS.commentsReply) return { v: 1, serverId: 'home', firstMessage, discussion };
+            if (id === DESIGN_ACTION_IDS.commentsList) return hasThread
+                ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }] } : emptyDiscussions;
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false };
+            if (id === DESIGN_ACTION_IDS.commentsAskAgent) return { v: 1, serverId: 'home', messageSeq: 2,
+                message: { ...firstMessage, id: 'ask', seq: 2, messageRef: { ...parentMessageRef, messageId: 'ask' } } };
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work },
+            editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus() {},
+        }); });
+        const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
+        await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
+        const thread = host.querySelector('[aria-label="Comment thread"]')!;
+        if (hasThread) expect(thread?.textContent).toContain('Raise contrast.');
+        else {
+            const field = thread.querySelector<HTMLInputElement>('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        await act(async () => ask(thread).click());
+        if (!hasThread) {
+            const writes = executeAction.mock.calls.map(([id]) => id)
+                .filter(id => id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
+            expect(writes).toEqual([DESIGN_ACTION_IDS.commentsReply, DESIGN_ACTION_IDS.commentsAskAgent]);
+            expect(thread.textContent).toContain('Raise contrast.');
+        }
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.commentsAskAgent,
+            expect.objectContaining({ target, parentMessageRef, sessionId: 'design-session' }), expect.anything());
+    });
+});

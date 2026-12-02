@@ -45,6 +45,7 @@ import {
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
+import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import {
@@ -153,8 +154,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onMix?: (parts: readonly DesignMixPart[], prompt: string) => void;
   /** Markup drawn on the design, in design pixels, with the person's note. */
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string) => void;
-  /** Hand the phone selection to the linked agent (the quick bar's Ask). */
-  onAskAgentForSelection?: (frameId: string, layerIds: readonly string[]) => void;
+  history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
   onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
   /** The app's appearance: the work opens in its matching mode when it has one. */
@@ -174,7 +174,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
   onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void;
   /** Hand the thread (or a new note on the layer) to an agent Session. */
-  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void;
+  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void | Promise<string | undefined>;
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
@@ -352,6 +352,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [nodeId, setNodeId] = useState<string | null>(props.focusNodeId ?? null);
   const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
   const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
   const [selectedToken, setSelectedToken] = useState<string | null>(props.initialToken ?? null);
   const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
@@ -651,9 +652,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
       style={chrome === 'touch' ? {} : thread.x < 0 ? { right: 16, top: 16 } : { left: `max(8px, min(${thread.x + 12}px, calc(100% - 388px)))`, top: `max(8px, min(${thread.y}px, calc(100% - 440px)))` }}
-      canAskAgent={Boolean(props.onAskAgent && openedThread)}
+      canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
       onReply={(text) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
-      onAskAgent={(text) => props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
+      onAskAgent={async (text) => {
+        const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null);
+        if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
+      }}
       {...(props.onResolveThread && openedThread ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
       onClose={() => setThread(null)}
     />
@@ -685,7 +689,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) : props.onImplement && navFrameId ? (
     <div className="dce-dfoot">
       <button type="button" className="dce-btn ghost" onClick={() => { setMix({ parts: [], prompt: '' }); store.setTool('mix'); }}><DesignIcon name="mix" />Select to Mix</button>
-      <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}><DesignIcon name="regenerate" />Regenerate</button>
+      {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}><DesignIcon name="regenerate" />Regenerate</button> : null}
       <span className="sp" />
       <button type="button" className="dce-btn primary" onClick={() => props.onImplement?.(navFrameId)}><DesignIcon name="implement" />Implement{variantInView ? ` #${variantInView.index}` : ''}</button>
     </div>
@@ -708,6 +712,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (chrome === 'touch') {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(thread) && !sheet;
+    const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
+    const canExport = Boolean(live && exportPlacement);
+    const openMore = canExport || props.history || props.onShare || props.onRegenerate ? () => setSheet('more') : undefined;
+    function askAboutSelection(frameId: string, nodeId: string) {
+      const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
+      openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
+    }
     return (
       <div className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS} />
@@ -745,11 +756,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {strokes.length && !sheet ? markupBar : null}
         </Canvas>
-        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={props.onShare} />
-        {selectedId && !sheet && !threadOpen && !strokes.length && live ? (
+        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={props.onShare} onMore={quickBar || sheet || threadOpen ? undefined : openMore} />
+        {quickBar ? (
           <DesignTouchQuickBar
             agentName={agent?.name ?? 'agent'}
-            onAsk={() => activeFrameId && props.onAskAgentForSelection?.(activeFrameId, selection)}
+            onAsk={props.onAskAgent && activeFrameId && selectedId ? () => askAboutSelection(activeFrameId, selectedId) : undefined}
+            onMore={openMore}
             onStyle={() => { setInspectorTab('style'); setSheet('inspector'); }}
             onComment={() => store.setTool('comment')}
           />
@@ -765,6 +777,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             }}
           />
         )}
+        {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
+          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('code'); setSheet('inspector'); }}>Export / Code</button> : null}
+          {props.onShare ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onShare?.(); }}>Share</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
+          {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
+        </DesignSheet> : null}
+        {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
+          <DesignWorkHistory actions={props.history} onRestored={() => setSheet(null)} />
+        </DesignSheet> : null}
         {threadOpen ? <DesignSheet label="Comment thread" detent="fit" onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
@@ -822,6 +843,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : (
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           )}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
           {props.onShare ? (
             <button type="button" className="dce-btn ghost" onClick={props.onShare}>
               <DesignIcon name="share" />
@@ -982,6 +1004,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {markupBar}
           {threadPopover}
+          {historyOpen && props.history ? <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
+            <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
+            <DesignWorkHistory actions={props.history} onRestored={() => setHistoryOpen(false)} />
+          </div> : null}
           {focus ? (
             <button
               type="button"

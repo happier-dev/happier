@@ -10,7 +10,8 @@ import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
 import type { z } from 'zod/v4';
 
-import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { designPanelRegenerationInput } from '../actions/designPanelActions.js';
 import { DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
 import {
     DesignPanelSummarySchema, designPanelVariantRevisionKey, type DesignPanelVariantRef,
@@ -48,8 +49,27 @@ const panelWorkflowRef = formatWorkflowDefinitionRefV1({
 });
 type PanelOutcome = z.infer<typeof DesignPanelSummarySchema>['variants'][number];
 
-function exactRun(input: MountInput, runId: string, run: WorkflowRunSummaryV1) {
-    return run.id === runId && run.origin.kind === 'direct' && run.origin.originSessionId === input.session.sessionId;
+function exactRun(sessionId: string, runId: string, run: WorkflowRunSummaryV1) {
+    return run.id === runId && run.origin.kind === 'direct' && run.origin.originSessionId === sessionId;
+}
+
+async function readDesignPanelRun(executeAction: MountInput['executeAction'], runId: string, sessionId: string, options: { signal: AbortSignal }) {
+    const result = await executeAction(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, options);
+    options.signal.throwIfAborted();
+    if (isPluginActionApprovalRequestCreated(result)) throw new Error('Opening this Design panel requires approval.');
+    const read = WorkflowRunGetResultV1Schema.safeParse(result);
+    if (!read.success) throw new Error('The Workflow result could not be read.');
+    const { run, acceptedContext: { source } } = read.data;
+    if (!exactRun(sessionId, runId, run) || source.kind !== 'catalog' || source.ref !== panelWorkflowRef) {
+        throw new Error('This Design panel does not belong to this Session.');
+    }
+    return read.data;
+}
+
+export async function regenerateDesignPanel(executeAction: MountInput['executeAction'], runId: string, sessionId: string, options: { signal: AbortSignal }) {
+    const { acceptedContext } = await readDesignPanelRun(executeAction, runId, sessionId, options);
+    const input = designPanelRegenerationInput(acceptedContext.inputs, sessionId);
+    return executeAction(DESIGN_ACTION_IDS.panelStart, input, options);
 }
 
 function errorMessage(error: unknown, fallback: string) {
@@ -190,20 +210,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         const runId = id.data;
         status('Loading Design panel…');
-        const result = await input.executeAction(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, options);
-        lifetime.signal.throwIfAborted();
-        if (isPluginActionApprovalRequestCreated(result)) {
-            status('Opening this Design panel requires approval.', true);
-            return;
-        }
-        const read = WorkflowRunGetResultV1Schema.safeParse(result);
-        if (!read.success) throw new Error('The Workflow result could not be read.');
-        const { run, acceptedContext: { source } } = read.data;
-        if (!exactRun(input, runId, run) || source.kind !== 'catalog' || source.ref !== panelWorkflowRef) {
-            status('This Design panel does not belong to this Session.', true);
-            return;
-        }
-        let observation: { run: WorkflowRunSummaryV1; result?: unknown } = read.data;
+        const read = await readDesignPanelRun(input.executeAction, runId, session.sessionId, options);
+        const { run } = read;
+        let observation: { run: WorkflowRunSummaryV1; result?: unknown } = read;
         if (run.finishedAt === null) {
             status('Drawing Design variants…');
             const waited = await input.executeAction('workflow.run.wait', { runId, conditions: ['terminal'] }, options);
@@ -214,7 +223,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             const observed = WorkflowRunWaitResultV1Schema.safeParse(waited);
             if (!observed.success) throw new Error('The Workflow result could not be read.');
-            if (!exactRun(input, runId, observed.data.run)) throw new Error('The Workflow observation does not belong to this Design panel.');
+            if (!exactRun(session.sessionId, runId, observed.data.run)) throw new Error('The Workflow observation does not belong to this Design panel.');
             if (observed.data.observation !== 'terminal') {
                 throw new Error(observed.data.run.errorCode ?? 'A finished Design panel result is unavailable.');
             }

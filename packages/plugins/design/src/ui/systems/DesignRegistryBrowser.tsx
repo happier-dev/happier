@@ -23,6 +23,8 @@ export type DesignRegistryBrowserProps = Readonly<{
     phone: boolean;
     /** Seed the view until the first search. */
     initial?: DesignRegistrySeed;
+    initialAddUrl?: boolean;
+    onBack?(): void;
     onImported(reference: DesignReference, evidence: DesignEvidenceV1): void | Promise<void>;
 }>;
 
@@ -30,7 +32,7 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
     const { executeAction, signal } = props;
     const [message, setMessage] = useState<string>();
     const [importing, setImporting] = useState<string>();
-    const [addingUrl, setAddingUrl] = useState(false);
+    const [addingUrl, setAddingUrl] = useState(props.initialAddUrl ?? false);
     const [savingUrl, setSavingUrl] = useState(false);
     const registry = useDesignRegistryQuery({ executeAction, signal, initial: props.initial });
     const { sources, sourceTitle, sourceFilter, selectSource, total } = registry;
@@ -99,6 +101,7 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
     return (
         <div className="dss-store">
             <header className="dss-sh1">
+                {props.onBack ? <button type="button" className="dce-ib" aria-label="Back to Project Design" onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <div className="t">
                     <h1>Design systems</h1>
                     <p>Looks and rules your agents build with. Preview one on your own screens before you import it.</p>

@@ -36,7 +36,7 @@ export type ProjectDesignView =
     | Readonly<{ kind: 'tab' }>
     | Readonly<{ kind: 'create'; references?: readonly DesignReference[] }>
     | Readonly<{ kind: 'preview'; outcome: DesignBlendOutcome; saved?: boolean }>
-    | Readonly<{ kind: 'registry' }>;
+    | Readonly<{ kind: 'registry'; addUrl?: boolean }>;
 
 export type ProjectDesignPageProps = Readonly<{
     executeAction: ExecuteDesignAction;
@@ -258,6 +258,7 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
                     if (created.artifactId) props.onOpenWork(created.artifactId);
                 } }}
             {...(props.skills ? { skills: { rows: props.skills, onToggle: () => undefined } } : {})}
+            onRegistryAddUrl={() => setView({ kind: 'registry', addUrl: true })}
             onNewSystem={fromRepo => setView({ kind: 'create', ...(fromRepo ? { references: [repoReference(projectName, checkout)] } : {}) })}
             {...(system.state === 'ready' && savedOutcome ? { onOpenPreview: () => setView({ kind: 'preview', outcome: savedOutcome, saved: true }) } : {})}
             {...(system.state === 'ready' ? { onReextract: () => setView({ kind: 'create', ...(hasRepo ? { references: [repoReference(projectName, checkout)] } : {}) }),
@@ -283,6 +284,7 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
                     }} />
             ) : view.kind === 'registry' ? (
                 <DesignRegistryBrowser executeAction={executeAction} signal={signal} projectName={projectName} phone={phone}
+                    initialAddUrl={view.addUrl} onBack={() => setView({ kind: 'tab' })}
                     {...(props.registrySeed ? { initial: props.registrySeed } : {})} onImported={blendOne} />
             ) : tab}
             {view.kind === 'create' ? (

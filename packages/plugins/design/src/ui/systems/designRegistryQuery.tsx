@@ -17,6 +17,23 @@ type Page = Pick<RegistryListPageV1, 'sourceId' | 'total' | 'nextCursor'> & {
 };
 type Result = { state: 'loading' } | { state: 'failed'; message: string }
     | { state: 'ready'; pages: readonly Page[]; loadingMore?: boolean; pageError?: string };
+type DesignRegistryQuery = {
+    items: DesignRegistryItem[];
+    sources: { sourceId: string; title: string; total: number | undefined }[];
+    total: number | undefined;
+    sourceTitle(sourceId: string): string;
+    sourceErrors: { sourceId: string; code: NonNullable<Page['issue']>['state']; title: string }[];
+    query: string;
+    state: Result['state'];
+    error: string | undefined;
+    hasMore: boolean;
+    loadingMore: boolean;
+    loadMore(): Promise<void>;
+    sourceFilter: string | undefined;
+    selectSource(sourceId?: string): void;
+    includeSource(source: Pick<RegistrySourceDescriptorV1, 'id' | 'title'>): void;
+    search(query: string): void;
+};
 
 function projectPage({ sourceId, total, status, nextCursor, items }: RegistryListPageV1): Page {
     return {
@@ -37,7 +54,7 @@ async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, quer
 /** An opened surface owns one label read and a cancellable sequence of explicitly requested result pages. */
 export function useDesignRegistryQuery({ executeAction, signal, enabled = true, initial }: {
     executeAction: ExecuteDesignAction; signal: AbortSignal; enabled?: boolean; initial?: DesignRegistrySeed;
-}) {
+}): DesignRegistryQuery {
     const [sourceFilter, setSourceFilter] = useState<string>();
     const [request, setRequest] = useState<{ query: string; sourceId?: string } | null>(() => initial ? null : { query: '' });
     const [titles, setTitles] = useState(() => new Map(initial?.sources.map(({ sourceId, title }) => [sourceId, title])));

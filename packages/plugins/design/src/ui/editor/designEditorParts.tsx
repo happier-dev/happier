@@ -302,6 +302,7 @@ export function DesignTouchTopBar(props: {
   subtitle?: string;
   onBack?: () => void;
   onShare?: () => void;
+  onMore?: () => void;
 }) {
   return (
     <div className="dce-ttop">
@@ -317,30 +318,28 @@ export function DesignTouchTopBar(props: {
         <b>{props.title}</b>
         {props.subtitle ? <span>{props.subtitle}</span> : null}
       </div>
-      <button
-        type="button"
-        className="dce-flt dce-tcirc"
-        aria-label="Share"
-        onClick={props.onShare}
-      >
-        <DesignIcon name="share" size={20} />
-      </button>
+      {props.onMore || props.onShare ? (
+        <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? 'More' : 'Share'} onClick={props.onMore ?? props.onShare}>
+          <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />
+        </button>
+      ) : null}
     </div>
   );
 }
 
 export function DesignTouchQuickBar(props: {
   agentName: string;
-  onAsk: () => void;
+  onAsk?: () => void;
+  onMore?: () => void;
   onStyle: () => void;
   onComment: () => void;
 }) {
   return (
     <div className="dce-flt dce-tquick" role="toolbar" aria-label="Selection">
-      <button type="button" className="ask" onClick={props.onAsk}>
+      {props.onAsk ? <button type="button" className="ask" onClick={props.onAsk}>
         <DesignIcon name="sparkle" size={16} />
         Ask {props.agentName}
-      </button>
+      </button> : null}
       <button type="button" onClick={props.onStyle}>
         <DesignIcon name="sliders" size={16} />
         Style
@@ -349,14 +348,14 @@ export function DesignTouchQuickBar(props: {
         <DesignIcon name="comment" size={16} />
         Comment
       </button>
-      <button type="button" className="more" aria-label="More">
+      {props.onMore ? <button type="button" className="more" aria-label="More" onClick={props.onMore}>
         <DesignIcon name="more" size={18} />
-      </button>
+      </button> : null}
     </div>
   );
 }
 
-export type DesignTouchSheet = 'layers' | 'inspector' | null;
+export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', 'Select'],
   ['comment', 'comment', 'Comment'],

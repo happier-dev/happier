@@ -18,6 +18,7 @@ import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, Discussio
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 
+import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -85,7 +86,7 @@ export type DesignEditorMountInput = Readonly<{
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onBack'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onRegenerate' | 'onBack'>;
   applyMix?(work: DesignWorkV1, pinned: Parameters<typeof designMixApplyInput>[1], parts: readonly DesignMixPart[], prompt: string): Promise<void>;
   onProposalThread?(thread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | null): void;
   onMixDraft?(parts: readonly DesignMixPart[], prompt: string): void;
@@ -324,21 +325,33 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   function comment(actionId: string, target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown, extra: Record<string, JsonValue>) {
     const content = { v: 1, parts: [{ t: 'text', text }] };
-    void input.executeAction(actionId, {
+    return input.executeAction(actionId, {
       target: nodeRef(target), localId: globalThis.crypto.randomUUID(), content, ...(parent ? { parentMessageRef: parent as JsonValue } : {}), ...extra,
     } as unknown as JsonValue, options).then(result => {
       if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
-      if (parent) applyPostedMessage(result);
-      else {
-        const created = DiscussionCreateResultV1Schema.parse(result);
-        if (created.serverId === ref.serverId) addDiscussion(created.firstMessage);
-      }
+      const created = parent ? undefined : DiscussionCreateResultV1Schema.parse(result);
+      if (created) {
+        if (created.serverId !== ref.serverId) return;
+        addDiscussion(created.firstMessage);
+      } else applyPostedMessage(result);
       input.onStatus('');
       render();
+      return created?.firstMessage.messageRef;
     }).catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment was not posted.');
     });
   }
+  async function askAgent(target: { frameId: string; nodeId: string }, text: string, parent: unknown) {
+    if (!input.sessionId) return;
+    const created = !parent && text ? await comment(DESIGN_ACTION_IDS.commentsReply, target, text, null, {}) : undefined;
+    const committedParent = parent ?? created;
+    if (committedParent && root && !input.signal.aborted) {
+      await comment(DESIGN_ACTION_IDS.commentsAskAgent, target, parent && text ? text : 'Please look at this.',
+        committedParent, { sessionId: input.sessionId });
+    }
+    return created?.discussion.discussionId;
+  }
+
   function mix(parts: readonly DesignMixPart[], prompt: string) {
     const pinned = { ref, revision };
     if (input.applyMix) {
@@ -503,6 +516,36 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return result.code;
   };
 
+  const history: DesignHistoryActions = {
+    async list(signal) {
+      const current = revision;
+      const result = await input.executeAction('artifact.revisions.list', { artifactId: ref.artifactId, projection: 'headers' },
+        { signal: AbortSignal.any([options.signal, signal]) });
+      if (!isRecord(result) || !Array.isArray(result.revisions)) throw new Error('Design version history is unavailable.');
+      const versions = result.revisions.flatMap(row =>
+        isRecord(row) && typeof row.bodyVersion === 'number' && row.bodyVersion < current.bodyVersion ? [row.bodyVersion] : []);
+      return { current, versions };
+    },
+    async read(selected) {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.read, { ref, revision: selected }, options);
+      if (!isRecord(result) || !isRecord(result.header)) throw new Error('This Design version is unavailable.');
+      const snapshot = DesignWorkV1Schema.parse(result.work);
+      return { title: typeof result.header.title === 'string' ? result.header.title : input.opened.title,
+        frames: Object.keys(snapshot.frames).length };
+    },
+    async restore(expectedRevision, bodyVersion) {
+      let restored = false;
+      await enqueue(async () => {
+        const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ref, expectedRevision, bodyVersion }, options);
+        if (isPluginActionApprovalRequestCreated(result)) return;
+        readRevision(result);
+        await reopen();
+        restored = true;
+      });
+      return restored;
+    },
+  };
+
   function render() {
     if (displayBasis !== work) {
       displayBasis = work;
@@ -535,6 +578,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             {...(input.openShare || input.openWorkShare ? { onShare: share } : {})}
             canEdit={canEdit && !input.readOnly}
             {...(canEdit && !input.readOnly ? {
+              history,
               onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
                 decideProposal(proposal.ref, decision),
               onCreatePage: () => enqueue(async snapshot => { await createPage(snapshot); await reopen(); }),
@@ -547,9 +591,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {})}
             onResolveThread={resolveThread}
             onComment={(target, text, parent) => comment(DESIGN_ACTION_IDS.commentsReply, target, text, parent, {})}
-            {...(input.sessionId ? { onAskAgent: (target: { frameId: string; nodeId: string }, text: string, parent: unknown) => {
-              if (parent) comment(DESIGN_ACTION_IDS.commentsAskAgent, target, text || 'Please look at this.', parent, { sessionId: input.sessionId! });
-            } } : {})}
+            {...(input.sessionId ? { onAskAgent: askAgent } : {})}
             onMix={mix}
           />
         </DesignMixDraftObserver.Provider>
@@ -614,6 +656,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         render();
       }
     });
+    return pending;
   }
 
   function edit(frameId: string, operations: DesignLayerEditV1[]) {

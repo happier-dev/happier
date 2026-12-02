@@ -89,6 +89,35 @@ describe('Project Design tab', () => {
         } finally { await page.unmount(); }
     });
 
+    it.each([false, true])('opens extraction and Registry Add URL with an attached system (read failed: %s)', async (failed) => {
+        const source: ProjectSourceV1 = { ...SOURCE, attachments: [{
+            purpose: 'design_system', ref: { kind: 'design_system', serverId: 'server-1', artifactId: 'system' },
+            revision: { kind: 'published', bodyVersion: 1 },
+        }] };
+        const evidence = extractDesignEvidence({ source: 'registry', locator: 'catalog/meridian',
+            revision: 'a'.repeat(40), tokensCss: ':root{--primary:#3B5BDB}', designMarkdown: '## Voice\nPlain and warm.' });
+        const { executeAction } = transport({
+            ...base,
+            [DESIGN_ACTION_IDS.settings]: () => ({ preferences: {} }),
+            'projects.sources.read': () => ({ ok: true, source, canManage: true }),
+            'artifact.get': () => {
+                if (failed) throw new Error('Artifact unavailable');
+                return { artifact: { header: { title: 'Meridian' }, body: JSON.stringify(blendDesignSystem({ evidence: [evidence] }).system) } };
+            },
+        });
+        const page = await mount({ executeAction, source, registrySeed: { sources: [], items: [] } });
+        try {
+            expect(failed ? page.container.textContent : page.button('Open preview')).toBeTruthy();
+            if (failed) expect(page.container.textContent).toContain('Artifact unavailable');
+            await act(async () => page.button('Extract from Source').click());
+            const dialog = page.container.querySelector('[role=dialog]')!;
+            expect(dialog).toBeTruthy();
+            await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+            await act(async () => page.button('Registry Add URL').click());
+            expect(page.container.querySelector('input[type=url]')).toBeTruthy();
+        } finally { await page.unmount(); }
+    });
+
     it('reads breakpoints Project first, and "Always include my personal breakpoints" saves the preference once', async () => {
         const { calls, executeAction } = transport({
             ...base,

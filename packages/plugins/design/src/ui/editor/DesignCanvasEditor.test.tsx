@@ -257,7 +257,7 @@ describe('DesignCanvasEditor', () => {
     expect(editor.container.querySelector('.dce-tpill')).not.toBeNull();
     expect(
       editor.container.querySelector('.dce-tquick')?.textContent,
-    ).toContain('Ask agent');
+    ).toContain('Style');
     await editor.unmount();
   });
 

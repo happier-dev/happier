@@ -48,15 +48,15 @@ function run(finished: boolean, sessionId = session.sessionId) {
     };
 }
 
-function get({ finished = false, sessionId = session.sessionId, sourceRef = workflowRef, output }: {
-    finished?: boolean; sessionId?: string; sourceRef?: string; output?: unknown;
+function get({ finished = false, sessionId = session.sessionId, sourceRef = workflowRef, output, inputs = {} }: {
+    finished?: boolean; sessionId?: string; sourceRef?: string; output?: unknown; inputs?: Record<string, unknown>;
 } = {}) {
     return WorkflowRunGetResultV1Schema.parse({
         run: run(finished, sessionId), callerAccess: { canEdit: true },
         definition: DESIGN_PANEL_WORKFLOW.definition, authoredDefinition: DESIGN_PANEL_WORKFLOW.definition,
         acceptedContext: {
             startedBy: 'user', source: { kind: 'catalog', ref: sourceRef, version: '0.0.0' },
-            inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+            inputs, machineId: 'machine-a', executionTarget: { kind: 'session' },
             materializedLeaves: [], frozenChildren: {},
             workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct', originSessionId: sessionId },
@@ -189,9 +189,15 @@ describe('mounted Design panel result', () => {
         const retained = { ...seed, viewports: [], frames: Object.fromEntries(
             Object.entries(seed.frames).map(([id, { viewportId: _, ...frame }]) => [id, frame])),
         };
-        const openSurface = vi.fn(async () => {});
+        const panelInput = {
+            brief: 'Explore a quieter pricing layout.',
+            target: { ref: { serverId: session.serverId, artifactId: 'original-work' }, revision: centered.revision,
+                frames: [{ frameId: 'f1', frameRevision: 3 }] },
+            engines: [{ agentTarget: { kind: 'agent', agentId: 'codex' } }],
+        };
+        const openSurface = vi.fn(async (_id: string, _input: unknown) => {});
         const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
-            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered), candidate(1, split)] } });
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { ...panelInput, system: null, evidence: [], judgeSelection: [] }, output: { variants: [candidate(0, centered), candidate(1, split)] } });
             if (id === 'artifact.get') return { artifact: {
                 artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant' }, ownerAccountId: 'account-a',
                 access: 'owner', body: JSON.stringify(value.revision ? retained : { ...retained, nodes: {}, roots: [], frames: {} }),
@@ -201,6 +207,7 @@ describe('mounted Design panel result', () => {
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1120, 520] } };
             if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
             if (id === DESIGN_ACTION_IDS.mixHandoff) return { kind: 'sendResult' };
+            if (id === DESIGN_ACTION_IDS.panelStart) return { run: { ...run(false), id: value.runId }, admission: 'created' };
             throw new Error(id);
         });
         const context = {
@@ -229,9 +236,9 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Close Mix')!.click());
         expect(button('Select to Mix')).toBeTruthy();
         await act(async () => button('Open in Details')!.click());
-        expect(openSurface).toHaveBeenCalledWith(DESIGN_DETAILS_ID, {
+        expect(openSurface).toHaveBeenCalledWith(DESIGN_DETAILS_ID, expect.objectContaining({
             artifactId: centered.artifactId, revision: centered.revision, frameId: 'f1',
-        }, expect.anything());
+        }), expect.anything());
         await act(async () => button('Implement #1')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             sessionId: session.sessionId, variants: [],
@@ -239,6 +246,19 @@ describe('mounted Design panel result', () => {
                 revision: { ...centered.revision, headerVersion: 5 },
                 frameId: 'f1', frameRevision: retained.frames.f1!.frameRevision },
         }), expect.anything());
+
+        // The real Details placement receives the Widget’s launch input across the host bridge.
+        await act(async () => mountDesignPageFixture({
+            ...context, launchInput: openSurface.mock.calls[0]![1],
+            surface: { ...context.surface, mount: { kind: 'embedded', role: 'detailsTab' } },
+        }));
+        await act(async () => button('Regenerate')!.click());
+        await vi.waitFor(() => expect(element.querySelector('#status')?.textContent).toBe('Design panel started.'));
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({
+            ...panelInput, sessionId: session.sessionId, runId: expect.any(String),
+        }), expect.anything());
+        const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)![1];
+        expect(started.runId).not.toBe(launchInput.panelRunId);
     });
 
     it('releases the exact Run wait when the host unmounts', async () => {

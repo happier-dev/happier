@@ -142,7 +142,7 @@ export function DesignCommentPopover(props: {
     const [draft, setDraft] = useState('');
     const send = (ask: boolean) => {
         const text = draft.trim();
-        if (!text && !ask) return;
+        if (!text && (!ask || !threadId)) return;
         if (ask) props.onAskAgent(text);
         else props.onReply(text);
         setDraft('');
@@ -171,7 +171,7 @@ export function DesignCommentPopover(props: {
             <div className="compose">
                 <input className="dce-prompt" value={draft} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
                     onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
-                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
+                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={!threadId && !draft.trim()} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
                 <button type="button" className="send" aria-label="Send" disabled={!draft.trim()} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
             </div>
         </div>
