@@ -13,7 +13,8 @@ export async function executeTriageReviewWorkspaceActionV1(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<PluginActionResultById['scm.reviewWorkspace.materializePrepared'] | null> {
   try {
-    const result = await input.actions.execute('scm.reviewWorkspace.materializePrepared', input.request, { signal: input.signal });
+    const options = input.signal === undefined ? undefined : { signal: input.signal };
+    const result = await input.actions.execute('scm.reviewWorkspace.materializePrepared', input.request, options);
     input.signal?.throwIfAborted();
     return isPluginActionApprovalRequestCreated(result) ? null : result;
   } catch (error) {
