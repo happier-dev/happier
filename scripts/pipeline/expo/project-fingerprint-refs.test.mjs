@@ -67,6 +67,11 @@ test('store comparison installs exact unique source snapshots and uses each plat
     assert.ok(installs.some(({ command }) => command === 'pnpm'));
     assert.ok(installs.some(({ command }) => command === 'bash'));
     assert.ok(installs.every(({ cwd }) => !fs.existsSync(cwd)), 'owned comparison sources are removed');
+    const installedBeforeSharedBaseline = installs.length;
+    const sharedBaseline = { sourceSha: ios, runId: '11' };
+    const shared = await compareMobileNativeRuntimeRefs({ repositoryRoot: repo, head, baselines: { android: sharedBaseline, ios: sharedBaseline }, capture });
+    assert.equal(shared.storeBuildRequired, false);
+    assert.equal(installs.length - installedBeforeSharedBaseline, 2, 'shared Android/iOS baseline installs once beside the candidate');
     write('apps/ui/native-input.json', JSON.stringify({ android: 'native-change', ios: 'ios-b' }));
     const incompatible = commit();
     await assert.rejects(compareMobileNativeRuntimeRefs({ repositoryRoot: repo, head: incompatible, baselines, capture }), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });

@@ -40,7 +40,7 @@ export function compareMobileNativeRuntime({ baseFingerprint, currentFingerprint
   const nativeChanged = baseFingerprint !== currentFingerprint;
   const runtimeBumped = baseRuntimeVersion !== currentRuntimeVersion;
   if (nativeChanged && !runtimeBumped) {
-    throw Object.assign(new Error('Native fingerprint changed without a happierExpoRuntimeVersion bump'), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });
+    throw Object.assign(new Error('NATIVE_RUNTIME_BUMP_REQUIRED: Native fingerprint changed without a happierExpoRuntimeVersion bump'), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });
   }
   return { nativeChanged, runtimeBumped, storeBuildRequired: nativeChanged || runtimeBumped };
 }
@@ -58,7 +58,7 @@ export async function compareMobileNativeRuntimeRefs({ repositoryRoot, head, bas
     platform, baseSourceSha: git('rev-parse', '--verify', '--end-of-options', `${baseline.sourceSha}^{commit}`),
   }));
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'happier-native-comparison-'));
-  const controlNormalization = new URL('../../../apps/ui/fingerprint.config.js', import.meta.url);
+  const controlNormalization = await fs.readFile(new URL('../../../apps/ui/fingerprint.config.js', import.meta.url));
   const env = { ...process.env, EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '', REDISMS_DISABLE_POSTINSTALL: '1' };
   const sources = new Map();
   try {
@@ -76,7 +76,7 @@ export async function compareMobileNativeRuntimeRefs({ repositoryRoot, head, bas
         await capture('bash', ['scripts/ci/yarn-install-with-retry.sh', '--frozen-lockfile', '--ignore-engines', '--production=false', '--network-timeout', '600000', '--prefer-offline', '--non-interactive'], { cwd: directory, env: { ...env, YARN_INSTALL_LOG_PATH: path.join(temporary, `${sha}-install.log`) } });
       }
       const uiDir = path.join(directory, 'apps/ui');
-      await fs.copyFile(controlNormalization, path.join(uiDir, 'fingerprint.config.js'));
+      await fs.writeFile(path.join(uiDir, 'fingerprint.config.js'), controlNormalization);
       const manifest = JSON.parse(await fs.readFile(path.join(uiDir, 'package.json'), 'utf8'));
       sources.set(sha, { uiDir, packageManager, runtimeVersion: manifest.happierExpoRuntimeVersion, fingerprints: new Map() });
     }
