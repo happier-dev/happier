@@ -26,7 +26,7 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
       const id = url.searchParams.get('containerId');
       const image = (images ?? { api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc', worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' })[id?.startsWith('worker') ? 'worker' : 'api'];
       if (rollout.readDenied) res.writeHead(403).end('{}');
-      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth ? undefined : { Status: rollout.unhealthy ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
+      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
         if (deployed.has(id)) observations++;
@@ -168,7 +168,7 @@ test('production without hosted applications still fails instead of silently ski
 test('server rollout waits for the old image to change and observes every replica health and exact image', async (t) => {
   const result = await scenario(t, { rollout: { pending: true } });
   assert.equal(result.code, 0, result.output);
-  assert.ok(result.calls.filter(call => call.route.endsWith('docker.getConfig')).length > 8);
+  assert.match(result.output, /rollout pending: api/);
   assert.match(result.output, /rollout confirmed: api/);
   assert.match(result.output, /rollout confirmed: worker/);
 });
