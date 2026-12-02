@@ -145,6 +145,7 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
 
         const result = await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
             blocker: { reason: 'provider_resource', environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
             createRequestKey: () => `req-${++reqSeq}`,
         }, ports);
 
@@ -191,6 +192,7 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
 
         const result = await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
             blocker: { reason: 'provider_resource', environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
             createRequestKey: () => 'req-1',
         }, ports);
 
@@ -215,15 +217,85 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
 
         expect(await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
             blocker: { reason: 'teardown_incomplete', environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
             createRequestKey: () => 'req-1',
         }, ports)).toEqual({ detachedCount: 0 });
 
         expect(await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
             blocker: { reason: 'provider_resource', environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
             createRequestKey: () => 'req-2',
         }, ports)).toEqual({ detachedCount: 0 });
 
         expect(observeProviderResource).not.toHaveBeenCalled();
         expect(unlinkTarget).not.toHaveBeenCalled();
+    });
+
+    it('never probes or detaches provider-absent Links in another person’s Team Environment (SEC-BATCH-13 N3)', async () => {
+        const ownEnv = makeEnv('env-own', 2);
+        const otherTeamEnv: DeploymentEnvironmentHeaderV1 = {
+            ...makeEnv('env-other-team', 5),
+            createdByAccountId: 'acct-teammate',
+            controllerMachineId: 'machine-teammate',
+        };
+        const ownMachineTeamEnv: DeploymentEnvironmentHeaderV1 = {
+            ...makeEnv('env-on-own-machine', 3),
+            createdByAccountId: 'acct-teammate',
+            controllerMachineId: 'machine-own',
+        };
+        const ownLink = makePluginLink('env-own', 'link-own', 'provisioned');
+        const otherTeamLink: DeploymentTargetLinkHeaderV1 = {
+            ...makePluginLink('env-other-team', 'link-other-team', 'provisioned'),
+            createdByAccountId: 'acct-teammate',
+            machineId: 'machine-teammate',
+        };
+        const ownMachineLink: DeploymentTargetLinkHeaderV1 = {
+            ...makePluginLink('env-on-own-machine', 'link-own-machine', 'provisioned'),
+            createdByAccountId: 'acct-1',
+            machineId: 'machine-own',
+        };
+
+        const readEnvCalls: string[] = [];
+        const unlinkCalls: string[] = [];
+        const ports: DetachAbsentAccountErasureTargetsPortsV1 = {
+            assertCurrent: vi.fn(),
+            listEnvironments: vi.fn(async () => ({ ok: true as const, items: [ownEnv, otherTeamEnv, ownMachineTeamEnv] })),
+            readEnvironment: vi.fn(async id => {
+                readEnvCalls.push(id);
+                if (id === 'env-own') return { ok: true as const, environment: ownEnv, targetLinks: [ownLink] };
+                if (id === 'env-other-team') return { ok: true as const, environment: otherTeamEnv, targetLinks: [otherTeamLink] };
+                return { ok: true as const, environment: ownMachineTeamEnv, targetLinks: [ownMachineLink] };
+            }),
+            readTargetLinkContent: vi.fn(async artifactId => makeLinkDoc(artifactId, `prj_${artifactId}`)),
+            readObserveActionId: vi.fn(async () => 'happier.deploy.vercel:observe'),
+            observeProviderResource: vi.fn(async () => ({
+                ok: true as const,
+                result: { v: 1, state: 'succeeded', providerResourceAbsent: true, observedAtMs: 100 },
+            })),
+            unlinkTarget: vi.fn(async input => {
+                unlinkCalls.push(input.targetLinkId);
+                return {
+                    ok: true as const,
+                    environmentId: input.environmentId,
+                    revision: input.expectedRevision + 1,
+                    targetLinkId: input.targetLinkId,
+                    targetLinkRevision: input.expectedTargetLinkRevision + 1,
+                    detached: true,
+                };
+            }),
+        };
+
+        const result = await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
+            blocker: { reason: 'provider_resource', environmentId: 'env-own', targetLinkId: 'link-own', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
+            ownedMachineIds: new Set(['machine-own']),
+            createRequestKey: () => 'req-n3',
+        }, ports);
+
+        expect(result).toEqual({ detachedCount: 2 });
+        expect(readEnvCalls).toEqual(['env-own', 'env-on-own-machine']);
+        expect(readEnvCalls).not.toContain('env-other-team');
+        expect(unlinkCalls).toEqual(['link-own', 'link-own-machine']);
+        expect(unlinkCalls).not.toContain('link-other-team');
     });
 });

@@ -106,6 +106,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 .catch(() => null);
             return detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
                 blocker,
+                eraserAccountId: account.accountId,
                 createRequestKey: () => randomUUID(),
             }, {
                 assertCurrent: () => {

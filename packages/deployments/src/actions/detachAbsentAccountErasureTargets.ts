@@ -82,6 +82,8 @@ export type DetachAbsentAccountErasureTargetsPortsV1 = Readonly<{
 export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
     input: Readonly<{
         blocker: AccountErasureDeploymentBlockerV1;
+        eraserAccountId: string;
+        ownedMachineIds?: ReadonlySet<string>;
         createRequestKey(): string;
     }>,
     ports: DetachAbsentAccountErasureTargetsPortsV1,
@@ -103,7 +105,10 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
             const listed = await ports.listEnvironments();
             if ('ok' in listed && listed.ok && 'items' in listed) {
                 for (const env of listed.items) {
-                    if (env.deletedAtMs === undefined) addEnvironmentId(env.id);
+                    const belongsToEraser = env.id === input.blocker.environmentId
+                        || env.createdByAccountId === input.eraserAccountId
+                        || (env.controllerMachineId !== undefined && input.ownedMachineIds?.has(env.controllerMachineId) === true);
+                    if (env.deletedAtMs === undefined && belongsToEraser) addEnvironmentId(env.id);
                 }
             }
         } catch {
@@ -127,7 +132,13 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
             link.source.kind === 'plugin'
             && link.deletedAtMs === undefined
             && link.detachedAtMs === undefined
-            && (link.state === 'provisioned' || link.state === 'deployed'),
+            && (link.state === 'provisioned' || link.state === 'deployed')
+            && (
+                (environmentId === input.blocker.environmentId && link.id === input.blocker.targetLinkId)
+                || detail.environment.createdByAccountId === input.eraserAccountId
+                || link.createdByAccountId === input.eraserAccountId
+                || (link.machineId !== undefined && input.ownedMachineIds?.has(link.machineId) === true)
+            ),
         );
         if (environmentId === input.blocker.environmentId && input.blocker.targetLinkId) {
             const blockerIndex = candidates.findIndex(link => link.id === input.blocker.targetLinkId);
@@ -150,7 +161,9 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
             if (!opened.ok) continue;
             const { credentialPrincipal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = opened.content;
             if (!credentialPrincipal || !providerIdentity || !providerEnvironment) continue;
-            if (credentialPrincipal.kind !== 'account' || credentialPrincipal.target.kind !== 'account') continue;
+            if (credentialPrincipal.kind !== 'account'
+                || credentialPrincipal.target.kind !== 'account'
+                || credentialPrincipal.accountId !== input.eraserAccountId) continue;
 
             let observeActionId: string | null;
             try {
