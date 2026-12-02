@@ -8766,13 +8766,15 @@ describe('PluginSurfacePlacementHost', () => {
             displayName: 'Browser Inspector', version: '3.2.1',
             declaresContributionPoints: false,
         }).projection;
+        const placement = generatedReactNativePlacement({ occurrenceId: 'browser-availability-generation-44' });
         const host = (largeTitle = false) => <NavigationLargeTitleProvider largeTitle={largeTitle}><PluginSurfacePlacementHost
-            placement={generatedReactNativePlacement({ occurrenceId: 'browser-availability-generation-44' })}
+            placement={placement}
             resourceBrowserTarget={target} machineId="machine_1" serverId="server_1"
             pluginUiProjection={projection} platform="web" /></NavigationLargeTitleProvider>;
         const screen = await renderScreen(host());
         try {
             await vi.waitFor(() => expect(screen.findByTestId('availability-draft'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            expect(screen.findByTestId(`plugin-surface-machine-unavailable:${placement.id}`)).toBeNull();
             await act(async () => { screen.findByTestId('availability-draft')!.props.onChangeText('Keep this recipe'); });
             expect(screen.findByTestId('availability-draft')?.props.value).toBe('Keep this recipe');
             const mountId = screen.findByTestId('availability-draft')?.props.nativeID;
