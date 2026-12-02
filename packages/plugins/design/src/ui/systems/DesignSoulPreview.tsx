@@ -10,6 +10,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignForm } from '../DesignForm.js';
 import { SourceMark } from './ProjectDesignTab.js';
 import { errorMessage, readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
@@ -45,8 +46,7 @@ function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<s
     const [draft, setDraft] = useState('');
     const [sending, setSending] = useState(false);
     const [status, setStatus] = useState<string>();
-    const send = (event?: React.FormEvent) => {
-        event?.preventDefault();
+    const send = () => {
         const request = draft.trim();
         if (!request || sending) return;
         setSending(true);
@@ -59,10 +59,10 @@ function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<s
     return (
         <div className="dss-ask">
             <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
-            <form onSubmit={send}>
+            <DesignForm onSubmit={send}>
                 <input aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
                 <button type="submit" className="send" aria-label="Send" disabled={!draft.trim() || sending}><DesignIcon name="arrowUp" size={15} /></button>
-            </form>
+            </DesignForm>
             {status ? <span className="st" role="status">{status}</span> : null}
         </div>
     );

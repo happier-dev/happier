@@ -49,6 +49,7 @@ import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../a
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
+import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
 import {
   DESIGN_EDITOR_PARTS_CSS,
   DesignLevelBar,
@@ -128,6 +129,8 @@ export type DesignEditorAgent = Readonly<{
 export type DesignCanvasEditorProps = Readonly<{
   work: DesignWorkV1;
   title: string;
+  /** Rename the Work and link it to a Project from the Studio title; absent when the viewer cannot edit. */
+  place?: DesignWorkPlacement;
   chrome: DesignEditorChrome;
   linkedSession?: Readonly<{ title: string; activity?: string }> | null;
   people?: readonly DesignEditorPerson[];
@@ -821,10 +824,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           >
             <DesignIcon name="sidebar" />
           </button>
-          <span className="dce-title">
-            <span>{props.title}</span>
-            <DesignIcon name="chevD" />
-          </span>
+          <DesignWorkTitle title={props.title} {...(props.place ? { place: props.place } : {})} />
           {linkedSession ? (
             <>
               <i className="dce-dv" />

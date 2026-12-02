@@ -19,6 +19,7 @@ import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '
 import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
+import { listDesignProjects, type DesignProjectChoice } from './editor/DesignWorkTitle.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -57,6 +58,8 @@ export type DesignEditorMountInput = Readonly<{
     artifactId: string;
     revision: ArtifactRevisionV1;
     title: string;
+    /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
+    projectKey?: string;
     work: DesignWorkV1;
     media?: ReturnType<typeof decodeDesignPackageV1>;
     breakpointProjection?: DesignBreakpointProjection;
@@ -121,6 +124,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let media = input.opened.media;
   let breakpointProjection = input.opened.breakpointProjection;
   let canEdit = input.opened.canEdit ?? input.canEdit ?? false;
+  let title = input.opened.title;
+  let projectKey = input.opened.projectKey;
   let displayBasis: DesignWorkV1 | undefined;
   let displayWork = work;
   const imageUrls = new Map<string, string>();
@@ -562,7 +567,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             work={displayWork}
             {...input.editorOptions}
             {...(input.appearance ? { appearance: input.appearance } : {})}
-            title={input.opened.title}
+            title={title}
+            {...(canEdit && !input.readOnly ? { place: {
+              projectKey,
+              listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
+              onRename: (next: string) => updateWork({ title: next }),
+              onPlace: (project: DesignProjectChoice | null) => updateWork(project
+                ? { projectKey: project.projectKey, ...(project.sourceId ? { projectSourceId: project.sourceId } : {}) }
+                : { projectKey: null }),
+            } } : {})}
             chrome={input.chrome}
             preferences={safeLocalStorage()}
             resolveAsset={resolveAsset}
@@ -618,6 +631,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       revision = opened.revision;
       media = opened.media;
       breakpointProjection = opened.breakpointProjection;
+      title = opened.title;
+      projectKey = opened.projectKey;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
       releaseImages();
@@ -633,6 +648,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const snapshot = DesignWorkV1Schema.parse(result.work);
     revision = readRevision(result);
     committed = snapshot;
+    if (isRecord(result.header)) {
+      if (typeof result.header.title === 'string') title = result.header.title;
+      projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
+    }
+  }
+
+  /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
+  function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>) {
+    if (patch.title !== undefined) title = patch.title;
+    if (patch.projectKey !== undefined) projectKey = patch.projectKey ?? undefined;
+    render();
+    enqueue(async () => {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ref, expectedRevision: revision, ...patch }, options);
+      if (isPluginActionApprovalRequestCreated(result)) {
+        input.onStatus('Approve the request to finish updating this design.');
+        return reopen();
+      }
+      revision = readRevision(result);
+    });
   }
 
   function enqueue(write: (snapshot: DesignWorkV1) => Promise<void>) {

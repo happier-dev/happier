@@ -362,11 +362,18 @@ export const designActions = {
     }, { settings: true }),
     [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
         ...mutation, title: z.string().min(1).optional(), breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
+        // The Work's Project, written the way `work/create` writes it; null unlinks the Work from its Project.
+        projectKey: z.optional(z.nullable(designId)), projectSourceId: z.optional(designId),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input);
         const { breakpoints: previous, ...rest } = basis.work;
         const breakpoints = input.breakpoints === undefined ? previous : input.breakpoints;
-        return save(context, basis, { ...rest, ...(breakpoints ? { breakpoints } : {}) }, input.title);
+        const { projectKey: _key, projectSourceId: _source, ...unplaced } = basis.artifact.header;
+        const placed = input.projectKey === undefined ? basis : { ...basis, artifact: { ...basis.artifact, header: {
+            ...unplaced, ...(input.projectKey ? { projectKey: input.projectKey,
+                ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}) } : {}),
+        } } };
+        return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}) }, input.title);
     }),
     [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
         ref, title: z.string().min(1),

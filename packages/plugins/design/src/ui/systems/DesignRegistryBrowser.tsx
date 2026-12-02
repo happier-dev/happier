@@ -10,6 +10,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actio
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignForm } from '../DesignForm.js';
 import { errorMessage, pinnedRegistryInput, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem, type DesignRegistrySeed } from './designRegistryQuery.js';
 import type { DesignReference } from './designSystemsModel.js';
@@ -112,15 +113,14 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
                 setMessage(undefined);
                 registry.search(query);
             }} trailing={addingUrl ? null : <button type="button" className="dce-btn secondary" onClick={() => setAddingUrl(true)}><DesignIcon name="link" />Add URL</button>} />
-            {addingUrl ? <form className="dss-stb" onSubmit={event => {
-                event.preventDefault();
-                const url = new FormData(event.currentTarget).get('url');
+            {addingUrl ? <DesignForm className="dss-stb" onSubmit={form => {
+                const url = new FormData(form).get('url');
                 if (!savingUrl && typeof url === 'string' && url.trim()) void addUrl(url.trim());
             }}>
                 <label className="dss-search"><input type="url" name="url" aria-label="Registry URL" required autoFocus /></label>
                 <button type="submit" className="dce-btn secondary" disabled={savingUrl}>{savingUrl ? 'Adding…' : 'Add source'}</button>
                 <button type="button" className="dce-btn ghost" disabled={savingUrl} onClick={() => { setAddingUrl(false); setMessage(undefined); }}>Cancel</button>
-            </form> : null}
+            </DesignForm> : null}
             <div className="dss-chips" role="group" aria-label="Sources">
                 <button type="button" className="dss-chip" aria-pressed={sourceFilter === undefined} onClick={() => selectSource()}>All{total === undefined ? null : <> <em>{total}</em></>}</button>
                 {sources.map(source => <button key={source.sourceId} type="button" className="dss-chip" aria-pressed={sourceFilter === source.sourceId} onClick={() => selectSource(source.sourceId)}>{source.title}{source.total === undefined ? null : <> <em>{source.total}</em></>}</button>)}

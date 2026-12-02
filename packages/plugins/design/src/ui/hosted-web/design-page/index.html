@@ -4,10 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Design</title>
+  <!-- The first paint before Design mounts: system type, the viewer's theme, a quiet centered loading line. A data:
+       stylesheet satisfies the hosted frame's `style-src data:` CSP (no inline style element); only % and # are escaped, and
+       the URL parser drops the line breaks. -->
+  <link rel="stylesheet" href="data:text/css;charset=utf-8,
+    :root { color-scheme: light dark; --shell-bg: var(--happier-plugin-color-surface, rgb(255 255 255)); --shell-text: var(--happier-plugin-color-text, rgb(28 28 30)); --shell-text2: var(--happier-plugin-color-secondary-text, rgb(108 108 112)); --shell-float: var(--happier-plugin-color-elevated-surface, rgb(255 255 255)); --shell-edge: var(--happier-plugin-color-border, rgb(0 0 0 / .08)); }
+    @media (prefers-color-scheme: dark) { :root { --shell-bg: var(--happier-plugin-color-surface, rgb(24 24 26)); --shell-text: var(--happier-plugin-color-text, rgb(242 242 247)); --shell-text2: var(--happier-plugin-color-secondary-text, rgb(154 154 160)); --shell-float: var(--happier-plugin-color-elevated-surface, rgb(44 44 46)); --shell-edge: var(--happier-plugin-color-border, rgb(255 255 255 / .1)); } }
+    html.dark { --shell-bg: var(--happier-plugin-color-surface, rgb(24 24 26)); --shell-text: var(--happier-plugin-color-text, rgb(242 242 247)); --shell-text2: var(--happier-plugin-color-secondary-text, rgb(154 154 160)); --shell-float: var(--happier-plugin-color-elevated-surface, rgb(44 44 46)); --shell-edge: var(--happier-plugin-color-border, rgb(255 255 255 / .1)); }
+    html, body { margin: 0; min-height: 100vh; }
+    body { background: var(--shell-bg); color: var(--shell-text); font: 13px/18px var(--happier-plugin-text-body-family, -apple-system), -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; }
+    %23status:empty, %23works:empty { display: none; }
+    %23status { position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0; padding: 0 24px; color: var(--shell-text2); text-align: center; pointer-events: none; }
+    %23status[aria-busy=true]::before { content: ''; width: 14px; height: 14px; flex: none; box-sizing: border-box; border-radius: 999px; border: 1.5px solid rgb(127 127 127 / .3); border-top-color: currentColor; animation: design-shell-spin .8s linear infinite; }
+    %23status[role=alert] { color: var(--shell-text); }
+    %23retry:not([hidden]) { position: fixed; z-index: 2; left: 0; right: 0; top: calc(50vh + 20px); width: max-content; margin: auto; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--shell-text); color: var(--shell-bg); font-weight: 600; cursor: pointer; }
+    %23works { list-style: none; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 2px; }
+    %23works button, %23more:not([hidden]) { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
+    %23works button:hover, %23more:hover { background: rgb(127 127 127 / .12); }
+    %23work[data-design-open] { overflow: hidden; }
+    main:has(> div, > %23work:not(:empty)) > %23status:not(:empty) { inset: auto 12px 88px; z-index: 31; display: block; padding: 8px 84px 8px 12px; border-radius: 8px; text-align: left; color: var(--shell-text); background: var(--shell-float); box-shadow: 0 0 0 1px var(--shell-edge), 0 8px 24px rgb(0 0 0 / .12); pointer-events: auto; }
+    main:has(> div, > %23work:not(:empty)) > %23status[aria-busy=true]::before { display: none; }
+    main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { left: auto; right: 24px; top: auto; bottom: 92px; z-index: 32; margin: 0; height: 26px; }
+    .design-import-diagnostics { position: fixed; z-index: 31; inset: auto 12px 88px; max-height: 40vh; overflow: auto; padding: 0 12px; border-radius: 8px; background: var(--shell-float); }
+    @keyframes design-shell-spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) { %23status[aria-busy=true]::before { animation-duration: 2.4s; } }">
 </head>
 <body>
   <main>
-    <p id="status" role="status">Loading design work…</p>
+    <p id="status" role="status" aria-busy="true">Loading design work…</p>
     <button id="retry" type="button" hidden>Try again</button>
     <ul id="works" aria-label="Design work"></ul>
     <button id="more" type="button" hidden>Load more</button>

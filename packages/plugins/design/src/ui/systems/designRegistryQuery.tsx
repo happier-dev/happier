@@ -5,6 +5,7 @@ import type { RegistryListPageV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RegistrySourceDescriptorV1 } from '@happier-dev/plugin-sdk/resources';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignForm } from '../DesignForm.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
 
 export type DesignRegistryItem = Readonly<Pick<RegistryItemSummaryV1, 'sourceId' | 'itemId' | 'title' | 'description' | 'version'> & { pick?: boolean }>;
@@ -167,15 +168,14 @@ export function DesignRegistrySearch({ className, fieldClassName, onSearch, trai
     className: string; fieldClassName: string; onSearch(query: string): void; trailing?: ReactNode;
 }) {
     return (
-        <form className={className} onSubmit={event => {
-            event.preventDefault();
-            const query = new FormData(event.currentTarget).get('query');
+        <DesignForm className={className} onSubmit={form => {
+            const query = new FormData(form).get('query');
             if (typeof query === 'string') onSearch(query);
         }}>
             <label className={fieldClassName}><DesignIcon name="search" /><input name="query" aria-label="Search design systems" placeholder="Search design systems"
                 onChange={event => onSearch(event.target.value)} /></label>
             {trailing}
-        </form>
+        </DesignForm>
     );
 }
 

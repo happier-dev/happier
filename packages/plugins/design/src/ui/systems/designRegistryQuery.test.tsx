@@ -93,7 +93,8 @@ describe('Design registry demand', () => {
             expect(view.button('Add URL')?.closest('.dss-stb')?.querySelector('input[aria-label="Search design systems"]')).not.toBeNull();
             await click(view.button('Add URL'));
             const input = view.container.querySelector<HTMLInputElement>('input[type="url"]')!;
-            await act(async () => { input.value = added.url; input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+            // Hosted frames are sandboxed without `allow-forms`: the press itself must add the source, never a native submit.
+            await act(async () => { input.value = added.url; view.button('Add source')!.click(); });
             expect(operations).toEqual([
                 ['registries.sources.detect', { url: added.url, kind: 'designSystem' }],
                 ['registries.sources.create', { url: added.url, title: added.title, kinds: ['designSystem'] }],

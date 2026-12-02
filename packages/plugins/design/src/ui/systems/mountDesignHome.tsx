@@ -1,11 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactDocumentV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { ProjectsListOutputV1Schema, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -14,6 +13,7 @@ import { DesignFramePreview } from '../designPanelCard.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignMenu } from '../editor/DesignMenu.js';
 import { frameIdsUnder } from '../editor/designWorkProjection.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import { errorMessage, readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
@@ -135,7 +135,7 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
         </span>
         <b>{row.title}</b>
         <span id={metaId} className="dss-home-meta">
-            {row.project ? <span>{row.project}</span> : kind === 'work' ? <span>Personal scratch</span> : null}
+            {row.project ? <span>{row.project}</span> : kind === 'work' ? <span>Not linked to a Project</span> : null}
             {count !== undefined ? <span>{count} {unit}{count === 1 ? '' : 's'}</span> : null}
             {row.team ? <span>Shared with Team</span> : null}
             {unavailable ? <span>Preview unavailable</span> : null}
@@ -143,97 +143,166 @@ function CatalogCard({ row, kind, executeAction, signal, serverId, mode, visible
     </button>;
 }
 
-function CatalogSection({ catalog, kind, title, empty, props, rows, matches, shown, opening, onOpen }: {
-    catalog: ReturnType<typeof useCatalog>; kind: CatalogKind; title: string; empty: string; props: HomeProps;
-    rows: readonly CatalogRow[]; matches: ReadonlySet<CatalogRow>; shown: boolean; opening: boolean; onOpen(id: string): void;
+type CatalogEmpty = Readonly<{ icon: 'frame' | 'palette'; title: string; line: string; action: ReactNode }>;
+
+function CatalogSection({ catalog, kind, title, empty, props, rows, matches, shown, searching, opening, onOpen }: {
+    catalog: ReturnType<typeof useCatalog>; kind: CatalogKind; title: string; empty: CatalogEmpty; props: HomeProps;
+    rows: readonly CatalogRow[]; matches: ReadonlySet<CatalogRow>; shown: boolean; searching: boolean; opening: boolean; onOpen(id: string): void;
 }) {
-    return <section className="dss-sec" hidden={!shown} aria-busy={catalog.pending}>
-        <h2 className="dss-sech">{title} <span className="dss-dim">{matches.size}</span></h2>
+    const loading = catalog.pending && !rows.length;
+    return <section className="dss-sec dss-home-sec" hidden={!shown} aria-busy={catalog.pending} aria-label={title}>
+        <h2 className="dss-sech">{title}{loading ? null : <em>{matches.size}</em>}</h2>
+        {loading ? <div className="dss-home-grid" aria-hidden="true">
+            {[0, 1, 2, 3].map(index => <span key={index} className="dss-home-card sk"><span className="dss-home-cover" /><i /><i /></span>)}
+        </div> : null}
         <div className="dss-home-grid">
             {rows.map(row => <CatalogCard key={row.id} {...props} row={row} kind={kind}
                 visible={shown && matches.has(row)} opening={opening} onOpen={onOpen} />)}
         </div>
-        {catalog.error ? <div className="dss-home-status"><span role="alert">{catalog.error}</span>
+        {catalog.error ? <div className="dss-home-banner" role="alert"><DesignIcon name="warn" /><span>{catalog.error}</span>
             <button type="button" className="dce-btn secondary" onClick={() => void catalog.load(catalog.cursor)}>Try again</button>
-        </div> : !matches.size ? <p className="dss-home-status">{catalog.pending ? 'Loading…' : rows.length ? 'No matching designs.' : empty}</p> : null}
+        </div> : catalog.pending || matches.size ? null : rows.length || searching ? <p className="dss-home-none">No matching designs.</p>
+            : <div className="dss-home-empty">
+                <span className="g" aria-hidden="true"><DesignIcon name={empty.icon} /></span>
+                <span className="x"><b>{empty.title}</b><span>{empty.line}</span></span>
+                {empty.action}
+            </div>}
         {catalog.cursor && !catalog.error ? <div className="dss-more">
             <button type="button" className="dce-btn ghost" disabled={catalog.pending} onClick={() => void catalog.load(catalog.cursor)}>Show more</button>
         </div> : null}
     </section>;
 }
 
-function NewDesign({ executeAction, signal, serverId, onOpenWork, onCancel }: Pick<HomeProps, 'executeAction' | 'signal' | 'serverId' | 'onOpenWork'> & {
-    onCancel(): void;
-}) {
-    const [projects, setProjects] = useState<ProjectsListOutputV1['items']>([]);
-    const [projectError, setProjectError] = useState<string>();
+/** New design creates an Untitled Work at once and opens it in the Studio; a failure stays on screen with Retry. */
+function useNewDesign({ executeAction, signal }: Pick<HomeProps, 'executeAction' | 'signal'>, onOpenWork: (id: string) => Promise<void>) {
     const [creating, setCreating] = useState(false);
-    const [error, setError] = useState<string>();
-
-    useEffect(() => {
-        void executeAction('projects.list', { serverId }, { signal }).then(result => {
-            const page = ProjectsListOutputV1Schema.parse(result);
-            const projects = new Map<string, ProjectsListOutputV1['items'][number]>();
-            for (const item of page.items) {
-                const current = projects.get(item.project.projectKey);
-                if (!current || (current.sourceId === undefined && item.sourceId !== undefined)) {
-                    projects.set(item.project.projectKey, item);
-                }
-            }
-            if (!signal.aborted) {
-                setProjects([...projects.values()]);
-                if (page.coverage !== 'complete' || page.truncated) setProjectError('Some Projects are unavailable.');
-            }
-        }).catch(reason => {
-            if (!signal.aborted) setProjectError(errorMessage(reason, 'Projects could not be listed.'));
-        });
-    }, [executeAction, serverId, signal]);
-
-    async function submit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        const values = new FormData(event.currentTarget);
-        const title = String(values.get('title') ?? '').trim();
-        if (!title || creating) return;
-        const project = projects.find(item => item.project.projectKey === values.get('project'));
+    const [problem, setProblem] = useState<Readonly<{ message: string; retry: boolean }>>();
+    async function create() {
+        if (creating) return;
         setCreating(true);
-        setError(undefined);
+        setProblem(undefined);
         try {
-            const created = await executeAction(DESIGN_ACTION_IDS.create, {
-                title, ...(project ? { projectKey: project.project.projectKey } : {}),
-                ...(project?.sourceId ? { projectSourceId: project.sourceId } : {}),
-            }, { signal });
+            const created = await executeAction(DESIGN_ACTION_IDS.create, { title: UNTITLED_DESIGN }, { signal });
             if (signal.aborted) return;
             if (isPluginActionApprovalRequestCreated(created)) {
-                setError('Approve the request to finish creating your design.');
+                setProblem({ message: 'Approve the request to finish creating your design.', retry: false });
                 return;
             }
             if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error('Design work could not be created.');
-            onCancel();
             await onOpenWork(created.artifactId);
         } catch (reason) {
-            if (!signal.aborted) setError(errorMessage(reason, 'Design work could not be created.'));
+            if (!signal.aborted) setProblem({ message: errorMessage(reason, 'Design work could not be created.'), retry: true });
         } finally {
             if (!signal.aborted) setCreating(false);
         }
     }
+    return { creating, problem, create };
+}
 
-    return <form className="dss-sheet" aria-label="New design" onSubmit={event => void submit(event)}>
-        <div className="dss-row"><label htmlFor="design-title">Name</label>
-            <div className="dce-f"><input id="design-title" name="title" placeholder="Untitled design" required autoFocus /></div>
+const UNTITLED_DESIGN = 'Untitled design';
+const SORTS = [['recent', 'Recently edited'], ['name', 'Name']] as const;
+
+/** The first-run invitation (Design Lab library-empty): the agent's hand sketching between two frames. */
+function HomeInvitation({ actions }: { actions: ReactNode }) {
+    return <div className="dss-home-invite">
+        <div className="art" aria-hidden="true">
+            <span className="lbl">Home · Desktop</span>
+            <span className="f f1"><i style={{ top: 18, width: '40%' }} /><i style={{ top: 30, right: 60 }} /><i className="blk" /></span>
+            <span className="f f2"><i style={{ top: 14, left: 8, right: 16 }} /><i style={{ top: 24, left: 8, right: 8 }} /></span>
+            <svg className="sk" width="340" height="150" viewBox="0 0 340 150">
+                <path d="M58 112 C 90 96, 120 124, 156 104 S 196 92, 212 84" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="2 5" />
+                <path d="M212 76 l0 14 l4 -4 l3 6 l2 -1 l-3 -6 l5 0 z" fill="currentColor" />
+            </svg>
         </div>
-        <div className="dss-row"><label htmlFor="design-project">Project</label>
-            <select id="design-project" name="project">
-                <option value="">Personal scratch</option>
-                {projects.map(item => <option key={item.project.projectKey} value={item.project.projectKey}>{item.label ?? item.rootPath}</option>)}
-            </select>
-        </div>
-        {projectError ? <p className="dss-row" role="status">{projectError}</p> : null}
-        {error ? <p className="dss-row" role="alert">{error}</p> : null}
-        <div className="dss-row">
-            <button type="submit" className="dce-btn primary" disabled={creating}>Create</button>
-            <button type="button" className="dce-btn ghost" disabled={creating} onClick={onCancel}>Cancel</button>
-        </div>
-    </form>;
+        <h2>Design right next to your code</h2>
+        <p>Sketch screens with your agents, tune the tokens, and hand finished frames to a session that builds them.</p>
+        <div className="acts">{actions}</div>
+    </div>;
+}
+
+function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
+    props: HomeProps; opening: boolean;
+    onOpenWork(id: string): Promise<void>; onOpenSystem(id: string): void; onImport(file: File): void;
+}) {
+    const [query, setQuery] = useState('');
+    const [filter, setFilter] = useState<CatalogFilter>('all');
+    const [sort, setSort] = useState<'recent' | 'name'>('recent');
+    const [view, setView] = useState<'grid' | 'list'>('grid');
+    const file = useRef<HTMLInputElement>(null);
+    const works = useCatalog(props, DESIGN_ACTION_IDS.list, 'Design works');
+    const systems = useCatalog(props, DESIGN_ACTION_IDS.systemList, 'Design systems');
+    const newDesign = useNewDesign(props, onOpenWork);
+    const busy = opening || newDesign.creating;
+    const search = query.trim().toLowerCase();
+    const searchRows = (rows: readonly CatalogRow[]) => search
+        ? rows.filter(row => row.title.toLowerCase().includes(search) || row.project?.toLowerCase().includes(search)) : rows;
+    const workResults = searchRows(works.rows);
+    const systemResults = searchRows(systems.rows);
+    const matching = (rows: readonly CatalogRow[], kind: CatalogKind, scope: CatalogFilter) => rows.filter(row =>
+        scope === 'all' || (scope === 'system' && kind === 'system') || (scope === 'team' && row.team) || (scope === 'project' && row.project));
+    const ordered = (catalog: typeof works) => [...catalog.rows].sort((a, b) => sort === 'name'
+        ? a.title.localeCompare(b.title) : b.updatedAt - a.updatedAt);
+    const filters = [['all', 'All'], ['team', 'Shared with Team'], ['project', 'Linked to a Project'], ['system', 'Design systems']] as const;
+    const sortLabel = SORTS.find(([id]) => id === sort)![1];
+    const firstRun = !works.pending && !systems.pending && !works.error && !systems.error && !works.rows.length && !systems.rows.length;
+    const newButton = (className: string) => <button type="button" className={`dce-btn ${className}`} disabled={busy}
+        aria-busy={newDesign.creating} onClick={() => void newDesign.create()}>
+        {newDesign.creating ? <i className="dce-spin" aria-hidden="true" /> : <DesignIcon name="plus" />}
+        {newDesign.creating ? 'Creating…' : 'New design'}
+    </button>;
+    const importButton = (className: string) => <button type="button" className={`dce-btn ${className}`} disabled={busy} onClick={() => file.current?.click()}>
+        <DesignIcon name="markdown" />Import DESIGN.md
+    </button>;
+    return <div className={`dss-col dss-home ${view}`}>
+        <header className="dss-sh1">
+            <div className="t">
+                <h1>Design</h1>
+                <p>Screens and design systems you and your agents shape together, next to the code.</p>
+            </div>
+            <input ref={file} type="file" accept=".md,text/markdown" hidden onChange={event => {
+                const selected = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (selected) onImport(selected);
+            }} />
+            {firstRun ? null : <div className="dss-home-actions">{importButton('secondary')}{newButton('primary')}</div>}
+        </header>
+        {newDesign.problem ? <div className="dss-home-banner" role={newDesign.problem.retry ? 'alert' : 'status'}>
+            <DesignIcon name={newDesign.problem.retry ? 'warn' : 'clip'} /><span>{newDesign.problem.message}</span>
+            {newDesign.problem.retry ? <button type="button" className="dce-btn secondary" disabled={busy} onClick={() => void newDesign.create()}>Retry</button> : null}
+        </div> : null}
+        {firstRun ? <HomeInvitation actions={<>{newButton('primary')}{importButton('ghost')}</>} /> : <>
+            <div className="dss-home-toolbar">
+                <label className="dss-home-search"><DesignIcon name="search" />
+                    <input type="search" aria-label="Search designs" placeholder="Search designs" value={query} onChange={event => setQuery(event.target.value)} />
+                </label>
+                <div className="dss-home-filters" role="group" aria-label="Filter designs">
+                    {filters.map(([id, label]) => <button key={id} type="button" className="dss-home-chip" aria-pressed={id === filter} onClick={() => setFilter(id)}>
+                        {label} <em>{matching(workResults, 'work', id).length + matching(systemResults, 'system', id).length}</em>
+                    </button>)}
+                </div>
+                <span className="sp" />
+                <DesignMenu label="Sort designs" triggerLabel={`Sort designs: ${sortLabel}`} triggerClassName="dss-home-sel" menuClassName="dss-home-sortmenu" align="end"
+                    trigger={<><span>{sortLabel}</span><DesignIcon name="chevUD" /></>}>
+                    {close => SORTS.map(([id, label]) => <button key={id} type="button" role="menuitemradio" aria-checked={id === sort}
+                        className={`dce-mi2${id === sort ? ' on' : ''}`} onClick={() => { setSort(id); close(); }}>
+                        <span className="t">{label}</span>{id === sort ? <DesignIcon name="check" /> : null}
+                    </button>)}
+                </DesignMenu>
+                <div className="dce-seg" role="group" aria-label="Catalog view">
+                    {(['grid', 'list'] as const).map(value => <button key={value} type="button" className={value === view ? 'on' : ''}
+                        aria-label={value === 'grid' ? 'Grid view' : 'List view'} aria-pressed={value === view} onClick={() => setView(value)}>
+                        <DesignIcon name={value === 'grid' ? 'grid' : 'list'} />
+                    </button>)}
+                </div>
+            </div>
+            <CatalogSection catalog={works} props={props} kind="work" title="Works" rows={ordered(works)} searching={!!search}
+                empty={{ icon: 'frame', title: 'No designs yet', line: 'Start a canvas and sketch screens with your agents.', action: newButton('secondary') }}
+                matches={new Set(matching(workResults, 'work', filter))} shown={filter !== 'system'} opening={busy} onOpen={id => void onOpenWork(id)} />
+            <CatalogSection catalog={systems} props={props} kind="system" title="Design systems" rows={ordered(systems)} searching={!!search}
+                empty={{ icon: 'palette', title: 'No design systems yet', line: 'Import a DESIGN.md to bring your tokens and voice along.', action: importButton('secondary') }}
+                matches={new Set(matching(systemResults, 'system', filter))} shown opening={busy} onOpen={onOpenSystem} />
+        </>}
+    </div>;
 }
 
 function OpenedSystem({ executeAction, signal, phone, mode, artifactId, onBack }: Pick<HomeProps, 'executeAction' | 'signal' | 'phone' | 'mode'> & {
@@ -255,75 +324,6 @@ function OpenedSystem({ executeAction, signal, phone, mode, artifactId, onBack }
         phone={phone} initialMode={mode} saveLabel="Save design system" onBack={onBack} />
         : <div className="dss-col"><button type="button" className="dce-btn ghost" onClick={onBack}>Back to Design</button>
             <p role={error ? 'alert' : 'status'}>{error ?? 'Loading design system…'}</p></div>;
-}
-
-function HomeLibrary({ props, opening, onOpenWork, onOpenSystem, onImport }: {
-    props: HomeProps; opening: boolean;
-    onOpenWork(id: string): Promise<void>; onOpenSystem(id: string): void; onImport(file: File): void;
-}) {
-    const [creating, setCreating] = useState(false);
-    const [query, setQuery] = useState('');
-    const [filter, setFilter] = useState<CatalogFilter>('all');
-    const [sort, setSort] = useState<'recent' | 'name'>('recent');
-    const [view, setView] = useState<'grid' | 'list'>('grid');
-    const file = useRef<HTMLInputElement>(null);
-    const works = useCatalog(props, DESIGN_ACTION_IDS.list, 'Design works');
-    const systems = useCatalog(props, DESIGN_ACTION_IDS.systemList, 'Design systems');
-    const search = query.trim().toLowerCase();
-    const searchRows = (rows: readonly CatalogRow[]) => search
-        ? rows.filter(row => row.title.toLowerCase().includes(search) || row.project?.toLowerCase().includes(search)) : rows;
-    const workResults = searchRows(works.rows);
-    const systemResults = searchRows(systems.rows);
-    const matching = (rows: readonly CatalogRow[], kind: CatalogKind, scope: CatalogFilter) => rows.filter(row =>
-        scope === 'all' || (scope === 'system' && kind === 'system') || (scope === 'team' && row.team) || (scope === 'project' && row.project));
-    const ordered = (catalog: typeof works) => [...catalog.rows].sort((a, b) => sort === 'name'
-        ? a.title.localeCompare(b.title) : b.updatedAt - a.updatedAt);
-    const filters = [['all', 'All'], ['team', 'Shared with Team'], ['project', 'Linked to a Project'], ['system', 'Design systems']] as const;
-    return <div className={`dss-col dss-home ${view}`}>
-        <header className="dss-sh1">
-            <div className="t">
-                <h1>Design</h1>
-                <p>Screens and design systems you and your agents shape together</p>
-            </div>
-            <div className="dss-home-actions">
-                <input ref={file} type="file" accept=".md,text/markdown" hidden onChange={event => {
-                    const selected = event.currentTarget.files?.[0];
-                    event.currentTarget.value = '';
-                    if (selected) onImport(selected);
-                }} />
-                <button type="button" className="dce-btn secondary" disabled={opening} onClick={() => file.current?.click()}>
-                    <DesignIcon name="markdown" />Import DESIGN.md
-                </button>
-                {!creating ? <button type="button" className="dce-btn primary" disabled={opening} onClick={() => setCreating(true)}>
-                    <DesignIcon name="plus" />New Design
-                </button> : null}
-            </div>
-        </header>
-        {creating ? <NewDesign {...props} onOpenWork={onOpenWork} onCancel={() => setCreating(false)} /> : null}
-        <div className="dss-home-toolbar">
-            <label className="dce-f dss-home-search"><DesignIcon name="search" />
-                <input type="search" aria-label="Search designs" placeholder="Search designs" value={query} onChange={event => setQuery(event.target.value)} />
-            </label>
-            <div className="dss-home-filters" role="group" aria-label="Filter designs">
-                {filters.map(([id, label]) => <button key={id} type="button" className="dce-btn secondary" aria-pressed={id === filter} onClick={() => setFilter(id)}>
-                    {label} <span>{matching(workResults, 'work', id).length + matching(systemResults, 'system', id).length}</span>
-                </button>)}
-            </div>
-            <select aria-label="Sort designs" value={sort} onChange={event => setSort(event.target.value === 'name' ? 'name' : 'recent')}>
-                <option value="recent">Recently edited</option><option value="name">Name</option>
-            </select>
-            <div className="dce-seg" role="group" aria-label="Catalog view">
-                {(['grid', 'list'] as const).map(value => <button key={value} type="button" className={value === view ? 'on' : ''}
-                    aria-label={value === 'grid' ? 'Grid view' : 'List view'} aria-pressed={value === view} onClick={() => setView(value)}>
-                    <DesignIcon name={value === 'grid' ? 'frame' : 'list'} />
-                </button>)}
-            </div>
-        </div>
-        <CatalogSection catalog={works} props={props} kind="work" title="Works" empty="No design work yet." rows={ordered(works)}
-            matches={new Set(matching(workResults, 'work', filter))} shown={filter !== 'system'} opening={opening} onOpen={id => void onOpenWork(id)} />
-        <CatalogSection catalog={systems} props={props} kind="system" title="Design systems" empty="No design systems yet." rows={ordered(systems)}
-            matches={new Set(matching(systemResults, 'system', filter))} shown opening={opening} onOpen={onOpenSystem} />
-    </div>;
 }
 
 function DesignHome(props: HomeProps) {
@@ -375,7 +375,7 @@ function DesignHome(props: HomeProps) {
                 onImport={file => void importDesign(file)} onOpenSystem={id => void navigate(async () => {
                     if (await replaceLocation(`system/${encodeURIComponent(id)}`, '')) setSystemId(id);
                 })} />}
-        {error ? <p className="dss-col" role="alert">{error}</p> : null}
+        {error ? <div className="dss-col"><div className="dss-home-banner" role="alert"><DesignIcon name="warn" /><span>{error}</span></div></div> : null}
     </div>;
 }
 

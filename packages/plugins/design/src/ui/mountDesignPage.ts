@@ -14,36 +14,12 @@ import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
-import { designStylesheetDataUri } from './DesignStylesheet.js';
 import { DESIGN_DETAILS_ID } from './designPage.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { mountDesignHome } from './systems/mountDesignHome.js';
+import { readableDesignMessage } from './systems/DesignSystemCreate.js';
 import { mountProjectDesignPage } from './systems/mountProjectDesignPage.js';
-
-const workPageCss = `
-    #work[data-design-open] { overflow: hidden; }
-    main:has(#work[data-design-open]) > #status:not(:empty),
-    main:has(#work[data-design-open]) > #retry:not([hidden]),
-    .design-import-diagnostics { position: fixed; z-index: 31; }
-    main:has(#work[data-design-open]) > #status:not(:empty) {
-        inset: auto 12px 88px;
-        margin: 0;
-        padding: 8px 84px 8px 12px;
-        border-radius: 8px;
-        color: var(--happier-plugin-color-text, #1c1c1e);
-        background: var(--happier-plugin-color-elevated-surface, white);
-    }
-    main:has(#work[data-design-open]) > #retry:not([hidden]) { right: 24px; bottom: 92px; }
-    .design-import-diagnostics {
-        inset: auto 12px 88px;
-        max-height: 40%;
-        overflow: auto;
-        padding: 0 12px;
-        border-radius: 8px;
-        background: var(--happier-plugin-color-elevated-surface, white);
-    }
-`;
 
 /** A mount may retire while an issued host read still has no receipt. */
 async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -55,10 +31,6 @@ async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promi
     });
     try { return await Promise.race([read, retired]); }
     finally { signal.removeEventListener('abort', retire); }
-}
-
-function readableMessage(message: string | undefined) {
-    return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
 }
 
 export async function mountDesignPage(context: RenderContext) {
@@ -83,10 +55,12 @@ export async function mountDesignPage(context: RenderContext) {
     retry.textContent = 'Retry';
     retry.addEventListener('click', () => retryAction?.());
 
-    function showStatus(message: string, recovery?: () => void) {
+    /** The one page status line; the hosted shell's stylesheet places it (centred first paint, or a toast over a page). */
+    function showStatus(message: string, recovery?: () => void, busy = false) {
         presentation?.abort();
         presentation = undefined;
         status.setAttribute('role', recovery ? 'alert' : 'status');
+        status.setAttribute('aria-busy', String(busy));
         status.textContent = message;
         retryAction = recovery;
         retry.hidden = !recovery;
@@ -95,7 +69,7 @@ export async function mountDesignPage(context: RenderContext) {
     function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
         if (signal.aborted) return;
         const cause = isPluginError(error) ? error : undefined;
-        const message = readableMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
+        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
         showStatus(message ?? fallback, recovery);
         if (!cause || typeof hostApi.presentActionFailure !== 'function') return;
         const current = new AbortController();
@@ -109,7 +83,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(cause.data.remediation === undefined ? {} : { remediation: cause.data.remediation }),
             ...(cause.data.failureCause === undefined ? {} : { failureCause: cause.data.failureCause }),
         }, { signal: AbortSignal.any([signal, current.signal]) }).then(result => {
-            if (!signal.aborted && !current.signal.aborted) status.textContent = readableMessage(result.reason) ?? message ?? fallback;
+            if (!signal.aborted && !current.signal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
         }, () => {});
     }
 
@@ -117,12 +91,10 @@ export async function mountDesignPage(context: RenderContext) {
     let detachEditor: (() => void) | null = null;
     let detachHome: (() => void) | undefined;
     let importDiagnostics: HTMLElement | undefined;
-    let workStylesheet: HTMLLinkElement | undefined;
     signal.addEventListener('abort', () => {
         detachEditor?.();
         detachHome?.();
         importDiagnostics?.remove();
-        workStylesheet?.remove();
     }, { once: true });
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
         hostApi.executeAction(actionId, input, actionOptions);
@@ -136,7 +108,7 @@ export async function mountDesignPage(context: RenderContext) {
         executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId,
         selfAccountId: accountId, onStatus: (message: string) => {
             if (signal.aborted) return;
-            if (message && !readableMessage(message)) {
+            if (message && !readableDesignMessage(message)) {
                 unavailable(new PluginError({ code: message }), retryOpen, 'Could not load a Design feature.');
             } else {
                 showStatus(message);
@@ -225,6 +197,7 @@ export async function mountDesignPage(context: RenderContext) {
         return {
             artifactId: basis.artifact.artifactId, revision: basis.artifact.revision,
             title: typeof basis.artifact.header.title === 'string' ? basis.artifact.header.title : '',
+            ...(typeof basis.artifact.header.projectKey === 'string' ? { projectKey: basis.artifact.header.projectKey } : {}),
             work: basis.work, media: basis.media, breakpointProjection: basis.breakpointProjection,
             canEdit: basis.artifact.access !== 'view',
         };
@@ -294,7 +267,7 @@ export async function mountDesignPage(context: RenderContext) {
         const readSignal = AbortSignal.any([signal, request.signal]);
         const readOptions = { signal: readSignal };
         const recover = () => { void open(artifactId, input); };
-        showStatus('Loading design work…');
+        showStatus('Loading design work…', undefined, true);
         let preferenceFailure: { error: unknown } | undefined;
         const breakpointReadsForOpen = breakpointReads(readOptions, error => { preferenceFailure ??= { error }; });
         let basis: Awaited<ReturnType<typeof readWork>>;
@@ -389,12 +362,6 @@ export async function mountDesignPage(context: RenderContext) {
         } catch (error) {
             unavailable(error, recover);
             return;
-        }
-        if (!workStylesheet) {
-            workStylesheet = document.createElement('link');
-            workStylesheet.rel = 'stylesheet';
-            workStylesheet.href = designStylesheetDataUri(workPageCss);
-            selected.before(workStylesheet);
         }
         selected.setAttribute('data-design-open', '');
         selected.style.cssText = 'position:fixed;inset:0;height:100%';
@@ -512,7 +479,7 @@ export async function mountDesignPage(context: RenderContext) {
             onFocusVariant: (candidate, candidates) => { if (active) openMix(candidate, candidates); },
         });
         detachEditor = () => { closeMix(); dispose(); };
-        status.textContent = '';
+        showStatus('');
     }
 
     let cursor: string | undefined;
@@ -540,7 +507,7 @@ export async function mountDesignPage(context: RenderContext) {
             }
             cursor = typeof result.nextCursor === 'string' ? result.nextCursor : undefined;
             more.hidden = cursor === undefined;
-            status.textContent = list.childElementCount ? '' : cursor ? 'More work is available.' : 'No design work yet.';
+            showStatus(list.childElementCount ? '' : cursor ? 'More work is available.' : 'No design work yet.');
         } catch (error) {
             unavailable(error, () => { void load(); }, 'Design work could not be listed.');
         } finally {
@@ -571,7 +538,7 @@ export async function mountDesignPage(context: RenderContext) {
         const page = document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
         selected.before(page);
-        status.textContent = '';
+        showStatus('');
         mountProjectDesignPage({
             element: page,
             executeAction: (actionId, input, actionOptions) => hostApi.executeAction(actionId, input, actionOptions),
@@ -590,6 +557,6 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (project) {
         await load();
     } else {
-        status.textContent = 'Open a Design work from this session or its project.';
+        showStatus('Open a Design work from this session or its project.');
     }
 }

@@ -3,10 +3,11 @@
  * Project → Account → Happier), the design works made for it, and (when an owner supplies them) its design skills.
  * Presentational: every fact arrives from its owner through `ProjectDesignPage`; every press is a callback.
  */
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignForm } from '../DesignForm.js';
 import { SpecimenApp, SpecimenCover, SpecimenStrip } from './designSystemSpecimens.js';
 import { BREAKPOINT_LEVEL_NOTE, specimenPalette, type DesignBreakpointView, type DesignSourceKind, type SpecimenPalette } from './designSystemsModel.js';
 
@@ -142,8 +143,7 @@ function EmptySystem({ projectName, phone, hasRepo, onNewSystem }: { projectName
 function Breakpoints({ breakpoints, phone }: { breakpoints: ProjectDesignTabProps['breakpoints']; phone: boolean }) {
     const [adding, setAdding] = useState(false);
     const [draft, setDraft] = useState('');
-    const submit = (event: FormEvent) => {
-        event.preventDefault();
+    const submit = () => {
         const width = Number(draft);
         if (Number.isInteger(width) && width > 0) breakpoints.onAdd(width);
         setDraft('');
@@ -162,11 +162,11 @@ function Breakpoints({ breakpoints, phone }: { breakpoints: ProjectDesignTabProp
                     </span>
                 ))}
                 {breakpoints.canEdit ? adding ? (
-                    <form className="dss-bp add" onSubmit={submit}>
+                    <DesignForm className="dss-bp add" onSubmit={submit}>
                         <DesignIcon name="plus" />
                         <input aria-label="Width in pixels" inputMode="numeric" autoFocus value={draft} placeholder="Width" onChange={event => setDraft(event.target.value.replace(/[^0-9]/gu, ''))}
                             onBlur={() => { if (!draft) setAdding(false); }} />
-                    </form>
+                    </DesignForm>
                 ) : (
                     <button type="button" className="dss-bp add" onClick={() => setAdding(true)}><DesignIcon name="plus" /><span>{phone ? 'Add' : 'Add a width'}</span></button>
                 ) : null}
@@ -190,8 +190,7 @@ function Works({ works, phone }: { works: ProjectDesignTabProps['works']; phone:
     const [creating, setCreating] = useState(false);
     const [title, setTitle] = useState('');
     const [busy, setBusy] = useState(false);
-    const submit = (event: FormEvent) => {
-        event.preventDefault();
+    const submit = () => {
         const name = title.trim();
         if (!name || busy) return;
         setBusy(true);
@@ -202,10 +201,10 @@ function Works({ works, phone }: { works: ProjectDesignTabProps['works']; phone:
             action={phone ? null : <button type="button" className="dss-lnk" onClick={() => setCreating(true)}><DesignIcon name="plus" />New work</button>}>
             <div className="dss-sheet">
                 {creating || phone ? (
-                    <form className="dss-newwork" onSubmit={submit}>
+                    <DesignForm className="dss-newwork" onSubmit={submit}>
                         <label className="dce-f"><input aria-label="Work name" placeholder="Name a new work" value={title} autoFocus={creating} onChange={event => setTitle(event.target.value)} /></label>
                         <button type="submit" className="dce-btn secondary" disabled={!title.trim() || busy}>Create</button>
-                    </form>
+                    </DesignForm>
                 ) : null}
                 {works.rows.map(row => (
                     <button key={row.id} type="button" className="dss-row" onClick={() => works.onOpen(row.id)}>

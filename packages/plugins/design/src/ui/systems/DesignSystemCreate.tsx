@@ -51,8 +51,13 @@ export function readBlendResult(value: unknown): DesignBlendResult {
     return { choices, system: system.data, designMarkdown: typeof record.designMarkdown === 'string' ? record.designMarkdown : system.data.designMarkdown };
 }
 
+/** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
+export function readableDesignMessage(message: string | undefined) {
+    return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
+}
+
 export function errorMessage(error: unknown, fallback: string) {
-    return error instanceof Error && error.message ? error.message : fallback;
+    return (error instanceof Error ? readableDesignMessage(error.message) : undefined) ?? fallback;
 }
 
 const SOURCE_CARDS: readonly Readonly<{ kind: DesignSourceKind; title: string; short: string; line: string; see?: boolean }>[] = [

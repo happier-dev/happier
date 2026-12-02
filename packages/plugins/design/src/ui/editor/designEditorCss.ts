@@ -96,6 +96,9 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-title{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}
 .dce-title > span,.dce-sess b,.dce-propchip{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-title svg{width:12px;height:12px;color:var(--dce-text3);flex:none}
+button.dce-title{height:32px;max-width:min(360px,40vw);padding:0 6px 0 8px;border-radius:8px;color:var(--dce-text)}
+button.dce-title:hover,button.dce-title[aria-expanded=true]{background:var(--dce-row-sel)}
+button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
 .dce-studio-more{inset:52px 12px auto auto;margin:0;padding:4px;border:0;border-radius:12px;color:var(--dce-text)}
 .dce-studio-more .dce-btn{display:flex;width:100%}
 @container (width < 1100px){
@@ -201,6 +204,24 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 
 /* floating chrome: tool pill, menus, focus chip, floating panels */
 .dce-flt{position:absolute;z-index:20;background:var(--dce-float);box-shadow:var(--dce-rim)}
+/* the one popover menu (DesignMenu, level crumbs): anchored under its trigger */
+.dce-crumbw{position:relative;display:inline-flex;align-items:center}
+.dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
+.dce-lmenu .h{padding:6px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
+.dce-mi2{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
+.dce-mi2:hover,.dce-mi2.on{background:var(--dce-row-sel)}
+.dce-mi2 .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-mi2 .c{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-mi2 svg{color:var(--dce-text3);flex:none}
+.dce-mi2:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
+/* the Studio title's menu: rename in place, then the Project the Work is linked to */
+.dce-workmenu{width:288px;padding:6px;gap:2px}
+.dce-workname{display:flex;flex-direction:column;gap:2px;margin:0 0 4px;padding:0 0 8px;border-bottom:1px solid var(--dce-divider)}
+.dce-workname .dce-f{height:var(--dce-control-h);margin:0 4px;border-radius:var(--dce-control-r);font-size:var(--dce-label-size)}
+.dce-workname .dce-f:focus-within{box-shadow:0 0 0 var(--dce-focus-w) color-mix(in srgb,var(--dce-sel) 45%,transparent)}
+.dce-workprojects{display:flex;flex-direction:column;gap:1px;max-height:264px;overflow:auto}
+.dce-worknote{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 10px;font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dce-worknote .dce-btn{height:24px;padding:0 8px;margin-left:auto}
 .dce-thread.dce-history-popover{right:16px;top:16px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto}
 .dce-history-popover>.dce-ib{align-self:flex-end;margin:6px 6px 0}
 .dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
