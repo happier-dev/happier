@@ -103,6 +103,7 @@ type DatabaseEntry = {
     tail: Promise<void>;
     initialized: Promise<void> | null;
     pageBytes: number | null;
+    retainedOverheadBytes: number;
     readPendingPageBytes: (() => Promise<number>) | null;
     /** Connection-local SQLite policy is reapplied only when the child changes. */
     configuredWorkerSessionId: number | null;
@@ -711,9 +712,8 @@ async function assertDatabaseQuota(
 /**
  * The plugin-wide budget covers every database file the plugin retains on the
  * shared daemon disk, not only the handles this owner currently holds open.
- * Open entries contribute their live page accounting; every other retained
- * file — including one a superseded declaration set left behind — contributes
- * its on-disk size.
+ * Open entries contribute their live pages plus any retained footprint beyond
+ * those pages at admission. Unopened entries contribute their on-disk size.
  */
 function aggregatePluginDatabaseBytes(
     entries: Iterable<DatabaseEntry>,
@@ -724,7 +724,7 @@ function aggregatePluginDatabaseBytes(
     for (const entry of entries) {
         // Until preparation reads the page count, use the retained on-disk size.
         if (entry.pageBytes === null) continue;
-        totalBytes += entry.pageBytes;
+        totalBytes += entry.pageBytes + entry.retainedOverheadBytes;
         openFileNames.add(basename(entry.filePath));
     }
     for (const [fileName, fileBytes] of persistedFileBytes) {
@@ -814,20 +814,20 @@ function pluginDatabaseFileName(localId: string): string {
 
 /**
  * Every database file the plugin retains in its own storage namespace, by file
- * name. Undeclared files a superseded declaration set left behind are included
- * because the byte budget is plugin-wide and the daemon disk is shared. WAL and
- * shared-memory sidecars are excluded so the census keeps the same page-image
- * basis as the live `PRAGMA page_count` accounting it is combined with.
+ * name, including declarations left behind by a superseded plugin. For Machine
+ * allocation, group each database with its WAL and shared-memory footprint.
  */
 async function readPersistedPluginDatabaseFileBytes(params: Readonly<{
     pluginId: string;
     paths: PluginStorePaths;
+    includeSidecars: boolean;
 }>): Promise<ReadonlyMap<string, number>> {
     const namespace = assertPluginDatabaseNamespace(params.pluginId);
     const directory = await ensurePluginDatabasesDirectory({ namespace, paths: params.paths });
     const fileBytes = new Map<string, number>();
     for (const fileName of await readdir(directory)) {
-        if (!fileName.endsWith(DATABASE_FILE_SUFFIX)) continue;
+        const databaseFileName = params.includeSidecars ? fileName.replace(/-(wal|shm)$/, '') : fileName;
+        if (!databaseFileName.endsWith(DATABASE_FILE_SUFFIX)) continue;
         const metadata = await lstat(resolve(directory, fileName)).catch((error: unknown) => {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
             throw error;
@@ -835,7 +835,7 @@ async function readPersistedPluginDatabaseFileBytes(params: Readonly<{
         // A symlink is never a database this owner can open, and its own inode
         // holds only a path, so it contributes nothing measurable here.
         if (!metadata || !metadata.isFile() || metadata.isSymbolicLink()) continue;
-        fileBytes.set(fileName, metadata.size);
+        fileBytes.set(databaseFileName, (fileBytes.get(databaseFileName) ?? 0) + metadata.size);
     }
     return fileBytes;
 }
@@ -1379,6 +1379,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     limits: PluginDaemonDatabaseLimits;
+    retainedFileBytes?: ReadonlyMap<string, number>;
     declarations: readonly PluginDaemonDatabaseContributionV1[];
     onRetention?(databaseId: string, change: DaemonDatabaseRetentionChange): void;
     /** Exact adopted prior-generation fixtures, keyed by declared database id. */
@@ -1410,6 +1411,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             const census = persistedFileBytes ??= await raceWithAbort(readPersistedPluginDatabaseFileBytes({
                 pluginId: params.pluginId,
                 paths: params.paths,
+                includeSidecars: params.retainedFileBytes !== undefined,
             }), signal);
             // A concurrent writer may have grown a different database. Count its
             // pages while it remains active, without accounting after each statement.
@@ -1473,6 +1475,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             tail: Promise.resolve(),
             initialized: null,
             pageBytes: null,
+            retainedOverheadBytes: 0,
             configuredWorkerSessionId: null,
             readPendingPageBytes: null,
             closed: false,
@@ -1508,6 +1511,11 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     ): Promise<void> => {
         const initialWorker = await entry.worker.acquire();
         await configureHostDatabase(entry, initialWorker, limits);
+        const retainedBytes = params.retainedFileBytes?.get(basename(entry.filePath)) ?? 0;
+        // Pages already visible through the WAL belong to the live page count.
+        // Keep the remaining retained footprint charged so sidecars do not buy
+        // growth when the Machine grants no headroom.
+        entry.retainedOverheadBytes = Math.max(0, retainedBytes - (entry.pageBytes ?? 0));
         const ledger = await readLedger(initialWorker);
         verifyLedgerPrefix({ ledger, declaration });
         const pending = options.migrations.slice(ledger.length);
@@ -2046,10 +2054,13 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
             }
             const declarations = normalizeDaemonDatabaseDeclarations(input.declarations);
             if (declarations.length === 0) return;
-            const context = usesMachineDaemonDatabaseAllocation(declarations) ? {
+            const retainedFileBytes = usesMachineDaemonDatabaseAllocation(declarations)
+                ? await readPersistedPluginDatabaseFileBytes({ pluginId: input.pluginId, paths: params.paths, includeSidecars: true })
+                : undefined;
+            const context = retainedFileBytes ? {
                 declarations,
                 directory: await ensurePluginDatabasesDirectory({ namespace: assertPluginDatabaseNamespace(input.pluginId), paths: params.paths }),
-                retainedBytes: [...(await readPersistedPluginDatabaseFileBytes({ pluginId: input.pluginId, paths: params.paths })).values()].reduce((sum, bytes) => sum + bytes, 0),
+                retainedBytes: [...retainedFileBytes.values()].reduce((sum, bytes) => sum + bytes, 0),
             } : undefined;
             const resolved = await params.daemonDatabaseLimits?.resolvePluginLimits(input.pluginId, context);
             const limits = resolved ? validateLimits(resolved) : null;
@@ -2074,6 +2085,7 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
                 signal: input.signal,
                 isOccurrenceCurrent: input.isOccurrenceCurrent,
                 limits,
+                retainedFileBytes,
                 declarations: normalized.map(({ declaration }) => declaration),
                 onRetention: (databaseId, change) => input.runtime[databaseId]?.onRetention?.(change),
                 ...(incumbentContracts.size > 0 ? { incumbentContracts } : {}),

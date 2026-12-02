@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { DaemonDatabaseMigrationReadTransaction, DaemonDatabaseMigrationTransaction } from '@happier-dev/plugin-sdk/storage';
 
 import { openSqliteDatabaseSync } from '@/daemon/persistence/sqliteSync';
@@ -13,6 +14,7 @@ import {
     createPluginDaemonDatabaseOwner,
     createStablePluginDaemonDatabaseHost,
 } from './daemonDatabase';
+import { createMachinePluginDaemonDatabaseLimitsPolicy } from './daemonDatabaseLimitsPolicy';
 import {
     createDaemonDatabaseWorkerClient,
     type DaemonDatabaseWorkerAllRequestOptions,
@@ -1729,6 +1731,78 @@ describe('plugin daemon database owner', () => {
             expect(observedWorkers.started - initialStarts).toBe(2);
         } finally {
             await owner.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
+    it('opens and reads WAL-backed retained data below the Machine disk reserve while refusing growth', async () => {
+        const happyHomeDir = await makeHappyHome();
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const binding = {
+            pluginId: 'acme.capture',
+            occurrenceId: 'seed',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+        };
+        const definition = {
+            migrations: [{
+                version: 1,
+                id: 'create-events',
+                async up(transaction: DaemonDatabaseMigrationTransaction) {
+                    await transaction.execute('CREATE TABLE events (at INTEGER NOT NULL, payload BLOB NOT NULL)');
+                },
+            }],
+            incumbentQueryFixture: {
+                id: 'events-v1',
+                async run(transaction: DaemonDatabaseMigrationReadTransaction) {
+                    await transaction.query('SELECT at FROM events');
+                },
+            },
+        };
+        const declarations = [{
+            id: 'capture',
+            migrations: [{ version: 1, id: 'create-events' }],
+            incumbentQueryFixtureId: 'events-v1',
+            retention: [{ table: 'events', timeColumn: 'at' }],
+        }];
+        const databasePath = join(paths.storageDir, binding.pluginId, 'databases', 'capture.sqlite');
+        let freeBytes = 512 * 1024 * 1024;
+        const daemonDatabaseLimits = createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({
+                v: 1, alerts: { disk: { threshold: { freeFraction: 0.1 } } },
+            }) }),
+            readCapacity: async path => ({ status: 'known', path, observedAt: 1, freeBytes, totalBytes: 1024 ** 3 }),
+        });
+        const seed = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
+        const cold = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
+        const prepare = { ...binding, declarations, runtime: { capture: definition } };
+        try {
+            await seed.prepare(prepare);
+            await seed.close();
+            const writer = openSqliteDatabaseSync(databasePath);
+            try {
+                writer.exec('PRAGMA wal_autocheckpoint=0');
+                const mainBytes = (await stat(databasePath)).size;
+                writer.exec('INSERT INTO events VALUES (1, randomblob(65536))');
+                expect((await stat(`${databasePath}-wal`)).size).toBeGreaterThan(0);
+                expect((await stat(`${databasePath}-shm`)).size).toBeGreaterThan(0);
+                expect((await stat(databasePath)).size).toBe(mainBytes);
+
+                freeBytes = 45 * 1024 * 1024;
+                const coldBinding = { ...binding, occurrenceId: 'cold' };
+                await cold.prepare({ ...prepare, ...coldBinding });
+                const database = await cold.bind(coldBinding).database('capture', definition);
+                await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
+                await expect(database.execute('INSERT INTO events VALUES (2, randomblob(4096))'))
+                    .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
+                await expect(database.execute('DELETE FROM events WHERE at = 1')).resolves.toMatchObject({ changes: 1 });
+            } finally {
+                writer.close();
+            }
+        } finally {
+            await cold.close();
+            await seed.close();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
     });
