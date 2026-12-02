@@ -8,6 +8,8 @@ import { SOURCE_CONDITION } from '../../packages/cli-common/sourceRuntimeEntries
 import { isPublicRuntimeImportDiagnostic } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 
 const require = createRequire(import.meta.url);
+const { matchPackageExport } = require('../../packages/cli-common/packageExportMatch.cjs');
+const packageName = specifier => specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/u)?.[1];
 let ts;
 
 export const COMMIT_SOURCE_PATH = /\.(?:[cm]?[jt]sx?)$/u;
@@ -74,9 +76,19 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
   };
   prefetch([...blobs.keys()].filter(name => /(?:^|\/)package\.json$/u.test(name) || /(?:^|\/)tsconfig[^/]*\.json$/u.test(name)));
   const workspaces = new Map();
+  const sourceExports = new Map();
+  const hasSource = declaration => declaration && typeof declaration === 'object'
+    && typeof declaration[SOURCE_CONDITION] === 'string';
   for (const name of [...blobs.keys()].filter(name => /(?:^|\/)package\.json$/u.test(name))) {
     const manifest = ts.parseConfigFileTextToJson(name, read(name)).config;
-    if (manifest?.name) workspaces.set(manifest.name, posix.dirname(name));
+    if (manifest?.name) {
+      workspaces.set(manifest.name, posix.dirname(name));
+      if (hasSource(manifest.exports) || Object.values(manifest.exports ?? {}).some(hasSource)) {
+        sourceExports.set(manifest.name, manifest.exports);
+      } else {
+        sourceExports.delete(manifest.name);
+      }
+    }
   }
   const directories = new Set(['.']);
   for (const name of blobs.keys())
@@ -126,7 +138,7 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     const key = `${posix.dirname(file)}\0${specifier}`;
     if (resolutions.has(key)) return resolutions.get(key);
     const options = optionsFor(file);
-    const workspace = specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/u)?.[1];
+    const workspace = packageName(specifier);
     const alias = Object.keys(options.paths ?? {}).some(pattern => pattern.includes('*')
       ? specifier.startsWith(pattern.split('*')[0]) && specifier.endsWith(pattern.split('*')[1]) : pattern === specifier);
     let result = { kind: 'external' };
@@ -256,6 +268,16 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     }
     return result;
   };
+  const hasWorkspaceTypeSource = specifier => {
+    const name = packageName(specifier);
+    const exports = sourceExports.get(name);
+    if (!exports) return false;
+    const subpath = specifier.length === name.length ? '.' : `.${specifier.slice(name.length)}`;
+    const match = matchPackageExport(exports, subpath);
+    // Catch missing public subpaths in source-owned packages. Existing
+    // declaration-only exports are judged by the compiler after generation.
+    return !match || match.declaration == null || hasSource(match.declaration);
+  };
   // Imports that must resolve, with the named bindings they read from their module.
   const importsOf = file => {
     const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, kindOf(file));
@@ -287,21 +309,33 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     const visit = node => {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
         const clause = node.importClause;
-        const names = [];
-        if (clause?.name) names.push('default');
-        if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings))
-          for (const element of clause.namedBindings.elements) names.push((element.propertyName ?? element.name).text);
-        imports.push({ specifier: node.moduleSpecifier.text, names });
+        const names = clause?.name ? ['default'] : [];
+        const typeNames = clause?.isTypeOnly ? [...names] : [];
+        if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const element of clause.namedBindings.elements) {
+            const name = (element.propertyName ?? element.name).text;
+            names.push(name);
+            if (clause.isTypeOnly || element.isTypeOnly) typeNames.push(name);
+          }
+        }
+        imports.push({ specifier: node.moduleSpecifier.text, names,
+          typeNames: clause?.isTypeOnly || typeNames.length ? typeNames : null });
       } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-        const names = node.exportClause && ts.isNamedExports(node.exportClause)
-          ? node.exportClause.elements.map(element => (element.propertyName ?? element.name).text) : [];
-        imports.push({ specifier: node.moduleSpecifier.text, names });
+        const elements = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements : [];
+        const name = element => (element.propertyName ?? element.name).text;
+        const names = elements.map(name);
+        const typeNames = node.isTypeOnly ? names : elements.filter(element => element.isTypeOnly).map(name);
+        imports.push({ specifier: node.moduleSpecifier.text, names,
+          typeNames: node.isTypeOnly || typeNames.length ? typeNames : null });
       } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
         || ts.isIdentifier(node.expression) && node.expression.text === 'require' && isModuleRequire(node))
         && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
         imports.push({ specifier: node.arguments[0].text, names: [] });
       } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
-        imports.push({ specifier: node.argument.literal.text, names: [] });
+        let qualifier = node.qualifier;
+        while (qualifier && ts.isQualifiedName(qualifier)) qualifier = qualifier.left;
+        const names = qualifier ? [qualifier.text] : [];
+        imports.push({ specifier: node.argument.literal.text, names, typeNames: names });
       } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)
         && node.moduleReference.expression && ts.isStringLiteral(node.moduleReference.expression)) {
         imports.push({ specifier: node.moduleReference.expression.text, names: [] });
@@ -343,8 +377,12 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     prefetch(roots);
     const planned = roots.filter(file => blobs.has(file)).map(file => {
       const { source, imports } = importsOf(file);
-      const resolved = imports.filter(({ specifier }) => !localOnly || specifier.startsWith('.') || specifier.startsWith('@/'))
-        .map(entry => ({ ...entry, target: resolveImport(file, entry.specifier) }));
+      const resolved = [];
+      for (const { specifier, names, typeNames } of imports) {
+        const local = specifier.startsWith('.') || specifier.startsWith('@/');
+        if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) continue;
+        resolved.push({ specifier, names: localOnly && !local ? typeNames : names, target: resolveImport(file, specifier) });
+      }
       if (localOnly) findMissingBindings(source, resolved, changed, found);
       // The broad scope may visit most of the tree. Retain the import edges,
       // but release each parent-linked AST as soon as its edges are extracted.

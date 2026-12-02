@@ -96,3 +96,34 @@ test('d808cd39052: an alias and a relative import cannot resolve a checkout-only
   await write(failure, 'export const canRetryUsageCoverageFailure = () => true;\nexport const needsNewerServer = () => false;\n');
   assert.equal((await runCommitGate({ repo, base, tree: commit(failure) })).verdict, 'pass');
 });
+
+test('the commit gate checks erased imports against workspace source exports', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const known = 'packages/protocol/src/roles/artifact.ts';
+  const cli = 'apps/cli/src/workflowSessionStartup.ts';
+  const deployments = 'packages/deployments/src/detachTargets.ts';
+  await write('packages/protocol/package.json', JSON.stringify({
+    name: '@happier-dev/protocol',
+    exports: {
+      './roles/*': { 'happier-source': './src/roles/*.ts', types: './dist/roles/*.d.ts' },
+      './generated': { types: './dist/generated.d.ts', default: './dist/generated.js' },
+    },
+  }));
+  await write(known, 'export type RoleEngine = { id: string };\nexport const existing = 1;\n');
+  await write(cli, 'export type Startup = string;\n');
+  await write(deployments, 'export type Target = string;\n');
+  const base = commit('apps', 'packages');
+  await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/roleEngine';\nexport type Startup = RoleEngine;\n");
+  await write(deployments, "import { existing, type Missing } from '@happier-dev/protocol/roles/artifact';\nexport const source = existing;\nexport type Target = Missing;\n");
+  const broken = commit(cli, deployments);
+  const verdict = await runCommitGate({ repo, base, tree: broken });
+  assert.equal(verdict.verdict, 'refused');
+  assert.deepEqual(verdict.findings, [
+    `missing export: ${deployments} imports { Missing } from @happier-dev/protocol/roles/artifact`,
+    `missing module: ${cli} -> @happier-dev/protocol/roles/roleEngine`,
+  ]);
+
+  await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/artifact';\nexport type Startup = RoleEngine;\n");
+  await write(deployments, "export type { Generated } from '@happier-dev/protocol/generated';\n");
+  assert.equal((await runCommitGate({ repo, base, tree: commit(cli, deployments) })).verdict, 'pass');
+});
