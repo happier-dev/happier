@@ -111,6 +111,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -132,7 +133,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   promote:
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared

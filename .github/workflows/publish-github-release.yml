@@ -85,29 +85,9 @@ jobs:
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
 
-  release_actor_guard:
-    needs: [trusted_ref_guard]
-    name: Release actor guard
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Authorize release actor
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
   publish:
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: [trusted_ref_guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release-shared

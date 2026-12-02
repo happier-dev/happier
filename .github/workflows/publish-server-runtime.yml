@@ -158,6 +158,7 @@ jobs:
           node scripts/pipeline/release/resolve-public-release-channel-meta.mjs \
             --channel "$CHANNEL" --source-ref "$SOURCE_REF" --github-output "$GITHUB_OUTPUT"
       - name: Authorize release actor
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins

@@ -231,6 +231,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -285,8 +286,8 @@ jobs:
 
   build_android:
     name: Build (android)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android') }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android')) }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -423,8 +424,8 @@ jobs:
 
   publish_android_apk:
     name: Sign and publish Android APK
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true' }}
-    needs: [release_actor_guard, build_android]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.build_android.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true') }}
+    needs: ["release_actor_guard","build_android","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -493,8 +494,8 @@ jobs:
 
   build_ios:
     name: Build (ios)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios') }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: xcode-27
     permissions:
       actions: write
@@ -620,8 +621,8 @@ jobs:
 
   retry_android_store_submit:
     name: Resume Android store submission (preserved AAB)
-    if: ${{ inputs.action == 'retry_android_store_submit' }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_android_store_submit') }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -768,8 +769,8 @@ jobs:
 
   retry_store_publication:
     name: Resume production store publication (existing binary)
-    if: ${{ inputs.action == 'retry_store_publication' }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_store_publication') }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -841,8 +842,8 @@ jobs:
 
   retry_testflight_distribution:
     name: Resume TestFlight distribution (existing build)
-    if: ${{ inputs.action == 'retry_testflight_distribution' }}
-    needs: [release_actor_guard, validate_apple_api_private_key]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.validate_apple_api_private_key.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_testflight_distribution') }}
+    needs: ["release_actor_guard","validate_apple_api_private_key","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -948,8 +949,8 @@ jobs:
 
   ota_update:
     name: OTA update
-    if: ${{ inputs.retry_version == '' && inputs.action == 'ota' }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action == 'ota') }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release-shared
@@ -1003,8 +1004,8 @@ jobs:
 
   promote_existing_apk:
     name: Recover rolling APK projection
-    if: ${{ inputs.retry_version != '' }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version != '') }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared
