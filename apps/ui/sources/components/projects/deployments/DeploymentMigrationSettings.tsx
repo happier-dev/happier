@@ -15,14 +15,14 @@ import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettin
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 
 const id = 'project-deployments.environment.settings.migration';
-type Policy = NonNullable<DeploymentEnvironmentReadDetailV1['content']['ownServer']>;
+type Policy = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['ownServer']>;
 const noop = () => {};
 
 /** The Environment's saved candidate command; the native migration owner still decides execution and recovery. */
 export function DeploymentMigrationSettings(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1; editing: DeploymentEnvironmentEditing | null; machineName: (id: string) => string;
 }>) {
-  const policy = props.detail.content.ownServer;
+  const policy = props.detail.content?.ownServer;
   const editing = props.editing;
   const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
   const [editingCommand, setEditingCommand] = React.useState(false);

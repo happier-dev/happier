@@ -849,8 +849,8 @@ export function useDeploymentEnvironmentDecision(
   const recordProjectName = useProjectSourceName(binding, reviewed?.projectName ? null : record.value?.environment.projectSourceId ?? null);
   // The names the host reviewed lead; an older request reads them from the Environment's own record.
   const projectName = reviewed?.projectName ?? recordProjectName;
-  const environmentName = reviewed?.environmentName ?? record.value?.content.name ?? null;
-  const previewsOn = record.value ? record.value.content.previewTemplate?.enabled === true : null;
+  const environmentName = reviewed?.environmentName ?? record.value?.content?.name ?? null;
+  const previewsOn = record.value?.content ? record.value.content.previewTemplate?.enabled === true : null;
   const title = update
     ? describeDeploymentEnvironmentUpdateDecision(update, deploymentEnvironmentSubject(projectName, environmentName), previewsOn)
     // A preview copies the Project's app, so it is named by the Project the person knows ("a preview of field-guide-site").
@@ -885,7 +885,7 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
   const { approval } = props;
   const record = useEnvironmentRecord(props.serverId, approval.templateEnvironmentId);
   const reviewed = React.useMemo(() => readDeploymentReviewedNames(props.preview), [props.preview]);
-  const name = deploymentEnvironmentSubject(reviewed?.projectName, reviewed?.environmentName) ?? record.value?.content.name ?? null;
+  const name = deploymentEnvironmentSubject(reviewed?.projectName, reviewed?.environmentName) ?? record.value?.content?.name ?? null;
   const machineId = record.value?.targetLinks.find(row => row.targetLink.id === approval.runtimeTargetLinkId)
     ?.targetLink.machines[0] ?? null;
   const machine = useReviewMachineName(props.serverId, machineId);

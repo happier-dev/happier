@@ -243,7 +243,7 @@ import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usa
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
@@ -466,6 +466,8 @@ export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
+        /** True only when the installed carrier was admitted via a Link-only deployment read grant. */
+        deploymentReadCarrierLinkGrant?: true;
     }>;
 
 type InvalidExternalActionMachineEnvelope = Readonly<{
@@ -528,12 +530,6 @@ export function projectExternalActionMachineAdmissionRefusalCause(
 function readDeploymentReadCarrierScope(
     input: ExternalActionExecutionMachineAdmissionInput,
 ): DeploymentReadAdmissionV1 | undefined {
-    const isDb = input.actionId === ACTION_INVOKE_ACTION_ID_V1 || input.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1;
-    const isLinkRead = input.actionId === 'deployments.health.current'
-        || input.actionId === 'deployments.health.read'
-        || input.actionId === 'deployments.drift.read'
-        || input.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1;
-    if (!isDb && !isLinkRead) return undefined;
     let admission: DeploymentReadAdmissionV1 | undefined;
     try {
         admission = input.envelope
@@ -542,9 +538,7 @@ function readDeploymentReadCarrierScope(
     } catch {
         return undefined;
     }
-    if (!admission) return undefined;
-    if (isDb) return isEnvironmentDatabaseAdmissionV1(admission) ? admission : undefined;
-    return 'environmentId' in admission && !('projectId' in admission) ? admission : undefined;
+    return isDeploymentReadCarrierAdmissionV1(admission) ? admission : undefined;
 }
 
 /**
@@ -699,13 +693,15 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const native = input.executionBinding;
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;
-    const selectInstalledCarrierInTx = async (): Promise<ExternalActionExecutionMachineAdmission> => {
+    const selectInstalledCarrierInTx = async (
+        options?: Readonly<{ deploymentReadCarrierLinkGrant?: true }>,
+    ): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
             installationPublicKey: true, account: { select: { encryptionMode: true } },
         } });
         const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
-        if (input.requesterOperationRead && !machine?.installationPublicKey
+        if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
                 || input.envelope.target.project || input.sessionActionOrigin)
@@ -717,8 +713,9 @@ async function resolveExternalActionExecutionMachineAccessInTx(
                 || native.installationId !== machine.installationId)) return { kind: 'denied', code: 'machine_unavailable' };
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
-            ...(input.requesterOperationRead || input.telemetryCollectorCodec
-                ? { selectedInstallationPublicKey: machine.installationPublicKey } : {}) };
+            ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.deploymentReadCarrierLinkGrant
+                ? { selectedInstallationPublicKey: machine.installationPublicKey } : {}),
+            ...(options?.deploymentReadCarrierLinkGrant ? { deploymentReadCarrierLinkGrant: true as const } : {}) };
     };
     if (requesterOperationRead || telemetryRead) {
         // Select the installed carrier. The deployment Environment or operation
@@ -787,7 +784,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, linkAuthentication)) {
             return ordinaryCarrier;
         }
-        return selectInstalledCarrierInTx();
+        return selectInstalledCarrierInTx({ deploymentReadCarrierLinkGrant: true });
     }
     const action = SignedRootActionIdSchema.safeParse(input.actionId);
     const spec = action.success ? getActionSpec(action.data) : null;

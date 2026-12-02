@@ -528,7 +528,7 @@ export function DeploymentBackupSetup(props: Readonly<{
     projection.interactionEnabled, destinations.length, open]);
   // Skipping is offered only where the definition declares no database (PAGE-ACCEPT-176 D14). It is the person's choice,
   // not a claim: a Compose file's volumes are data the sheet can still back up (R14-D6).
-  const declaresData = (props.detail.content.template?.data?.length ?? 0) > 0;
+  const declaresData = (props.detail.content?.template?.data?.length ?? 0) > 0;
   const finish = (content: React.ReactNode) => <>{content}
     {declaresData ? null : <Item title={t('projects.deployments.backupSkipOffer')} mode="info" rightElement={
       <SectionActionButton testID={`${id}.notNeeded`} title={t('projects.deployments.backupNotNeededAction')}
@@ -639,7 +639,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   // A required credential that is neither chosen here nor already bound makes Save fail: say so before it is pressed.
   const missingRole = anotherMachine ? undefined : destination.definition.credentialRoles.find(({ role, optional }) => !optional
     && !bindings.some(binding => binding.role === role)
-    && (intent !== null || !props.detail.content.bindings.some(binding => binding.purpose === 'backupDestination' && binding.role === role)));
+    && (intent !== null || !(props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)));
   const complete = configuration !== null && missingRole === undefined && (!intent || (prepared?.ok && prepared.bindingState === 'bound'));
   // Why Save waits, in the order the sheet asks: where, what, then the credential.
   const incompleteReason = complete ? null
@@ -813,7 +813,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     {anotherMachine ? null : <ItemGroup header="none">{destination.definition.credentialRoles.map(({ role, optional }) => (
       <BackupCredentialRoleItem key={role} testID={`${id}.role.${role}`} role={role} optional={optional}
         chosenRef={bindings.find(binding => binding.role === role)?.source.ref ?? null}
-        alreadyBound={!intent && props.detail.content.bindings.some(binding => binding.purpose === 'backupDestination' && binding.role === role)}
+        alreadyBound={!intent && (props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)}
         scope={props.lifetime?.scope ?? null} locked={locked}
         onChoose={props.lifetime ? () => { void chooseSecret(role); } : null} />))}</ItemGroup>}
     {refused ? <SurfaceStateCard testID={`${id}.refused`} size="line" kind="error" title={t('projects.deployments.addRefused')}
@@ -890,7 +890,7 @@ export function DeploymentBackupCredentialRows(props: Readonly<{
   return (
     <>
       {props.configuration.credentialBindings.map(({ role }) => {
-        const bound = props.detail.content.bindings.find((binding) =>
+        const bound = (props.detail.content?.bindings ?? []).find((binding) =>
           binding.purpose === 'backupDestination' && binding.configKey === 'destination' && binding.role === role);
         return (
           <BackupCredentialRoleItem key={role} testID={`${props.testID}.credential.${role}`} role={role} optional={false}

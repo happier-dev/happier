@@ -15,8 +15,8 @@ export function useDeploymentPromotionBindingGaps(controller: DeploymentReadCont
     const selected = Boolean(sourceEnvironmentId && destinationEnvironmentId);
     const source = useDeploymentEnvironmentRecord(controller, selected ? sourceEnvironmentId : null, demand);
     const destination = useDeploymentEnvironmentRecord(controller, selected ? destinationEnvironmentId : null, demand);
-    const sourceBindings = source.snapshot.value?.content.bindings;
-    const destinationBindings = destination.snapshot.value?.content.bindings;
+    const sourceBindings = source.snapshot.value?.content?.bindings;
+    const destinationBindings = destination.snapshot.value?.content?.bindings;
     const gaps = React.useMemo(() => sourceBindings && destinationBindings
         ? projectDeploymentPromotionBindingGaps(sourceBindings, destinationBindings) : [], [sourceBindings, destinationBindings]);
     const retry = React.useCallback(() => Promise.all([source.refresh(), destination.refresh()]).then(() => {}),

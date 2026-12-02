@@ -20,24 +20,24 @@ export function projectDeploymentConnections(detail: DeploymentEnvironmentDetail
   const address = { serverId: environment.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id };
   const source = { kind: 'environment', id: environment.id } as const;
   const items: DeploymentConnection[] = [];
-  for (const data of detail.content.template?.data ?? []) items.push({ kind: 'database', id: data.service,
+  for (const data of detail.content?.template?.data ?? []) items.push({ kind: 'database', id: data.service,
     service: data.service, resource: data.engine, source, configure: deploymentEnvironmentRoute({ ...address, database: data.service }) });
   for (const link of detail.targetLinks) if (link.targetLink.role === 'data') items.push({ kind: 'database', id: link.targetLink.id,
     service: null, resource: link.content?.data?.engine ?? link.targetLink.targetKind, source,
     configure: deploymentEnvironmentRoute({ ...address, database: link.targetLink.id }) });
-  for (const volume of detail.content.template?.volumes ?? []) items.push({ kind: 'volume', id: volume.id,
+  for (const volume of detail.content?.template?.volumes ?? []) items.push({ kind: 'volume', id: volume.id,
     service: volume.service, resource: volume.target, source: { kind: 'service', id: volume.service },
     configure: deploymentEnvironmentRoute({ ...address, tab: 'settings' }) });
   for (const domain of domains.items) if (domain.content.hostname) items.push({ kind: 'domain', id: domain.domain.id,
     service: domain.content.target.service ?? null, resource: domain.content.hostname,
     source: domain.content.target.service ? { kind: 'service', id: domain.content.target.service } : source,
     configure: deploymentEnvironmentRoute({ ...address, tab: 'domains' }) });
-  for (const binding of detail.content.bindings) if (binding.purpose === 'variable' && binding.source.kind === 'reference') {
+  for (const binding of detail.content?.bindings ?? []) if (binding.purpose === 'variable' && binding.source.kind === 'reference') {
     items.push({ kind: 'reference', id: binding.phase + ':' + binding.name, service: null, resource: binding.source.export, source,
       targetEnvironmentId: binding.source.environmentId, export: binding.source.export, via: binding.source.via,
       configure: deploymentEnvironmentRoute({ ...address, tab: 'variables' }) });
   }
-  const declarations = detail.content.template ? 'known' : 'unknown';
+  const declarations = detail.content?.template ? 'known' : 'unknown';
   const status = domains.status === 'loading' && items.length === 0 ? 'loading'
     : declarations === 'unknown' || domains.coverage === 'partial' || domains.hasNextPage === true || !['ready', 'empty'].includes(domains.status) ? 'partial'
     : items.length === 0 ? 'empty' : 'ready';

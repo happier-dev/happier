@@ -75,7 +75,7 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     savedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema),
     secretScope: z.optional(DeploymentEnvironmentSecretScopeV1Schema),
     controller: z.optional(DeploymentControllerAvailabilityV1Schema),
-    content: DeploymentEnvironmentContentStoredReadV1Schema,
+    content: z.nullable(DeploymentEnvironmentContentStoredReadV1Schema),
     targetLinks: z.array(z.strictObject({
         targetLink: DeploymentTargetLinkHeaderV1Schema,
         // Custody headers remain available without demanding private link bodies.
@@ -90,7 +90,8 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     healthAggregate: z.optional(DeploymentEnvironmentHealthAggregateV1Schema),
     /** The read's reinstall fact: a runtime Machine was reinstalled since this Environment deployed there. */
     runtimeReinstall: z.optional(DeploymentRuntimeReinstallV1Schema),
-});
+}).check(z.refine(detail => detail.content !== null || detail.environment.contentRedacted === true,
+    { message: 'Only content-redacted Environments may omit private content.' }));
 export type DeploymentEnvironmentDetailV1 = z.infer<typeof DeploymentEnvironmentDetailV1Schema>;
 
 export const DeploymentReceiptDetailV1Schema = z.strictObject({

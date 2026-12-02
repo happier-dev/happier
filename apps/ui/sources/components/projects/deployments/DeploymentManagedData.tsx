@@ -92,7 +92,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   const connections = managedDataConnections(value);
   const connectionBindings: EnvironmentVariableBindingInputV1[] = connections.map(connection => ({ purpose: 'variable',
     phase: 'runtime', name: connection.name, source: { kind: 'secret', ref: connection.ref, resourceRevision: connection.resourceRevision } }));
-  const existingBindings = new Map((props.detail.content.bindings ?? []).map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
+  const existingBindings = new Map((props.detail.content?.bindings ?? []).map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
   const replaceKeys = connectionBindings.filter(binding => {
     const existing = existingBindings.get(environmentSecretBindingIdentityV1(binding));
     return existing !== undefined && !sameStrictJsonValue(existing, binding);

@@ -44,7 +44,7 @@ export function MoveDefinitionToRepository(props: Props) {
     const [open, setOpen] = React.useState(false);
     const [progress, setProgress] = React.useState<Progress>({ result: null, captured: null });
     const [running, setRunning] = React.useState(false);
-    if (props.detail.content.definition.kind !== 'stored' || !props.move || !props.lifetime) return null;
+    if (!props.detail.content || props.detail.content.definition.kind !== 'stored' || !props.move || !props.lifetime) return null;
     // One row that says what moving does, with its one door (lab stored/overview), not an empty titled section.
     return <ItemGroup testID={ID} header="none">
         <Item title={t(`${COPY}.title`)} subtitle={t(`${COPY}.body`)} showChevron={false} accessoryLayout="adaptive"
@@ -57,7 +57,7 @@ export function MoveDefinitionToRepository(props: Props) {
 
 function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountScopeLifetime; move: Move;
     progress: Progress; onProgress: (progress: Progress) => void; running: boolean; onRunning: (running: boolean) => void }>) {
-    const definition = props.detail.content.definition;
+    const definition = props.detail.content?.definition;
     const [workspaceKey, setWorkspaceKey] = React.useState<ProjectAccountWorkspaceRefKeyV1 | null>(null);
     const [createRepository, setCreateRepository] = React.useState<MoveInput['createRepository']>();
     const [repositoryAddress, setRepositoryAddress] = React.useState('');
@@ -71,7 +71,7 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
     const selection = useProjectSourceWorkspaceChoice({ lifetime: props.lifetime,
         sourceId: props.detail.environment.projectSourceId, value: workspaceKey, destination: Boolean(createRepository),
         repository: repositoryChoice ?? undefined, admitCheckout: admitDeploymentRepositoryCaptureWorkspaceV1 });
-    const [path, setPath] = React.useState(() => `deploy/${props.detail.content.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'}/compose.yaml`);
+    const [path, setPath] = React.useState(() => `deploy/${(props.detail.content?.name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'}/compose.yaml`);
     const { result, captured } = props.progress;
     const running = props.running;
     const [failure, setFailure] = React.useState<DeploymentActionOutcome | null>(null);
@@ -96,7 +96,7 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
         } finally { busy.current = false; props.onRunning(false); }
     };
     const preview = (pullRequestReference?: MoveInput['pullRequestReference']) => {
-        if (definition.kind !== 'stored') return;
+        if (definition?.kind !== 'stored') return;
         if (!workspaceKey || !selection.workspace) return;
         if (!createRepository && (!selection.repository || !workspaceKey || !selection.baseCommit || !selection.baseBranch)) return;
         setConfirmedPath(false);

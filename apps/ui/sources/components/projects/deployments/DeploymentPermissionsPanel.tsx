@@ -138,7 +138,7 @@ export const DeploymentPermissionsPanel = React.memo(
         </ItemGroup>
         <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null} />
         <DeploymentTargetLinkSharing detail={props.detail} scope={linkShareScope} lifetime={props.lifetime ?? null} machineName={props.machineName} />
-        <EnvironmentApprovals environment={environment} environmentName={props.detail.content.name} />
+        <EnvironmentApprovals environment={environment} environmentName={props.detail.content?.name ?? environment.id} />
       </>
     );
   },
@@ -351,7 +351,7 @@ function DeploymentTargetLinkSharingRows(props: Readonly<{
     [props.links],
   );
   const platformTitle = useDeploymentPlatformTargetTitles(props.lifetime, anyPlugin);
-  const environmentName = props.detail.content.name;
+  const environmentName = props.detail.content?.name ?? props.detail.environment.id;
   const prefix = 'project-deployments.environment.permissions.targetLinks';
   const shareDescription = t('projects.deployments.targetLinkShareDescription');
   return (

@@ -126,7 +126,7 @@ export function ProjectsTreeEnvironmentRead(
     environment.environmentId,
     demand,
   );
-  const declared = record.snapshot.value?.content.template?.data;
+  const declared = record.snapshot.value?.content?.template?.data;
   const built = React.useMemo(() => {
     if (!services.rows && !declared) return null;
     return buildProjectsTreeEnvironmentChildren({

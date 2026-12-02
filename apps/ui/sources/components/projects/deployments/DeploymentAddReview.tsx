@@ -132,7 +132,7 @@ export function DeploymentAddReview(props: Readonly<{
     });
   };
   const title = props.item.title;
-  const currentFiles = props.detail.content.definition.kind === 'stored' ? props.detail.content.definition.publicFiles ?? [] : [];
+  const currentFiles = props.detail.content?.definition.kind === 'stored' ? props.detail.content.definition.publicFiles ?? [] : [];
   const proposedFiles = preflight.status === 'ready' ? preflight.publicFiles ?? [] : [];
   const filePaths = [...new Set([...currentFiles.map(file => file.path), ...proposedFiles.map(file => file.path)])];
   // A lost confirmation means the Add may have landed: pressing it again would race the change it just made.
@@ -214,7 +214,7 @@ export function DeploymentAddReview(props: Readonly<{
             {read.kind === 'ready' && !props.update ? <>
               <DeploymentTemplateChoices template={read.app} lifetime={props.lifetime} value={choices} onChange={setChoices}
                 services={preflight.connectToServices ?? []} domainChoices={domainChoices} testID="project-deployments.add.choices"
-                existingVariableNames={props.detail.content.bindings.flatMap(binding => binding.purpose === 'variable' ? [binding.name] : [])} />
+                existingVariableNames={(props.detail.content?.bindings ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding.name] : [])} />
               {!choicesChanged && preflight.status === 'failed' ? <RoundButton testID="project-deployments.add.reviewChoices"
                 size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={press.running}
                 onPress={reviewChoices} /> : null}
@@ -223,7 +223,7 @@ export function DeploymentAddReview(props: Readonly<{
               <DeploymentAddPortsFacts document={preflight.document} services={preflight.services} existingServices={preflight.connectToServices}
                 serverId={props.lifetime.scope.serverId} machineId={props.operands.machineId} testID="project-deployments.add.ports" />
             ) : null}
-            {props.update && preflight.status === 'ready' && preflight.document && props.detail.content.definition.kind === 'stored' ? <>
+            {props.update && preflight.status === 'ready' && preflight.document && props.detail.content?.definition.kind === 'stored' ? <>
               <DiffViewer mode="text" oldText={props.detail.content.definition.document} newText={preflight.document}
                 filePath="compose.yaml" testID="project-deployments.template.diff" />
               {filePaths.map(path => <DiffViewer key={path} mode="text" filePath={path}

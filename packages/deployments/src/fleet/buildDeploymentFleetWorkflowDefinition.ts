@@ -33,7 +33,7 @@ export function buildDeploymentFleetWorkflowDefinition(input: DeploymentFleetWor
             expectedRevision: environment.environment.revision, targetId: runtimeLink.source.id,
             sourceLinkId: runtimeLink.id, sourceLinkRevision: runtimeLink.revision,
             machines,
-            ...(change.kind === 'add' ? { bindings: environment.content.bindings,
+            ...(change.kind === 'add' ? { bindings: environment.content?.bindings ?? [],
                 ...(deployCurrentRelease && change.sourceIntent !== undefined ? { sourceIntent: change.sourceIntent } : {}),
                 ...(change.ingress === undefined ? {} : { ingress: change.ingress,
                     contentArtifactId: environment.environment.contentArtifactId,

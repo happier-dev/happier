@@ -140,7 +140,8 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
     principals?: readonly DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment?: Readonly<{ previewTemplateEnvironmentId: string | null }> | null;
 }>, serverId: string, admission: DeploymentSourceAdmission, admittedBindingsManagement?: true,
-    databasePolicy: (Parameters<typeof canEditDeploymentEnvironmentData>[1] & Pick<DeploymentEnvironmentRow, 'dataAgentAccess'>) | null = row) {
+    databasePolicy: (Parameters<typeof canEditDeploymentEnvironmentData>[1] & Pick<DeploymentEnvironmentRow, 'dataAgentAccess'>) | null = row,
+    options?: Readonly<{ contentRedacted?: true }>) {
     const canDeploy = canDeployDeploymentEnvironment(admission, row);
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
     return DeploymentEnvironmentHeaderV1Schema.parse({
@@ -161,6 +162,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
         ...(row.edgeMachineId ? { ingress: { kind: 'edgeCaddy', edgeMachineId: row.edgeMachineId } } : {}),
         ...(row.runtimeTargetLinkId ? { runtimeTargetLinkId: row.runtimeTargetLinkId } : {}),
         ...deploymentContentReference(row),
+        ...(options?.contentRedacted ? { contentRedacted: true as const } : {}),
         capabilities: { role: admission.canManage ? 'manager' : canDeploy ? 'deployer' : 'reader',
             read: true, deploy: canDeploy, editData: !row.deletedAt && databasePolicy !== null
                 && canEditDeploymentEnvironmentData(admission, databasePolicy), manage: admission.canManage && !row.deletedAt,

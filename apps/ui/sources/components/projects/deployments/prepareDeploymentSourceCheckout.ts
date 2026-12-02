@@ -37,7 +37,7 @@ type CheckoutInteraction = Readonly<{
  */
 export type DeploymentSourceCheckoutSubject = Readonly<{
   content: Readonly<{ definition: Readonly<{ kind: 'repository'; ref: string }>
-    | Readonly<{ kind: Exclude<DeploymentEnvironmentDetailV1['content']['definition']['kind'], 'repository'> }> }>;
+    | Readonly<{ kind: Exclude<NonNullable<DeploymentEnvironmentDetailV1['content']>['definition']['kind'], 'repository'> }> }> | null;
   environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'controllerMachineId' | 'runtimeTargetLinkId'>;
   targetLinks: ReadonlyArray<Readonly<{
     targetLink: Readonly<{ id: string; source: Readonly<{ kind: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink']['source']['kind'] }> }>;
@@ -52,7 +52,7 @@ export async function prepareDeploymentSourceCheckout(
   sourceMethod?: DeploymentSourceMethodV1,
   interaction?: CheckoutInteraction,
 ): Promise<void> {
-  if (detail.content.definition.kind !== 'repository') return;
+  if (detail.content?.definition.kind !== 'repository') return;
   const target = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId);
   if (target?.targetLink.source.kind === 'plugin' && resolveDeploymentSourceMethodV1({
     explicit: sourceMethod, recorded: target.content?.sourceMethod,

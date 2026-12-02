@@ -124,7 +124,7 @@ export function DeploymentTelemetrySheet(
     return () => { cancellation.abort(); retirement.dispose(); };
   }, [setUp, canManage, environment, detail.targetLinks, lifetime]);
   const initial = resolveDeploymentTelemetryCapabilitiesV1(
-    detail.content.telemetry,
+    detail.content?.telemetry,
   );
   const [requests, setRequests] = React.useState(true);
   const [exceptions, setExceptions] = React.useState(initial.exceptions);
@@ -225,7 +225,7 @@ export function DeploymentTelemetrySheet(
       ...(confirmingDelete ? { confirmDelete: true as const } : {}),
     }));
   };
-  const sampleVariable = (key: string) => detail.content.bindings.find(binding =>
+  const sampleVariable = (key: string) => (detail.content?.bindings ?? []).find(binding =>
     binding.purpose === 'variable' && binding.phase === 'runtime' && binding.name === key);
   const sampler = sampleVariable('OTEL_TRACES_SAMPLER');
   const samplerArg = sampleVariable('OTEL_TRACES_SAMPLER_ARG');

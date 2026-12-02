@@ -1129,7 +1129,7 @@ function AddReferenceVariable(
     props.read?.demand ?? HIDDEN_REFERENCE_READ);
   const otherDetail = other ? record.snapshot.value : null;
   const targets = React.useMemo<readonly VariableReferenceTarget[]>(() => !other ? props.targets
-    : (otherDetail?.content.ownServer?.serviceExports ?? []).filter(isPrivateServiceExport).map(entry => ({ environmentId, export: entry.key,
+    : (otherDetail?.content?.ownServer?.serviceExports ?? []).filter(isPrivateServiceExport).map(entry => ({ environmentId, export: entry.key,
         service: entry.service, network: privateServiceExportReachLabel(entry) })),
   [environmentId, other, otherDetail, props.targets]);
   const keyFor = (target: VariableReferenceTarget) => JSON.stringify([target.environmentId, target.export]);

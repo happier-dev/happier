@@ -34,7 +34,7 @@ export function privateServiceExportAuthoring(
 ): PrivateServiceExportAuthoring {
   // Private sharing publishes a Compose service from a Machine; a platform Environment has none to share.
   if (detail.runtimeTargetLink?.source.kind === 'plugin') return { kind: 'unavailable', reason: 'platformTarget' };
-  if (!canEdit) return { kind: 'unavailable', reason: 'readOnly' };
+  if (!canEdit || !detail.content) return { kind: 'unavailable', reason: 'readOnly' };
   if (detail.content.definition.kind !== 'stored') return { kind: 'unavailable', reason: 'repository' };
   if (detail.content.ownServer?.serviceExports?.some(entry => !isPrivateServiceExport(entry))) {
     return { kind: 'unavailable', reason: 'unsupported' };

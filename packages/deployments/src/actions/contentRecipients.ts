@@ -11,9 +11,14 @@ import {
   DeploymentEnvironmentUpdateInputV1Schema,
   DeploymentEnvironmentUpdateResultV1Schema,
   DeploymentReceiptGetResultV1Schema,
+  DeploymentTargetLinkActionInputV1Schema,
+  DeploymentTargetLinkResultV1Schema,
   type DeploymentEnvironmentUpdateInputV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+  DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
+  DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ProjectDeploymentDefaultsOutputV1 } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 
 /** Host readers plus the canonical keyholder Artifact preparation (census + key-envelope commit). */
@@ -130,6 +135,31 @@ export function withDeploymentEnvironmentRecipientDeliveryV1(route: DeploymentAc
   portsFor: (context: ActionExecutorContext) => DeploymentContentRecipientPortsV1 | null): DeploymentActionRoute {
   return async (actionId, input, context, review) => {
     const result = await route(actionId, input, context, review);
+    if (actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1) {
+      const saved = DeploymentTargetLinkResultV1Schema.safeParse(result);
+      if (!saved.success || !saved.data.ok) return result;
+      const ports = portsFor(context);
+      if (!ports) return result;
+      const linkInput = DeploymentTargetLinkActionInputV1Schema.safeParse(input);
+      const preparedArtifactId = linkInput.success && 'contentArtifactId' in linkInput.data
+        ? linkInput.data.contentArtifactId : undefined;
+      const targetLinkId = saved.data.targetLinkId;
+      await deliver(ports, context, async heads => {
+        if (preparedArtifactId) {
+          heads.push(preparedArtifactId);
+          return;
+        }
+        if (!linkInput.success) return;
+        const detail = readResult(DeploymentEnvironmentGetResultV1Schema, await ports.deploymentAction(
+          'deployments.environments.get',
+          { serverId: linkInput.data.serverId, environmentId: linkInput.data.environmentId },
+          context,
+        ));
+        const linked = detail?.ok ? detail.targetLinks.find(link => link.id === targetLinkId) : undefined;
+        if (linked) heads.push(linked.contentArtifactId);
+      });
+      return result;
+    }
     if (actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return result;
     const update = DeploymentEnvironmentUpdateInputV1Schema.safeParse(input);
     const saved = DeploymentEnvironmentUpdateResultV1Schema.safeParse(result);

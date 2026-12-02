@@ -104,7 +104,7 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 
 type Detail = DeploymentEnvironmentReadDetailV1;
 type TemplateData = NonNullable<
-  NonNullable<Detail['content']['template']>['data']
+  NonNullable<NonNullable<Detail['content']>['template']>['data']
 >[number];
 
 const noop = () => {};
@@ -147,7 +147,7 @@ export function DeploymentDatabasePage(
   );
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
   const backupConfiguration =
-    detail?.content.backup && 'configRevision' in detail.content.backup
+    detail?.content?.backup && 'configRevision' in detail.content.backup
       ? detail.content.backup
       : null;
   // The Environment's configured backup stream also runs here: its triggers read under Also runs here (Plan 05).
@@ -303,7 +303,7 @@ export function DeploymentDatabasePage(
       link.content.providerResourceOrigin);
     showDeploymentDispositionSheet({
       subject: { kind: 'target', targetLinkId: link.targetLink.id },
-      name: detail.content.name, machine: null, provider: managedTarget.title, running: false,
+      name: detail.content?.name ?? title, machine: null, provider: managedTarget.title, running: false,
       hasRetainedAssociations: true, canRemove: removal.choices.includes('delete'),
       providerResource: { name: readPlatformResourceName(link.content, managedPlatform) ?? title,
         consequence: managedTarget.teardownConsequence ?? null, defaultChoice: removal.defaultChoice, role: 'data' },
@@ -443,7 +443,7 @@ export function DeploymentDatabasePage(
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
   const openRestore = restoreAction && loadChoices && restoreMachineId ? () => showDeploymentRestoreSheet({
     serverId: detail.environment.serverId,
-    name: detail.content.name,
+    name: detail.content?.name ?? title,
     machine: machineName(restoreMachineId),
     loadChoices,
     ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),
@@ -522,7 +522,7 @@ export function DeploymentDatabasePage(
   // Connect to an app: another Environment reads this database through one of its shared exports.
   const controller = props.controller;
   const connectExports = database.kind === 'selfHosted'
-    ? (detail.content.ownServer?.serviceExports ?? []).filter((entry) => entry.service === database.data.service
+    ? (detail.content?.ownServer?.serviceExports ?? []).filter((entry) => entry.service === database.data.service
       && (isPrivateServiceExport(entry) || entry.exposure === 'public'))
     : [];
   const setBindings = props.setBindings;
@@ -796,7 +796,7 @@ function DeploymentAddSheet(props: AddSheetProps) {
         showManagedDataSheet({ detail: props.detail, lifetime: props.lifetime, actions, onApproval: props.review.request });
       }} />
   </ItemGroup>;
-  if (props.detail.content.definition.kind === 'folder') return managedEntry ?? null;
+  if (!props.detail.content || props.detail.content.definition.kind === 'folder') return managedEntry ?? null;
   return props.detail.content.definition.kind === 'repository'
     ? <DeploymentRepositoryAddSheet {...props} managedEntry={managedEntry} /> : <DeploymentAddSheetContent {...props} managedEntry={managedEntry} />;
 }
@@ -806,8 +806,8 @@ function DeploymentRepositoryAddSheet(props: AddSheetProps) {
   const [branchName] = React.useState(() => `happier-template-${randomUUID()}`);
   const selection = useProjectSourceWorkspaceChoice({ lifetime: props.lifetime,
     sourceId: props.detail.environment.projectSourceId, value: workspaceKey });
-  const definition = props.detail.content.definition;
-  if (definition.kind !== 'repository') return null;
+  const definition = props.detail.content?.definition;
+  if (!definition || definition.kind !== 'repository') return null;
   if (!selection.source || !selection.repository || !selection.workspace || !workspaceKey || !selection.baseCommit
     || !selection.baseBranch || !definition.compose?.path) return <ListPresentationProvider value="page" pageInsets="contained">
     <View testID="project-deployments.add.repository" style={deploymentSheetStyles.body}>
@@ -827,7 +827,7 @@ function DeploymentRepositoryAddSheet(props: AddSheetProps) {
 function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
   repositoryDestination?: Extract<DeploymentTemplateInstantiateInputV1['destination'], { kind: 'repositoryPullRequest' }>;
 }>) {
-  const [chosen, setChosen] = React.useState<RegistryCatalogItemSummary | null>(() => props.update
+  const [chosen, setChosen] = React.useState<RegistryCatalogItemSummary | null>(() => props.update && props.detail.content
     ? { kind: 'app', sourceId: props.update.sourceId, itemId: props.update.itemId, title: props.detail.content.name } : null);
   const select = React.useCallback((item: RegistryCatalogItemSummary) => setChosen(item), []);
   const { detail } = props;
@@ -835,12 +835,12 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     machineId: detail.environment.controllerMachineId }), [props.lifetime.scope.serverId, detail.environment.controllerMachineId]);
   const link = detail.runtimeTargetLink;
   const member = link?.targetKind === 'ownServer' ? link.members[0] : undefined;
-  const definition = detail.content.definition;
-  const blocked = !link || !member ? t('projects.deployments.addNeedsMachine') : null;
+  const definition = detail.content?.definition;
+  const blocked = !link || !member || !definition ? t('projects.deployments.addNeedsMachine') : null;
   const { setChrome, onClose } = props;
   const router = useRouter();
   const back = chosen ? () => setChosen(null) : null;
-  if (blocked || !link || !member) {
+  if (blocked || !link || !member || !definition) {
     // An inline addition needs an own-server runtime. Store remains available for
     // creating a separate app when this Environment has no selected runtime.
     const openStore = () => {
@@ -886,7 +886,7 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
 }
 
 type DeploymentSetBindings = ReturnType<typeof createDeploymentActions>['setBindings'];
-type ConnectExport = NonNullable<NonNullable<Detail['content']['ownServer']>['serviceExports']>[number];
+type ConnectExport = NonNullable<NonNullable<NonNullable<Detail['content']>['ownServer']>['serviceExports']>[number];
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
 /**
@@ -1004,7 +1004,7 @@ function ConnectionSection(
   }>,
 ) {
   const { data, detail } = props;
-  const exports = (detail.content.ownServer?.serviceExports ?? []).filter(
+  const exports = (detail.content?.ownServer?.serviceExports ?? []).filter(
     (entry) => entry.service === data.service,
   );
   const shared = exports.find(isPrivateServiceExport);
@@ -1014,7 +1014,7 @@ function ConnectionSection(
       (name): name is string => !!name,
     ),
   );
-  const secrets = detail.content.bindings.flatMap((binding) =>
+  const secrets = (detail.content?.bindings ?? []).flatMap((binding) =>
     binding.purpose === 'variable' &&
     loginNames.has(binding.name) &&
     binding.source.kind === 'secret'

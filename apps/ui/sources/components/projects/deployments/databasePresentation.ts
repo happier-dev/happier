@@ -17,7 +17,7 @@ export function readDeploymentNativeServiceRoster(
   return basis?.environmentId === environmentId && basis.targetLinkId === link.id ? basis.services : undefined;
 }
 
-type Database = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']['template']>['data']>[number];
+type Database = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['template']>['data']>[number];
 const engineNames: Record<Database['engine'], string> = {
   postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongo: 'MongoDB', sqlite: 'SQLite', redis: 'Redis',
 };

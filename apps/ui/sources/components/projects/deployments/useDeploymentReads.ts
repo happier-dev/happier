@@ -214,7 +214,7 @@ export function useDeploymentEnvironmentName(controller: DeploymentReadControlle
     const read = useDeploymentEnvironmentRecord(controller, environmentId, demand);
     const result: DeploymentReferenceResult<string> = !controller || !environmentId
         ? { status: 'unavailable', value: null, reason: 'deployment_unavailable', retryable: false }
-        : referenceResult(read.snapshot, read.snapshot.value?.content.name ?? null, 'deployment_unavailable');
+        : referenceResult(read.snapshot, read.snapshot.value?.content?.name ?? null, 'deployment_unavailable');
     return { result, retry: read.refresh };
 }
 
@@ -273,7 +273,7 @@ export function useDeploymentEnvironmentBackups(controller: DeploymentReadContro
     demand: DeploymentReadDemandV1, receiptId: string | null = null) {
     const read = useEnvironmentRead(controller, environmentId, demand, false);
     const retained = useEnvironmentBackupSummary(controller, environmentId, receiptId, demand);
-    const backup = read.snapshot.value?.content.backup;
+    const backup = read.snapshot.value?.content?.backup;
     const items = React.useMemo(() => backup === undefined ? NO_TAB_ITEMS : [backup], [backup]);
     const retry = React.useCallback(() => Promise.all([read.refresh(), retained.retry()]).then(() => {}),
         [read.refresh, retained.retry]);
@@ -328,7 +328,7 @@ export function useDeploymentReceipt(controller: DeploymentReadControllerV1 | nu
     const detail = environment.snapshot.value;
     const runtime = detail?.runtimeTargetLink;
     const targetLinks = detail?.targetLinks;
-    const retention = detail?.content.retainPreviousDeployments;
+    const retention = detail?.content?.retainPreviousDeployments;
     const receipt = read.snapshot.value?.deployment;
     const placement = read.snapshot.value?.facts?.placement;
     React.useLayoutEffect(() => {
@@ -345,7 +345,7 @@ export function useDeploymentReceiptWithContext(read: ReturnType<typeof useRecei
     const detail = environment.snapshot.value;
     const runtime = detail?.runtimeTargetLink;
     const value = read.snapshot.value;
-    const selection = React.useMemo(() => value?.facts && detail && runtime && history.snapshot.status === 'ready' && history.snapshot.value
+    const selection = React.useMemo(() => value?.facts && detail?.content && runtime && history.snapshot.status === 'ready' && history.snapshot.value
         ? selectDeploymentReceiptRetainedHistoryV1({ receipt: value.deployment, items: history.snapshot.value.items,
             complete: !history.snapshot.value.hasNextPage && history.snapshot.value.coverage !== 'partial',
             runtime, targetLinks: detail.targetLinks.map(row => row.targetLink),

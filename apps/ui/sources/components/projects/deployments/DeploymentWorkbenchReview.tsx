@@ -56,7 +56,7 @@ function useReviewEnvironment(target: BackupTarget, scope: DeploymentWorkbenchPr
 export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<{ target: BackupTarget; scope: DeploymentWorkbenchPresentationScope }>) {
     const unavailable = t(`${backupCopy}.unavailable`);
     const { actions, detail, review, record, presented } = useReviewEnvironment(target, scope);
-    const configured = detail?.content.backup;
+    const configured = detail?.content?.backup;
     const configuration = target.kind === 'deployment_service' && detail?.runtimeTargetLink?.id === target.targetLinkId
         && detail.runtimeTargetLink.activeDeploymentId === target.deploymentId
         && configured && 'configRevision' in configured
@@ -70,7 +70,7 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     });
     const { lastGood } = deploymentBackupAttention(backup.facts);
     return <Stack gap="small">
-        {detail ? <Text value={detail.content.name} variant="label" /> : null}
+        {detail?.content ? <Text value={detail.content.name} variant="label" /> : null}
         {input && operations.run ? <DeploymentBackupSectionActions operations={operations} onRestore={null}
             more={noMoreActions} testID="database-workbench.production-backup" /> : null}
         {input ? <Text tone="secondary" variant="meta" value={lastGood
@@ -114,7 +114,7 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
     // An Environment-wide variable identifies this target when it has a single data link.
     const existing = managedLinks?.length === 1 && target.kind === 'managed_deployment'
         && managedLinks[0]?.targetLink.id === target.targetLinkId
-        ? detail?.content.bindings.find(binding => binding.purpose === 'variable'
+        ? detail?.content?.bindings.find(binding => binding.purpose === 'variable'
             && binding.name === 'DIRECT_URL' && binding.phase === 'runtime' && binding.source.kind === 'secret') : undefined;
     const original = existing?.source.kind === 'secret' ? { kind: 'secret' as const,
         ref: existing.source.ref, resourceRevision: existing.source.resourceRevision } : null;
@@ -138,6 +138,7 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
         await change.press(async () => {
             let binding = source;
             if (target.kind === 'deployment_service' && ownServer && !binding) {
+                if (!detail.content) return { ok: false, error: 'deployment_content_unavailable' };
                 const login = readOnly ? t('plugins.database.readSetup.nativeReader') : t(`${setupCopy}.writer`);
                 const ref = await catalog.personalMutations.create({ name: `${detail.content.name} · ${target.serviceId} · ${login}`,
                     value: randomUUID() }, { signal, onApprovalPending: registration => {

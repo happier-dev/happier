@@ -77,7 +77,7 @@ export function deploymentDatabaseMoveDestination(detail: Pick<DeploymentEnviron
   const target = deploymentDataTargetOperands(detail);
   if (!target) return null;
   if (detail.databaseMoveCandidate !== true) return { kind: 'unavailable', reason: 'unsupported' };
-  if (!detail.content.backup || !('configRevision' in detail.content.backup))
+  if (!detail.content || !detail.content.backup || !('configRevision' in detail.content.backup))
     return { kind: 'unavailable', reason: 'backup_required' };
   if (sourceBackup && sourceBackup.machineId !== target.machineId) {
     if (sourceBackup.resticTransport === 'local') return { kind: 'unavailable', reason: 'local_backup_cross_machine' };

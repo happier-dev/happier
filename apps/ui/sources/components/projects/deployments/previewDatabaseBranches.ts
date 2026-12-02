@@ -47,7 +47,7 @@ export function buildPreviewBranchReadInput(detail: DeploymentEnvironmentReadDet
   return { ...input.data, providerIdentity: input.data.providerIdentity };
 }
 
-type ManagedPreviewSelection = Extract<NonNullable<DeploymentEnvironmentReadDetailV1['content']['previewTemplate']>['data'][number], { kind: 'managed' }>;
+type ManagedPreviewSelection = Extract<NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['data'][number], { kind: 'managed' }>;
 export type PreviewBranchParent = Readonly<{ title: string; parentBranchRef: ManagedPreviewSelection['parentBranchRef'] }>;
 
 /** Public data-target results use project ids (Neon) or project refs (Supabase); only the linked parent is selectable. */

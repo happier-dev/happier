@@ -117,7 +117,7 @@ export type DeploymentSelectedDatabaseV1 =
     | Readonly<{ kind: 'managed' | 'detached'; link: DeploymentSelectedDataLinkV1 }>;
 type DeploymentSelectedDatabaseDetailV1 = DeploymentEnvironmentDetailV1 & Pick<DeploymentEnvironmentReadDetailV1, 'runtimeTargetLink'>;
 export type DeploymentDataServiceReadItemV1<TDetail extends DeploymentSelectedDatabaseDetailV1 = DeploymentSelectedDatabaseDetailV1> = Readonly<{
-    environment: DeploymentEnvironmentHeaderV1; title: string; content: DeploymentEnvironmentContentV1;
+    environment: DeploymentEnvironmentHeaderV1; title: string; content: DeploymentEnvironmentContentV1 | null;
     projectSourceName?: string | null;
     /** One exact Database route. A null address means the Environment no longer holds that database. */
     selected?: Readonly<{ detail: TDetail; address: DeploymentSelectedDatabaseV1 | null }>;

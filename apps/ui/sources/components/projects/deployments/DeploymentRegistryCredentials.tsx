@@ -25,7 +25,7 @@ export function DeploymentRegistryCredentials(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1; editing: DeploymentEnvironmentEditing | null;
   lifetime: ServerAccountScopeLifetime | null; machineName: (id: string) => string;
 }>) {
-  const bindings = props.detail.content.bindings.filter((binding): binding is RegistryBinding => binding.purpose === 'registry');
+  const bindings = (props.detail.content?.bindings ?? []).filter((binding): binding is RegistryBinding => binding.purpose === 'registry');
   const editing = props.editing;
   const setBindings = editing?.actions.setBindings;
   const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);

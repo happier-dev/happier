@@ -67,7 +67,7 @@ export function ServicesColumnTypeSections(props: TypeSectionsProps) {
     // A database ends with its engine (lab monC "PostgreSQL 16") and opens on its Environment's page.
     const databaseRows: TypeRow[] = (databaseItems ?? []).flatMap((item) =>
       (item.databaseSizes ?? []).map((database) => {
-        const declared = item.content.template?.data?.find(
+        const declared = item.content?.template?.data?.find(
           (data) => data.service === database.service,
         );
         return {

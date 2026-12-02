@@ -41,7 +41,7 @@ const id = 'project-deployments.environment.privateSharing';
 const readPrivateNetworks = (machine: Machine | null): unknown => machine?.daemonState?.reachability?.privateNetworks;
 const HAPPIER_NETWORK = 'happierNetwork';
 const networkReachId = (network: MachinePrivateNetworkObservationV1): string => `network:${network.networkIdentity}`;
-type ServiceExport = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']['ownServer']>['serviceExports']>[number];
+type ServiceExport = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['ownServer']>['serviceExports']>[number];
 
 /** What reaches a saved export, said the same way wherever exports are listed. */
 export function privateServiceExportReachLabel(entry: ServiceExport): string {
@@ -58,7 +58,7 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
   /** The captured Home/Account the repository's agent entry runs under; absent while it is not current. */
   lifetime?: ServerAccountScopeLifetime | null;
 }>) {
-  const exports = props.detail.content.ownServer?.serviceExports ?? [];
+  const exports = props.detail.content?.ownServer?.serviceExports ?? [];
   const editing = props.editing;
   const authoring = privateServiceExportAuthoring(props.detail, editing !== null);
   if (authoring.kind === 'unavailable' && authoring.reason === 'platformTarget') return null;
@@ -181,7 +181,7 @@ function PrivateServiceExportSheet(props: SheetInput & CustomModalInjectedProps)
   const [key, setKey] = React.useState(services[0] ?? '');
   const [containerPort, setContainerPort] = React.useState('');
   // The port the stored Compose service declares fills Container port, as Add a domain does (D29); typed values stay.
-  const storedDocument = props.detail.content.definition.kind === 'stored' ? props.detail.content.definition.document : null;
+  const storedDocument = props.detail.content?.definition.kind === 'stored' ? props.detail.content.definition.document : null;
   const [compose, setCompose] = React.useState<Awaited<ReturnType<typeof readDeploymentComposeServiceFacts>> | null>(null);
   React.useEffect(() => {
     if (!storedDocument) return;

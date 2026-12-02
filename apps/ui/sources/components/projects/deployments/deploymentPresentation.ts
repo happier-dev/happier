@@ -498,7 +498,7 @@ export function deploymentPreviewAvailability(
   detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'content'>,
 ): 'preview' | 'needsRepository' | 'on' | 'off' {
   if (detail.environment.purpose === 'preview') return 'preview';
-  if (detail.content.definition.kind !== 'repository') return 'needsRepository';
+  if (detail.content?.definition.kind !== 'repository') return 'needsRepository';
   return detail.content.previewTemplate?.enabled === true ? 'on' : 'off';
 }
 

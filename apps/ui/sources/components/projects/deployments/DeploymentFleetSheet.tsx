@@ -39,7 +39,7 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
     const router = useRouter();
     const machines = useMachineListForServer(lifetime.scope.serverId) ?? [];
     const workflow = useDeploymentWorkflow(lifetime, detail.environment.projectSourceId, `deployment-fleet:${detail.environment.id}`);
-    const [ingress, setIngress] = React.useState<DeploymentIngressV1 | undefined>(() => detail.content.ingress
+    const [ingress, setIngress] = React.useState<DeploymentIngressV1 | undefined>(() => detail.content?.ingress
         ?? (props.receipt?.content.platform === undefined ? props.receipt?.content.ingress : undefined));
     const [destinationId, setDestinationId] = React.useState<string | null>(null);
     const [change, setChange] = React.useState<{ kind: 'add' } | { kind: 'remove'; machineId: string }>({ kind: 'add' });

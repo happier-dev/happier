@@ -18,8 +18,8 @@ export function DeploymentDataCard(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   lifetime?: ServerAccountScopeLifetime | null;
   presented?: boolean;
-  onAdd: () => void;
-  onBackups: () => void;
+  onAdd?: () => void;
+  onBackups?: () => void;
   /** Where the template's database runs (its Machine), named after its service; null when not known. */
   place?: string | null;
   /** Undefined means the roster is unavailable. Existing pages remain addressable in that case. */
@@ -27,7 +27,7 @@ export function DeploymentDataCard(props: Readonly<{
   /** Opens one database's page in place: the template's data service, or a linked data target's id. */
   onOpen?: (database: string) => void;
 }>) {
-  const databases = props.detail.content.template?.data;
+  const databases = props.detail.content?.template?.data;
   const hasData = (databases?.length ?? 0) > 0;
   const targets = React.useMemo(() => props.detail.targetLinks.filter(link => link.targetLink.role === 'data'), [props.detail.targetLinks]);
   const { choices, retry } = useDeploymentTargetLinkChoices({ lifetime: props.lifetime ?? null,
@@ -38,7 +38,7 @@ export function DeploymentDataCard(props: Readonly<{
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
       description={t('projects.deployments.overviewStatus.dataDescription')}
       // An empty card's one next action is its empty state's; a filled card adds from the header.
-      action={hasData || targets.length > 0 ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
+      action={props.onAdd && (hasData || targets.length > 0) ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
         destination onPress={props.onAdd} /> : undefined}>
       {databases?.map(data => <Item key={data.service} title={databaseEngineTitle(data)}
         subtitle={[data.port === undefined ? data.service
@@ -47,7 +47,7 @@ export function DeploymentDataCard(props: Readonly<{
         {...(props.onOpen && props.deployedServices?.includes(data.service) !== false ? { testID: `${id}.database.${data.service}`, onPress: () => props.onOpen?.(data.service) } : { mode: 'info' as const })} />)}
       {targets.map(link => {
         const opened = openedById.get(link.targetLink.id);
-        const data = opened?.content.data;
+        const data = opened?.content.data ?? link.content?.data;
         const providerConsole = data?.providerConsole;
         return <React.Fragment key={link.targetLink.id}>
           <Item title={data ? databaseEngineTitle(data) : link.targetLink.targetKind}
@@ -63,8 +63,8 @@ export function DeploymentDataCard(props: Readonly<{
         action={{ label: t('common.retry'), onPress: retry }} /> : null}
       {!hasData && targets.length === 0 ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
         title={t('projects.deployments.dataEmptyShort')}
-        action={{ label: t('projects.deployments.dataAdd'), onPress: props.onAdd }} /> : null}
-      {hasData && props.detail.content.backup ? <Item testID={`${id}.backups`}
+        {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
+      {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}
         title={t('projects.deployments.dataBackups')} onPress={props.onBackups} /> : null}
     </ItemGroup>
   );

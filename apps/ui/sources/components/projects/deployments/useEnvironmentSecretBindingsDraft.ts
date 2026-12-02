@@ -35,8 +35,8 @@ const NO_PROVIDER_CHOICES: ProviderChoices = new Map();
 type Draft = Readonly<{ scope: Scope; base: DeploymentEnvironmentDetailV1; bindings: readonly EnvironmentSecretBindingV1[]; providerChoices?: ProviderChoices }>;
 const EMPTY_BINDINGS: readonly EnvironmentSecretBindingV1[] = Object.freeze([]);
 function bindingsOf(detail: DeploymentEnvironmentDetailV1 | null, target?: 'previewTemplate'): readonly EnvironmentSecretBindingV1[] {
-    return target === 'previewTemplate' ? detail?.content.previewTemplate?.bindingBlueprints ?? EMPTY_BINDINGS
-        : detail?.content.bindings ?? EMPTY_BINDINGS;
+    return target === 'previewTemplate' ? detail?.content?.previewTemplate?.bindingBlueprints ?? EMPTY_BINDINGS
+        : detail?.content?.bindings ?? EMPTY_BINDINGS;
 }
 function refuse(code: string): never { throw new HappyError(code, false, { code }); }
 
@@ -64,7 +64,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     // Retain an acknowledged save until the opened Environment receives its echo.
     const draft = scoped && (dirty || detail === null || detail.environment.revision < scoped.base.environment.revision) ? scoped : null;
     const base = draft?.base ?? detail;
-    const definition = base?.content.definition;
+    const definition = base?.content?.definition;
     const railpack = options.bindingTarget !== 'previewTemplate' && definition?.kind === 'repository' && definition.railpack !== undefined;
     const bindings = draft?.bindings ?? bindingsOf(detail, options.bindingTarget);
     const providerChoices = draft?.providerChoices ?? NO_PROVIDER_CHOICES;
@@ -75,8 +75,8 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     const [savingScope, setSavingScope] = React.useState<Scope | null>(null);
     const saving = isCurrent && savingScope === scope;
     const canEdit = !options.readOnly && isCurrent && options.snapshot.status === 'ready' && (options.bindingTarget === 'previewTemplate'
-        ? detail?.environment.capabilities.role === 'manager' && detail.content.previewTemplate !== undefined
-        : detail?.environment.capabilities.manageBindings === true);
+        ? detail?.environment.capabilities.role === 'manager' && detail.content?.previewTemplate !== undefined
+        : detail?.environment.capabilities.manageBindings === true && detail.content !== null);
     const current = React.useRef({ options, scope, base, bindings, providerChoices, dirty, conflict, canEdit });
     current.current = { options, scope, base, bindings, providerChoices, dirty, conflict, canEdit };
     const editor = useEnvironmentSecretBindingsEditor({ bindings, scopeKey: scope, readOnly: !canEdit || saving, railpack,

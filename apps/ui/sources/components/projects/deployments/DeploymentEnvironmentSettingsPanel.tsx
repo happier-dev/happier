@@ -227,7 +227,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const platformName = platformSource ? platformTitle(platformSource) ?? detail.runtimeTargetLink?.targetKind : undefined;
     const { onUnlink, onLink, onChangeMachine, onAddPlatform } = props;
     const buildMachineId = detail.environment.buildMachineId;
-    const ownServer = detail.content.ownServer;
+    const ownServer = detail.content?.ownServer;
     const machineIcon = (
       <Icon name="hard-drives" size={18} color={theme.colors.text.secondary} />
     );
@@ -250,6 +250,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     // An open Add check survives the page recomposing at another width (R11-D2): the sheet opens again on remount.
     const [openingCheckSetup, setOpeningCheckSetup] = useInlineAddDraftField(
       inlineAddDraftKey(props.controller.scope, detail.environment.id, 'add-check'), INLINE_ADD_OPEN, false);
+    if (!detail.content) return null;
 
     return (
       <>
@@ -778,7 +779,7 @@ function BackupRows(props: SectionProps) {
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const databases = props.onOpenDatabase
-    ? props.detail.content.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
+    ? props.detail.content?.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
   const operationsHere = databases.length === 0;
   const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
@@ -838,7 +839,7 @@ function BackupRows(props: SectionProps) {
   }
   if ('notNeeded' in backup) return configSection(<>
     <Item testID={`${props.testID}.notNeeded`} title={t('projects.deployments.backupNotNeededTitle')}
-      subtitle={t('projects.deployments.backupNotNeededBody', { name: props.detail.content.name })} mode="info" />
+      subtitle={t('projects.deployments.backupNotNeededBody', { name: props.detail.content?.name ?? props.detail.environment.id })} mode="info" />
     {setup}
   </>);
 

@@ -18,6 +18,7 @@ import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { isDeploymentTargetLinkCustodyGrant, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 
@@ -213,7 +214,7 @@ export async function readDeploymentTargetsInTx(tx: Tx, environmentId: string) {
  * unlinked predecessor Link onto its successor Link atomically in the same transaction, leaving
  * zero zombie grants on the predecessor so revoking on the active head revokes the whole lineage.
  */
-async function migrateTargetLinkArtifactGrantsInTx(
+export async function migrateTargetLinkArtifactGrantsInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
@@ -289,6 +290,13 @@ async function migrateTargetLinkArtifactGrantsInTx(
     if (migratedAccountIds.length > 0) {
         await markAccountsChanged(tx, { accountIds: migratedAccountIds, kind: 'artifact', entityId: input.toArtifactId });
         await markAccountsChanged(tx, { accountIds: migratedAccountIds, kind: 'artifact', entityId: input.fromArtifactId });
+    }
+    if (toCreate.length > 0 && toAudience.ownerAccountId) {
+        await markAccountsChanged(tx, {
+            accountIds: [toAudience.ownerAccountId],
+            kind: 'account',
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        });
     }
 }
 

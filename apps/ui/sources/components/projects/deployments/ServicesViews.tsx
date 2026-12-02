@@ -157,7 +157,7 @@ export function ServicesDatabasesView(
     [backups.coverage]);
   const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) =>
     (item.databaseSizes ?? []).map((database) => {
-      const declared = item.content.template?.data?.find((data) => data.service === database.service);
+      const declared = item.content?.template?.data?.find((data) => data.service === database.service);
       return {
         key: `${item.environment.id}:${database.service}`,
         environmentId: item.environment.id,

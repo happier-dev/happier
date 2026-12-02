@@ -57,9 +57,9 @@ import { deploymentOperationForRootActionV1, isDeploymentDomainChildActionIdV1, 
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentReviewedCandidateV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
-import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
+import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
-export { DeploymentReadAdmissionV1Schema, isDeploymentNativeReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1, projectDeploymentReadAdmissionV1,
+export { DeploymentReadAdmissionV1Schema, isDeploymentNativeReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { DeploymentChildRoutingV1Schema } from '../deployments/deploymentChildRoutingV1.js';
 import { DeploymentNativeAdmissionV1Schema, DeploymentEnvironmentUpdateNativeAdmissionV1Schema, DeploymentDomainNativeAdmissionV1Schema, DeploymentRestartNativeAdmissionV1Schema, DeploymentRestoreNativeAdmissionV1Schema, DeploymentBackupNativeAdmissionV1Schema, DeploymentCandidatePublicationV1Schema,
@@ -1961,6 +1961,7 @@ export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => 
   /** Public recipient key for the invocation codec. Never a Machine content key. */
   requesterOperationReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
+  deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
   managedFiniteWake: z.optional(z.strictObject({
     target: ManagedWakeTargetV1Schema,
@@ -1975,6 +1976,9 @@ export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => 
   }
   if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || !value.binding.deploymentTelemetryRead)) {
     context.addIssue({ code: 'custom', path: ['telemetryReadInstallationPublicKey'], message: 'Expected the admitted telemetry collector carrier' });
+  }
+  if (value.deploymentReadCarrierInstallationPublicKey && !isDeploymentReadCarrierAdmissionV1(value.binding.deploymentReadAdmission)) {
+    context.addIssue({ code: 'custom', path: ['deploymentReadCarrierInstallationPublicKey'], message: 'Expected the admitted deployment read carrier' });
   }
   const wake = value.managedFiniteWake;
   if (!wake) return;

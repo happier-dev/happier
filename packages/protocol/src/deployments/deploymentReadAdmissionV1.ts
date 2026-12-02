@@ -100,6 +100,22 @@ export function isEnvironmentDatabaseAdmissionV1(admission: DeploymentReadAdmiss
     || admission.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1);
 }
 
+/**
+ * One canonical decision for Link-scoped deployment read carriers: an Environment database
+ * admission or a Link-scoped deployment read (`health.current`, `health.read`, `drift.read`,
+ * `logs.read`). Excludes `projects.readiness.read` and `telemetryCollector` admissions.
+ */
+export function isDeploymentReadCarrierAdmissionV1(
+  admission: DeploymentReadAdmissionV1 | undefined,
+): admission is DeploymentReadAdmissionV1 {
+  if (!admission) return false;
+  if (isEnvironmentDatabaseAdmissionV1(admission)) return true;
+  return admission.actionId === 'deployments.health.current'
+    || admission.actionId === 'deployments.health.read'
+    || admission.actionId === 'deployments.drift.read'
+    || admission.actionId === 'deployments.logs.read';
+}
+
 /** The Home an admitted read names, which the receiving daemon matches to its own Home identity. */
 export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdmissionV1, input: unknown): string | null {
   if ('databaseTarget' in admission) return admission.databaseTarget.environment.serverId;

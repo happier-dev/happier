@@ -92,13 +92,13 @@ function NativeSource(props: Props & CustomModalInjectedProps & Readonly<{
   templateRef: Selection['templateRef']; service: string; dataExportNames: string[];
 }>) {
   const [environmentId, setEnvironmentId] = React.useState<string | null>(() => props.initialSelection?.copyFrom?.environmentId
-    ?? (props.detail.content.template?.data?.some(data => data.engine === 'postgres') ? props.detail.environment.id : null));
+    ?? (props.detail.content?.template?.data?.some(data => data.engine === 'postgres') ? props.detail.environment.id : null));
   const controller = useDeploymentAccountController(props.lifetime, true, { mounted: true, visible: true, focused: true });
   const source = useDeploymentEnvironmentRecord(controller, environmentId, { mounted: true, visible: true, focused: true });
   const detail = source.snapshot.value;
   const [selectedService, setSelectedService] = React.useState<string | null>(null);
   const [open, setOpen] = React.useState(false);
-  const services = detail?.content.template?.data?.filter(data => data.engine === 'postgres') ?? [];
+  const services = detail?.content?.template?.data?.filter(data => data.engine === 'postgres') ?? [];
   const service = services.find(data => data.service === selectedService)?.service ?? services[0]?.service;
   const id = props.testID;
   return <>
@@ -131,7 +131,7 @@ function NativeCaptures(props: Props & CustomModalInjectedProps & Readonly<{
 }>) {
   const target = deploymentDataTargetOperands(props.sourceDetail);
   const deploymentId = props.sourceDetail.runtimeTargetLink?.activeDeploymentId;
-  const backup = props.sourceDetail.content.backup;
+  const backup = props.sourceDetail.content?.backup;
   const dump = backup && !('notNeeded' in backup)
     ? backup.sources.find(source => source.kind === 'dump' && source.service === props.sourceService) : undefined;
   const actions = React.useMemo(() => createDeploymentActions(props.lifetime, props.sourceDetail.environment.projectSourceId),

@@ -53,7 +53,7 @@ import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machi
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -1287,6 +1287,14 @@ async function prepareOriginalAccountAction(
       serverHttpBaseUrl: homeUrl, method: 'POST', path, body }) : undefined;
   if (telemetryRead && telemetryRead.telemetryCollector.serverId !== input.serverIdentityId)
     return fail('server_target_mismatch');
+  const rawDeploymentReadAdmission = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
+    ? (() => {
+      try { return projectDeploymentReadAdmissionV1(input.actionId, input.input); }
+      catch { return undefined; }
+    })()
+    : undefined;
+  const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
+    ? rawDeploymentReadAdmission : undefined;
   let machines: Awaited<ReturnType<typeof listCurrentAccountMachines>> | undefined;
   let managedAdmission = projectExternalActionManagedAdmissionV1(input.actionId, input.input);
   let scopedController: (NonNullable<ManagedMachineV1['controllerAccess']> & ManagedMachineV1['controller']) | undefined;
@@ -1399,6 +1407,7 @@ async function prepareOriginalAccountAction(
   const invocationAuthority = resolveInvocationAuthority({ credential: kind, surface: 'rpc' });
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
     ...(invocationAuthority === 'account_automation' || input.authority === 'account_automation'
+      || input.invocation?.authority === 'account_automation'
       ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
   let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
@@ -1473,14 +1482,24 @@ async function prepareOriginalAccountAction(
   machines = inventoryRead.value;
   let machine: CurrentAccountMachineInventoryItem | undefined;
   let foreign = scopedController ? scopedController.custodian.accountId !== accountId : false;
+  let linkCarrierDispatch = false;
   if (input.target.kind === 'machine' && !input.executeOnRequester && !workflow && !scopedController && !telemetryRead) {
     const selected = await resolveOriginalAccountMachineTarget({ actionId: input.actionId,
       machineId: input.target.machineId, machines, accountId, accountMode: mode.mode,
       authenticationKind: kind, authority: input.authority, credentialProvenance: input.credentials.credentialProvenance,
       managedAdmission: Boolean(managedAdmission), isCurrent });
-    if (selected.kind === 'refused') return selected.execution;
-    machine = selected.machine;
-    foreign = selected.foreign;
+    if (selected.kind === 'refused') {
+      const targetNotFound = Boolean(machines && !machines.some(row => row.id === input.target.machineId));
+      if (deploymentReadCarrier && targetNotFound) {
+        linkCarrierDispatch = true;
+        foreign = true;
+      } else {
+        return selected.execution;
+      }
+    } else {
+      machine = selected.machine;
+      foreign = selected.foreign;
+    }
   }
   let material: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }> | undefined = workflowMaterial;
   const stepReplay = workflow?.context.approvedActionReplay;
@@ -1539,7 +1558,8 @@ async function prepareOriginalAccountAction(
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,
       pat: input.credentials.token, serverHttpBaseUrl: homeUrl,
-      ...(input.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
+      ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
+        ? { authorityCeiling: 'account_automation' as const } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     }));
     if (!minted.ok) return { ...fail(minted.code),
@@ -1564,7 +1584,7 @@ async function prepareOriginalAccountAction(
   // ordinary use (owner ruling 2026-11-23): no prompt and no refusal for
   // that reason. Only a requester with no sign-in to seal refuses here.
   const foreignSealRefusal = (): ActionExecuteFailure | null => {
-    if (kind === 'account' && input.authority === 'account_automation'
+    if (kind === 'account' && (input.authority === 'account_automation' || input.invocation?.authority === 'account_automation')
       || input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
     // A plain Account's requester carries no active keys.
     if (mode.mode === 'plain' && readAccountE2eeCustody(input.credentials) === 'active') return fail('content_unavailable');
@@ -1618,7 +1638,8 @@ async function prepareOriginalAccountAction(
         actionId, envelope, machineId: workflow.machineId, pat: input.credentials.token, serverHttpBaseUrl: homeUrl,
         workflowActionOrigin, installationProof: proposal.installationProof,
         ...(workflowAuthorization ? { executionAuthorization: workflowAuthorization } : {}),
-        ...(input.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
+        ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
+        ? { authorityCeiling: 'account_automation' as const } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       }));
       if (!minted.ok) return { ...fail(minted.code),
@@ -1651,7 +1672,7 @@ async function prepareOriginalAccountAction(
           machineId: root.machineId, envelope, executionAuthorization: authorization });
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
     }
-  } else if (telemetryRead && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
+  } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
     if (!serverIdentityId) return fail('admission_unavailable', 'dispatch.machine_home_identity');
     const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
@@ -1666,7 +1687,7 @@ async function prepareOriginalAccountAction(
     };
     const installedPublication = scopedController || !machine ? null : await readInstalledMachine(machine);
     const installed = scopedController ?? installedPublication;
-    if (!installed && !telemetryRead) return fail('admission_unavailable', 'dispatch.machine_installation');
+    if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     const destinationId = scopedController?.machineId ?? (input.target.kind === 'machine' ? input.target.machineId : machine!.id);
     const custodianAccountId = scopedController?.custodian.accountId ?? access?.custodian.accountId;
     if (input.requesterCustody && (input.requesterCustody.binding.installationId !== installed?.installationId
@@ -1677,7 +1698,8 @@ async function prepareOriginalAccountAction(
       ...(signUsageRequest ? { signRequest: signUsageRequest } : { pat: input.credentials.token }), serverHttpBaseUrl: homeUrl,
       ...(nativeCredentialSpawnChild ? { nativeCredentialSpawnChild } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
-      ...(input.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
+      ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
+        ? { authorityCeiling: 'account_automation' as const } : {}),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),
       ...(minted.details === undefined ? minted.diagnostic ? { details: minted.diagnostic } : {} : { details: minted.details }),
@@ -1697,6 +1719,7 @@ async function prepareOriginalAccountAction(
     if (!matchesRequester || root.accountId !== accountId
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
       || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
+        : linkCarrierDispatch ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
         : root.custodianAccountId !== custodianAccountId || root.installationId !== installed?.installationId)
       || root.accountEncryptionMode !== mode.mode || root.actionId !== actionId || root.requestId !== input.requestId
       || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: destinationId, envelope })
@@ -1717,7 +1740,7 @@ async function prepareOriginalAccountAction(
         || root.managedContinuation.expectedIntentRevision !== input.managedContinuation.expectedIntentRevision
         : root.managedContinuation !== undefined)
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
-    const { telemetryReadInstallationPublicKey, ...signedAuthorization } = minted.authorization;
+    const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, ...signedAuthorization } = minted.authorization;
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
       let authorization = signedAuthorization;
@@ -1743,7 +1766,8 @@ async function prepareOriginalAccountAction(
             throw error;
           }
         } else if (foreign || input.invocation) {
-          if (!installed?.installationPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
+          const recipientPublicKey = linkCarrierDispatch ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
+          if (!recipientPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (foreign && !retainedRequester && !pendingSessionResume) {
             const refusal = foreignSealRefusal();
             if (refusal) return refusal;
@@ -1754,7 +1778,7 @@ async function prepareOriginalAccountAction(
           authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
             credentials: encodeRequesterCredentials(input.credentials), purpose: { kind: 'external_action' },
             ...(invocation ? { invocation } : {}),
-            installationPublicKey: decodeBase64(installed.installationPublicKey, scopedController ? 'base64url' : 'base64'), randomBytes });
+            installationPublicKey: decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64'), randomBytes });
         }
         const wake = authorization.managedFiniteWake;
         if (wake) {

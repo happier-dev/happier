@@ -324,7 +324,8 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         : databasePolicy;
     return { ok: true,
         environment: projectDeploymentEnvironmentHeader(visibleRow, input.serverId, loaded.admission,
-            acceptedEnvironment ? acceptedRead?.manageBindings : undefined, visibleDatabasePolicy), targetLinks,
+            acceptedEnvironment ? acceptedRead?.manageBindings : undefined, visibleDatabasePolicy,
+            loaded.linkGrantOnly ? { contentRedacted: true } : undefined), targetLinks,
         ...(controller ? { controller } : {}),
         ...(secretScope ? { secretScope } : {}),
         ...(runtimeReinstall ? { runtimeReinstall } : {}),
@@ -421,13 +422,19 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         if (!access.get(input.machineId)?.get(actorAccountId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.machine_access', causeKind: 'access_denied' });
     }
     const sources = new Map<string, DeploymentSourceAdmission | null>();
+    let projectSourceFailure: Extract<Awaited<ReturnType<typeof resolveDeploymentEnvironmentAdmissionInTx>>, { ok: false }> | null = null;
     if (input.projectSourceId) {
         const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId,
             { serverId: input.serverId, projectSourceId: input.projectSourceId }, authentication);
-        if (!source.ok) return source;
-        sources.set(input.projectSourceId, source.admission);
+        if (!source.ok) {
+            projectSourceFailure = source;
+            sources.set(input.projectSourceId, null);
+        } else {
+            sources.set(input.projectSourceId, source.admission);
+        }
     }
     if (input.projection === 'activity') {
+        if (projectSourceFailure) return projectSourceFailure;
         return { ok: true as const, items: [], currentDeployments: [], runtimeTargetLinks: [],
             nextCursor: null, coverage: 'complete' as const,
             activity: await readDeploymentActivityInTx(tx, actorAccountId, authentication, input.projectSourceId) };
@@ -538,6 +545,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 }
             }
             if (!input.previewRepository) return true;
+            if (grantedLinkIdsByEnvironment.has(row.id)) return false;
             const selector = admissionForRow(row)!.source.repository;
             const repository = selector && normalizeScmHostingRepositoryIdentity({ kind: selector.provider.kind,
                 deployment: selector.provider.baseUrl, repository: selector.repository.nameWithOwner });
@@ -580,7 +588,8 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     let totalComplete = true;
     const countTotalRows = (admitted: readonly Parameters<typeof projectDeploymentEnvironmentHeader>[0][]) => {
         for (const row of admitted) {
-            const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, admissionForRow(row)!));
+            const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, admissionForRow(row)!,
+                undefined, undefined, grantedLinkIdsByEnvironment.has(row.id) ? { contentRedacted: true } : undefined));
             if (header) totalCount++;
             else totalComplete = false;
         }
@@ -629,6 +638,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             }
         }
     }
+    if (projectSourceFailure && rows.length === 0) return projectSourceFailure;
     const hasNext = rows.length > limit;
     const selected = rows.slice(0, limit);
     const items: ReturnType<typeof projectDeploymentEnvironmentHeader>[] = [];
@@ -670,12 +680,15 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 } : {}),
             }
             : row;
-        const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source));
+        const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
+            undefined, undefined, grantedLinkIds ? { contentRedacted: true } : undefined));
         if (!environment) { coverage = 'partial'; continue; }
         items.push(environment);
         // Source admission already loaded this exact name. Preserve its existing
         // disclosed-metadata contract, not a copy in Environment metadata/storage.
-        projectSources.set(row.projectSourceId, projectDeploymentSourcePresentation(source.source));
+        if (!grantedLinkIds) {
+            projectSources.set(row.projectSourceId, projectDeploymentSourcePresentation(source.source));
+        }
         for (const receipt of row.deployments ?? []) {
             if (!mayReadReceipt(receipt.targetLinkId)) continue;
             const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(receipt));

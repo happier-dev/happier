@@ -31,7 +31,7 @@ import { DeploymentPreviewTemplateV1Schema, DeploymentPreviewForkEligibilityV1Sc
  * `d5d/prodmachine`): whether new pull requests get previews, where they run, their address pattern and their data.
  * Read from the Environment's own content; fork opt-in consumes the host's placement admission.
  */
-type PreviewTemplate = NonNullable<DeploymentEnvironmentReadDetailV1['content']['previewTemplate']>;
+type PreviewTemplate = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>;
 type WatcherOptions = Awaited<ReturnType<ReturnType<typeof createDeploymentActions>['preparePreviewWatcher']>>;
 type WatcherAccount = WatcherOptions['options'][number]['value'];
 type SavePreview = (next: PreviewTemplate, account?: WatcherAccount) => void;
@@ -67,7 +67,7 @@ type PreviewTemplateRowsProps = Readonly<{
 
 export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
   const { theme } = useUnistyles();
-  const template = props.detail.content.previewTemplate;
+  const template = props.detail.content?.previewTemplate;
   const onSaveTemplate = props.onSave;
   // The saved data selections this page has seen, so switching to None and back keeps the exact choice.
   const [seenData, setSeenData] = React.useState<Readonly<Partial<Record<'own' | 'branch', PreviewTemplate['data']>>>>({});

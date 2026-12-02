@@ -312,12 +312,12 @@ export const DeploymentEnvironmentDetail = React.memo(
       void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.accountId });
     });
     const detail = environment.snapshot.value;
-    const definitionDocument = useStoredDefinitionDocument(props.environmentId, detail?.content.definition);
+    const definitionDocument = useStoredDefinitionDocument(props.environmentId, detail?.content?.definition);
     const ownSourceRead = useProjectSource(props.sourceRead ? null : props.lifetime ?? null,
       detail?.environment.projectSourceId ?? null);
     const projectSource = props.sourceRead ?? ownSourceRead;
     // "Point at another service" offers this Environment's declared exports (L-C variables/refpick).
-    const serviceExports = detail?.content.ownServer?.serviceExports;
+    const serviceExports = detail?.content?.ownServer?.serviceExports;
     const detailEnvironmentId = detail?.environment.id ?? null;
     const referenceTargets = React.useMemo(() => detailEnvironmentId && serviceExports
       ? serviceExports.map((entry) => ({ environmentId: detailEnvironmentId, export: entry.key, service: entry.service,
@@ -433,7 +433,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? { kind: 'environment' as const, machineId: triggerMachineId, environmentId: props.environmentId } : null,
     [triggerMachineId, props.environmentId]);
     // Its configured backup stream is read with it, so a backup's triggers show in its Automations (Plan 05).
-    const backupConfigured = !!detail?.content.backup && 'configRevision' in detail.content.backup;
+    const backupConfigured = !!detail?.content?.backup && 'configRevision' in detail.content.backup;
     const backupContext = React.useMemo(() => backupConfigured
       ? [{ kind: 'backup' as const, serverId: props.serverId, environmentId: props.environmentId }] : undefined,
     [backupConfigured, props.serverId, props.environmentId]);
@@ -478,7 +478,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       lifetime: props.lifetime ?? null, snapshot: environment.snapshot, bindingTarget: 'previewTemplate',
       readOnly: !props.environmentActions,
       setBindings: props.environmentActions && previewActions ? async (input, operation, base) => {
-        const template = base.content.previewTemplate;
+        const template = base.content?.previewTemplate;
         if (!template) throw new Error('deployment_unavailable');
         const result = await previewActions.setPreviewBindings(base.environment, template, input, operation);
         if (result.ok) void environment.refresh();
@@ -524,7 +524,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       projectSourceId: detail.environment.projectSourceId,
       environmentId: detail.environment.id,
     } : undefined, [detail?.environment.serverId, detail?.environment.projectSourceId, detail?.environment.id]);
-    const triggerSubjectName = detail ? (props.environmentTitle?.(props.environmentId) ?? detail.content.name) : undefined;
+    const triggerSubjectName = detail ? (props.environmentTitle?.(props.environmentId) ?? detail.content?.name) : undefined;
     const triggerAutomations = useResourceAutomationsSectionDeferred({
       subject: overview && detail !== null && triggerSubject !== null && props.demand.mounted && props.demand.visible
         ? triggerSubject : null,
@@ -582,6 +582,32 @@ export const DeploymentEnvironmentDetail = React.memo(
               title={t('projects.deployments.loading')}
             />
           )}
+        </ItemList>
+      );
+    }
+
+    // Link-only Guest redacted view (Q020 M1): private Environment content is withheld,
+    // so show only a safe non-leaking title and the granted Data Link(s) without edit/deploy/settings controls.
+    if (detail.content === null) {
+      const grantedLinkName = detail.targetLinks
+        .map(row => readPlatformResourceName(row.content))
+        .find((name): name is string => Boolean(name));
+      const redactedTitle = grantedLinkName ?? props.environmentTitle?.(props.environmentId) ?? 'Shared environment';
+      return (
+        <ItemList testID="project-deployments.environment.redacted">
+          <PageHeader
+            testID="project-deployments.environment.header"
+            title={redactedTitle}
+            alwaysShowTitle
+            leading={<DeploymentEnvironmentMark protection={detail.environment.protection} />}
+          />
+          <DeploymentDataCard
+            scope={{ serverId: props.serverId, accountId: props.accountId }}
+            detail={detail}
+            lifetime={props.lifetime}
+            presented={props.demand.mounted && props.demand.visible}
+            onOpen={props.onOpenDatabase}
+          />
         </ItemList>
       );
     }
@@ -2163,7 +2189,7 @@ function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState
   const facts = overviewFacts(detail, 0, null, latestState, noCheckDetail);
   const pending = (key: string, label: string): FactStripFact => ({ key, label, value: '—' });
   return [facts[0]!, pending('services', t('projects.deployments.servicesTitle')), ...facts.slice(1),
-    ...(detail.content.retainPreviousDeployments > 0 ? [pending('kept', t('projects.deployments.keptForRollback'))] : [])];
+    ...((detail.content?.retainPreviousDeployments ?? 0) > 0 ? [pending('kept', t('projects.deployments.keptForRollback'))] : [])];
 }
 
 /** The four headline facts under the serving version (lab `fc-facts`): health, services, rollout, rollback. */
@@ -2183,13 +2209,13 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
     facts.push({ key: 'services', label: t('projects.deployments.servicesTitle'),
       value: String(serviceCount) });
   }
-  if (detail.content.ownServer) {
+  if (detail.content?.ownServer) {
     facts.push({ key: 'rollout', label: t('projects.deployments.sectionRollout'),
       value: detail.content.ownServer.rollout === 'startFirst'
         ? t('projects.deployments.rolloutFactStartFirst')
         : t('projects.deployments.rolloutFactRecreate') });
   }
-  if (kept !== null) facts.push({ key: 'kept', label: t('projects.deployments.keptForRollback'),
+  if (kept !== null && detail.content) facts.push({ key: 'kept', label: t('projects.deployments.keptForRollback'),
     value: keptForRollbackValue(kept, detail.content.retainPreviousDeployments) });
   return facts;
 }

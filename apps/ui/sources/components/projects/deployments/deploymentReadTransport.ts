@@ -49,6 +49,8 @@ import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
+const SHARED_ENVIRONMENT_FALLBACK_TITLE = 'Shared environment';
+
 function failure(code: string, retryable = false): Extract<DeploymentReadResultV1<never>, { ok: false }> {
     return { ok: false, failure: { code, retryable } };
 }
@@ -304,11 +306,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         const metadata = await readEnvironmentPageMetadata(scope, query, options);
         if (!metadata.ok) return metadata;
         const page = metadata.value;
-        const headers = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
+        const headers = await readArtifactsByRow(page.items.map(row => row.contentRedacted === true ? null : row.contentArtifactId),
             ids => account.readArtifactHeaders(ids, { signal: options.signal }));
         const items: DeploymentEnvironmentNamePage['items'][number][] = [];
         let coverage = page.coverage;
         for (const [index, environment] of page.items.entries()) {
+            if (environment.contentRedacted === true) {
+                items.push({ ...environment, name: SHARED_ENVIRONMENT_FALLBACK_TITLE });
+                continue;
+            }
             const label = readEnvironmentName(environment, headers[index]);
             if (!label.ok) { coverage = 'partial'; continue; }
             items.push({ ...environment, name: label.title });
@@ -414,7 +420,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(warmDetail.secretScope === undefined ? {} : { secretScope: warmDetail.secretScope }),
                         ...(warmDetail.controller ? { controller: warmDetail.controller } : {}),
                     };
-                    selectedContent = { ok: true, title: warmDetail.content.name, content: warmDetail.content };
+                    if (warmDetail.content !== null) {
+                        selectedContent = { ok: true, title: warmDetail.content.name, content: warmDetail.content };
+                    }
                     page = { items: [{ environment }], nextCursor: null };
                     byId = new Map();
                 } else {
@@ -424,20 +432,29 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     const environment = selectedMetadata.environment;
                     const matchedDataTarget = query.database !== undefined
                         ? findSelectedDataTargetLink(query.database, selectedMetadata.targetLinks) : null;
-                    const artifactIds = matchedDataTarget
-                        ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
-                        : [environment.contentArtifactId];
-                    const [artifact, targetLinkArtifact] = await readAccountArtifactContents(account, artifactIds, { signal: options.signal });
-                    if (matchedDataTarget) {
-                        selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                    if (environment.contentRedacted === true) {
+                        if (matchedDataTarget) {
+                            const [targetLinkArtifact] = await readAccountArtifactContents(account, [matchedDataTarget.target.contentArtifactId], { signal: options.signal });
+                            selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                        }
+                        page = { items: [{ environment }], nextCursor: null };
+                        byId = new Map();
+                    } else {
+                        const artifactIds = matchedDataTarget
+                            ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
+                            : [environment.contentArtifactId];
+                        const [artifact, targetLinkArtifact] = await readAccountArtifactContents(account, artifactIds, { signal: options.signal });
+                        if (matchedDataTarget) {
+                            selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                        }
+                        if (query.database !== undefined) {
+                            const opened = readDeploymentEnvironmentArtifactV1(environment, artifact?.status === 'fulfilled' ? artifact.value : null);
+                            if (!opened.ok) return failure(opened.error);
+                            selectedContent = opened;
+                        }
+                        page = { items: [{ environment }], nextCursor: null };
+                        byId = new Map([[environment.contentArtifactId, artifact]]);
                     }
-                    if (query.database !== undefined) {
-                        const opened = readDeploymentEnvironmentArtifactV1(environment, artifact?.status === 'fulfilled' ? artifact.value : null);
-                        if (!opened.ok) return failure(opened.error);
-                        selectedContent = opened;
-                    }
-                    page = { items: [{ environment }], nextCursor: null };
-                    byId = new Map([[environment.contentArtifactId, artifact]]);
                 }
             } else {
                 const parsed = DeploymentDataPageResultV1Schema.safeParse(await execute('deployments.data.page',
@@ -454,6 +471,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const sourceNames = new Map(page.projectSources?.map(source => [source.id, source.name]));
             const previousById = new Map(options.previousItems?.map(item => [item.environment.id, item]));
             const rows = page.items.flatMap(({ environment }) => {
+                if (environment.contentRedacted === true) {
+                    return [{ environment, title: SHARED_ENVIRONMENT_FALLBACK_TITLE, content: null, projectSourceName: null }];
+                }
                 const artifact = byId.get(environment.contentArtifactId);
                 const row = selectedContent ?? readDeploymentEnvironmentArtifactV1(environment,
                     artifact?.status === 'fulfilled' ? artifact.value : null);
@@ -468,7 +488,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 options.signal.throwIfAborted();
                 options.onAdmittedPage({ items: rows, nextCursor: page.nextCursor, coverage });
             }
-            const databaseEnvironmentIds = rows.flatMap(({ environment, content }) => content.template?.data?.length
+            const databaseEnvironmentIds = rows.flatMap(({ environment, content }) => content?.template?.data?.length
                 ? [environment.id] : []);
             const pageMetadata = selectedMetadata === undefined && databaseEnvironmentIds.length > 0
                 ? await readEnvironmentPageMetadata(scope, { environmentIds: databaseEnvironmentIds }, options) : undefined;
@@ -478,7 +498,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const measuredRows = await Promise.all(rows.map(async (item): Promise<DeploymentDataServiceReadItemV1 | Extract<DeploymentReadResultV1<never>, { ok: false }>> => {
                 const { environment, content } = item;
                 const previous = previousById.get(environment.id);
-                const templateData = content.template?.data ?? [];
+                const templateData = content?.template?.data ?? [];
                 const data = query.database === undefined ? templateData : templateData.filter(service => service.service === query.database);
                 const runtimeLink = runtimeByEnvironment.get(environment.id);
                 const runtimeEnvironment = selectedMetadata?.environment ?? metadataEnvironments.get(environment.id);
@@ -516,9 +536,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 }
                 const databaseSubjects = new Map<string, AutomationDatabaseSubjectReadV1>();
-                const projectDeclaredDatabaseSubjects = (bindings: DeploymentEnvironmentDetailV1['content']['bindings'],
+                const projectDeclaredDatabaseSubjects = (bindings: NonNullable<DeploymentEnvironmentDetailV1['content']>['bindings'],
                     deployedServices?: readonly string[]) => {
-                    const declaredServices = content.template?.services;
+                    const declaredServices = content?.template?.services;
                     for (const service of data) {
                         if (service.engine !== 'postgres' && service.engine !== 'mysql') continue;
                         if (!declaredServices?.includes(service.service) || data.filter(other => other.service === service.service).length !== 1) continue;
@@ -530,7 +550,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 };
                 // Before the first deploy the authored declaration owns native identity.
-                if (selectedMetadata && !runtimeTargetLink?.activeDeploymentId) projectDeclaredDatabaseSubjects(content.bindings);
+                if (selectedMetadata && content && !runtimeTargetLink?.activeDeploymentId) projectDeclaredDatabaseSubjects(content.bindings);
                 const address = selected?.address;
                 const hasManagedData = address ? address.kind === 'managed'
                     : selectedMetadata !== undefined && hasDeploymentManagedDataLink(selectedMetadata.targetLinks);
@@ -769,7 +789,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const domainOffset = servingOffset + serving.length;
             // Existing headers predate configured-backup membership. Open the visible page once,
             // including current/serving receipts and current Domains without per-row reads.
-            const contents = await readArtifactsByRow([...page.items.map(row => row.contentArtifactId),
+            const contents = await readArtifactsByRow([
+                ...page.items.map(row => row.contentRedacted === true ? null : row.contentArtifactId),
                 ...receipts.map(row => row.contentArtifactId), ...serving.map(row => row.contentArtifactId),
                 ...domains.map(row => row.contentArtifactId)], ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
             const items = [];
@@ -789,12 +810,24 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 runtimeTargetLink: Parameters<typeof isDeploymentDatabaseMoveCandidateV1>[1];
             }> = [];
             for (const [index, environment] of page.items.entries()) {
-                const read = contents[index];
-                if (!read || read.status !== 'fulfilled') { coverage = 'partial'; continue; }
-                const artifact = read.value;
-                const { opened, label, projectSourceName } = readEnvironmentPresentation(environment, artifact, sourceNames);
-                if (!label.ok) { coverage = 'partial'; continue; }
-                if (!opened.ok) coverage = 'partial';
+                const isRedacted = environment.contentRedacted === true;
+                let opened: ReturnType<typeof readDeploymentEnvironmentArtifactV1> | undefined;
+                let title: string;
+                let projectSourceName: string | null;
+                if (isRedacted) {
+                    title = SHARED_ENVIRONMENT_FALLBACK_TITLE;
+                    projectSourceName = null;
+                } else {
+                    const read = contents[index];
+                    if (!read || read.status !== 'fulfilled') { coverage = 'partial'; continue; }
+                    const artifact = read.value;
+                    const presentation = readEnvironmentPresentation(environment, artifact, sourceNames);
+                    if (!presentation.label.ok) { coverage = 'partial'; continue; }
+                    if (!presentation.opened.ok) coverage = 'partial';
+                    opened = presentation.opened;
+                    title = presentation.label.title;
+                    projectSourceName = presentation.projectSourceName;
+                }
                 const current = currentByEnvironment.get(environment.id);
                 let currentDeployment: DeploymentEnvironmentCollectionV1['items'][number]['currentDeployment'] = null;
                 let currentReceiptContent: ReturnType<typeof readDeploymentReceiptArtifactV1> | undefined;
@@ -850,7 +883,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 }
                 let databaseMoveCandidate: boolean | undefined;
-                if (opened.ok && includeDatabaseMoveCandidates) {
+                if (opened?.ok && includeDatabaseMoveCandidates) {
                     if (managedDataTargetLink !== undefined) databaseMoveCandidate = true;
                     else if (selectDeploymentSingleDataMachineV1(runtimeTargetLink) !== null
                         && opened.content.definition.kind === 'stored'
@@ -862,10 +895,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         databaseMoveCandidate = false;
                     }
                 }
-                items.push({ environment, title: label.title, projectSourceName,
-                    ...(opened.ok && !environment.runtimeTargetLinkId && !runtimeTargetLink && opened.content.intendedPlatform
+                items.push({ environment, title, projectSourceName,
+                    ...(opened?.ok && !environment.runtimeTargetLinkId && !runtimeTargetLink && opened.content.intendedPlatform
                         ? { intendedPlatform: opened.content.intendedPlatform } : {}),
-                    ...(opened.ok ? { backupConfigured: opened.content.backup !== undefined
+                    ...(opened?.ok ? { backupConfigured: opened.content.backup !== undefined
                         && !('notNeeded' in opened.content.backup),
                         ...(includeDatabaseMoveCandidates
                             ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
@@ -895,6 +928,17 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const metadata = await readEnvironmentMetadata(scope, environmentId, options);
             if (!metadata.ok) return metadata;
             const detail = metadata.value;
+            if (detail.environment.contentRedacted === true) {
+                const openedLinks = await openTargetLinks(account, detail.targetLinks, options.signal);
+                if (!openedLinks.ok) return openedLinks;
+                const openedById = new Map(openedLinks.value.map(row => [row.targetLink.id, row]));
+                const hydratedTargetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => {
+                    const opened = openedById.get(targetLink.id);
+                    return opened ? { targetLink, content: opened.content } : { targetLink };
+                });
+                return { ok: true, value: { environment: detail.environment, content: null, targetLinks: hydratedTargetLinks,
+                    ...(detail.controller ? { controller: detail.controller } : {}) } };
+            }
             const targetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => ({ targetLink }));
             const runtime = selectDeploymentRuntimeTargetLinkV1({ environment: detail.environment, targetLinks });
             const platformLink = runtime?.source.kind === 'plugin' ? runtime : undefined;

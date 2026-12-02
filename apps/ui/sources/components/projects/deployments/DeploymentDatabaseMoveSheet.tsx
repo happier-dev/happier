@@ -47,7 +47,7 @@ type Writers = Extract<ReturnType<typeof prepareDatabaseMoveWriters>, { kind: 'r
 type Prepared = Extract<ReturnType<typeof authorDatabaseMoveCutoverPatch>, { kind: 'ready' }>;
 type Actions = ReturnType<typeof createDeploymentActions>;
 type Detail = DeploymentEnvironmentReadDetailV1;
-type Data = NonNullable<NonNullable<Detail['content']['template']>['data']>[number];
+type Data = NonNullable<NonNullable<NonNullable<Detail['content']>['template']>['data']>[number];
 type Input = Readonly<{
   source: Detail;
   data: Data;
@@ -59,7 +59,7 @@ type Input = Readonly<{
 
 export function deploymentDatabaseMoveReview(input: Omit<Input, 'backupTarget'>, fromStatefulRefusal = false): (() => void) | null {
   const { source, data } = input;
-  if (!source.environment.capabilities.manage || data.engine !== 'postgres') return null;
+  if (!source.environment.capabilities.manage || !source.content || data.engine !== 'postgres') return null;
   const backup = source.content.backup;
   const backupTarget = backup && 'configRevision' in backup ? deploymentBackupTargetOperands(source, backup) : null;
   const runtime = source.runtimeTargetLink;
@@ -79,6 +79,7 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
   const [candidate, setCandidate] = React.useState<{ detail: Detail; supported: boolean } | null>(null);
   React.useEffect(() => {
     if (!destination) return;
+    if (!destination.content) { setCandidate({ detail: destination, supported: false }); return; }
     let active = true;
     void isDeploymentDatabaseMoveCandidateV1(destination.content, destination.runtimeTargetLink).then(supported => {
       if (active) setCandidate({ detail: destination, supported });
@@ -86,7 +87,7 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
     return () => { active = false; };
   }, [destination]);
   const checked = candidate && candidate.detail === destination ? candidate.supported : undefined;
-  const backup = props.source.content.backup;
+  const backup = props.source.content?.backup;
   const backupRef = backup && 'configRevision' in backup ? backup.destinationRef : undefined;
   const backupProjection = usePluginUiProjectionCurrentness({ serverId: props.source.environment.serverId,
     machineId: props.source.environment.controllerMachineId, enabled: Boolean(backupRef && selectedId),
@@ -133,6 +134,9 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
       const destinationDeploymentId = destination.runtimeTargetLink?.activeDeploymentId;
       if (!sourceTarget || !destinationTarget || !controllerMachineId || !destinationDeploymentId) {
         setRefusal({ code: 'machine_unavailable' }); return;
+      }
+      if (!props.source.content || !destination.content) {
+        setRefusal({ code: 'deployment_content_unavailable' }); return;
       }
       const configuration = props.source.content.backup;
       const dump = configuration && 'configRevision' in configuration
@@ -214,8 +218,8 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
       disabled={copyDisabled} loading={busy} onPress={onReviewDestination} />
   </ModalCardFooterActions>, [props.onClose, busy, copyDisabled, onReviewDestination]);
   // The app this database serves, by its Compose services ("points web at the copy"), when its definition names them.
-  const definition = props.source.content.definition;
-  const appServices = definition.kind === 'stored' ? definition.services.filter(service => service !== props.data.service) : [];
+  const definition = props.source.content?.definition;
+  const appServices = definition?.kind === 'stored' ? definition.services.filter(service => service !== props.data.service) : [];
   const appNames = appServices.length > 0 ? appServices.join(', ') : null;
   const { setChrome } = props;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);

@@ -6,7 +6,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { t } from '@/text';
 import { DeploymentEnvironmentDomainSelect } from './DeploymentEnvironmentDomainSelect';
 
-type Domain = NonNullable<DeploymentEnvironmentReadDetailV1['content']['previewTemplate']>['domain'];
+type Domain = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['domain'];
 
 /** Domain inventory and paging remain owned by the Environment's existing read controller. */
 export function DeploymentPreviewDomainChoice(props: Readonly<{

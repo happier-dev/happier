@@ -359,7 +359,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const stepped = props.steps !== undefined;
     // A stepped draft starts named and marked as production (journey-deploy cfgx); both stay one press away.
     const [name, setName] = React.useState(() => props.copyFrom
-      ? t('projects.deployments.copy.name', { name: props.copyFrom.content.name })
+      ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
       : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>('where');
     const [moreOpen, setMoreOpen] = React.useState(false);
@@ -544,7 +544,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
     const storedDefinition = definitionKind !== null;
-    const copiedDefinition = props.copyFrom?.content.definition;
+    const copiedDefinition = props.copyFrom?.content?.definition;
     const hasCatalogApp = props.catalogApp != null;
     const definition = React.useMemo<PublishTargetRecommendationInput['definition']>(() =>
       copiedDefinition
@@ -1543,8 +1543,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const whatRunsRows = <>
             {/* What the copy runs, named for itself, not the section's title again (PAGE-ACCEPT-176 R11-D7). */}
             {props.copyFrom ? <Item title={copiedDefinition?.kind === 'repository' && copiedDefinition.railpack
-              ? 'Railpack' : deploymentDefinitionLabel(props.copyFrom.content) ?? t('projects.deployments.composeFile')}
-              subtitle={props.copyFrom.content.name} mode="info" /> : catalogDomains ? (
+              ? 'Railpack' : (props.copyFrom.content ? deploymentDefinitionLabel(props.copyFrom.content) : null) ?? t('projects.deployments.composeFile')}
+              subtitle={props.copyFrom.content?.name ?? props.copyFrom.environment.id} mode="info" /> : catalogDomains ? (
                 <DeploymentTemplateDomainRows domains={catalogDomains} testIDPrefix="project-deployments.draft.domain"
                   hostname={key => domainHostnames[key] ?? ''} invalidKeys={domainChoices?.invalidKeys} focusKey={refusedDomainKey}
                   onChangeHostname={(key, hostname) => {
@@ -2125,11 +2125,12 @@ function copySourceMachineId(source: DeploymentEnvironmentDetailV1): string {
 
 /** Copy admission requires an explicit choice per source row; no values or credentials are opened here. */
 function initialCopyChoices(source: DeploymentEnvironmentDetailV1): DraftCopyChoices {
+  const bindings = source.content?.bindings ?? [];
   return {
-    secrets: source.content.bindings.filter(row => row.source.kind === 'secret').map((row): DeploymentEnvironmentCopyChoicesV1['secrets'][number] => ({
+    secrets: bindings.filter(row => row.source.kind === 'secret').map((row): DeploymentEnvironmentCopyChoicesV1['secrets'][number] => ({
       binding: projectEnvironmentSecretBindingIdentityV1(row), kind: row.purpose === 'variable' || row.purpose === 'registry' ? 'useSameReference' : 'omit',
     })),
-    values: source.content.bindings.filter(row => row.source.kind !== 'secret').map((row): DeploymentEnvironmentCopyChoicesV1['values'][number] => ({
+    values: bindings.filter(row => row.source.kind !== 'secret').map((row): DeploymentEnvironmentCopyChoicesV1['values'][number] => ({
       binding: projectEnvironmentSecretBindingIdentityV1(row), kind: 'include',
     })),
     data: source.targetLinks.filter(row => row.targetLink.role === 'data').map(row => ({ targetLinkId: row.targetLink.id, kind: 'omit' })),

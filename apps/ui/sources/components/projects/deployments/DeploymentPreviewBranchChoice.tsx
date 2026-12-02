@@ -13,7 +13,7 @@ import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices
 import { buildPreviewBranchReadInput, previewBranchTargets, readPreviewBranchParents,
   type PreviewBranchTarget, type PreviewBranchParent } from './previewDatabaseBranches';
 
-type Template = NonNullable<DeploymentEnvironmentReadDetailV1['content']['previewTemplate']>;
+type Template = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>;
 type Inspect = ReturnType<typeof createDeploymentActions>['inspectPlatformTarget'];
 type InspectionFailure = Omit<Extract<Awaited<ReturnType<Inspect>>, { ok: false }>, 'ok'>;
 type ReadState = Readonly<{ kind: 'loading' | 'empty'; targetLinkId: string }>
@@ -33,7 +33,7 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const candidates = React.useMemo(() => state.status === 'ready'
     ? previewBranchTargets(state.declarations, props.detail) : [], [state, props.detail]);
   const [open, setOpen] = React.useState(false);
-  const selected = props.detail.content.previewTemplate?.data.find(entry => entry.kind === 'managed');
+  const selected = props.detail.content?.previewTemplate?.data.find(entry => entry.kind === 'managed');
   const selectedLinkId = selected?.kind === 'managed' ? selected.dataTargetLinkId : null;
   // This chooser names each link by its Artifact title, which declarations do not carry.
   const wanted = React.useMemo(() => (open ? candidates : candidates.filter(row => row.targetLink.id === selectedLinkId))

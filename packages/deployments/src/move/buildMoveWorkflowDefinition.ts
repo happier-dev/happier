@@ -62,7 +62,7 @@ function buildStatelessMove(input: StatelessDeploymentMoveWorkflowInput) {
             machines: sourceLink.members.map(member => member.machineId === input.sourceMachineId
                 ? destination : { machineId: member.machineId, installationId: member.installationId }),
             sourceIntent: input.sourceIntent, primaryService: input.primaryService,
-            bindings: environment.content.bindings,
+            bindings: environment.content?.bindings ?? [],
             linkRequestKey: `${requestId}:link`, deployRequestKey: `${requestId}:deploy`,
             teardownRequestKey: `${requestId}:teardown`, unlinkRequestKey: `${requestId}:unlink`,
         } },

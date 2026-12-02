@@ -32,11 +32,11 @@ export function DeploymentFleetIngress(props: Readonly<{
   if (props.detail.runtimeTargetLink?.targetKind !== 'ownServer') return null;
   // One Machine behind a Tunnel (the common case) has no ingress to choose, only how many connectors it runs.
   if (props.detail.runtimeTargetLink.machines.length < 2) {
-    return props.editing && props.detail.content.ingress?.kind === 'cloudflareTunnel'
+    return props.editing && props.detail.content?.ingress?.kind === 'cloudflareTunnel'
       ? <TunnelConnectorsSetting detail={props.detail} editing={props.editing} machineName={props.machineName} /> : null;
   }
   if (props.editing) return <FleetIngressChoice {...props} editing={props.editing} />;
-  const ingress = props.detail.content.ingress;
+  const ingress = props.detail.content?.ingress;
   return <Item testID={id} title={t('projects.deployments.settingsSections.fleetIngressTitle')}
     subtitle={ingress?.kind === 'cloudflareTunnel' ? t('projects.deployments.settingsSections.fleetIngressTunnelBody')
       : ingress?.kind === 'edgeCaddy' ? t('projects.deployments.settingsSections.fleetIngressEdgeBody')
@@ -56,7 +56,7 @@ function FleetIngressChoice(props: Readonly<{
   useOfflineMachineDaemonStateDemand(serverId);
   const machines = useMachineListForServer(serverId);
   const change = useDeploymentChangePress(props.editing?.review ?? null, props.editing?.onChanged ?? noop);
-  const ingress = props.draft ? props.draft.value : props.detail.content.ingress;
+  const ingress = props.draft ? props.draft.value : props.detail.content?.ingress;
   // An edge runs on a Machine with an installation; the tunnel needs none, so it leads the Machine picker.
   const edgeMachines = React.useMemo(() => (machines ?? []).filter(machine => machine.installationId), [machines]);
   const suggestedMachineId = React.useMemo(() => suggestFleetEdgeMachineId(machines ?? [],
@@ -124,7 +124,7 @@ function TunnelConnectorsSetting(props: Readonly<{
   machineName: (machineId: string) => string;
 }>) {
   const change = useDeploymentChangePress(props.editing.review, props.editing.onChanged);
-  const ingress = props.detail.content.ingress;
+  const ingress = props.detail.content?.ingress;
   if (ingress?.kind !== 'cloudflareTunnel') return null;
   return <>
     <TunnelConnectorsChoice ingress={ingress} disabled={change.running} onChoose={value => {

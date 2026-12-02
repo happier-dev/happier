@@ -58,7 +58,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ServerFetchWriteTimeoutError } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { projectDeploymentTelemetryReadAdmissionV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, projectDeploymentReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -330,6 +330,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     /** Fresh captured-Home identity only; inventory hints never select private custody. */
     machineCustody?: MachineCustody;
     telemetryCollector?: Readonly<{ scope: DeploymentTelemetryReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
+    deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
     invocation?: ExternalActionRequesterInvocationV1;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     onTransportIssued?: () => void;
@@ -360,8 +361,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
     const telemetryRead = params.telemetryCollector?.scope;
+    const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
     if (telemetryRead && (telemetryRead.telemetryCollector.serverId !== binding.serverIdentityId
         || params.pluginInvocation || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
+    if (deploymentReadCarrier && (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine')) {
+        return failure('admission_unavailable');
+    }
     const prepareManagedControllerCodec = Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
     // This invocation key is independent of every Account key and credential.
@@ -369,7 +374,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const material = codecMaterial
         ? (telemetryRead || custody?.accountMode === 'e2ee' ? codecMaterial : undefined)
         : params.material;
-    if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead) return failure('admission_unavailable');
+    if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
     if (custody) {
         if ((custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
         if (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine' || !('authentication' in binding)
@@ -386,7 +391,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const selection = params.invocation?.selectedActionInput;
     if (selection) {
         const projected = projectPrivateMountedDatabaseReadInputV1(input);
-        if (!projected || !custody || !params.pluginInvocation || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+        if (!projected || (!custody && !deploymentReadCarrier) || !params.pluginInvocation || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
             return failure('plugin_selected_action_input_unavailable');
         }
         input = projected;
@@ -415,7 +420,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const envelope = { ...sealed, ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
         ...(telemetryRead && sealed.v === 2 ? { telemetryCollectorCodec: true as const } : {}) };
     let request: unknown = envelope;
-    if (custody || telemetryRead) {
+    if (custody || telemetryRead || deploymentReadCarrier) {
         if (binding.target.kind !== 'machine' || !('authentication' in binding)) return failure('admission_unavailable');
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: binding.target.machineId, envelope,
@@ -445,13 +450,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
             || root.machineId !== binding.target.machineId
             || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
+                : deploymentReadCarrier ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
                 : !custody || root.installationId !== custody.installationId || root.custodianAccountId !== custody.custodian.accountId)
-            || root.accountEncryptionMode !== (params.telemetryCollector?.accountMode ?? custody?.accountMode)
+            || root.accountEncryptionMode !== (params.telemetryCollector?.accountMode ?? params.deploymentReadCarrier?.accountMode ?? custody?.accountMode)
             || !('authentication' in root)
             || root.authentication.tokenEpoch !== binding.authentication.tokenEpoch
             || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: binding.actionId,
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
-        const { telemetryReadInstallationPublicKey, ...signedAuthorization } = authorization.data;
+        const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, ...signedAuthorization } = authorization.data;
         let executionAuthorization = signedAuthorization;
         if (root.deploymentCandidatePublication && !root.deploymentCandidatePublication.reviewed) {
             candidateAuthorization = executionAuthorization.token;
@@ -468,8 +474,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const wakeDisclosure = wake?.requesterCredentialDisclosure;
         const workflowDisclosure = params.workflowPlacement && foreignGuest ? custody?.custodian : undefined;
         // Account automation has no person's sign-in to carry to another person's Machine.
-        if ((wakeDisclosure || workflowDisclosure) && (params.authority === 'account_automation'
-            || workflowDisclosure && params.invocation?.authority === 'account_automation')) {
+        if ((wakeDisclosure || workflowDisclosure || deploymentReadCarrier) && (params.authority === 'account_automation'
+            || (workflowDisclosure || deploymentReadCarrier) && params.invocation?.authority === 'account_automation')) {
             return failure('requester_account_material_unavailable');
         }
         const managedControllerCodec = root.telemetryCollectorCodec === true || foreignGuest && isManagedControllerCodecActionV1(root);
@@ -493,6 +499,24 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
+        } else if (deploymentReadCarrier) {
+            if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
+            account.assertCurrent();
+            params.signal?.throwIfAborted();
+            const credentials = serializeRequesterAccountCredentials(params.deploymentReadCarrier!.accountMode, account.credentials);
+            try {
+                executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                    credentials, purpose: { kind: 'external_action' },
+                    installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url'),
+                    randomBytes: getRandomBytes,
+                    executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                    ...(params.invocation ? { invocation: params.invocation } : {}) });
+            } catch (error) {
+                const refused = parseActionExecuteFailure(error);
+                if (refused) return refused;
+                throw error;
+            }
+            tellRequesterMachineUseOnce(account, binding.serverIdentityId, binding.target.machineId);
         } else if (custody && (foreignGuest || wake || params.invocation)) {
             account.assertCurrent();
             params.signal?.throwIfAborted();
@@ -764,6 +788,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         }
     }
     const telemetryRead = params.machineTarget?.project ? undefined : projectDeploymentTelemetryReadAdmissionV1(params.actionId, params.input);
+    const rawDeploymentReadAdmission = params.machineTarget?.project ? undefined : (() => {
+        try { return projectDeploymentReadAdmissionV1(params.actionId, params.input); }
+        catch { return undefined; }
+    })();
+    const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
+        ? rawDeploymentReadAdmission : undefined;
     const finite = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, params.actionId);
     const runtimeDemand = projectExternalActionMachineRuntimeDemandV1(params.actionId, params.input,
         params.machineTarget ?? { kind: 'machine', machineId: params.machineId }) === 'required';
@@ -802,10 +832,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         } : null;
     // Home shows this Account no such Machine: access was withdrawn or never existed, and the
     // answer cannot tell which. It is access loss, never an admission to retry.
-    if (homeRead?.notFound) return { ...failure('access_denied' satisfies MachineAccessRefusalCodeV1), effectAttempted: false };
-    if (!custody && !telemetryRead) return { ...failure('admission_unavailable'), effectAttempted: false };
+    const linkCarrierDispatch = Boolean(homeRead?.notFound && deploymentReadCarrier);
+    if (homeRead?.notFound && !linkCarrierDispatch) return { ...failure('access_denied' satisfies MachineAccessRefusalCodeV1), effectAttempted: false };
+    if (!custody && !telemetryRead && !linkCarrierDispatch) return { ...failure('admission_unavailable'), effectAttempted: false };
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
-    const needsCustody = Boolean(telemetryRead || workflowPlacement) || foreignCustody || finite
+    const needsCustody = Boolean(telemetryRead || linkCarrierDispatch || workflowPlacement) || foreignCustody || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource;
     // Ordinary own targets retain their incumbent transport. Managed runtime
@@ -814,8 +845,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
     const { accountMode, encryption } = workflowEncryption ?? await account.resolveAccountEncryption();
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
-    if (!telemetryRead && needsCustody && !custody?.installationId) return failure('content_unavailable');
-    if (!telemetryRead && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
+    if (!telemetryRead && !linkCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
+    if (!telemetryRead && !linkCarrierDispatch && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
     if (!telemetryRead && accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
@@ -843,6 +874,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             actionId: params.actionId, requestId: params.requestId, target: params.machineTarget ?? { kind: 'machine', machineId: params.machineId } },
         ...(telemetryRead ? { telemetryCollector: { scope: telemetryRead, accountMode } }
             : accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
+        ...(linkCarrierDispatch && deploymentReadCarrier ? { deploymentReadCarrier: { scope: deploymentReadCarrier, accountMode } } : {}),
         ...(needsCustody && custody?.installationId ? { machineCustody: {
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
             custodian: custody.custodian,

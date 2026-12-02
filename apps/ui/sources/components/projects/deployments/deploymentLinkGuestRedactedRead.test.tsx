@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { act, standardCleanup } from '@/dev/testkit';
+import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () =>
+    (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/reactDomCjs', async () =>
+    (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
+vi.mock('@/utils/web/radixCjs', async () =>
+    (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+const routerMock = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => routerMock.module);
+vi.mock('@/modal', async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
+
+describe('Q020 Link-only Guest redacted Environment transport & detail view', () => {
+    const serverIdentityId = 'srv_redacted_link_guest';
+    const guestAccountId = 'guest-redacted';
+    let serverId: string;
+
+    beforeEach(async () => {
+        await homes.reset();
+        serverId = await homes.addHome({
+            name: 'Redacted Guest Home',
+            serverUrl: 'https://redacted-guest.test',
+            serverIdentityId,
+            accountId: guestAccountId,
+            accountEncryptionMode: 'plain',
+            currentAccount: true,
+            active: false,
+        });
+    });
+
+    afterEach(async () => {
+        await standardCleanup();
+        await homes.reset();
+    });
+
+    it('lists and reads a contentRedacted Environment with granted Data Link, while failing closed for non-redacted unreadable Environments', async () => {
+        const redactedEnv = createDeploymentEnvironmentHeaderV1({
+            id: 'env-redacted',
+            serverId,
+            projectSourceId: 'source-private',
+            contentArtifactId: 'withheld-env-artifact',
+            contentRedacted: true,
+        });
+        const nonRedactedEnv = createDeploymentEnvironmentHeaderV1({
+            id: 'env-unreadable',
+            serverId,
+            projectSourceId: 'source-private',
+            contentArtifactId: 'missing-env-artifact',
+        });
+        const dataLink = createDeploymentTargetLinkHeaderV1({
+            id: 'link-data-1',
+            environmentId: redactedEnv.id,
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.neon', localId: 'database' } },
+            targetKind: 'managed',
+            machines: [],
+            members: [],
+            contentArtifactId: 'granted-data-link-artifact',
+        });
+
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            await account.createArtifactDocument({
+                artifactId: dataLink.contentArtifactId,
+                header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Billing Postgres' },
+                body: JSON.stringify({
+                    data: { engine: 'postgres' },
+                }),
+            });
+        } finally {
+            account.dispose();
+        }
+
+        homes.answer(serverId, '/v1/deployments/environments', {
+            body: {
+                ok: true,
+                items: [redactedEnv],
+                projectSources: [],
+                currentDeployments: [],
+                runtimeTargetLinks: [],
+                servingDeployments: [],
+                liveAddressDomains: [],
+                coverage: 'complete',
+                nextCursor: null,
+            },
+        });
+        homes.answer(serverId, `/v1/deployments/environments/${redactedEnv.id}`, {
+            body: { ok: true, environment: redactedEnv, targetLinks: [dataLink] },
+        });
+        homes.answer(serverId, `/v1/deployments/environments/${nonRedactedEnv.id}`, {
+            body: { ok: true, environment: nonRedactedEnv, targetLinks: [] },
+        });
+
+        const scope = { serverId, accountId: guestAccountId };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const transport = createDeploymentReadTransport(lifetime);
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+
+        try {
+            // 1. listEnvironments preserves contentRedacted Environment with safe title & null projectSourceName.
+            const collectionLease = controller.acquireCollection({}, { mounted: true, visible: true, focused: true });
+            await collectionLease.refresh();
+            const collection = collectionLease.getSnapshot();
+            expect(collection.status).toBe('ready');
+            expect(collection.value?.items).toHaveLength(1);
+            expect(collection.value?.items[0]).toMatchObject({
+                environment: { id: redactedEnv.id, contentRedacted: true },
+                title: 'Shared environment',
+                projectSourceName: null,
+            });
+            collectionLease.release();
+
+            // 2. readEnvironment opens granted Data Link with content: null (NOT deployment_content_unavailable).
+            const envLease = controller.acquireEnvironment(redactedEnv.id, { mounted: true, visible: true, focused: true });
+            await envLease.refresh();
+            const detailSnapshot = envLease.getSnapshot();
+            expect(detailSnapshot.status).toBe('ready');
+            expect(detailSnapshot.value?.content).toBeNull();
+            expect(detailSnapshot.value?.targetLinks).toHaveLength(1);
+            expect(detailSnapshot.value?.targetLinks[0]?.targetLink.id).toBe(dataLink.id);
+            expect(detailSnapshot.value?.targetLinks[0]?.content?.data).toMatchObject({ engine: 'postgres' });
+            envLease.release();
+
+            // 3. Non-redacted Environment with unreadable content STILL fails closed with deployment_content_unavailable!
+            const unreadableLease = controller.acquireEnvironment(nonRedactedEnv.id, { mounted: true, visible: true, focused: true });
+            await unreadableLease.refresh();
+            expect(unreadableLease.getSnapshot()).toMatchObject({
+                status: 'unavailable',
+                value: null,
+                failure: { code: 'deployment_content_unavailable' },
+            });
+            unreadableLease.release();
+
+            // 4. listDataServicePage resolves granted Data Link on contentRedacted Environment with content: null.
+            const dataLease = controller.acquireDataServicePage(
+                { environmentId: redactedEnv.id, database: dataLink.id },
+                { mounted: true, visible: true, focused: true },
+            );
+            await dataLease.refresh();
+            const dataSnapshot = dataLease.getSnapshot();
+            expect(dataSnapshot.status).toBe('ready');
+            expect(dataSnapshot.value?.items[0]?.content).toBeNull();
+            expect(dataSnapshot.value?.items[0]?.selected?.address).toMatchObject({
+                kind: 'managed',
+                link: { targetLink: { id: dataLink.id } },
+            });
+            dataLease.release();
+
+            // 5. DeploymentEnvironmentDetail renders clean read-only Link-scoped view with Data Link and zero edit/deploy/settings controls.
+            const openedDatabases: string[] = [];
+            const screen = await renderScreen(
+                <DeploymentEnvironmentDetail
+                    controller={controller}
+                    environmentId={redactedEnv.id}
+                    demand={{ mounted: true, visible: true, focused: true }}
+                    accountId={guestAccountId}
+                    serverId={serverId}
+                    phone={false}
+                    onOpenReceipt={() => {}}
+                    onOpenDatabase={db => openedDatabases.push(db)}
+                    deploy={null}
+                    review={{ pendingId: null, open() {}, request() {} }}
+                    lifetime={lifetime}
+                />,
+            );
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
+            });
+            expect(screen.findByTestId(`project-deployments.environment.data.database.${dataLink.id}`)).toBeTruthy();
+            expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
+            expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
+            await act(async () => {
+                screen.pressByTestId(`project-deployments.environment.data.database.${dataLink.id}`);
+            });
+            expect(openedDatabases).toEqual([dataLink.id]);
+        } finally {
+            controller.retire();
+        }
+    });
+});

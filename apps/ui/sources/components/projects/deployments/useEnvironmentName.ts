@@ -24,6 +24,6 @@ export function useEnvironmentRecord(serverId: string | null, environmentId: str
 /** The name of one known Environment on a server (see `useEnvironmentRecord`). */
 export function useEnvironmentName(serverId: string | null, environmentId: string | null): Readonly<{ name: string | null; settled: boolean }> {
     const { value, settled } = useEnvironmentRecord(serverId, environmentId);
-    const name = value?.content.name ?? null;
+    const name = value?.content?.name ?? null;
     return React.useMemo(() => ({ name, settled }), [name, settled]);
 }

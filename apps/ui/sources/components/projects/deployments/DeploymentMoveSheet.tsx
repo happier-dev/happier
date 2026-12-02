@@ -48,7 +48,7 @@ export function readDeploymentMoveEligibility(
     if (!lifetime) return { kind: 'unavailable', reason: 'needsAccount' };
     const { manageTargets, manageBindings, deploy } = detail.environment.capabilities;
     if (!manageTargets || !manageBindings || !deploy) return { kind: 'unavailable', reason: 'permission' };
-    if (detail.content.definition.kind !== 'repository') return { kind: 'unavailable', reason: 'needsRepository' };
+    if (detail.content?.definition.kind !== 'repository') return { kind: 'unavailable', reason: 'needsRepository' };
     if (sourceLink?.targetKind !== 'ownServer' || sourceLink.source.kind !== 'host') {
         return { kind: 'unavailable', reason: 'requiresOwnServer' };
     }
@@ -93,7 +93,7 @@ export function DeploymentMoveSheet(props: DeploymentMoveSheetInput & CustomModa
             const accepted = await move.run({ serverId: lifetime.scope.serverId, environment: detail,
                 sourceLink, sourceDeploymentId, sourceIntent: source.sourceIntent, primaryService, sourceMachineId: sourceId,
                 destination: { machineId: destination.id, installationId: destination.installationId },
-            }, `${detail.content.name} · ${t('projects.deployments.move.title')}`, controllerMachineId);
+            }, `${detail.content?.name ?? detail.environment.id} · ${t('projects.deployments.move.title')}`, controllerMachineId);
             if (accepted) {
                 props.onClose();
                 router.push(createWorkflowRunRoute(accepted.run.id, lifetime.scope.serverId) as never);

@@ -1,7 +1,7 @@
 import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { parseDeploymentComposeSourceV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
-type TemplateDatabase = NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']['template']>['data']>[number];
+type TemplateDatabase = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['template']>['data']>[number];
 
 /** The exact literal database name declared in a template's runtime bindings. */
 export function readDeploymentDatabaseRuntimeNameV1(data: TemplateDatabase, bindings: readonly EnvironmentSecretBindingV1[]): string | null {
@@ -12,7 +12,7 @@ export function readDeploymentDatabaseRuntimeNameV1(data: TemplateDatabase, bind
 
 /** Move extracts into a dedicated PostgreSQL service on the supported native data target. */
 export async function isDeploymentDatabaseMoveCandidateV1(
-    content: Pick<DeploymentEnvironmentDetailV1['content'], 'definition' | 'template'>,
+    content: Pick<NonNullable<DeploymentEnvironmentDetailV1['content']>, 'definition' | 'template'>,
     runtimeTargetLink: DeploymentTargetLinkHeaderV1 | null,
 ): Promise<boolean> {
     if (!selectDeploymentSingleDataMachineV1(runtimeTargetLink)) return false;

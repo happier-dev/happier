@@ -11,8 +11,8 @@ import { t } from '@/text';
 
 /** Catalog declarations select fields; their values stay with runtime bindings and the shared disclosure owner. */
 export function DeploymentAdminLogin(props: Readonly<{
-  template: DeploymentEnvironmentDetailV1['content']['template'] | null;
-  bindings: DeploymentEnvironmentDetailV1['content']['bindings'];
+  template: NonNullable<DeploymentEnvironmentDetailV1['content']>['template'] | null;
+  bindings: NonNullable<DeploymentEnvironmentDetailV1['content']>['bindings'];
   scope: ServerAccountScopeLifetime['scope'];
   active: boolean;
   servingUrl: string | null;

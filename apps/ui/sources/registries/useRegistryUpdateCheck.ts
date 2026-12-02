@@ -75,7 +75,7 @@ export function useRegistryUpdateCheck(input: Readonly<{
 /** The open Environment supplies its exact finite demand; the registry owner owns the observation. */
 export function useRegistryAppUpdate(detail: DeploymentEnvironmentDetailV1 | null, enabled: boolean) {
     const environment = detail?.environment;
-    const active = enabled && Boolean(environment?.capabilities.read && detail?.content.template);
+    const active = enabled && Boolean(environment?.capabilities.read && detail?.content?.template);
     const sourceRevision = useRegistrySourceRevision(active);
     const input = React.useMemo(() => ({ kind: 'app' as const, environments: environment
         ? [{ environmentId: environment.id, expectedRevision: environment.revision }] : [] }), [environment?.id, environment?.revision]);

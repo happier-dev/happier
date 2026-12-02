@@ -154,11 +154,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         const serving = link && retained.find(receipt => receipt.deployment.id === link.activeDeploymentId
             && receipt.deployment.targetLinkId === link.id);
         const builtInUrls = serving ? projectDeploymentReceiptUrlFactsV1(serving.content).builtInUrls : null;
-        const secretRevisions = Object.values(memberVersions).map(member => {
+        const content = detail.content;
+        const secretRevisions = content === null ? [] : Object.values(memberVersions).map(member => {
             const generation = member.uncertain ? undefined : retained.find(receipt => receipt.deployment.id === member.deploymentId);
             const runningBindings = generation?.content.ownServer?.approvedInputBasis?.bindings;
             return { machineId: member.machineId, installationId: member.installationId,
-                facts: readDeploymentSecretRevisionFacts({ bindings: detail.content.bindings,
+                facts: readDeploymentSecretRevisionFacts({ bindings: content.bindings,
                     ...(runningBindings === undefined ? {} : { runningBindings }),
                     ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) }) };
         });
@@ -430,7 +431,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         };
     }
     /** An Environment holds databases when its definition declares data services (the Databases page's rows). */
-    const holdsDatabases = (item: DeploymentDataServiceReadItemV1) => (item.content.template?.data?.length ?? 0) > 0;
+    const holdsDatabases = (item: DeploymentDataServiceReadItemV1) => (item.content?.template?.data?.length ?? 0) > 0;
     function acquireAccountPage<T extends DeploymentAccountDomainReadPageV1 | DeploymentDataServiceReadPageV1>(
         kind: 'domainPage' | 'dataServicePage', query: DeploymentAccountDomainPageQueryV1 & DeploymentDataServiceQueryV1, demand: DeploymentReadDemandV1,
     ) {
@@ -672,11 +673,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 if (entry.resource.kind !== 'environment') continue;
                 const detail = entry.projection.getSnapshot().value as DeploymentEnvironmentDetailV1 | null;
                 // An initial read has no binding evidence yet; its existing demand still owns reconciliation.
-                if (detail && !detail.content.bindings.some(binding => {
+                if (detail && (!detail.content || !detail.content.bindings.some(binding => {
                     if (binding.source.kind !== 'secret') return false;
                     const reference = parseSavedSecretRefV1(binding.source.ref);
                     return reference.kind === 'shared_resource' && (ids === undefined || ids.has(reference.resourceId));
-                })) continue;
+                }))) continue;
                 entry.dirty = true;
                 void revalidate(entry);
             }

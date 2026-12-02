@@ -50,7 +50,10 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   previewPullRequestId: z.optional(DeploymentPreviewPullRequestIdV1Schema),
   previewTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
-  ...DeploymentArtifactContentReferenceV1Schema.shape, capabilities: DeploymentEnvironmentCapabilitiesV1Schema,
+  ...DeploymentArtifactContentReferenceV1Schema.shape,
+  /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
+  contentRedacted: z.optional(z.literal(true)),
+  capabilities: DeploymentEnvironmentCapabilitiesV1Schema,
   createdByAccountId: DeploymentIdentifierV1Schema,
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema),

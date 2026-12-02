@@ -79,6 +79,12 @@ export function createDeploymentTargetLinksListResultV1(
         nextCursor: null, coverage: 'complete', ...overrides });
 }
 
+type OpenedEnvironmentDetailFixtureV1 = Omit<DeploymentEnvironmentDetailV1, 'content'> & {
+    content: NonNullable<DeploymentEnvironmentDetailV1['content']>;
+};
+
+export function createDeploymentEnvironmentDetailV1(overrides?: Partial<OpenedEnvironmentDetailFixtureV1>): OpenedEnvironmentDetailFixtureV1;
+export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1>): DeploymentEnvironmentDetailV1;
 export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1> = {}): DeploymentEnvironmentDetailV1 {
     const environment = createDeploymentEnvironmentV1();
     const link = createDeploymentTargetLinkV1();

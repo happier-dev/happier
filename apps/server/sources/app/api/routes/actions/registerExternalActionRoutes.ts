@@ -1076,14 +1076,22 @@ export function registerExternalActionRoutes(
                     resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
                     ? await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
-                if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead) {
+                const deploymentReadCarrierLinkGrant = 'deploymentReadCarrierLinkGrant' in admission
+                    && admission.deploymentReadCarrierLinkGrant === true
+                    && Boolean(authorization.binding.deploymentReadAdmission);
+                if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead
+                    || deploymentReadCarrierLinkGrant) {
                     if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
                     }
+                    const keyField = requesterOperationRead
+                        ? 'requesterOperationReadInstallationPublicKey'
+                        : deploymentReadCarrierLinkGrant
+                            ? 'deploymentReadCarrierInstallationPublicKey'
+                            : 'telemetryReadInstallationPublicKey';
                     return reply.header('cache-control', 'no-store').send({ ...authorization,
-                        [requesterOperationRead ? 'requesterOperationReadInstallationPublicKey' : 'telemetryReadInstallationPublicKey']:
-                            Buffer.from(installationPublicKey).toString('base64url') });
+                        [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
                 }
                 return reply.header("cache-control", "no-store").send(managedFiniteWake
                     ? { ...authorization, managedFiniteWake } : authorization);
