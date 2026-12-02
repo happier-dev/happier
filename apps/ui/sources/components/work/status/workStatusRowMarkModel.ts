@@ -37,7 +37,7 @@ const PLAYFUL_WORKING_WORDS = ['Accomplishing', 'Actioning', 'Actualizing', 'Bak
 
 /** A row's status word: its plain word, or for a working row with the preference on, a stable playful verb per row. */
 export function resolveWorkStatusRowWord(status: WorkStatusPresentation, options: Readonly<{ animatedWorkingText: boolean; seed: string }>): string {
-    if (!options.animatedWorkingText || status.bucket !== 'working' || status.tone !== 'neutral') return status.word;
+    if (!options.animatedWorkingText || status.bucket !== 'working' || status.tone !== 'neutral' || status.informativeWord) return status.word;
     let hash = 0;
     for (let index = 0; index < options.seed.length; index += 1) hash = (hash * 31 + options.seed.charCodeAt(index)) >>> 0;
     return `${PLAYFUL_WORKING_WORDS[hash % PLAYFUL_WORKING_WORDS.length]!.toLowerCase()}…`;

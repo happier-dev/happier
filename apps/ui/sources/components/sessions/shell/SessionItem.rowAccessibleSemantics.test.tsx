@@ -82,7 +82,10 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const { en } = await import('@/text/translations/en');
         return createTextModuleMock({
-            translate: (key: string) => key === 'status.keptInAttention' ? en.status.keptInAttention : ROW_STATUS_COPY[key] ?? key,
+            translate: (key: string, params?: Record<string, unknown>) => key === 'status.keptInAttention' ? en.status.keptInAttention
+                : key === 'status.tryingAgain' ? en.status.tryingAgain
+                : key === 'session.workState.badge.goal' ? `Goal: ${String(params?.title ?? '')}`
+                : ROW_STATUS_COPY[key] ?? key,
         });
     },
     storage: async () => {
@@ -515,5 +518,123 @@ describe('SessionItem outer row accessible semantics', () => {
             expect(String(readOuterRow(screen, id).props.accessibilityLabel ?? '').includes('Coordinator')).toBe(expected);
             standardCleanup();
         }
+    });
+
+    it('renders and speaks Trying again only while the working turn is retrying, clearing it when idle', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const retryingSession = createRowSession({
+            thinking: true,
+            thinkingAt: NOW_MS,
+            metadata: {
+                name: 'Retry row',
+                path: '/Users/tester/project',
+                host: 'tester.local',
+                homeDir: '/Users/tester',
+                machineId: 'machine-1',
+                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' },
+            } as Session['metadata'],
+        }, 'row-trying-again');
+        const retryingStatus = getSessionStatus(retryingSession, NOW_MS);
+        expect(retryingStatus.statusText).toBe('Trying again');
+        const retryingScreen = await renderScreen(
+            <SessionItem
+                session={retryingSession}
+                statusWords
+                rowViewModel={createSessionItemRowViewModel({
+                    session: retryingSession,
+                    overrides: { sessionStatus: retryingStatus, secondaryLineMode: 'status' },
+                })}
+            />,
+        );
+        expect(retryingScreen.findByTestId('session-list-status-word-row-trying-again')?.props.children).toBe('Trying again');
+        expect(String(readOuterRow(retryingScreen, 'row-trying-again').props.accessibilityLabel ?? '')).toContain('Trying again');
+        standardCleanup();
+
+        const idleSession = createRowSession({
+            thinking: false,
+            metadata: {
+                name: 'Retry row',
+                path: '/Users/tester/project',
+                host: 'tester.local',
+                homeDir: '/Users/tester',
+                machineId: 'machine-1',
+                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' },
+            } as Session['metadata'],
+        }, 'row-trying-again-idle');
+        const idleStatus = getSessionStatus(idleSession, NOW_MS);
+        const idleScreen = await renderScreen(
+            <SessionItem
+                session={idleSession}
+                statusWords
+                rowViewModel={createSessionItemRowViewModel({
+                    session: idleSession,
+                    overrides: { sessionStatus: idleStatus, secondaryLineMode: 'status' },
+                })}
+            />,
+        );
+        expect(idleScreen.findByTestId('session-list-status-word-row-trying-again-idle')?.props.children).not.toBe('Trying again');
+        expect(String(readOuterRow(idleScreen, 'row-trying-again-idle').props.accessibilityLabel ?? '')).not.toContain('Trying again');
+        standardCleanup();
+    });
+
+    it('hides a settled (stale) goal on the Session row while displaying an active goal', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const activeGoalSession = createRowSession({
+            metadata: {
+                name: 'Goal row',
+                path: '/Users/tester/project',
+                host: 'tester.local',
+                homeDir: '/Users/tester',
+                machineId: 'machine-1',
+                sessionWorkStateV1: {
+                    v: 1,
+                    backendId: 'codex',
+                    updatedAt: NOW_MS,
+                    primaryItemId: 'goal-1',
+                    items: [{ id: 'goal-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship active goal', updatedAt: NOW_MS }],
+                },
+            } as Session['metadata'],
+        }, 'row-active-goal');
+        const activeScreen = await renderScreen(
+            <SessionItem
+                session={activeGoalSession}
+                rowViewModel={createSessionItemRowViewModel({
+                    session: activeGoalSession,
+                    overrides: { sessionStatus: getSessionStatus(activeGoalSession, NOW_MS), secondaryLineMode: 'status' },
+                })}
+            />,
+        );
+        expect(activeScreen.findByTestId('session-list-now-line-row-active-goal')).not.toBeNull();
+        expect(String(readOuterRow(activeScreen, 'row-active-goal').props.accessibilityLabel ?? '')).toContain('Ship active goal');
+        standardCleanup();
+
+        const staleGoalSession = createRowSession({
+            metadata: {
+                name: 'Goal row',
+                path: '/Users/tester/project',
+                host: 'tester.local',
+                homeDir: '/Users/tester',
+                machineId: 'machine-1',
+                sessionWorkStateV1: {
+                    v: 1,
+                    backendId: 'codex',
+                    updatedAt: NOW_MS,
+                    primaryItemId: 'goal-1',
+                    items: [{ id: 'goal-1', kind: 'goal', origin: 'vendor', status: 'complete', title: 'Stale completed goal', updatedAt: NOW_MS }],
+                },
+            } as Session['metadata'],
+        }, 'row-stale-goal');
+        const staleScreen = await renderScreen(
+            <SessionItem
+                session={staleGoalSession}
+                rowViewModel={createSessionItemRowViewModel({
+                    session: staleGoalSession,
+                    overrides: { sessionStatus: getSessionStatus(staleGoalSession, NOW_MS), secondaryLineMode: 'status' },
+                })}
+            />,
+        );
+        expect(staleScreen.findByTestId('session-list-now-line-row-stale-goal')).toBeNull();
+        expect(String(readOuterRow(staleScreen, 'row-stale-goal').props.accessibilityLabel ?? '')).not.toContain('Stale completed goal');
+        standardCleanup();
     });
 });

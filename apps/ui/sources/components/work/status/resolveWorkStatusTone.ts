@@ -40,6 +40,8 @@ export type WorkStatusBucket = HappierWorkStatusBucket;
 export type WorkStatusTone = HappierWorkStatusTone;
 export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
     quietManualStanding?: true;
+    /** Keep the owner's informative status word (e.g. "Trying again") instead of substituting a playful working verb. */
+    informativeWord?: true;
 }>;
 
 /** Attention placement and navigation use the same admitted actionable item type. */
@@ -434,10 +436,11 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), quietManualStanding: true };
             }
             const quietRequest = requestFollowEvent && !resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: requestFollowEvent }).person.push;
-            return workStatus(status.state, {
+            const presented = workStatus(status.state, {
                 bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                 tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
             }, word, attentionType);
+            return awareness.turnRetry ? { ...presented, informativeWord: true } : presented;
         }
         case 'session_reports': {
             const { reports, word } = input.facts;
