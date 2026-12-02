@@ -191,3 +191,8 @@ export { resolveScmScopedChangedPaths } from './projections.js';
 export { stripTrailingSlash } from './projections.js';
 export { ScmComparisonSourceSchema, ScmComparisonSourceProtocolSchema, ScmComparisonSchema } from './projections.js';
 export type { ScmComparisonSource, ScmComparison } from './projections.js';
+
+export { parseUnifiedDiffHunks } from './projections.js';
+export { splitUnifiedDiffByFile } from './projections.js';
+export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from './projections.js';
+export type { ScmSuggestionV1 } from './projections.js';

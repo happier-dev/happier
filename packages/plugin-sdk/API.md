@@ -3338,6 +3338,10 @@
 | `./scm` | `ScmStashShowResponse` | type | any |
 | `./scm` | `ScmStatusSnapshotRequest` | type | any |
 | `./scm` | `ScmStatusSnapshotResponse` | type | any |
+| `./scm` | `ScmSuggestionApplyResponseSchema` | value | any |
+| `./scm` | `ScmSuggestionV1` | type | any |
+| `./scm` | `ScmSuggestionV1ProtocolSchema` | value | any |
+| `./scm` | `ScmSuggestionV1Schema` | value | any |
 | `./scm` | `ScmTransportIdentityV1` | type | any |
 | `./scm` | `ScmWorkingEntry` | type | any |
 | `./scm` | `ScmWorkingSnapshot` | type | any |
@@ -3371,9 +3375,12 @@
 | `./scm` | `normalizeScmRemoteUrl` | value | any |
 | `./scm` | `normalizeWorktreeDisplayName` | value | any |
 | `./scm` | `parseGitComparisonOutput` | value | any |
+| `./scm` | `parseScmPatchPaths` | value | any |
 | `./scm` | `parseScmRemoteUrl` | value | any |
+| `./scm` | `parseUnifiedDiffHunks` | value | any |
 | `./scm` | `resolveScmScopedChangedPaths` | value | any |
 | `./scm` | `sameScmHostingRepositoryIdentity` | value | any |
+| `./scm` | `splitUnifiedDiffByFile` | value | any |
 | `./scm` | `stripTrailingSlash` | value | any |
 | `./scm/backend` | `BackendCommandInput` | type | daemon |
 | `./scm/backend` | `BackendCommandRunInput` | type | daemon |

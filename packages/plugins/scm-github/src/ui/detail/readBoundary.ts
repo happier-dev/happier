@@ -22,8 +22,8 @@ export const ROUTE_UNAVAILABLE: TriageSourceFailureV1 = Object.freeze({
   code: 'github_locator_unusable',
 });
 
-export function dispatchFailure(execution: ExecuteResult, fallbackCode: string): GithubReadFailureV1 {
-  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'github-detail-read-not-dispatched');
+export function dispatchFailure(execution: ExecuteResult, fallbackCode: string, sourceFailure?: TriageSourceFailureV1): GithubReadFailureV1 {
+  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'github-detail-read-not-dispatched', sourceFailure);
 }
 
 export type ExecuteResult = PluginActionExecution;

@@ -1430,3 +1430,8 @@ export type ScmReviewWorkspaceCurrentness =
         observedHeadSha: string;
         reason: 'localCommits' | 'dirtyWorktree' | 'unresolvedHead';
     }>;
+
+export { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+export { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from '@happier-dev/protocol/scm';
+export type { ScmSuggestionV1 } from '@happier-dev/protocol/scm';
