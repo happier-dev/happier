@@ -6,6 +6,7 @@ import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { resolveReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { pairingRequest } from '@/sync/api/account/apiPairingAuth';
 import { observeAuthenticatedServerFeaturesFresh, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
@@ -29,7 +30,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'adding'; descriptor: HomeConnectionDescriptorV1; expiresAtMs: number }>
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
     | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
-    | Readonly<{ phase: 'invalid' | 'rejected' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
         descriptor?: HomeConnectionDescriptorV1;
@@ -197,11 +198,19 @@ export function useReversePairingSession(params: Readonly<{
                 return;
             }
             if (admitDirectHomeQrV2(featureSnapshot.features).kind !== 'admitted') {
-                publish(attempt, { phase: 'update_required', descriptor });
+                publish(attempt, { phase: 'pairing_disabled', descriptor });
                 return;
             }
 
-            const material = createHomeQrReverseInviteV2({ home: descriptor, nowMs: Date.now() });
+            let material: ReturnType<typeof createHomeQrReverseInviteV2>;
+            try {
+                material = createHomeQrReverseInviteV2({
+                    home: descriptor, nowMs: Date.now(), randomBytes: getRandomBytes,
+                });
+            } catch {
+                publish(attempt, { phase: 'code_generation_failed', descriptor });
+                return;
+            }
             const keypair: QRAuthKeyPair = {
                 publicKey: material.requesterPublicKey,
                 secretKey: material.requesterSecretKey,

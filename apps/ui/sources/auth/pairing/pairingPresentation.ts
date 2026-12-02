@@ -8,6 +8,8 @@ export type HomeEnrollmentPresentationPhase =
     | 'retryable_error'
     | 'expired'
     | 'invalid_request'
+    | 'pairing_disabled'
+    | 'code_generation_failed'
     | 'update_required'
     | 'succeeded'
     | 'partial_commit';
@@ -25,6 +27,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.pairingAlreadyRequestedBody'
         | 'connect.pairingRejectedBody'
         | 'connect.pairingQrExpired'
+        | 'connect.requesterCodeUnavailableBody'
         | 'connect.requesterDeviceAddedBody'
         | 'connect.requesterDeviceQrExpiredBody'
         | 'connect.requesterDeviceRequestInvalidBody'
@@ -69,7 +72,7 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'update_required' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'succeeded';
         partialCommit?: boolean;
         canRetryRetainedHome?: boolean;
     }>
@@ -289,16 +292,17 @@ export function resolveHomeEnrollmentPresentation(
         }
         if (source.phase === 'invalid') {
             return {
-                // The Home refuses this sign-in method, so a new QR meets the same refusal; the
-                // other ways in (scan, link, recovery key) stay as the surface's alternatives.
-                phase: 'invalid_request', primaryTranslationKey: 'connect.scanComputerQrUnavailableBody', contextualFacts: 'target',
+                phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'target',
                 recoveryAction: 'none', liveRegion: 'assertive', activity: false,
             };
         }
-        if (source.phase === 'update_required') {
+        if (source.phase === 'pairing_disabled' || source.phase === 'code_generation_failed') {
             return {
-                phase: 'update_required', primaryTranslationKey: 'connect.updateRequiredBody', contextualFacts: 'target',
-                recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                phase: source.phase,
+                primaryTranslationKey: source.phase === 'pairing_disabled'
+                    ? 'connect.scanComputerQrUnavailableBody'
+                    : 'connect.requesterCodeUnavailableBody',
+                contextualFacts: 'target', recoveryAction: 'none', liveRegion: 'assertive', activity: false,
             };
         }
         return {

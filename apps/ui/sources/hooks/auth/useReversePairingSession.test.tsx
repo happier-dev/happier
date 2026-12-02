@@ -1,3 +1,4 @@
+import { randomFillSync } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -227,10 +228,44 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
-    it('does not create a requester invite when the exact Home lacks bound QR v2', async () => {
+    it('shows a requester code when only the platform provides secure randomness', async () => {
+        // Metro's TweetNaCl browser module has no ambient PRNG on a native
+        // runtime without Web Crypto. The platform adapter still has one.
+        tweetnacl.setPRNG(() => { throw new Error('no PRNG'); });
+        const hook = await mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+            const invite = readyInvite(hook);
+            if (invite.direction !== 'requester_displays') throw new Error('Expected a requester-displayed code');
+            const publicKey = encodeBase64(decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url'));
+            const registrations = requestsFor('/v2/auth/account/request').filter(request => !('pairId' in request.body));
+            expect(registrations).toEqual([
+                expect.objectContaining({ body: { publicKey }, token: null }),
+            ]);
+        } finally {
+            await hook.unmount();
+            tweetnacl.setPRNG((bytes, length) => { randomFillSync(bytes, 0, length); });
+        }
+    });
+
+    it('reports an unavailable code when the platform cannot generate it', async () => {
+        const platformRandom = await import('@/platform/cryptoRandom');
+        vi.spyOn(platformRandom, 'getRandomBytes').mockImplementation(() => { throw new Error('secure randomness unavailable'); });
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('code_generation_failed'));
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase }))
+            .toMatchObject({ primaryTranslationKey: 'connect.requesterCodeUnavailableBody', recoveryAction: 'none' });
+        expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('reports disabled pairing for the exact Home that does not advertise bound QR v2', async () => {
         tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', false);
         const hook = await mount();
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('update_required'));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('pairing_disabled'));
+        const presentation = resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase });
+        expect(presentation.primaryTranslationKey).toBe('connect.scanComputerQrUnavailableBody');
+        expect(presentation.recoveryAction).toBe('none');
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/start')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/request')).toEqual([]);

@@ -8,14 +8,14 @@ type PresentationSource = Parameters<typeof resolveHomeEnrollmentPresentation>[0
 const DISPLAY_SOURCES: readonly PresentationSource[] = [
     ...(['generating', 'ready', 'adding', 'retryable_error', 'expired', 'invalid_request', 'update_required', 'succeeded'] as const)
         .map((phase) => ({ kind: 'trusted_home_display' as const, phase })),
-    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'update_required', 'succeeded'] as const)
+    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'pairing_disabled', 'code_generation_failed', 'succeeded'] as const)
         .map((phase) => ({ kind: 'requester_display' as const, phase })),
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: false },
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: true },
 ];
 const SCANNER_SOURCES: readonly PresentationSource[] = (['idle', 'requesting', 'securing'] as const)
     .map((phase) => ({ kind: 'scanner' as const, phase }));
-const TERMINAL_FAILURE_PHASES = new Set(['expired', 'invalid_request', 'update_required', 'partial_commit']);
+const TERMINAL_FAILURE_PHASES = new Set(['expired', 'invalid_request', 'update_required', 'partial_commit', 'pairing_disabled', 'code_generation_failed']);
 
 describe('resolveHomeEnrollmentPresentation', () => {
     it('keeps invalid and expired links distinct from an unavailable sign-in method', () => {
@@ -55,11 +55,11 @@ describe('resolveHomeEnrollmentPresentation', () => {
     it('offers a new QR only where one can work and no retry after a partial commit', () => {
         for (const source of DISPLAY_SOURCES) {
             const presentation = resolveHomeEnrollmentPresentation(source);
-            // A requester whose Home refuses this sign-in method gets the same refusal for a new QR.
-            const methodRefused = source.kind === 'requester_display' && source.phase === 'invalid';
+            // An invalid request gets other sign-in options.
+            const invalidRequester = source.kind === 'requester_display' && source.phase === 'invalid';
             expect({ source, createNewQr: presentation.recoveryAction === 'create_new_qr' }).toEqual({
                 source,
-                createNewQr: !methodRefused
+                createNewQr: !invalidRequester
                     && (presentation.phase === 'expired' || presentation.phase === 'invalid_request'),
             });
             if (presentation.phase === 'partial_commit') expect(presentation.recoveryAction).toBe('none');
@@ -68,10 +68,10 @@ describe('resolveHomeEnrollmentPresentation', () => {
             .toMatchObject({ phase: 'retryable_error', recoveryAction: 'retry' });
     });
 
-    it('leaves a requester refused by its Home with only the other ways in', () => {
+    it('distinguishes an invalid requester from unavailable QR sign-in', () => {
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid' })).toMatchObject({
             phase: 'invalid_request',
-            primaryTranslationKey: 'connect.scanComputerQrUnavailableBody',
+            primaryTranslationKey: 'errors.operationFailed',
             recoveryAction: 'none',
         });
     });

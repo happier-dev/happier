@@ -3340,6 +3340,7 @@ export const zhHans: TranslationStructure = {
     pairingQrTooLargeBody: "此邀请包含额外的连接信息，无法以二维码显示。您的 Home 仍可继续配对——请改用下方的安全链接。",
     homeAddedPreservedFocusBody: "已添加此 Home。当前选中的 Home 未发生变化。",
     homeSavedOpenFailedBody: "此 Home 已保存，但无法打开。请重试以切换到它。",
+    requesterCodeUnavailableBody: "此设备无法创建安全的二维码。请使用其他登录方式。",
     requesterDeviceAddedBody: "已将新设备添加到此 Home。",
     requesterDeviceRetryBody: "无法完成添加新设备。请检查连接后重试。",
     requesterDeviceWrongHomeBody: "此设备未登录该代码对应的 Home。请在已登录的设备上批准此请求。",

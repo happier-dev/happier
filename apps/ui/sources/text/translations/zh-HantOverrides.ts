@@ -3834,6 +3834,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         pairingQrTooLargeBody: '此邀請包含額外的連線資訊，無法以 QR 碼顯示。您的 Home 仍可繼續配對——請改用下方的安全連結。',
         homeAddedPreservedFocusBody: '已加入此 Home。目前選取的 Home 未變更。',
         homeSavedOpenFailedBody: '此 Home 已儲存，但無法開啟。請重試以切換至它。',
+        requesterCodeUnavailableBody: "這部裝置無法建立安全的 QR 碼。請使用其他登入方式。",
         requesterDeviceAddedBody: '已將新裝置加入此 Home。',
         requesterDeviceRetryBody: '無法完成加入新裝置。請檢查連線後再試一次。',
         requesterDeviceWrongHomeBody: '此裝置未登入該代碼對應的 Home。請在已登入的裝置上核准此要求。',

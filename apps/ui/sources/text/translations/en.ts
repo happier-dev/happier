@@ -3501,6 +3501,7 @@ const enConnect = {
     'This Home was added. Your focused Home is unchanged.',
   homeSavedOpenFailedBody:
     'We saved this Home but could not open it. Try again to switch to it.',
+  requesterCodeUnavailableBody: "This device could not create a secure QR code. Use another sign-in option.",
   requesterDeviceAddedBody: 'The new device was added to this Home.',
   requesterDeviceRetryBody:
     'We could not finish adding the new device. Check the connection and try again.',

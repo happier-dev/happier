@@ -3895,6 +3895,7 @@ export const ja: TranslationStructure = {
     pairingQrTooLargeBody: "この招待には接続情報が多く含まれているため、QRコードとして表示できません。Homeは引き続きペアリングできます。下の安全なリンクをご利用ください。",
     homeAddedPreservedFocusBody: "このHomeを追加しました。現在選択中のHomeは変更されていません。",
     homeSavedOpenFailedBody: "この Home は保存しましたが、開けませんでした。もう一度試して切り替えてください。",
+    requesterCodeUnavailableBody: "このデバイスでは安全なQRコードを作成できませんでした。別の方法でサインインしてください。",
     requesterDeviceAddedBody: "新しいデバイスをこのHomeに追加しました。",
     requesterDeviceRetryBody: "新しいデバイスを追加できませんでした。接続を確認して、もう一度お試しください。",
     requesterDeviceWrongHomeBody: "このデバイスは、そのコードのHomeにサインインしていません。サインイン済みのデバイスからリクエストを承認してください。",

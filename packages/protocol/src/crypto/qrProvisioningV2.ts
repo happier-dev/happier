@@ -423,21 +423,22 @@ export function createHomeQrReverseInviteV2(input: Readonly<{
   nowMs: number;
   ttlMs?: number;
   requestedDeviceLabel?: string;
+  randomBytes?: (length: number) => Uint8Array;
 }>): HomeQrReverseInviteV2Material {
-  const { nowMs } = input;
+  const { nowMs, randomBytes = tweetnacl.randomBytes } = input;
   const ttlMs = input.ttlMs ?? HOME_QR_INVITE_V2_DEFAULT_TTL_MS;
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new Error('Invalid issuance timestamp');
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > HOME_QR_INVITE_V2_MAX_TTL_MS) {
     throw new Error('Invite TTL exceeds the pairing maximum');
   }
-  const qrSecret = new Uint8Array(tweetnacl.randomBytes(HOME_QR_SECRET_V2_BYTES));
-  const keyPair = tweetnacl.box.keyPair();
+  const qrSecret = randomBytes(HOME_QR_SECRET_V2_BYTES);
+  const keyPair = tweetnacl.box.keyPair.fromSecretKey(randomBytes(tweetnacl.box.secretKeyLength));
   const invite: HomeQrInviteV2 = {
     v: 2,
     intent: 'home_device',
     direction: 'requester_displays',
     requesterPublicKeyBase64Url: encodeBase64(keyPair.publicKey, 'base64url'),
-    pairId: encodeBase64(tweetnacl.randomBytes(HOME_QR_SECRET_V2_BYTES), 'base64url'),
+    pairId: encodeBase64(randomBytes(HOME_QR_SECRET_V2_BYTES), 'base64url'),
     home: input.home,
     qrSecretBase64Url: encodeBase64(qrSecret, 'base64url'),
     issuedAtMs: nowMs,
