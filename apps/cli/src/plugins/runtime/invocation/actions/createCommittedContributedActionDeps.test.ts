@@ -253,7 +253,8 @@ it.each(['provider_request_failed', 'plugin_disabled', 'authentication_required'
     : code === 'approval_execution_outcome_unknown' ? 'present_user_required' : code;
   const requestId = 'admitted-review-start';
   const phase = reviewStartRefusal ? 'execution_authorization' : 'send';
-  const details = reviewStartRefusal ? { phase, reason: causeCode, requestId } : { phase, requestId: 'adapter-authored-request' };
+  const details: Record<string, JsonValue> = { phase, requestId: reviewStartRefusal ? requestId : 'adapter-authored-request' };
+  if (reviewStartRefusal) details.reason = causeCode;
   const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
   const shared = { title: 'Fail', dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'], inputSchema: closed } as const;
   const authored = definePlugin({ id: 'example.committed-failure', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
