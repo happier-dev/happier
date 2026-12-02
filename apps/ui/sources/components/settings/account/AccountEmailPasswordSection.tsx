@@ -302,25 +302,20 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (!auth.credentials || !scopeKey) return;
         const requestedScopeKey = scopeKey;
         const accountLifetime = captureActiveServerAccountScopeCurrentness();
-        const controller = new AbortController();
-        const retirement = accountLifetime.onRetire(() => controller.abort());
         try {
             const projection = await readAccountSecurityProjection(
                 requestedScopeKey,
-                () => client.read(),
+                signal => client.read(signal),
                 { fresh: options?.joinInFlight !== true },
             );
-            if (controller.signal.aborted) return;
             if (!mountedRef.current || !accountLifetime.isCurrent() || scopeKeyRef.current !== requestedScopeKey) return;
             setState({ kind: 'ready', scopeKey: requestedScopeKey, projection });
             onProjectionRef.current?.(projection);
         } catch (cause) {
-            if (!mountedRef.current || controller.signal.aborted || !accountLifetime.isCurrent()
+            if (!mountedRef.current || !accountLifetime.isCurrent()
                 || scopeKeyRef.current !== requestedScopeKey) return;
             setState({ kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
             onProjectionRef.current?.(null);
-        } finally {
-            retirement.dispose();
         }
     }, [auth.credentials, client, scopeKey]);
 

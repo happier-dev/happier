@@ -1,5 +1,7 @@
 import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+
 /**
  * The one client-side holder of the Account Security projection (encryption mode, sign-in email,
  * password enrolment) for the signed-in Account on the focused Home.
@@ -35,7 +37,7 @@ export function getLastKnownAccountSecurityProjection(scopeKey: string): Account
  */
 export function readAccountSecurityProjection(
     scopeKey: string,
-    read: () => Promise<AccountSecurityGetResponseV1>,
+    read: (signal: AbortSignal) => Promise<AccountSecurityGetResponseV1>,
     options: Readonly<{ fresh?: boolean }> = {},
 ): Promise<AccountSecurityGetResponseV1> {
     if (entry?.scopeKey !== scopeKey) entry = { scopeKey, projection: null, inFlight: null, latest: 0 };
@@ -43,13 +45,22 @@ export function readAccountSecurityProjection(
     // A read after a mutation must not join a read that started before it.
     if (current.inFlight && options.fresh !== true) return current.inFlight;
     const sequence = ++current.latest;
-    const request = read().then((projection) => {
-        if (entry === current && current.latest === sequence) current.projection = projection;
+    const lifetime = captureActiveServerAccountScopeCurrentness();
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => {
+        if (current.latest === sequence) current.inFlight = null;
+        controller.abort();
+    });
+    const load = async () => {
+        const projection = await read(controller.signal);
+        if (entry === current && current.latest === sequence && lifetime.isCurrent()) current.projection = projection;
         return projection;
-    }).finally(() => {
+    };
+    const request = load().finally(() => {
+        retirement.dispose();
         if (current.inFlight === request) current.inFlight = null;
     });
-    current.inFlight = request;
+    if (!controller.signal.aborted) current.inFlight = request;
     return request;
 }
 

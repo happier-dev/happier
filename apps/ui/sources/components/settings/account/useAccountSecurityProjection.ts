@@ -71,19 +71,15 @@ export function useAccountSecurityProjectionReader() {
         const client = createAccountSecurityActionClient();
         const lifetime = captureActiveServerAccountScopeCurrentness();
         let current = true;
-        const retirement = lifetime.onRetire(() => { current = false; });
-        void readAccountSecurityProjection(scopeKey, () => client.read()).then((projection) => {
+        void readAccountSecurityProjection(scopeKey, signal => client.read(signal)).then((projection) => {
             if (!current || !lifetime.isCurrent()) return;
             publishProjection(projection);
         }).catch(() => {
             if (!current || !lifetime.isCurrent()) return;
             // A failed refresh keeps the last-known answer rather than withdrawing rows it showed.
             publishProjection(null);
-        }).finally(() => retirement.dispose());
-        return () => {
-            current = false;
-            retirement.dispose();
-        };
+        });
+        return () => { current = false; };
     }, [publishProjection, scopeKey]);
 
     return { state, publishProjection };

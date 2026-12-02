@@ -231,6 +231,33 @@ it('retires old Account work and never renders or republishes its projection aft
     expect(screen?.findByTestId('settings-account-pending-email-actions')).toBeNull();
 });
 
+it('aborts the old Home’s pending Account Security read on a Home switch', async () => {
+    await setupHome();
+    const pending = deferred<void>();
+    const oldReads: Array<AbortSignal | null | undefined> = [];
+    homes.answer(homeId, ACCOUNT_SECURITY_PATH_V1, { select: (_input, request) => {
+        oldReads.push(request?.signal);
+        return { respondAfter: pending.promise, body: projection() };
+    } });
+    const other = await homes.addHome({ name: 'Home B', serverUrl: 'https://home-b.example.test',
+        accountId: 'account-b', currentAccount: true, active: false });
+    homes.answer(other, '/v1/account/profile', { body: AccountProfileSchema.parse({ id: 'account-b' }) });
+    homes.answer(other, ACCOUNT_SECURITY_PATH_V1, { body: projection('plain', true, 'bob@example.test') });
+    try {
+        await renderSection();
+        await vi.waitFor(() => expect(oldReads).toHaveLength(1));
+        await act(async () => {
+            const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+            await setActiveServerId(other, { scope: 'device' });
+        });
+        await vi.waitFor(() => expect(screen?.getTextContent()).toContain('bob@example.test'));
+        expect(oldReads.filter(signal => signal?.aborted)).toHaveLength(1);
+        expect(homes.requestsFor(ACCOUNT_SECURITY_PATH_V1)).toHaveLength(2);
+    } finally {
+        pending.resolve();
+    }
+});
+
 it('remains alive through React StrictMode effect replay and publishes the current projection', async () => {
     await setupHome();
     const onProjection = vi.fn();
