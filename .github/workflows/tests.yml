@@ -1659,12 +1659,12 @@ jobs:
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
     timeout-minutes: 120
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: preview
+      HAPPIER_EMBEDDED_POLICY_ENV: production
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
     outputs:
       source_suite: binary-smoke
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: preview
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
 
     steps:
