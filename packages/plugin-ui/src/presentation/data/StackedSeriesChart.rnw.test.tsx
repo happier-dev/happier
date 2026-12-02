@@ -437,6 +437,21 @@ describe('neutral series dataset', () => {
       expect([...gappy.container.querySelectorAll('path')].some((path) => /^M200 [\d.]+ L200 /.test(path.getAttribute('d') ?? ''))).toBe(false);
     } finally { gappy.unmount(); }
   });
+  it('draws a line chart lone sample between gaps as a dot in its threshold ink, never a dash a few pixels wide', () => {
+    // DBW-FINAL-VISUAL cut 74: a check's p95 bursts between no-traffic gaps read as specks at the chart's top edge.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: [2, null, 8, null, null, 3].map((y, x) => ({ id: String(x), x, y })) }]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} threshold={{ value: 5, label: 'Limit', tone: 'error' }}
+      variant="line" size="tile" testID="burst" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="burst-lone-"]')];
+      expect(dots).toHaveLength(3);
+      // The sample above the limit takes the limit's ink, as a line's stretch above it does.
+      expect(dots[1]!.getAttribute('fill')).toBe(theme.colors.danger);
+      expect(dots[0]!.getAttribute('fill')).toBe(dots[2]!.getAttribute('fill'));
+      expect(dots[0]!.getAttribute('fill')).not.toBe(theme.colors.danger);
+    } finally { view.unmount(); }
+  });
   it('draws a run too short to read as a solid area as a line only, with no mark between runs', () => {
     const draw = (values: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Memory, last hour"
       series={[{ id: 'memory', label: 'Memory', points: values.map((y, x) => ({ id: String(x), x, y })) }]}

@@ -603,12 +603,17 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         return <Path key={lineKey} testID={props.testID ? `${props.testID}-short-run-${seriesIndex}-${index}` : undefined}
           d={linePath} fill="none" stroke={ink} strokeWidth={HAPPIER_DATA_METRICS.lineStrokePx} strokeLinecap="round" strokeLinejoin="round" />;
       }
-      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline. A lone sample stacked on
-      // other series keeps its sliver in the stack: as a dot it floats above the curve as a speck (USAGE-ACCEPT 1121 #11).
-      if (indexes.length === 1 && variant === 'area' && !stacked && entry.fillPattern !== 'hatch') {
+      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline, and as a line a dash a
+      // few pixels wide. A lone sample stacked on other series keeps its sliver in the stack: as a dot it floats above the
+      // curve as a speck (USAGE-ACCEPT 1121 #11). A line drawn by the caller's renderer keeps that renderer's mark.
+      const lineDot = variant === 'line' && !props.renderLinePath;
+      if (indexes.length === 1 && (variant === 'area' || lineDot) && !stacked && entry.fillPattern !== 'hatch') {
         const only = geometry.buckets[indexes[0]!]!.values[seriesIndex]!;
+        const cy = inset + geometry.yAt(only.upper);
+        // Above a line chart's limit, the dot takes the limit's ink, as the stretch of a line above it does.
+        const dotInk = lineDot && threshold && cy < thresholdY ? thresholdColor : ink;
         return <Circle key={`${entry.id}:${index}`} testID={props.testID ? `${props.testID}-lone-${seriesIndex}-${index}` : undefined}
-          cx={geometry.xAt(indexes[0]!)} cy={inset + geometry.yAt(only.upper)} r={Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx)} fill={ink} />;
+          cx={geometry.xAt(indexes[0]!)} cy={cy} r={Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx)} fill={dotInk} />;
       }
       const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper) }));
       if (indexes.length === 1) {
