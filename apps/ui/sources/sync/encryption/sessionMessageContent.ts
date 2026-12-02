@@ -4,7 +4,13 @@ import { encodeContentValueWeb, decodeLegacyContentValueWeb } from '@happier-dev
 import { createSessionDataKeyBundleWebCryptoOpener, openSessionDataKeyBundle, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { SESSION_DATA_KEY_NONCE_BYTES, type SessionDataKeyOpenResult } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { encodeNativeContentValue, decodeNativeContentValue, sealNativeSessionMessageContent, openNativeSessionMessageContent } from './nativeCryptoWorker/nativeCryptoWorker.native';
+import { encodeNativeContentValue, decodeNativeContentValue, sealNativeSessionMessageContent, sealNativeSessionMessageContentBatch, openNativeSessionMessageContent } from './nativeCryptoWorker/nativeCryptoWorker.native';
+
+/** Native's existing content ABI accepts a whole ordered cohort in one crossing. */
+export function sealSessionMessageContentNativeBatch(values: readonly unknown[], key: Uint8Array): Promise<Uint8Array[]> | undefined {
+    if (Platform.OS === 'web') return undefined;
+    return sealNativeSessionMessageContentBatch(values.map(value => ({ json: serializeContentValue(value), nonce: getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES) })), key);
+}
 
 export async function encodeSessionMessageContent(value: unknown): Promise<Uint8Array> {
     return Platform.OS === 'web' ? await encodeContentValueWeb(value) : await encodeNativeContentValue(serializeContentValue(value));

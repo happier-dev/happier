@@ -14,6 +14,23 @@ import { openSessionMessageContent } from './sessionMessageContent';
 import inflateBounds from '../../../../../packages/protocol/src/crypto/fixtures/contentInflateBoundsV1.json';
 
 describe('native SessionMessage byte cipher', () => {
+    it('seals an ordered message cohort in one native crossing and preserves every value', async () => {
+        const { happierCryptoWorkerStub } = await import('@/dev/happierCryptoWorkerStub');
+        const crossing = vi.spyOn(happierCryptoWorkerStub, 'encryptAesGcmContentBatch');
+        try {
+            const cipher = new AES256Encryption(new Uint8Array(32).fill(3));
+            const values = [{ text: 'first 🗝️' }, null, { text: 'third'.repeat(100) }];
+            const bundles = await cipher.encrypt(values, { contentCodec: 'session-message' });
+            expect(crossing).toHaveBeenCalledTimes(1);
+            expect(await cipher.decrypt(bundles)).toEqual(values);
+            crossing.mockClear();
+            expect(await cipher.encrypt([], { contentCodec: 'session-message' })).toEqual([]);
+            expect(crossing).not.toHaveBeenCalled();
+            crossing.mockResolvedValueOnce([null]);
+            await expect(cipher.encrypt(values, { contentCodec: 'session-message' })).rejects.toThrow('Native content encryption failed');
+        } finally { crossing.mockRestore(); }
+    });
+
     it('rejects authenticated gzip beyond the owning ingress ceiling', async () => {
         const frame = inflateBounds.vectors.find(vector => vector.expectedStatus === 'invalid_payload')!;
         const key = new Uint8Array(32).fill(3);
