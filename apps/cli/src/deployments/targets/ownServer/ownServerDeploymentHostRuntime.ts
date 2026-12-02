@@ -266,18 +266,21 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         await bridge?.close();
                     } finally { referenceBridges.delete(forward); }
                 };
-                const materializeBridge = async (forward: ServiceExportMachineForward) => {
+                const materializeBridge = async (forward: ServiceExportMachineForward, ensureTelemetryRunning = false) => {
                     const retained = referenceBridges.get(forward)!;
                     if (retained.local) return retained.address ?? forward;
-                    if (!referenceContainerNetwork?.networkId) return forward;
-                    let bridge = retained.bridge;
-                    if (!bridge) {
-                        bridge = acquirePrivateServiceContainerBridge({ ...referenceContainerNetwork,
-                            networkId: referenceContainerNetwork.networkId, forward, route: { key: retained.routeKey }, signal: hostSignal });
-                        retained.bridge = bridge;
-                    }
-                    try { return await bridge; }
-                    catch (error) {
+                    const network = referenceContainerNetwork;
+                    if (!network?.networkId) return forward;
+                    const existing = retained.bridge;
+                    retained.bridge ??= acquirePrivateServiceContainerBridge({ ...network,
+                        networkId: network.networkId, forward, route: { key: retained.routeKey }, signal: hostSignal });
+                    try {
+                        const bridge = await retained.bridge;
+                        if (!existing || !ensureTelemetryRunning || forward !== telemetryForward) return bridge;
+                        const running = await bridge.ensureRunning(network.docker, network.signal);
+                        retained.bridge = Promise.resolve(running);
+                        return running;
+                    } catch (error) {
                         if (forward === telemetryForward && error instanceof PrivateServiceContainerBridgeUnavailableError) return refuse('collector_unreachable', {
                             ...error.details, nextActions: ['use_native_linux_docker', 'configure_public_collector_route'],
                         }, error.failureCause);
@@ -410,7 +413,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 retained.address = await resolvePrivateServiceLocalContainerAddress({ admission: local,
                                     owner: retainedLease.registry.projectManagedServices, homeServerIdentityId,
                                     docker: network.docker, signal: network.signal });
-                            } else await materializeBridge(forward);
+                            } else await materializeBridge(forward, true);
                         }));
                         return { localNetworks: [...referenceBridges.values()].flatMap(retained => retained.local && retained.address
                             ? [{ source: { environmentId: retained.local.serviceExport.service.environmentId,

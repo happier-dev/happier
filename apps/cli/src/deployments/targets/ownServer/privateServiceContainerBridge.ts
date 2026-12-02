@@ -40,6 +40,7 @@ export type PrivateServiceContainerBridge = Readonly<{
     port: number;
     networkId: string;
     networkName: string;
+    ensureRunning(docker: ProjectNativeDockerPort, signal?: AbortSignal): Promise<PrivateServiceContainerBridge>;
     close(): Promise<void>;
 }>;
 
@@ -96,10 +97,11 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     if (!endpoint) throw new PrivateServiceContainerBridgeUnavailableError('docker_endpoint_unobservable', 'platform');
     if (!endpoint.startsWith('unix://')) throw new PrivateServiceContainerBridgeUnavailableError('remote_docker_unsupported', 'platform');
 
-    const run = async (args: readonly string[], reason: UnavailableReason, phase: 'network_inspect' | 'relay', signal = input.signal) => {
+    const run = async (args: readonly string[], reason: UnavailableReason, phase: 'network_inspect' | 'relay',
+        signal = input.signal, docker = input.docker) => {
         try {
             signal?.throwIfAborted();
-            const result = await input.docker.run(args, signal);
+            const result = await docker.run(args, signal);
             if (result.exitCode !== 0 || result.stdoutTruncated) throw Object.assign(new Error('Docker operation failed'), { exitCode: result.exitCode });
             return result.stdout.trim();
         } catch (cause) {
@@ -233,7 +235,23 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
         input.signal?.throwIfAborted();
         server.on('error', onAbort);
         input.signal?.addEventListener('abort', onAbort, { once: true });
-        return { host, port: relayPort, networkId: network.Id, networkName: network.Name, close };
+        const id = containerId;
+        const bridge: PrivateServiceContainerBridge = { host, port: relayPort, networkId: network.Id, networkName: network.Name, close,
+            async ensureRunning(docker, signal) {
+                const state = await run(['container', 'ls', '--all', '--no-trunc', '--filter', `id=${id}`, '--format', '{{.State}}'],
+                    'relay_container_failed', 'relay', signal, docker);
+                if (!state) {
+                    // This exact container is gone. Retire only its Unix listener
+                    // and let the existing owner acquire the same alias again.
+                    containerId = undefined;
+                    await close();
+                    signal?.throwIfAborted();
+                    return acquirePrivateServiceContainerBridge({ ...input, docker, networkId: network.Id });
+                }
+                if (state !== 'running') await run(['container', 'start', id], 'relay_container_failed', 'relay', signal, docker);
+                return bridge;
+            } };
+        return bridge;
     } catch (cause) {
         await close().catch(() => undefined);
         input.signal?.throwIfAborted();

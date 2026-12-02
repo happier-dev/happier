@@ -108,7 +108,7 @@ function physicalOwnerSourceRequester() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-it.skipIf(process.platform !== 'linux').for(['ready', 'Docker refused'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
+it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
     const receiver = createServer((_request, response) => response.end('collector'));
     context.onTestFinished(() => new Promise<void>(resolve => receiver.close(() => resolve())));
     receiver.listen(0, '127.0.0.1');
@@ -155,8 +155,8 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'Docker refused'] as const
     });
     try {
         const fixture = createRelayDockerFixture('consumer');
-        await acquired.prepareReferenceContainerNetwork!({ engine: { id: 'local', kind: 'native' },
-            networkId: 'consumer', docker: fixture.docker });
+        const network = { engine: { id: 'local', kind: 'native' as const }, networkId: 'consumer', docker: fixture.docker };
+        await acquired.prepareReferenceContainerNetwork!(network);
         if (bridgeState === 'Docker refused') {
             fixture.pullFailure = Object.assign(new Error('Fixture private Docker output'), { code: 'EACCES' });
             const error = await acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' })
@@ -176,6 +176,14 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'Docker refused'] as const
         expect(route.hostname).toMatch(/^happier-relay-/u);
         expect(route.port).toBe('8080');
         expect(await readRelayHttpBody(fixture.socketPath(route.hostname))).toBe('collector');
+        if (bridgeState === 'removed before activation') {
+            expect(fixture.removeRelay(route.hostname)).toBe(true);
+            await acquired.prepareReferenceContainerNetwork!(network);
+            expect(await acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' })).toBe(endpoint);
+            expect.soft(fixture.hasRelay(route.hostname)).toBe(true);
+            if (!fixture.hasRelay(route.hostname)) return;
+            expect(await readRelayHttpBody(fixture.socketPath(route.hostname))).toBe('collector');
+        }
         const replacement = createServer((_request, response) => response.end('restarted collector'));
         context.onTestFinished(() => new Promise<void>(resolve => replacement.close(() => resolve())));
         replacement.listen(0, '127.0.0.1');

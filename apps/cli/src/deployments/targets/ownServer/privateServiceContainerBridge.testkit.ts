@@ -4,7 +4,7 @@ import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/servi
 
 /** Docker process boundary. Consumers still use the real filesystem and Unix forward. */
 export function createRelayDockerFixture(networkId: string, networkName = networkId) {
-    const relays = new Map<string, { id: string; directory: string }>();
+    const relays = new Map<string, { id: string; directory: string; running: boolean }>();
     let container = 0;
     const fixture = {
         endpoint: 'unix:///var/run/docker.sock',
@@ -15,6 +15,7 @@ export function createRelayDockerFixture(networkId: string, networkName = networ
         pullFailure: undefined as Error | undefined,
         failRemoval: false,
         hasRelay: (host: string) => relays.has(host),
+        removeRelay: (host: string) => relays.delete(host),
         directory(host: string) {
             const relay = relays.get(host);
             if (!relay) throw new Error('Relay did not acquire container custody');
@@ -45,6 +46,8 @@ export function createRelayDockerFixture(networkId: string, networkName = networ
                 return ok();
             }
             if (resource === 'container' && operation === 'ls') {
+                const relay = [...relays.values()].find(({ id }) => args.includes(`id=${id}`));
+                if (args.includes('{{.State}}')) return ok(relay ? relay.running ? 'running' : 'created' : '');
                 const entry = [...relays].find(([host]) => args.includes(`name=^/${host}$`));
                 return entry ? ok(`${entry[1].id} ${entry[1].directory}`) : ok();
             }
@@ -54,10 +57,15 @@ export function createRelayDockerFixture(networkId: string, networkName = networ
                 const directory = args[args.indexOf('--label') + 1]!.split('=').slice(1).join('=');
                 if (!directory || relays.has(host)) return failure;
                 const id = (++container).toString(16).padStart(64, '0');
-                relays.set(host, { id, directory });
+                relays.set(host, { id, directory, running: false });
                 return ok(id);
             }
-            if (resource === 'container' && operation === 'start' && [...relays.values()].some(relay => relay.id === argument)) return ok();
+            if (resource === 'container' && operation === 'start') {
+                const relay = [...relays.values()].find(({ id }) => id === argument);
+                if (!relay) return failure;
+                relay.running = true;
+                return ok();
+            }
             throw new Error('Unexpected Docker fixture operation');
         },
     };
