@@ -822,11 +822,9 @@ export function createVoiceToolHandlers(
     // Reuse the same executor and host-captured turn origin for Voice overrides.
     const isOverride = target.toolName === 'answerUserActionRequest'
       || isCurrentUiContextVoiceAction(target.spec.id as ActionId);
-    const result: unknown = JSON.parse(isOverride
-      ? await handler(target.input, context)
-      : await execute(target.toolName, target.input, context, true));
+    if (!isOverride) return execute(target.toolName, target.input, context, true);
+    const result: unknown = JSON.parse(await handler(target.input, context));
     const failure = asPlainObject(result);
-    if (!isOverride) return JSON.stringify(result);
     return JSON.stringify(failure?.ok === false
       ? { ok: false, errorCode: failure.errorCode, error: failure.errorCode, details: result }
       : { ok: true, result });

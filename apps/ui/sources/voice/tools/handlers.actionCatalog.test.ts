@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -64,6 +64,27 @@ const { createDefaultActionExecutor, executeDefaultActionInCapturedAccount } = a
 describe('Voice Action reference catalog', () => {
   beforeEach(async () => { await home.reset(); });
   afterEach(async () => { await home.reset(); });
+  it('returns canonical generic results without decoding them again and retains current policy', async () => {
+    const serverId = await home.addHome({ name: 'Voice result processing', serverUrl: 'https://voice-result-processing.test',
+      accountId: 'alice', currentAccount: true });
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => 'current-session' });
+    const input = { actionId: 'session.message.send', target: { selector: 'self' } };
+    const dispatch = () => handlers.action_execute!({ actionId: 'session.targets.resolve', input }, { serverId });
+    const parse = vi.spyOn(JSON, 'parse');
+    let raw: string;
+    let resultDecodeCount: number;
+    try {
+      raw = await dispatch();
+      resultDecodeCount = parse.mock.calls.filter(([value]) => value === raw).length;
+    } finally {
+      parse.mockRestore();
+    }
+    expect(resultDecodeCount).toBe(0);
+    expect(JSON.parse(raw)).toMatchObject({ ok: true, result: { coverage: 'complete',
+      addresses: [{ serverId, sessionId: 'current-session' }], error: null } });
+    await home.setActionPolicy(serverId, 'session.targets.resolve', 'voice', 'off');
+    expect(JSON.parse(await dispatch())).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  });
   it('lets Voice find Memory Save and hear the bound Session’s typed refusal with Memory off', async () => {
     const serverId = await home.addHome({ name: 'Voice Memory policy', serverUrl: 'https://voice-memory-policy.test',
       accountId: 'alice', currentAccount: true });
