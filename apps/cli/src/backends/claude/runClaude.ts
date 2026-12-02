@@ -1242,6 +1242,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 machineId,
                 directory: workingDirectory,
                 sessionMetadata: mcpSession.getMetadataSnapshot?.() ?? null,
+                advertiseBuiltInDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                 ...(adoptEndpointRecovery ? { requestedBuiltInMcpPort: adoptEndpointRecovery.state.mcpPort } : {}),
             });
         } catch (error) {
@@ -2115,6 +2116,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                         machineId: typeof localSettings.machineId === 'string' && localSettings.machineId.trim() ? localSettings.machineId.trim() : 'unknown',
                         directory: workingDirectory,
                         sessionMetadata: mcpSession.getMetadataSnapshot?.() ?? null,
+                        advertiseBuiltInDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                     });
                     const resolvedMcpPort = parsePortFromUrl(resolvedMcp.happierMcpServer.url);
                     const defaultSystemPromptText = await resolveEffectiveCodingPromptText({

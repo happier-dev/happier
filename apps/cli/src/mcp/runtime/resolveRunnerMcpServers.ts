@@ -30,6 +30,7 @@ export async function resolveRunnerMcpServers(params: Readonly<{
   tmpDir?: string | null;
   commandMode?: NonNullable<Parameters<typeof createHappierMcpBridge>[1]>['commandMode'];
   requestedBuiltInMcpPort?: number;
+  advertiseBuiltInDirectEndpoint?: boolean;
 }>): Promise<Readonly<{
   happierMcpServer: { url: string; stop: () => void };
   mcpServers: Record<string, McpServerConfig>;
@@ -42,6 +43,7 @@ export async function resolveRunnerMcpServers(params: Readonly<{
     credentials: params.credentials,
     accountSettings,
     sessionMetadata: params.sessionMetadata ?? params.session.getMetadataSnapshot?.(),
+    ...(params.advertiseBuiltInDirectEndpoint === true ? { advertiseDirectEndpoint: true } : {}),
     ...(typeof params.requestedBuiltInMcpPort === 'number'
       ? { requestedPort: params.requestedBuiltInMcpPort }
       : {}),
