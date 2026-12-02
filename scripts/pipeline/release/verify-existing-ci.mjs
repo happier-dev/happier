@@ -142,7 +142,7 @@ function runGh(args) {
 }
 
 /** Verify the existing exact-run artifact, without selecting a different source.
- * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string}} expected
+ * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]}} expected
  */
 export async function verifyCanonicalCiEvidence(expected) {
   const run = JSON.parse(runGh(['api', `repos/${expected.repository}/actions/runs/${expected.runId}`]));
@@ -153,7 +153,7 @@ export async function verifyCanonicalCiEvidence(expected) {
     runGh(['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', evidenceRoot]);
     const summary = JSON.parse(await readFile(join(evidenceRoot, 'ci-summary.json'), 'utf8'));
     validateCiLaneSummary(summary, expected);
-    if (expected.sourceProfile) sourceSuiteReuse = projectSourceSuiteReuse(summary, { ...expected, profile: expected.sourceProfile });
+    if (expected.sourceProfile) sourceSuiteReuse = projectSourceSuiteReuse(summary, { ...expected, profile: expected.sourceProfile, requiredGates: expected.requiredGates });
   } finally {
     await rm(evidenceRoot, { recursive: true, force: true });
   }
@@ -171,17 +171,23 @@ export async function main(argv = process.argv.slice(2)) {
       'required-lanes': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
       'source-profile': { type: 'string', default: '' },
+      'require-mysql': { type: 'boolean', default: false },
+      'require-platform': { type: 'boolean', default: false },
+      'require-trust-roots': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
   const sourceProfile = String(values['source-profile'] ?? '').trim();
-  if (sourceProfile && !['integrated', 'stable'].includes(sourceProfile)) throw new Error('Unsupported source validation profile');
+  if (sourceProfile && !['integrated', 'stable', 'hotfix'].includes(sourceProfile)) throw new Error('Unsupported source validation profile');
+  const requiredGates = ['mysql', 'platform', 'trust_roots'].filter((gate) => values[`require-${gate.replaceAll('_', '-')}`] === true);
   const repository = String(values.repository ?? '').trim();
   const sourceSha = String(values['source-sha'] ?? '').trim();
   const sourceBranch = String(values['source-branch'] ?? '').trim();
   const runId = String(values['run-id'] ?? '').trim();
   const selectedRequiredLanes = String(values['required-lanes'] ?? '').split(',').map((value) => value.trim()).filter(Boolean);
-  const requiredLanes = selectedRequiredLanes.length > 0 ? selectedRequiredLanes : [...DEFAULT_RELEASE_CI_LANES];
+  const requiredLanes = sourceProfile === 'hotfix'
+    ? ['ci_plan', 'trusted_ref_guard']
+    : selectedRequiredLanes.length > 0 ? selectedRequiredLanes : [...DEFAULT_RELEASE_CI_LANES];
   if (!/^[^/\s]+\/[^/\s]+$/u.test(repository)) throw new Error('--repository must be owner/repo');
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
   if (!PUBLIC_RELEASE_PROMOTION_BRANCHES.includes(sourceBranch)) throw new Error('--source-branch must be dev, preview, or main');
@@ -189,7 +195,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!/^[1-9][0-9]*$/u.test(runId)) throw new Error('--run-id must be a positive integer');
   if (new Set(requiredLanes).size !== requiredLanes.length) throw new Error('--required-lanes must not contain duplicates');
 
-  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes, sourceProfile });
+  const run = await verifyCanonicalCiEvidence({ repository, sourceSha, sourceBranch, runId, requiredLanes, sourceProfile, requiredGates });
 
   const sourceSuiteReuse = sourceProfile ? requireRecord(run).sourceSuiteReuse : {};
   const output = { runId: Number(runId), runUrl: String(requireRecord(run).html_url ?? ''), sourceSha, sourceBranch };
