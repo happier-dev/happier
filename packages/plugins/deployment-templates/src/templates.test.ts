@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -47,7 +47,7 @@ describe('bundled data-service registry source', () => {
       secret: false, sites: [{ service: 'collector', path: ['environment', 'HAPPIER_SERVER_URL'] }] }));
     expect(compose.services.collector.command.slice(-2)).toEqual(['daemon', 'start-sync']);
   });
-  it.skipIf(process.platform === 'win32')('uses the paired Home binary after enrollment and the image binary before it', async () => {
+  it.skipIf(process.platform === 'win32')('waits cleanly before enrollment without launching the image CLI and execs the paired Home binary after enrollment', async () => {
     const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
       apps: { itemId: string; app: unknown }[];
     };
@@ -60,14 +60,27 @@ describe('bundled data-service registry source', () => {
     const installedBinary = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: 'stable', remoteHomeDir: home });
     try {
       await mkdir(dirname(installedBinary), { recursive: true });
-      await writeFile(join(root, 'happier'), '#!/bin/sh\nprintf \'image:%s\\n\' "$*"\n', { mode: 0o755 });
+      await writeFile(join(root, 'happier'), '#!/bin/sh\nprintf \'image:%s\\n\' "$*"\nexit 1\n', { mode: 0o755 });
       // Native Compose unescapes $$ before the container shell receives this argv.
-      const run = () => execFileSync('/bin/sh', command.slice(1).map(argument => argument.replaceAll('$$', '$')), {
-        env: { ...process.env, PATH: root, HAPPIER_HOME_DIR: home }, encoding: 'utf8',
-      }).trim();
-      expect(run()).toBe('image:daemon start-sync');
+      const argv = command.slice(1).map(argument => argument.replaceAll('$$', '$'));
+      const env = { ...process.env, PATH: `${root}:${process.env.PATH ?? '/usr/bin:/bin'}`, HAPPIER_HOME_DIR: home };
+      const preEnrollment = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn('/bin/sh', argv, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', chunk => { stdout += String(chunk); });
+        child.stderr.on('data', chunk => { stderr += String(chunk); });
+        child.once('error', reject);
+        const timer = setTimeout(() => { child.kill('SIGTERM'); }, 150);
+        child.once('exit', (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal, stdout, stderr });
+        });
+      });
+      expect(preEnrollment).toEqual({ code: 0, signal: null, stdout: '', stderr: '' });
       await writeFile(installedBinary, '#!/bin/sh\nprintf \'paired:%s\\n\' "$*"\n', { mode: 0o755 });
-      expect(run()).toBe('paired:daemon start-sync');
+      const pairedOutput = execFileSync('/bin/sh', argv, { env, encoding: 'utf8' }).trim();
+      expect(pairedOutput).toBe('paired:daemon start-sync');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it('declares the inert packaged data source through the shared registry', () => {
