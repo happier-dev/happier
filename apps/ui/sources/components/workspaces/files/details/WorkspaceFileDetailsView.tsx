@@ -272,8 +272,20 @@ function readWorkspaceFileViewerPreferences(value: unknown) {
     return parsed.success ? parsed.data : DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1;
 }
 
+/**
+ * A plugin viewer's second line names the plugin that provides it, by the display name its manifest declares
+ * (`installedPackagesById`, the one display-name owner). A name the viewer's own label already says adds nothing,
+ * and a raw plugin id is never shown.
+ */
+function resolveViewerPluginDetail(label: string, displayName: string | undefined): string | undefined {
+    const name = displayName?.trim();
+    if (!name) return undefined;
+    return label.toLocaleLowerCase().includes(name.toLocaleLowerCase()) ? undefined : name;
+}
+
 function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
     model: WorkspaceFileViewerChoiceModel;
+    projection: PluginUiProjectionModel | null | undefined;
     selectedPluginViewerId: string | null;
     canSelect: boolean;
     selectCandidate: (candidateId: string, details: DetailsSurfaceRenderInputV1) => Promise<void>;
@@ -296,13 +308,16 @@ function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
             }
             if (choice.kind === 'plugin') {
                 const selected = choice.candidate.candidate.entry.id === input.selectedPluginViewerId;
+                const label = resolvePluginSurfaceDestinationLabel(
+                    choice.candidate.candidate.placement,
+                    input.localizePluginText,
+                );
+                const detail = resolveViewerPluginDetail(label,
+                    input.projection?.installedPackagesById[choice.candidate.identity.pluginId]?.displayName);
                 return Object.freeze({
                     id: choice.candidate.candidate.entry.id,
-                    label: resolvePluginSurfaceDestinationLabel(
-                        choice.candidate.candidate.placement,
-                        input.localizePluginText,
-                    ),
-                    detail: choice.candidate.identity.pluginId,
+                    label,
+                    ...(detail === undefined ? {} : { detail }),
                     selected,
                     ...(input.canSelect || selected ? {} : { disabled: true }),
                 });
@@ -346,6 +361,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
         binding: Object.freeze({ openableContent: input.binding }),
         viewerChoice: (context) => createWorkspaceFileViewerChoiceChromeModel({
             model: input.model,
+            projection: input.host.projection,
             selectedPluginViewerId,
             canSelect: input.canSelect,
             selectCandidate: input.selectCandidate,
@@ -627,6 +643,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     if (bandModel.choices.length < 2) return null;
     const viewerChoice = createWorkspaceFileViewerChoiceChromeModel({
         model: bandModel,
+        projection: host.projection,
         selectedPluginViewerId: null,
         // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
         canSelect: settingsReady || !hasViewerDemand,

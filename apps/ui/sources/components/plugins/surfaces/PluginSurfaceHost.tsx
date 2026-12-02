@@ -2,7 +2,7 @@ import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { resolveQualifiedPluginPageArtifact } from '@/components/plugins/pages/pluginPages';
-import { pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
+import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProjectContext } from '@/components/projects/useProjectContext';
@@ -2097,10 +2097,11 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Machine (Channels' conversations). One bound only by its plugin's daemon Actions or contributed sources
     // (My tasks: Account tasks) keeps the automatic choice and leaves choosing to the plugin's page, so an
     // Account-backed glance never says "No machine can run it".
-    // An app page draws its Machine chip in its own route controls, and an inline placement's host owns its
-    // Machine scope; every other placement draws the chip in this band.
+    // An app page draws its Machine chip in its own route controls, an inline placement's host owns its Machine
+    // scope, and Details beside its own plugin's side column leaves the chip there; every other placement draws it here.
     const pageOwnsMachineChip = pluginSurfacePageOwnsMachineChip(props.descriptor,
-        React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role);
+        React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role,
+        React.useContext(PluginSideColumnPluginContext));
     const showsExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip
         && (!insideWidgetFrame || machineDemand === 'data');

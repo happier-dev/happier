@@ -138,9 +138,11 @@ function resolveSessionPaneLayout(input: ResolvePaneLayoutInput): Omit<ResolvedP
         if (input.detailsOpenedFrom === 'main' && fitsMainPlusDetails) {
             return { kind: 'twoPane', right: 'hidden', details: 'docked' };
         }
-        // Opened from the side column's list: the list stays and Details is a drawer over main.
-        if (input.detailsOpenedFrom === 'side' && fitsMainPlusRight) {
-            return { kind: 'twoPane', right: 'docked', details: 'overlay' };
+        // Opened from the side column's list: the list stays. Details docks between main and the list
+        // whenever all three fit at their minimums (dbRail/table lab); only below that is it a drawer over main.
+        if (input.detailsOpenedFrom === 'side') {
+            if (fitsThreeDocked) return { kind: 'threePane', right: 'docked', details: 'docked' };
+            if (fitsMainPlusRight) return { kind: 'twoPane', right: 'docked', details: 'overlay' };
         }
         // If the user has expressed a preference that cannot fit with three docked panes, prefer
         // keeping one pane docked while presenting the other as an overlay. This avoids forcing

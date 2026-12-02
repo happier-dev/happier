@@ -23,4 +23,15 @@ describe('who draws a surface Machine chip', () => {
         expect(pluginSurfacePageOwnsMachineChip(inline, false, 'widget')).toBe(false);
         expect(pluginSurfacePageOwnsMachineChip(inline, false, undefined)).toBe(false);
     });
+
+    it('leaves it to the side column for a Details surface beside its own plugin\'s side tab, which draws it once', () => {
+        const details = (container: string) => ({ ...placement(container), pluginId: 'acme.db' });
+        expect(pluginSurfacePageOwnsMachineChip(details('detailsTab'), false, undefined, 'acme.db')).toBe(true);
+        expect(pluginSurfacePageOwnsMachineChip(details('detailsPane'), false, undefined, 'acme.db')).toBe(true);
+        // Another plugin's side tab, or none presented, leaves the Details surface its own chip.
+        expect(pluginSurfacePageOwnsMachineChip(details('detailsTab'), false, undefined, 'other.plugin')).toBe(false);
+        expect(pluginSurfacePageOwnsMachineChip(details('detailsTab'), false, undefined, null)).toBe(false);
+        // The side tab itself keeps drawing it.
+        expect(pluginSurfacePageOwnsMachineChip(details('rightSidebarTab'), false, undefined, 'acme.db')).toBe(false);
+    });
 });

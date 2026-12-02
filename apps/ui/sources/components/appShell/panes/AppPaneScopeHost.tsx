@@ -50,6 +50,8 @@ import {
 } from './details/surfaces/pluginDetailsDestination';
 import { useAppPaneScope } from './hooks/useAppPaneScope';
 import { useAppPaneActionRailVisible } from './hooks/useAppPaneActionRailVisible';
+import { useOptionalAppPaneScopeLayout } from './hooks/useAppPaneScopeLayout';
+import { PluginSideColumnPluginContext } from '@/components/plugins/surfaces/pluginSurfaceMachineChip';
 import type {
     PaneBuiltinAdapter,
     PaneDriver,
@@ -253,6 +255,19 @@ function PluginAppPaneSurface(props: Readonly<{
             </View>
         </PluginSurfaceFocusEligibilityProvider>
         </DetailsTabLifetimeScope>
+    );
+}
+
+/**
+ * Tells the Details column which plugin the side column shows while it is on screen, so a Details surface of that
+ * plugin leaves the Run-on chip to it (`pluginSurfacePageOwnsMachineChip`). A leaf, so a resize re-renders only it.
+ */
+function DetailsBesideSideColumn(props: Readonly<{ pluginId: string | null; children: React.ReactNode }>) {
+    const sideOnScreen = useOptionalAppPaneScopeLayout()?.layout.right !== 'hidden';
+    return (
+        <PluginSideColumnPluginContext.Provider value={sideOnScreen ? props.pluginId : null}>
+            {props.children}
+        </PluginSideColumnPluginContext.Provider>
     );
 }
 
@@ -681,6 +696,9 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                 scopeId: props.scopeId,
             })
             : null;
+    const sideColumnPluginId = presentedRightOpen && right?.selectedDestination?.kind === 'plugin'
+        && (rightSidebarSelection.kind === 'available' || rightSelection.kind === 'available')
+        ? right.selectedDestination.destination.pluginId : null;
     const bottomPane = !bottomOpen
         ? null
         : bottomSelection.kind === 'available'
@@ -762,7 +780,9 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             rightPane={presentedRightOpen ? rightPane : null}
             rightSurfaces={rightSurfaces}
             onCloseMainSurface={typeof rightPresentation === 'string' ? undefined : rightPresentation.onCloseMainSurface}
-            detailsPane={detailsPane}
+            detailsPane={detailsPane
+                ? <DetailsBesideSideColumn pluginId={sideColumnPluginId}>{detailsPane}</DetailsBesideSideColumn>
+                : null}
             bottomPane={bottomPane}
             rightOpen={presentedRightOpen}
             rightPlacement={rightOpen ? rightPlacement : 'side'}

@@ -77,7 +77,8 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web') {
         const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'text-viewer',
             rendererId: 'text-renderer', container: 'detailsTab', target: { kind: 'project' }, instancePolicy: 'singleton' });
         if (!binding) throw new Error('External viewer fixture must have an admitted destination');
-        installedPackagesById[pluginId] = { id: pluginId, displayName: `External viewer ${suffix}`, version: '1.0.0',
+        // Viewer 01's plugin has its own name; the others are named like their viewer.
+        installedPackagesById[pluginId] = { id: pluginId, displayName: index === 1 ? 'Plain Text Tools' : `External viewer ${suffix}`, version: '1.0.0',
             enabled: true, occurrenceId, source: { kind: 'path', locator: `/plugins/${pluginId}` },
             sourceCustody: { kind: 'development', registeredRootId: `${pluginId}-root` }, declaresContributionPoints: false };
         const viewerId = `openableContentViewer:${pluginId}:text`;
@@ -433,6 +434,27 @@ describe('SVG File page preview dispatch', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('plain notes'));
             expect(screen.getTextContent()).not.toContain('External viewer 11 mounted');
             expect(settingsWrites.map(write => write.expectedVersion)).toEqual([0, 1, 2]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('names a viewer by its plugin display name, and says nothing more when that repeats the viewer, never its id', async () => {
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const accountScope = getActiveServerAccountScope();
+        if (!accountScope) throw new Error('Installed viewer fixture requires the restored Account');
+        await fixture.storage.getState().activateSettingsScope(accountScope);
+        fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({}), 0);
+        viewerStatBytes = new TextEncoder().encode('plain notes\n');
+        transfer.setPayload(viewerStatBytes, 'notes.txt');
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={installedViewerProjection()} platform="web" formFactor="tablet" /></ModalProvider>);
+        const detail = (suffix: string) => screen.findByTestId(`plugin-details-viewer-choice-detail:openableContentViewer:com.external.viewer-${suffix}:text`);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text'), screen.getTextContent()).not.toBeNull());
+            expect(detail('01')?.props.children).toBe('Plain Text Tools');
+            expect(detail('02')).toBeNull();
+            expect(detail('11')).toBeNull();
         } finally { await screen.unmount(); }
     });
 

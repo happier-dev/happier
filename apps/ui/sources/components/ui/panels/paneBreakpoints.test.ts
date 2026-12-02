@@ -209,8 +209,16 @@ describe('resolvePaneLayout', () => {
                 .toEqual({ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'docked' });
         });
 
-        it('keeps the sidebar list and draws Details as a drawer when opened from that list', () => {
-            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, detailsOpenedFrom: 'side', rightPreferredPx: 900 }))
+        it('docks Details as a third column when opened from the side list and all three fit at their minimums', () => {
+            // 1200 px holds main 420 + side 260 + Details 320, though not their preferred widths (dbRail/table lab).
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, detailsOpenedFrom: 'side' }))
+                .toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, containerWidthPx: 990, mainMinPxThreePane: 320,
+                detailsOpenedFrom: 'side' })).toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
+        });
+
+        it('keeps the sidebar list and draws Details as a drawer when opened from that list and three do not fit', () => {
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, containerWidthPx: 900, detailsOpenedFrom: 'side' }))
                 .toEqual({ main: 'docked', kind: 'twoPane', right: 'docked', details: 'overlay' });
         });
 
