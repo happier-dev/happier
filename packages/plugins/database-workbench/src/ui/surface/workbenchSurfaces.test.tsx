@@ -2787,6 +2787,30 @@ describe('Database workbench surfaces', () => {
       expect({ unchanged, changed: renderParameters.mock.calls.length - unchanged }).toEqual({ unchanged: 0, changed: 1 });
     } finally { await fixture.dispose(); }
   });
+  it('lets the Console run bar wrap so Run and Explain stay reachable at large text', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'console-run-bar', mountNonce: 'console-run-bar' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation: async ({ subPath }) => subPath,
+        deviceState: () => ({ status: 'ready', value: null }),
+      },
+    });
+    try {
+      await settle(20);
+      // The bar that holds the Read/Write mode is the one that also holds Run and Explain.
+      expect(await fixture.getByRole('radio', { name: 'Read' })).toBeTruthy();
+      const mode = [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(node => node.textContent?.trim() === 'Read');
+      // The mode control shares its bar with Run and Explain, so a wrapping ancestor is the run bar.
+      let bar = mode?.parentElement ?? null;
+      while (bar && bar.style.flexWrap !== 'wrap') bar = bar.parentElement;
+      expect(bar).not.toBeNull();
+    } finally { await fixture.dispose(); }
+  });
   it('settles a mounted Console Run and saves it to History', async () => {
     type Control = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
     let run: Control | undefined;

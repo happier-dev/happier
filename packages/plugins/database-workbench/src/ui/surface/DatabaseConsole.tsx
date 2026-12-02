@@ -344,7 +344,8 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
         <Stack grow><DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} /></Stack>
         <DatabaseConsoleParameterFields targetKey={props.targetKey} mode={sql.mode} />
       </Stack>
-      <Row gap="small" align="center">
+      {/* Wraps so Run and Explain stay on screen when large text widens the mode control. */}
+      <Row gap="small" align="center" wrap>
         <Select
           label={translate('plugins.database.console.mode', 'Mode')}
           presentation="segmented"
