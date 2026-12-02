@@ -13,6 +13,7 @@ export function resolveUiPostinstallTasks({ env }) {
         'verify-native-patch-compilation',
         'verify-vendored-reanimated-patch',
         'verify-vendored-legend-patch',
+        'verify-vendored-unistyles-patch',
         'verify-sentry-native-replay-postinit-patch',
         'verify-expo-router-web-modal-patch',
         'install-react-native-enriched-markdown-web-wasm',

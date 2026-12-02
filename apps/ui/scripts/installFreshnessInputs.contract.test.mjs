@@ -17,6 +17,7 @@ test('UI manifest declares every local postinstall input through the canonical i
     ['verify-native-patch-compilation', ['app.config.js']],
     ['verify-vendored-reanimated-patch', []],
     ['verify-vendored-legend-patch', []],
+    ['verify-vendored-unistyles-patch', []],
     ['verify-expo-router-web-modal-patch', []],
     ['verify-sentry-native-replay-postinit-patch', []],
     ['install-react-native-enriched-markdown-web-wasm', ['tools/react-native-enriched-markdown']],

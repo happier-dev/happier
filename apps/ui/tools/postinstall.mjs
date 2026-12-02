@@ -18,6 +18,10 @@ import {
     verifyVendoredReanimatedPatchMarkers,
 } from './postinstall/verifyVendoredReanimatedPatchMarkers.mjs';
 import {
+    formatVendoredUnistylesPatchFailure,
+    verifyVendoredUnistylesPatchMarkers,
+} from './postinstall/verifyVendoredUnistylesPatchMarkers.mjs';
+import {
     findReactNativeEnrichedMarkdownPackageDirs,
     formatReactNativeEnrichedMarkdownWebStreamingPatchFailure,
     verifyReactNativeEnrichedMarkdownWebStreamingPatch,
@@ -145,6 +149,25 @@ if (wants('verify-vendored-legend-patch')) {
         // status is added.
         if (result.status !== 'ok' && result.status !== 'skipped') {
             failureReports.push(`${packageDir}\n${formatVendoredLegendPatchFailure(result)}`);
+        }
+    }
+
+    if (failureReports.length > 0) {
+        console.error(`\n${failureReports.join('\n\n')}\n`);
+        process.exit(1);
+    }
+}
+
+// The Unistyles web style-release hunks are a performance fix: losing them breaks no behaviour test
+// and only makes warm Session switches slower. Verify the installed files like the guards above.
+if (wants('verify-vendored-unistyles-patch')) {
+    const failureReports = [];
+    for (const packageDir of installedPackageDirs('react-native-unistyles')) {
+        const result = verifyVendoredUnistylesPatchMarkers({ packageDir });
+        // Every installed copy must carry the markers. Allow-list the safe outcomes so a future
+        // status fails closed, as the Legend guard does.
+        if (result.status !== 'ok' && result.status !== 'skipped') {
+            failureReports.push(`${packageDir}\n${formatVendoredUnistylesPatchFailure(result)}`);
         }
     }
 

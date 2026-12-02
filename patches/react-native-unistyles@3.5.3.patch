@@ -1,3 +1,155 @@
+diff --git a/lib/commonjs/components/native/Pressable.js b/lib/commonjs/components/native/Pressable.js
+index d9982bd7948ac86f0e92c78a0b9a0168a07180dd..9acc4aa267f63d683d1722a16b3a7362806dff7f 100644
+--- a/lib/commonjs/components/native/Pressable.js
++++ b/lib/commonjs/components/native/Pressable.js
+@@ -13,43 +13,82 @@ var _jsxRuntime = require("react/jsx-runtime");
+ function _interopRequireWildcard(e, t) { if ("function" == typeof WeakMap) var r = new WeakMap(), n = new WeakMap(); return (_interopRequireWildcard = function (e, t) { if (!t && e && e.__esModule) return e; var o, i, f = { __proto__: null, default: e }; if (null === e || "object" != typeof e && "function" != typeof e) return f; if (o = t ? n : r) { if (o.has(e)) return o.get(e); o.set(e, f); } for (const t in e) "default" !== t && {}.hasOwnProperty.call(e, t) && ((i = (o = Object.defineProperty) && Object.getOwnPropertyDescriptor(e, t)) && (i.get || i.set) ? o(f, t, i) : f[t] = e[t]); return f; })(e, t); }
+ // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
+ 
++function CommitPressableStyle({
++  registration,
++  hash,
++  children
++}) {
++  (0, _react.useLayoutEffect)(() => {
++    const current = registration.current;
++    if (current.hash === hash) {
++      return;
++    }
++    if (current.node && current.hash) {
++      // @ts-expect-error hidden from TS
++      _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
++    }
++    current.hash = hash;
++    if (current.node && hash) {
++      // @ts-expect-error hidden from TS
++      _specs.UnistylesShadowRegistry.add(current.node, hash);
++    }
++  }, [registration, hash]);
++  return children;
++}
+ const Pressable = exports.Pressable = /*#__PURE__*/(0, _react.forwardRef)(({
+   style,
++  children,
+   ...props
+ }, forwardedRef) => {
+   const scopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
+-  let storedRef = null;
+-  let classNames = undefined;
+-  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
+-    ...props,
+-    ref: (0, _utils.isServer)() ? undefined : ref => {
+-      if (!ref) {
++  const registration = (0, _react.useRef)({
++    node: null
++  });
++  const setRef = (0, _react.useCallback)(ref => {
++    const current = registration.current;
++    if (current.node !== ref) {
++      if (current.node && current.hash) {
+         // @ts-expect-error hidden from TS
+-        _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      }
+-      storedRef = ref;
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      if (typeof forwardedRef === 'function') {
+-        return forwardedRef(ref);
++        _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
+       }
+-      if (forwardedRef) {
+-        forwardedRef.current = ref;
++      current.node = ref;
++      if (ref && current.hash) {
++        // @ts-expect-error hidden from TS
++        _specs.UnistylesShadowRegistry.add(ref, current.hash);
+       }
+-    },
++    }
++    if (typeof forwardedRef === 'function') {
++      return forwardedRef(ref);
++    }
++    if (forwardedRef) {
++      forwardedRef.current = ref;
++    }
++  }, [forwardedRef]);
++  let hash;
++  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
++    ...props,
++    ref: (0, _utils.isServer)() ? undefined : setRef,
+     style: state => {
+       const styleResult = typeof style === 'function' ? style(state) : style;
+       const previousScopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
+       _specs.UnistylesShadowRegistry.setScopedTheme(scopedTheme);
+-
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      classNames = (0, _core.getClassName)(styleResult);
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
+-      return classNames;
+-    }
++      try {
++        const classNames = (0, _core.getClassName)(styleResult);
++        hash = classNames?.[0].hash;
++        return classNames;
++      } finally {
++        _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
++      }
++    },
++    children: state =>
++    /*#__PURE__*/
++    // RNW evaluates style before children with the same interaction state.
++    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++    (0, _jsxRuntime.jsx)(CommitPressableStyle, {
++      registration: registration,
++      hash: hash,
++      children: typeof children === 'function' ? children(state) : children
++    })
+   });
+ });
+ //# sourceMappingURL=Pressable.js.map
+\ No newline at end of file
+diff --git a/lib/commonjs/core/createUnistylesElement.js b/lib/commonjs/core/createUnistylesElement.js
+index 01dde16404a13543dd8b183e6712b406ab1d0169..22fc8aec42a15ee90f3e8b8986f384238689a2d6 100644
+--- a/lib/commonjs/core/createUnistylesElement.js
++++ b/lib/commonjs/core/createUnistylesElement.js
+@@ -33,7 +33,12 @@ const createUnistylesElement = Component => {
+     ...props
+   }) => {
+     const classNames = buildUnistylesProps(Component, props);
+-    const hashes = Object.values(classNames).map(className => className?.[0].hash);
++    const hashes = new Set();
++    for (const className of Object.values(classNames)) {
++      if (className) {
++        hashes.add(className[0].hash);
++      }
++    }
+     const stored = (0, _react.useRef)({
+       node: null,
+       hashes,
+@@ -59,9 +64,17 @@ const createUnistylesElement = Component => {
+         hashes: previousHashes,
+         ref: previousRef
+       } = stored.current;
+-      if (previousHashes.join() !== hashes.join()) {
+-        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
+-        hashes.forEach(hash => shadowRegistry.add(node, hash));
++      if (node) {
++        for (const hash of previousHashes) {
++          if (!hashes.has(hash)) {
++            shadowRegistry.remove(node, hash);
++          }
++        }
++        for (const hash of hashes) {
++          if (!previousHashes.has(hash)) {
++            shadowRegistry.add(node, hash);
++          }
++        }
+       }
+       if (previousRef !== ref) {
+         assignRef(previousRef, null);
 diff --git a/lib/commonjs/core/useProxifiedUnistyles/useProxifiedUnistyles.js b/lib/commonjs/core/useProxifiedUnistyles/useProxifiedUnistyles.js
 index 2d2ada14cdd1dfb0d0a8c94c8a9a7f9af445c27d..f98d95ceaf8fe0a407b7b91fbb419841c428e77c 100644
 --- a/lib/commonjs/core/useProxifiedUnistyles/useProxifiedUnistyles.js
@@ -14,7 +166,7 @@ index 2d2ada14cdd1dfb0d0a8c94c8a9a7f9af445c27d..f98d95ceaf8fe0a407b7b91fbb419841
      // <Activity> cleans up effects, a theme change made while hidden was missed (#1297)
      if (wasDisposedRef.current) {
        wasDisposedRef.current = false;
-@@ -81,12 +86,12 @@
+@@ -81,12 +86,12 @@ const useProxifiedUnistyles = () => {
      setScopedTheme(scope.name);
      setTheme(_specs.UnistylesRuntime.getTheme(scope.name));
    }
@@ -171,6 +323,281 @@ index 0685f2c2a2933ea6832a4044e2570b98252b390a..0e9ec278c930615631a3bbab757272de
    };
  }
  exports.CSSState = CSSState;
+diff --git a/lib/commonjs/web/registry.js b/lib/commonjs/web/registry.js
+index 4b18c5d6f4370b479944cc7ea497ad20d0ab362a..a323a18e32a117e0428e861c19f826d8faed7178 100644
+--- a/lib/commonjs/web/registry.js
++++ b/lib/commonjs/web/registry.js
+@@ -12,6 +12,9 @@ class UnistylesRegistry {
+   stylesCounter = new Map();
+   disposeListenersMap = new Map();
+   dependenciesMap = new Map();
++  // Styles whose last counted element was released, checked together once the commit has finished
++  pendingReleaseRefs = [];
++  pendingReleaseHashes = [];
+   constructor(services) {
+     this.services = services;
+     this.css = new _css.CSSState(services);
+@@ -55,24 +58,50 @@ class UnistylesRegistry {
+     this.stylesCounter.set(hash, stylesCounter);
+   };
+   remove = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.delete(ref);
+-    if (stylesCounter.size === 0) {
+-      // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-      this.stylesCounter.delete(hash);
++    const stylesCounter = this.stylesCounter.get(hash);
++    stylesCounter?.delete(ref);
++    if (stylesCounter && stylesCounter.size > 0) {
++      return;
++    }
++
++    // Safe to drop now: connect creates a new Set and the release check below only reads the DOM
++    this.stylesCounter.delete(hash);
++
++    // React detaches refs before it removes host nodes, so check after the commit.
++    // One microtask checks every release of the commit
++    if (this.pendingReleaseRefs.length === 0) {
++      queueMicrotask(this.releaseUnusedStyles);
++    }
++    this.pendingReleaseRefs.push(ref);
++    this.pendingReleaseHashes.push(hash);
++  };
++  releaseUnusedStyles = () => {
++    const refs = this.pendingReleaseRefs;
++    const hashes = this.pendingReleaseHashes;
++    this.pendingReleaseRefs = [];
++    this.pendingReleaseHashes = [];
++    for (let index = 0; index < refs.length; index++) {
++      const ref = refs[index];
++      const hash = hashes[index];
+ 
+-      // Move this to the end of the event loop so the element is removed from the DOM
+-      return Promise.resolve().then(() => {
+-        // Check if element is still in the DOM
+-        if (document.querySelector(`.${hash}`)) {
+-          return false;
+-        }
+-        this.css.remove(hash);
+-        this.stylesCache.delete(hash);
+-        return true;
+-      });
++      // Connected again before the check ran
++      if (this.stylesCounter.has(hash)) {
++        continue;
++      }
++
++      // Still in the document with this class, e.g. hidden by Suspense, so there is nothing to look up
++      if (ref.isConnected && ref.classList.contains(hash)) {
++        continue;
++      }
++
++      // Check if any other element still uses it, hidden elements are not counted
++      if (document.querySelector(`.${hash}`)) {
++        continue;
++      }
++      this.css.remove(hash);
++      this.stylesCache.delete(hash);
++      this.services.shadowRegistry.removeStyleListeners(hash);
+     }
+-    return Promise.resolve(false);
+   };
+   add = (value, forChild) => {
+     const generatedHash = (0, _utils.generateHash)(value);
+@@ -101,6 +130,8 @@ class UnistylesRegistry {
+     this.dependenciesMap.clear();
+     this.disposeListenersMap.clear();
+     this.stylesCounter.clear();
++    this.pendingReleaseRefs = [];
++    this.pendingReleaseHashes = [];
+   };
+ }
+ exports.UnistylesRegistry = UnistylesRegistry;
+diff --git a/lib/commonjs/web/shadowRegistry.js b/lib/commonjs/web/shadowRegistry.js
+index e1a8647e7cd480ddb3acbe7a6d4de23935ede510..0d8006ada4b6917cea54906586d37c77b04f76a9 100644
+--- a/lib/commonjs/web/shadowRegistry.js
++++ b/lib/commonjs/web/shadowRegistry.js
+@@ -105,13 +105,13 @@ class UnistylesShadowRegistry {
+     if ((0, _utils2.isServer)() || !(ref instanceof HTMLElement) || !hash) {
+       return;
+     }
+-    this.services.registry.remove(ref, hash).then(removed => {
+-      if (!removed) {
+-        return;
+-      }
+-      this.disposeMap.get(hash)?.();
+-      this.disposeMap.delete(hash);
+-    });
++    this.services.registry.remove(ref, hash);
++  };
++
++  // Called by the registry once no element uses the style anymore
++  removeStyleListeners = hash => {
++    this.disposeMap.get(hash)?.();
++    this.disposeMap.delete(hash);
+   };
+   reset = () => {
+     this.disposeMap.forEach(dispose => dispose());
+diff --git a/lib/module/components/native/Pressable.js b/lib/module/components/native/Pressable.js
+index 4e9cb369750488e8c336dcb9060451ae46df5446..ed42b6967f1ff3460b25dd866f111fc1923f6e18 100644
+--- a/lib/module/components/native/Pressable.js
++++ b/lib/module/components/native/Pressable.js
+@@ -1,6 +1,6 @@
+ "use strict";
+ 
+-import React, { forwardRef } from 'react';
++import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
+ import { Pressable as NativePressableReactNative } from 'react-native';
+ import { getClassName } from '../../core';
+ import { UnistylesShadowRegistry } from '../../specs';
+@@ -8,43 +8,82 @@ import { isServer } from '../../web/utils';
+ 
+ // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
+ import { jsx as _jsx } from "react/jsx-runtime";
++function CommitPressableStyle({
++  registration,
++  hash,
++  children
++}) {
++  useLayoutEffect(() => {
++    const current = registration.current;
++    if (current.hash === hash) {
++      return;
++    }
++    if (current.node && current.hash) {
++      // @ts-expect-error hidden from TS
++      UnistylesShadowRegistry.remove(current.node, current.hash);
++    }
++    current.hash = hash;
++    if (current.node && hash) {
++      // @ts-expect-error hidden from TS
++      UnistylesShadowRegistry.add(current.node, hash);
++    }
++  }, [registration, hash]);
++  return children;
++}
+ export const Pressable = /*#__PURE__*/forwardRef(({
+   style,
++  children,
+   ...props
+ }, forwardedRef) => {
+   const scopedTheme = UnistylesShadowRegistry.getScopedTheme();
+-  let storedRef = null;
+-  let classNames = undefined;
+-  return /*#__PURE__*/_jsx(NativePressableReactNative, {
+-    ...props,
+-    ref: isServer() ? undefined : ref => {
+-      if (!ref) {
++  const registration = useRef({
++    node: null
++  });
++  const setRef = useCallback(ref => {
++    const current = registration.current;
++    if (current.node !== ref) {
++      if (current.node && current.hash) {
+         // @ts-expect-error hidden from TS
+-        UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      }
+-      storedRef = ref;
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      if (typeof forwardedRef === 'function') {
+-        return forwardedRef(ref);
++        UnistylesShadowRegistry.remove(current.node, current.hash);
+       }
+-      if (forwardedRef) {
+-        forwardedRef.current = ref;
++      current.node = ref;
++      if (ref && current.hash) {
++        // @ts-expect-error hidden from TS
++        UnistylesShadowRegistry.add(ref, current.hash);
+       }
+-    },
++    }
++    if (typeof forwardedRef === 'function') {
++      return forwardedRef(ref);
++    }
++    if (forwardedRef) {
++      forwardedRef.current = ref;
++    }
++  }, [forwardedRef]);
++  let hash;
++  return /*#__PURE__*/_jsx(NativePressableReactNative, {
++    ...props,
++    ref: isServer() ? undefined : setRef,
+     style: state => {
+       const styleResult = typeof style === 'function' ? style(state) : style;
+       const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme();
+       UnistylesShadowRegistry.setScopedTheme(scopedTheme);
+-
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      classNames = getClassName(styleResult);
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
+-      return classNames;
+-    }
++      try {
++        const classNames = getClassName(styleResult);
++        hash = classNames?.[0].hash;
++        return classNames;
++      } finally {
++        UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
++      }
++    },
++    children: state =>
++    /*#__PURE__*/
++    // RNW evaluates style before children with the same interaction state.
++    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++    _jsx(CommitPressableStyle, {
++      registration: registration,
++      hash: hash,
++      children: typeof children === 'function' ? children(state) : children
++    })
+   });
+ });
+ //# sourceMappingURL=Pressable.js.map
+\ No newline at end of file
+diff --git a/lib/module/core/createUnistylesElement.js b/lib/module/core/createUnistylesElement.js
+index 87e920cd5ff8f7adcb2a7bf0a1b7af92d3a66c28..679558e2dcf7c9492bd1bce0bd83eb8e52235d72 100644
+--- a/lib/module/core/createUnistylesElement.js
++++ b/lib/module/core/createUnistylesElement.js
+@@ -28,7 +28,12 @@ export const createUnistylesElement = Component => {
+     ...props
+   }) => {
+     const classNames = buildUnistylesProps(Component, props);
+-    const hashes = Object.values(classNames).map(className => className?.[0].hash);
++    const hashes = new Set();
++    for (const className of Object.values(classNames)) {
++      if (className) {
++        hashes.add(className[0].hash);
++      }
++    }
+     const stored = useRef({
+       node: null,
+       hashes,
+@@ -54,9 +59,17 @@ export const createUnistylesElement = Component => {
+         hashes: previousHashes,
+         ref: previousRef
+       } = stored.current;
+-      if (previousHashes.join() !== hashes.join()) {
+-        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
+-        hashes.forEach(hash => shadowRegistry.add(node, hash));
++      if (node) {
++        for (const hash of previousHashes) {
++          if (!hashes.has(hash)) {
++            shadowRegistry.remove(node, hash);
++          }
++        }
++        for (const hash of hashes) {
++          if (!previousHashes.has(hash)) {
++            shadowRegistry.add(node, hash);
++          }
++        }
+       }
+       if (previousRef !== ref) {
+         assignRef(previousRef, null);
 diff --git a/lib/module/core/useProxifiedUnistyles/useProxifiedUnistyles.js b/lib/module/core/useProxifiedUnistyles/useProxifiedUnistyles.js
 index a4c18b091110f9269323b6f612c4a9582379ecce..4be0c8a4385b34dca1e058cd9b69624880d9eeeb 100644
 --- a/lib/module/core/useProxifiedUnistyles/useProxifiedUnistyles.js
@@ -195,7 +622,7 @@ index a4c18b091110f9269323b6f612c4a9582379ecce..4be0c8a4385b34dca1e058cd9b696248
      // <Activity> cleans up effects, a theme change made while hidden was missed (#1297)
      if (wasDisposedRef.current) {
        wasDisposedRef.current = false;
-@@ -76,12 +81,12 @@
+@@ -76,12 +81,12 @@ export const useProxifiedUnistyles = () => {
      setScopedTheme(scope.name);
      setTheme(UnistylesRuntime.getTheme(scope.name));
    }
@@ -353,6 +780,338 @@ index 6deb53e95bfb06315003640d3b264c733bc05562..6fd315e465330d1cfeb8753ec75d3c2e
  }
  //# sourceMappingURL=state.js.map
 \ No newline at end of file
+diff --git a/lib/module/web/registry.js b/lib/module/web/registry.js
+index d0a802d3b15e976ab405e046d1c75dd4367f8d0f..0f682444698cc5cfacbe658638a4baec48cb5eb5 100644
+--- a/lib/module/web/registry.js
++++ b/lib/module/web/registry.js
+@@ -8,6 +8,9 @@ export class UnistylesRegistry {
+   stylesCounter = new Map();
+   disposeListenersMap = new Map();
+   dependenciesMap = new Map();
++  // Styles whose last counted element was released, checked together once the commit has finished
++  pendingReleaseRefs = [];
++  pendingReleaseHashes = [];
+   constructor(services) {
+     this.services = services;
+     this.css = new CSSState(services);
+@@ -51,24 +54,50 @@ export class UnistylesRegistry {
+     this.stylesCounter.set(hash, stylesCounter);
+   };
+   remove = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.delete(ref);
+-    if (stylesCounter.size === 0) {
+-      // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-      this.stylesCounter.delete(hash);
++    const stylesCounter = this.stylesCounter.get(hash);
++    stylesCounter?.delete(ref);
++    if (stylesCounter && stylesCounter.size > 0) {
++      return;
++    }
++
++    // Safe to drop now: connect creates a new Set and the release check below only reads the DOM
++    this.stylesCounter.delete(hash);
++
++    // React detaches refs before it removes host nodes, so check after the commit.
++    // One microtask checks every release of the commit
++    if (this.pendingReleaseRefs.length === 0) {
++      queueMicrotask(this.releaseUnusedStyles);
++    }
++    this.pendingReleaseRefs.push(ref);
++    this.pendingReleaseHashes.push(hash);
++  };
++  releaseUnusedStyles = () => {
++    const refs = this.pendingReleaseRefs;
++    const hashes = this.pendingReleaseHashes;
++    this.pendingReleaseRefs = [];
++    this.pendingReleaseHashes = [];
++    for (let index = 0; index < refs.length; index++) {
++      const ref = refs[index];
++      const hash = hashes[index];
+ 
+-      // Move this to the end of the event loop so the element is removed from the DOM
+-      return Promise.resolve().then(() => {
+-        // Check if element is still in the DOM
+-        if (document.querySelector(`.${hash}`)) {
+-          return false;
+-        }
+-        this.css.remove(hash);
+-        this.stylesCache.delete(hash);
+-        return true;
+-      });
++      // Connected again before the check ran
++      if (this.stylesCounter.has(hash)) {
++        continue;
++      }
++
++      // Still in the document with this class, e.g. hidden by Suspense, so there is nothing to look up
++      if (ref.isConnected && ref.classList.contains(hash)) {
++        continue;
++      }
++
++      // Check if any other element still uses it, hidden elements are not counted
++      if (document.querySelector(`.${hash}`)) {
++        continue;
++      }
++      this.css.remove(hash);
++      this.stylesCache.delete(hash);
++      this.services.shadowRegistry.removeStyleListeners(hash);
+     }
+-    return Promise.resolve(false);
+   };
+   add = (value, forChild) => {
+     const generatedHash = generateHash(value);
+@@ -97,6 +126,8 @@ export class UnistylesRegistry {
+     this.dependenciesMap.clear();
+     this.disposeListenersMap.clear();
+     this.stylesCounter.clear();
++    this.pendingReleaseRefs = [];
++    this.pendingReleaseHashes = [];
+   };
+ }
+ //# sourceMappingURL=registry.js.map
+\ No newline at end of file
+diff --git a/lib/module/web/shadowRegistry.js b/lib/module/web/shadowRegistry.js
+index c1719ccf54811d6fc230f236146eb29d52e788ea..d8ccf7918a41fe8498f862d578a93330b44b139a 100644
+--- a/lib/module/web/shadowRegistry.js
++++ b/lib/module/web/shadowRegistry.js
+@@ -101,13 +101,13 @@ export class UnistylesShadowRegistry {
+     if (isServer() || !(ref instanceof HTMLElement) || !hash) {
+       return;
+     }
+-    this.services.registry.remove(ref, hash).then(removed => {
+-      if (!removed) {
+-        return;
+-      }
+-      this.disposeMap.get(hash)?.();
+-      this.disposeMap.delete(hash);
+-    });
++    this.services.registry.remove(ref, hash);
++  };
++
++  // Called by the registry once no element uses the style anymore
++  removeStyleListeners = hash => {
++    this.disposeMap.get(hash)?.();
++    this.disposeMap.delete(hash);
+   };
+   reset = () => {
+     this.disposeMap.forEach(dispose => dispose());
+diff --git a/lib/typescript/src/web/registry.d.ts b/lib/typescript/src/web/registry.d.ts
+index 9971a692b23e6f40bbdebf03ab469f1dfd8d4e97..1eb86e6082438fd049af77620884a36bdd21fdcc 100644
+--- a/lib/typescript/src/web/registry.d.ts
++++ b/lib/typescript/src/web/registry.d.ts
+@@ -10,12 +10,15 @@ export declare class UnistylesRegistry {
+     private readonly stylesCounter;
+     private readonly disposeListenersMap;
+     private readonly dependenciesMap;
++    private pendingReleaseRefs;
++    private pendingReleaseHashes;
+     readonly css: CSSState;
+     constructor(services: UnistylesServices);
+     getComputedStylesheet: (stylesheet: StyleSheetWithSuperPowers<StyleSheet>, scopedThemeName?: UnistylesTheme) => StyleSheet;
+     addDependenciesToStylesheet: (stylesheet: (theme: UnistylesTheme, miniRuntime: UnistylesMiniRuntime) => StyleSheet, dependencies: Array<UnistyleDependency>) => void;
+     connect: (ref: HTMLElement, hash: string) => void;
+-    remove: (ref: HTMLElement, hash: string) => Promise<boolean>;
++    remove: (ref: HTMLElement, hash: string) => void;
++    private releaseUnusedStyles;
+     add: (value: UnistylesValues, forChild?: boolean) => {
+         hash: string;
+         existingHash: boolean;
+diff --git a/lib/typescript/src/web/shadowRegistry.d.ts b/lib/typescript/src/web/shadowRegistry.d.ts
+index 2a4e1f92d95ea77df9da0fcddfab8120c3bff365..40832c4975fa2c94a3638ef9387092e6cace2f3a 100644
+--- a/lib/typescript/src/web/shadowRegistry.d.ts
++++ b/lib/typescript/src/web/shadowRegistry.d.ts
+@@ -19,6 +19,7 @@ export declare class UnistylesShadowRegistry {
+     setScopedTheme: (theme?: UnistylesTheme) => void;
+     getScopedTheme: () => undefined;
+     remove: (ref: any, hash?: string) => void;
++    removeStyleListeners: (hash: string) => void;
+     reset: () => void;
+     flush: () => void;
+ }
+diff --git a/src/components/native/Pressable.tsx b/src/components/native/Pressable.tsx
+index e58e1306e967633606a1e20aba2b3d87411d4186..64cbd17ce29adb56f31d8750002a7e39ec789483 100644
+--- a/src/components/native/Pressable.tsx
++++ b/src/components/native/Pressable.tsx
+@@ -1,6 +1,6 @@
+-import type { PressableProps as Props, View } from 'react-native'
++import type { PressableProps as Props, StyleProp, View, ViewStyle } from 'react-native'
+ 
+-import React, { forwardRef } from 'react'
++import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react'
+ import { Pressable as NativePressableReactNative } from 'react-native'
+ 
+ import type { UnistylesValues } from '../../types'
+@@ -26,55 +26,94 @@ type PressableProps = Props & {
+     style?: WebPressableStyle
+ }
+ 
++type StyleRegistration = {
++    node: ViewRef | null
++    hash?: string
++}
++
++function CommitPressableStyle({
++    registration,
++    hash,
++    children,
++}: {
++    registration: React.RefObject<StyleRegistration>
++    hash?: string
++    children: React.ReactNode
++}) {
++    useLayoutEffect(() => {
++        const current = registration.current
++        if (current.hash === hash) {
++            return
++        }
++
++        if (current.node && current.hash) {
++            // @ts-expect-error hidden from TS
++            UnistylesShadowRegistry.remove(current.node, current.hash)
++        }
++        current.hash = hash
++        if (current.node && hash) {
++            // @ts-expect-error hidden from TS
++            UnistylesShadowRegistry.add(current.node, hash)
++        }
++    }, [registration, hash])
++
++    return children
++}
++
+ export const Pressable: React.ForwardRefExoticComponent<PressableProps & React.RefAttributes<ViewRef>> = forwardRef<
+     ViewRef,
+     PressableProps
+->(({ style, ...props }, forwardedRef) => {
++>(({ style, children, ...props }, forwardedRef) => {
+     const scopedTheme = UnistylesShadowRegistry.getScopedTheme()
+-    let storedRef: HTMLElement | null = null
+-    let classNames: ReturnType<typeof getClassName> | undefined = undefined
++    const registration = useRef<StyleRegistration>({ node: null })
++    const setRef = useCallback((ref: ViewRef | null) => {
++        const current = registration.current
++        if (current.node !== ref) {
++            if (current.node && current.hash) {
++                // @ts-expect-error hidden from TS
++                UnistylesShadowRegistry.remove(current.node, current.hash)
++            }
++            current.node = ref
++            if (ref && current.hash) {
++                // @ts-expect-error hidden from TS
++                UnistylesShadowRegistry.add(ref, current.hash)
++            }
++        }
++
++        if (typeof forwardedRef === 'function') {
++            return forwardedRef(ref)
++        }
++        if (forwardedRef) {
++            forwardedRef.current = ref
++        }
++    }, [forwardedRef])
++    let hash: string | undefined
+ 
+     return (
+         <NativePressableReactNative
+             {...props}
+-            ref={
+-                isServer()
+-                    ? undefined
+-                    : (ref) => {
+-                          if (!ref) {
+-                              // @ts-expect-error hidden from TS
+-                              UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
+-                          }
+-
+-                          storedRef = ref as unknown as HTMLElement
+-                          // @ts-expect-error hidden from TS
+-                          UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
+-
+-                          if (typeof forwardedRef === 'function') {
+-                              return forwardedRef(ref)
+-                          }
+-
+-                          if (forwardedRef) {
+-                              forwardedRef.current = ref
+-                          }
+-                      }
+-            }
++            ref={isServer() ? undefined : setRef}
+             style={(state) => {
+                 const styleResult = typeof style === 'function' ? style(state as WebPressableState) : style
+                 const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme()
+-
+                 UnistylesShadowRegistry.setScopedTheme(scopedTheme)
+ 
+-                // @ts-expect-error hidden from TS
+-                UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
+-                classNames = getClassName(styleResult as UnistylesValues)
+-                // @ts-expect-error hidden from TS
+-                UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
+-
+-                UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
+-
+-                return classNames as any
++                try {
++                    const classNames = getClassName(styleResult as UnistylesValues)
++                    hash = classNames?.[0].hash
++                    return classNames as unknown as StyleProp<ViewStyle>
++                } finally {
++                    UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
++                }
+             }}
+-        />
++        >
++            {(state) => (
++                // RNW evaluates style before children with the same interaction state.
++                // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++                <CommitPressableStyle registration={registration} hash={hash}>
++                    {typeof children === 'function' ? children(state) : children}
++                </CommitPressableStyle>
++            )}
++        </NativePressableReactNative>
+     )
+ })
+diff --git a/src/core/createUnistylesElement.tsx b/src/core/createUnistylesElement.tsx
+index 2051864a9e16cdacf72e95a92d2d33150657a5c8..904cb505061c8680fcddd898da12cb1dbfb212ad 100644
+--- a/src/core/createUnistylesElement.tsx
++++ b/src/core/createUnistylesElement.tsx
+@@ -44,7 +44,12 @@ const assignRef = (ref: React.Ref<unknown> | undefined, value: unknown) => {
+ export const createUnistylesElement = (Component: any) => {
+     const UnistylesComponent = ({ ref, ...props }: any) => {
+         const classNames = buildUnistylesProps(Component, props)
+-        const hashes = Object.values(classNames).map((className) => className?.[0].hash)
++        const hashes = new Set<string>()
++        for (const className of Object.values(classNames)) {
++            if (className) {
++                hashes.add(className[0].hash)
++            }
++        }
+         const stored = useRef({ node: null as unknown, hashes, ref })
+         // Stable for the component lifetime, as some components (e.g. ScrollView) call only the latest ref on unmount
+         const unistylesRef = useCallback((node: unknown) => {
+@@ -62,9 +67,17 @@ export const createUnistylesElement = (Component: any) => {
+             const { shadowRegistry } = unistyles.services
+             const { node, hashes: previousHashes, ref: previousRef } = stored.current
+ 
+-            if (previousHashes.join() !== hashes.join()) {
+-                previousHashes.forEach((hash) => shadowRegistry.remove(node, hash))
+-                hashes.forEach((hash) => shadowRegistry.add(node, hash))
++            if (node) {
++                for (const hash of previousHashes) {
++                    if (!hashes.has(hash)) {
++                        shadowRegistry.remove(node, hash)
++                    }
++                }
++                for (const hash of hashes) {
++                    if (!previousHashes.has(hash)) {
++                        shadowRegistry.add(node, hash)
++                    }
++                }
+             }
+ 
+             if (previousRef !== ref) {
 diff --git a/src/core/useProxifiedUnistyles/useProxifiedUnistyles.ts b/src/core/useProxifiedUnistyles/useProxifiedUnistyles.ts
 index 10587cfcfc4f91947d016df2090af8bf8ae5cb8b..05bf10a93e85668837881da4c6edbad39ae4ae40 100644
 --- a/src/core/useProxifiedUnistyles/useProxifiedUnistyles.ts
@@ -375,7 +1134,7 @@ index 10587cfcfc4f91947d016df2090af8bf8ae5cb8b..05bf10a93e85668837881da4c6edbad3
          // <Activity> cleans up effects, a theme change made while hidden was missed (#1297)
          if (wasDisposedRef.current) {
              wasDisposedRef.current = false
-@@ -86,13 +91,13 @@
+@@ -86,13 +91,13 @@ export const useProxifiedUnistyles = () => {
          setTheme(UnistylesRuntime.getTheme(scope.name as UnistylesTheme))
      }
  
@@ -552,498 +1311,126 @@ index 5b90f35d65640957ee0100354c4f6d0556a385cf..104438d11e81a791b05ee40756dfd4a7
 +        this.recreate()
      }
  }
-diff --git a/lib/commonjs/components/native/Pressable.js b/lib/commonjs/components/native/Pressable.js
-index d9982bd7948..9acc4aa267f 100644
---- a/lib/commonjs/components/native/Pressable.js
-+++ b/lib/commonjs/components/native/Pressable.js
-@@ -13,43 +13,82 @@ var _jsxRuntime = require("react/jsx-runtime");
- function _interopRequireWildcard(e, t) { if ("function" == typeof WeakMap) var r = new WeakMap(), n = new WeakMap(); return (_interopRequireWildcard = function (e, t) { if (!t && e && e.__esModule) return e; var o, i, f = { __proto__: null, default: e }; if (null === e || "object" != typeof e && "function" != typeof e) return f; if (o = t ? n : r) { if (o.has(e)) return o.get(e); o.set(e, f); } for (const t in e) "default" !== t && {}.hasOwnProperty.call(e, t) && ((i = (o = Object.defineProperty) && Object.getOwnPropertyDescriptor(e, t)) && (i.get || i.set) ? o(f, t, i) : f[t] = e[t]); return f; })(e, t); }
- // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
+diff --git a/src/web/registry.ts b/src/web/registry.ts
+index 5ee1c9d3b340fb6e05936c1c1e2ea07fc8ce6408..d2dff9f99b1996fc855f54b05d4525608a42ac52 100644
+--- a/src/web/registry.ts
++++ b/src/web/registry.ts
+@@ -12,6 +12,9 @@ export class UnistylesRegistry {
+     private readonly stylesCounter = new Map<string, Set<HTMLElement>>()
+     private readonly disposeListenersMap = new Map<object, VoidFunction>()
+     private readonly dependenciesMap = new Map<StyleSheetWithSuperPowers<StyleSheet>, Set<UnistyleDependency>>()
++    // Styles whose last counted element was released, checked together once the commit has finished
++    private pendingReleaseRefs: Array<HTMLElement> = []
++    private pendingReleaseHashes: Array<string> = []
+     readonly css: CSSState
  
-+function CommitPressableStyle({
-+  registration,
-+  hash,
-+  children
-+}) {
-+  (0, _react.useLayoutEffect)(() => {
-+    const current = registration.current;
-+    if (current.hash === hash) {
-+      return;
-+    }
-+    if (current.node && current.hash) {
-+      // @ts-expect-error hidden from TS
-+      _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
-+    }
-+    current.hash = hash;
-+    if (current.node && hash) {
-+      // @ts-expect-error hidden from TS
-+      _specs.UnistylesShadowRegistry.add(current.node, hash);
-+    }
-+  }, [registration, hash]);
-+  return children;
-+}
- const Pressable = exports.Pressable = /*#__PURE__*/(0, _react.forwardRef)(({
-   style,
-+  children,
-   ...props
- }, forwardedRef) => {
-   const scopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
--  let storedRef = null;
--  let classNames = undefined;
--  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
--    ...props,
--    ref: (0, _utils.isServer)() ? undefined : ref => {
--      if (!ref) {
-+  const registration = (0, _react.useRef)({
-+    node: null
-+  });
-+  const setRef = (0, _react.useCallback)(ref => {
-+    const current = registration.current;
-+    if (current.node !== ref) {
-+      if (current.node && current.hash) {
-         // @ts-expect-error hidden from TS
--        _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
--      }
--      storedRef = ref;
--      // @ts-expect-error hidden from TS
--      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
--      if (typeof forwardedRef === 'function') {
--        return forwardedRef(ref);
-+        _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
-       }
--      if (forwardedRef) {
--        forwardedRef.current = ref;
-+      current.node = ref;
-+      if (ref && current.hash) {
-+        // @ts-expect-error hidden from TS
-+        _specs.UnistylesShadowRegistry.add(ref, current.hash);
-       }
--    },
-+    }
-+    if (typeof forwardedRef === 'function') {
-+      return forwardedRef(ref);
-+    }
-+    if (forwardedRef) {
-+      forwardedRef.current = ref;
-+    }
-+  }, [forwardedRef]);
-+  let hash;
-+  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
-+    ...props,
-+    ref: (0, _utils.isServer)() ? undefined : setRef,
-     style: state => {
-       const styleResult = typeof style === 'function' ? style(state) : style;
-       const previousScopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
-       _specs.UnistylesShadowRegistry.setScopedTheme(scopedTheme);
+     constructor(private services: UnistylesServices) {
+@@ -85,29 +88,57 @@ export class UnistylesRegistry {
+     }
+ 
+     remove = (ref: HTMLElement, hash: string) => {
+-        const stylesCounter = this.stylesCounter.get(hash) ?? new Set()
 -
--      // @ts-expect-error hidden from TS
--      _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
--      classNames = (0, _core.getClassName)(styleResult);
--      // @ts-expect-error hidden from TS
--      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
--      _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
--      return classNames;
--    }
-+      try {
-+        const classNames = (0, _core.getClassName)(styleResult);
-+        hash = classNames?.[0].hash;
-+        return classNames;
-+      } finally {
-+        _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
-+      }
-+    },
-+    children: state =>
-+    /*#__PURE__*/
-+    // RNW evaluates style before children with the same interaction state.
-+    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
-+    (0, _jsxRuntime.jsx)(CommitPressableStyle, {
-+      registration: registration,
-+      hash: hash,
-+      children: typeof children === 'function' ? children(state) : children
-+    })
-   });
- });
- //# sourceMappingURL=Pressable.js.map
-\ No newline at end of file
-diff --git a/lib/module/components/native/Pressable.js b/lib/module/components/native/Pressable.js
-index 4e9cb369750..ed42b6967f1 100644
---- a/lib/module/components/native/Pressable.js
-+++ b/lib/module/components/native/Pressable.js
-@@ -1,6 +1,6 @@
- "use strict";
+-        stylesCounter.delete(ref)
++        const stylesCounter = this.stylesCounter.get(hash)
  
--import React, { forwardRef } from 'react';
-+import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
- import { Pressable as NativePressableReactNative } from 'react-native';
- import { getClassName } from '../../core';
- import { UnistylesShadowRegistry } from '../../specs';
-@@ -8,43 +8,82 @@ import { isServer } from '../../web/utils';
+-        if (stylesCounter.size === 0) {
+-            // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-            this.stylesCounter.delete(hash)
++        stylesCounter?.delete(ref)
  
- // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
- import { jsx as _jsx } from "react/jsx-runtime";
-+function CommitPressableStyle({
-+  registration,
-+  hash,
-+  children
-+}) {
-+  useLayoutEffect(() => {
-+    const current = registration.current;
-+    if (current.hash === hash) {
-+      return;
-+    }
-+    if (current.node && current.hash) {
-+      // @ts-expect-error hidden from TS
-+      UnistylesShadowRegistry.remove(current.node, current.hash);
-+    }
-+    current.hash = hash;
-+    if (current.node && hash) {
-+      // @ts-expect-error hidden from TS
-+      UnistylesShadowRegistry.add(current.node, hash);
-+    }
-+  }, [registration, hash]);
-+  return children;
-+}
- export const Pressable = /*#__PURE__*/forwardRef(({
-   style,
-+  children,
-   ...props
- }, forwardedRef) => {
-   const scopedTheme = UnistylesShadowRegistry.getScopedTheme();
--  let storedRef = null;
--  let classNames = undefined;
--  return /*#__PURE__*/_jsx(NativePressableReactNative, {
--    ...props,
--    ref: isServer() ? undefined : ref => {
--      if (!ref) {
-+  const registration = useRef({
-+    node: null
-+  });
-+  const setRef = useCallback(ref => {
-+    const current = registration.current;
-+    if (current.node !== ref) {
-+      if (current.node && current.hash) {
-         // @ts-expect-error hidden from TS
--        UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
--      }
--      storedRef = ref;
--      // @ts-expect-error hidden from TS
--      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
--      if (typeof forwardedRef === 'function') {
--        return forwardedRef(ref);
-+        UnistylesShadowRegistry.remove(current.node, current.hash);
-       }
--      if (forwardedRef) {
--        forwardedRef.current = ref;
-+      current.node = ref;
-+      if (ref && current.hash) {
-+        // @ts-expect-error hidden from TS
-+        UnistylesShadowRegistry.add(ref, current.hash);
-       }
--    },
-+    }
-+    if (typeof forwardedRef === 'function') {
-+      return forwardedRef(ref);
-+    }
-+    if (forwardedRef) {
-+      forwardedRef.current = ref;
-+    }
-+  }, [forwardedRef]);
-+  let hash;
-+  return /*#__PURE__*/_jsx(NativePressableReactNative, {
-+    ...props,
-+    ref: isServer() ? undefined : setRef,
-     style: state => {
-       const styleResult = typeof style === 'function' ? style(state) : style;
-       const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme();
-       UnistylesShadowRegistry.setScopedTheme(scopedTheme);
--
--      // @ts-expect-error hidden from TS
--      UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
--      classNames = getClassName(styleResult);
--      // @ts-expect-error hidden from TS
--      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
--      UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
--      return classNames;
--    }
-+      try {
-+        const classNames = getClassName(styleResult);
-+        hash = classNames?.[0].hash;
-+        return classNames;
-+      } finally {
-+        UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
-+      }
-+    },
-+    children: state =>
-+    /*#__PURE__*/
-+    // RNW evaluates style before children with the same interaction state.
-+    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
-+    _jsx(CommitPressableStyle, {
-+      registration: registration,
-+      hash: hash,
-+      children: typeof children === 'function' ? children(state) : children
-+    })
-   });
- });
- //# sourceMappingURL=Pressable.js.map
-\ No newline at end of file
-diff --git a/src/components/native/Pressable.tsx b/src/components/native/Pressable.tsx
-index e58e1306e96..64cbd17ce29 100644
---- a/src/components/native/Pressable.tsx
-+++ b/src/components/native/Pressable.tsx
-@@ -1,6 +1,6 @@
--import type { PressableProps as Props, View } from 'react-native'
-+import type { PressableProps as Props, StyleProp, View, ViewStyle } from 'react-native'
- 
--import React, { forwardRef } from 'react'
-+import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react'
- import { Pressable as NativePressableReactNative } from 'react-native'
- 
- import type { UnistylesValues } from '../../types'
-@@ -26,55 +26,94 @@ type PressableProps = Props & {
-     style?: WebPressableStyle
- }
- 
-+type StyleRegistration = {
-+    node: ViewRef | null
-+    hash?: string
-+}
-+
-+function CommitPressableStyle({
-+    registration,
-+    hash,
-+    children,
-+}: {
-+    registration: React.RefObject<StyleRegistration>
-+    hash?: string
-+    children: React.ReactNode
-+}) {
-+    useLayoutEffect(() => {
-+        const current = registration.current
-+        if (current.hash === hash) {
+-            // Move this to the end of the event loop so the element is removed from the DOM
+-            return Promise.resolve().then(() => {
+-                // Check if element is still in the DOM
+-                if (document.querySelector(`.${hash}`)) {
+-                    return false
+-                }
++        if (stylesCounter && stylesCounter.size > 0) {
 +            return
 +        }
-+
-+        if (current.node && current.hash) {
-+            // @ts-expect-error hidden from TS
-+            UnistylesShadowRegistry.remove(current.node, current.hash)
-+        }
-+        current.hash = hash
-+        if (current.node && hash) {
-+            // @ts-expect-error hidden from TS
-+            UnistylesShadowRegistry.add(current.node, hash)
-+        }
-+    }, [registration, hash])
-+
-+    return children
-+}
-+
- export const Pressable: React.ForwardRefExoticComponent<PressableProps & React.RefAttributes<ViewRef>> = forwardRef<
-     ViewRef,
-     PressableProps
-->(({ style, ...props }, forwardedRef) => {
-+>(({ style, children, ...props }, forwardedRef) => {
-     const scopedTheme = UnistylesShadowRegistry.getScopedTheme()
--    let storedRef: HTMLElement | null = null
--    let classNames: ReturnType<typeof getClassName> | undefined = undefined
-+    const registration = useRef<StyleRegistration>({ node: null })
-+    const setRef = useCallback((ref: ViewRef | null) => {
-+        const current = registration.current
-+        if (current.node !== ref) {
-+            if (current.node && current.hash) {
-+                // @ts-expect-error hidden from TS
-+                UnistylesShadowRegistry.remove(current.node, current.hash)
-+            }
-+            current.node = ref
-+            if (ref && current.hash) {
-+                // @ts-expect-error hidden from TS
-+                UnistylesShadowRegistry.add(ref, current.hash)
-+            }
-+        }
-+
-+        if (typeof forwardedRef === 'function') {
-+            return forwardedRef(ref)
-+        }
-+        if (forwardedRef) {
-+            forwardedRef.current = ref
-+        }
-+    }, [forwardedRef])
-+    let hash: string | undefined
  
-     return (
-         <NativePressableReactNative
-             {...props}
--            ref={
--                isServer()
--                    ? undefined
--                    : (ref) => {
--                          if (!ref) {
--                              // @ts-expect-error hidden from TS
--                              UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
--                          }
--
--                          storedRef = ref as unknown as HTMLElement
--                          // @ts-expect-error hidden from TS
--                          UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
--
--                          if (typeof forwardedRef === 'function') {
--                              return forwardedRef(ref)
--                          }
--
--                          if (forwardedRef) {
--                              forwardedRef.current = ref
--                          }
--                      }
+-                this.css.remove(hash)
+-                this.stylesCache.delete(hash)
++        // Safe to drop now: connect creates a new Set and the release check below only reads the DOM
++        this.stylesCounter.delete(hash)
+ 
+-                return true
+-            })
++        // React detaches refs before it removes host nodes, so check after the commit.
++        // One microtask checks every release of the commit
++        if (this.pendingReleaseRefs.length === 0) {
++            queueMicrotask(this.releaseUnusedStyles)
+         }
+ 
+-        return Promise.resolve(false)
++        this.pendingReleaseRefs.push(ref)
++        this.pendingReleaseHashes.push(hash)
++    }
++
++    private releaseUnusedStyles = () => {
++        const refs = this.pendingReleaseRefs
++        const hashes = this.pendingReleaseHashes
++
++        this.pendingReleaseRefs = []
++        this.pendingReleaseHashes = []
++
++        for (let index = 0; index < refs.length; index++) {
++            const ref = refs[index] as HTMLElement
++            const hash = hashes[index] as string
++
++            // Connected again before the check ran
++            if (this.stylesCounter.has(hash)) {
++                continue
++            }
++
++            // Still in the document with this class, e.g. hidden by Suspense, so there is nothing to look up
++            if (ref.isConnected && ref.classList.contains(hash)) {
++                continue
++            }
++
++            // Check if any other element still uses it, hidden elements are not counted
++            if (document.querySelector(`.${hash}`)) {
++                continue
++            }
++
++            this.css.remove(hash)
++            this.stylesCache.delete(hash)
++            this.services.shadowRegistry.removeStyleListeners(hash)
++        }
+     }
+ 
+     add = (value: UnistylesValues, forChild?: boolean) => {
+@@ -136,5 +167,7 @@ export class UnistylesRegistry {
+         this.dependenciesMap.clear()
+         this.disposeListenersMap.clear()
+         this.stylesCounter.clear()
++        this.pendingReleaseRefs = []
++        this.pendingReleaseHashes = []
+     }
+ }
+diff --git a/src/web/shadowRegistry.ts b/src/web/shadowRegistry.ts
+index 94b85cc65843cc30b77473f7c6b2441988aa7797..35748f2a8abbb559c5d0cf685ecf723948ac4bac 100644
+--- a/src/web/shadowRegistry.ts
++++ b/src/web/shadowRegistry.ts
+@@ -113,14 +113,13 @@ export class UnistylesShadowRegistry {
+             return
+         }
+ 
+-        this.services.registry.remove(ref, hash).then((removed) => {
+-            if (!removed) {
+-                return
 -            }
-+            ref={isServer() ? undefined : setRef}
-             style={(state) => {
-                 const styleResult = typeof style === 'function' ? style(state as WebPressableState) : style
-                 const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme()
 -
-                 UnistylesShadowRegistry.setScopedTheme(scopedTheme)
- 
--                // @ts-expect-error hidden from TS
--                UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
--                classNames = getClassName(styleResult as UnistylesValues)
--                // @ts-expect-error hidden from TS
--                UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
--
--                UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
--
--                return classNames as any
-+                try {
-+                    const classNames = getClassName(styleResult as UnistylesValues)
-+                    hash = classNames?.[0].hash
-+                    return classNames as unknown as StyleProp<ViewStyle>
-+                } finally {
-+                    UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
-+                }
-             }}
--        />
-+        >
-+            {(state) => (
-+                // RNW evaluates style before children with the same interaction state.
-+                // Commit the rendered hash even when RNW updates without rerendering this wrapper.
-+                <CommitPressableStyle registration={registration} hash={hash}>
-+                    {typeof children === 'function' ? children(state) : children}
-+                </CommitPressableStyle>
-+            )}
-+        </NativePressableReactNative>
-     )
- })
-diff --git a/lib/commonjs/core/createUnistylesElement.js b/lib/commonjs/core/createUnistylesElement.js
-index 01dde16404a..22fc8aec42a 100644
---- a/lib/commonjs/core/createUnistylesElement.js
-+++ b/lib/commonjs/core/createUnistylesElement.js
-@@ -33,7 +33,12 @@ const createUnistylesElement = Component => {
-     ...props
-   }) => {
-     const classNames = buildUnistylesProps(Component, props);
--    const hashes = Object.values(classNames).map(className => className?.[0].hash);
-+    const hashes = new Set();
-+    for (const className of Object.values(classNames)) {
-+      if (className) {
-+        hashes.add(className[0].hash);
-+      }
+-            this.disposeMap.get(hash)?.()
+-            this.disposeMap.delete(hash)
+-        })
++        this.services.registry.remove(ref, hash)
 +    }
-     const stored = (0, _react.useRef)({
-       node: null,
-       hashes,
-@@ -59,9 +64,17 @@ const createUnistylesElement = Component => {
-         hashes: previousHashes,
-         ref: previousRef
-       } = stored.current;
--      if (previousHashes.join() !== hashes.join()) {
--        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
--        hashes.forEach(hash => shadowRegistry.add(node, hash));
-+      if (node) {
-+        for (const hash of previousHashes) {
-+          if (!hashes.has(hash)) {
-+            shadowRegistry.remove(node, hash);
-+          }
-+        }
-+        for (const hash of hashes) {
-+          if (!previousHashes.has(hash)) {
-+            shadowRegistry.add(node, hash);
-+          }
-+        }
-       }
-       if (previousRef !== ref) {
-         assignRef(previousRef, null);
-diff --git a/lib/module/core/createUnistylesElement.js b/lib/module/core/createUnistylesElement.js
-index 87e920cd5ff..679558e2dcf 100644
---- a/lib/module/core/createUnistylesElement.js
-+++ b/lib/module/core/createUnistylesElement.js
-@@ -28,7 +28,12 @@ export const createUnistylesElement = Component => {
-     ...props
-   }) => {
-     const classNames = buildUnistylesProps(Component, props);
--    const hashes = Object.values(classNames).map(className => className?.[0].hash);
-+    const hashes = new Set();
-+    for (const className of Object.values(classNames)) {
-+      if (className) {
-+        hashes.add(className[0].hash);
-+      }
-+    }
-     const stored = useRef({
-       node: null,
-       hashes,
-@@ -54,9 +59,17 @@ export const createUnistylesElement = Component => {
-         hashes: previousHashes,
-         ref: previousRef
-       } = stored.current;
--      if (previousHashes.join() !== hashes.join()) {
--        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
--        hashes.forEach(hash => shadowRegistry.add(node, hash));
-+      if (node) {
-+        for (const hash of previousHashes) {
-+          if (!hashes.has(hash)) {
-+            shadowRegistry.remove(node, hash);
-+          }
-+        }
-+        for (const hash of hashes) {
-+          if (!previousHashes.has(hash)) {
-+            shadowRegistry.add(node, hash);
-+          }
-+        }
-       }
-       if (previousRef !== ref) {
-         assignRef(previousRef, null);
-diff --git a/src/core/createUnistylesElement.tsx b/src/core/createUnistylesElement.tsx
-index 2051864a9e1..904cb505061 100644
---- a/src/core/createUnistylesElement.tsx
-+++ b/src/core/createUnistylesElement.tsx
-@@ -44,7 +44,12 @@ const assignRef = (ref: React.Ref<unknown> | undefined, value: unknown) => {
- export const createUnistylesElement = (Component: any) => {
-     const UnistylesComponent = ({ ref, ...props }: any) => {
-         const classNames = buildUnistylesProps(Component, props)
--        const hashes = Object.values(classNames).map((className) => className?.[0].hash)
-+        const hashes = new Set<string>()
-+        for (const className of Object.values(classNames)) {
-+            if (className) {
-+                hashes.add(className[0].hash)
-+            }
-+        }
-         const stored = useRef({ node: null as unknown, hashes, ref })
-         // Stable for the component lifetime, as some components (e.g. ScrollView) call only the latest ref on unmount
-         const unistylesRef = useCallback((node: unknown) => {
-@@ -62,9 +67,17 @@ export const createUnistylesElement = (Component: any) => {
-             const { shadowRegistry } = unistyles.services
-             const { node, hashes: previousHashes, ref: previousRef } = stored.current
++
++    // Called by the registry once no element uses the style anymore
++    removeStyleListeners = (hash: string) => {
++        this.disposeMap.get(hash)?.()
++        this.disposeMap.delete(hash)
+     }
  
--            if (previousHashes.join() !== hashes.join()) {
--                previousHashes.forEach((hash) => shadowRegistry.remove(node, hash))
--                hashes.forEach((hash) => shadowRegistry.add(node, hash))
-+            if (node) {
-+                for (const hash of previousHashes) {
-+                    if (!hashes.has(hash)) {
-+                        shadowRegistry.remove(node, hash)
-+                    }
-+                }
-+                for (const hash of hashes) {
-+                    if (!previousHashes.has(hash)) {
-+                        shadowRegistry.add(node, hash)
-+                    }
-+                }
-             }
- 
-             if (previousRef !== ref) {
+     reset = () => {

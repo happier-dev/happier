@@ -60,7 +60,8 @@ test('UI postinstall verifies pnpm-installed patches without a second patch writ
 
     assert.ok(!tasks.includes('patch-package'));
     for (const task of ['verify-patched-dependencies', 'verify-sentry-native-replay-postinit-patch',
-        'verify-native-patch-compilation', 'verify-vendored-legend-patch', 'verify-vendored-reanimated-patch']) {
+        'verify-native-patch-compilation', 'verify-vendored-legend-patch', 'verify-vendored-reanimated-patch',
+        'verify-vendored-unistyles-patch']) {
         assert.ok(tasks.includes(task));
     }
 });
