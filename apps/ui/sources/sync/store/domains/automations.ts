@@ -650,7 +650,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         automationDefinitionWindowExtended: true,
                         automationDefinitionTraversal: { nextCursor, automations: freshPage },
                         focusedAccountDetailCensus: null,
-                    }, Object.keys(freshPage));
+                    });
                 }
                 const replacement = replaceAutomationDefinitions(state.automations, automations);
                 const committed = commitAutomationRunWindows(state, {
