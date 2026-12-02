@@ -96,11 +96,24 @@ async function readCurrentMachineIrohEndpointAuthority(params: Readonly<{
             operationProtocolCapabilitiesRevision: true,
         },
     });
-    if (classifyMachineAvailabilityState(machine) !== "available" || machine === null) return null;
+    return projectAvailableMachineIrohEndpointAuthority(machine, params.requiredCapability);
+}
+
+/** Project the Machine owner's endpoint from an already scoped storage read. */
+export function projectAvailableMachineIrohEndpointAuthority(
+    machine: Readonly<{
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+        operationProtocolCapabilities: unknown;
+        operationProtocolCapabilitiesRevision: number | null;
+    }> | null,
+    requiredCapability?: MachineOperationProtocolCapabilityNameV1,
+): MachineIrohEndpointAuthorityV1 | null {
+    if (machine === null || classifyMachineAvailabilityState(machine) !== "available") return null;
     return readMachineIrohEndpointAuthorityV1({
         capabilities: machine.operationProtocolCapabilities,
         revision: machine.operationProtocolCapabilitiesRevision,
-        requiredCapability: params.requiredCapability,
+        requiredCapability,
     });
 }
 

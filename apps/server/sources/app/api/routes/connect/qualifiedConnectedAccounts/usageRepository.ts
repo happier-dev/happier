@@ -1280,26 +1280,38 @@ async function listQualifiedUsageSourcesForRecordInStorage(
     // membership — and must still match that credential's current provider context.
     // Sources carry no capacity of their own, and this reader also
     // decides whether the record's DELETE and refresh routes can see it at all.
-    return rows.flatMap(row => {
-        const source = mapQualifiedSourceRow(row);
-        const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.credential.id, metadata: row.credential.metadata });
-        try {
-            assertQualifiedUsageOwnership({
-                ref: source.ref,
-                providerAccountId: metadata.presentation.providerIdentity?.accountId ?? null,
-                providerOrganizationId: metadata.presentation.providerIdentity?.organizationId ?? null,
-                recordProviderId: row.providerAccountUsageRecord.providerId,
-                recordAccountSubjectId: row.providerAccountUsageRecord.accountSubjectId,
-                recordSubjectKind: row.providerAccountUsageRecord.subjectKind,
-                recordQuotaScope: row.providerAccountUsageRecord.quotaScope,
-                recordQuotaScopeId: row.providerAccountUsageRecord.quotaScopeId,
-            });
-        } catch (error) {
-            if (error instanceof ConnectedServiceUsageSourceOwnershipError) return [];
-            throw error;
-        }
-        return [source];
-    });
+    return rows.flatMap(projectOwnedQualifiedUsageSource);
+}
+
+function projectOwnedQualifiedUsageSource(row: Parameters<typeof mapQualifiedSourceRow>[0] & Readonly<{
+    credential: Readonly<{ metadata: unknown }>;
+    providerAccountUsageRecord: Readonly<{
+        providerId: string;
+        accountSubjectId: string;
+        subjectKind: string;
+        quotaScope: string;
+        quotaScopeId: string | null;
+    }>;
+}>): QualifiedConnectedServiceUsageSourceV4[] {
+    const source = mapQualifiedSourceRow(row);
+    const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.credential.id, metadata: row.credential.metadata });
+    const record = row.providerAccountUsageRecord;
+    try {
+        assertQualifiedUsageOwnership({
+            ref: source.ref,
+            providerAccountId: metadata.presentation.providerIdentity?.accountId ?? null,
+            providerOrganizationId: metadata.presentation.providerIdentity?.organizationId ?? null,
+            recordProviderId: record.providerId,
+            recordAccountSubjectId: record.accountSubjectId,
+            recordSubjectKind: record.subjectKind,
+            recordQuotaScope: record.quotaScope,
+            recordQuotaScopeId: record.quotaScopeId,
+        });
+    } catch (error) {
+        if (error instanceof ConnectedServiceUsageSourceOwnershipError) return [];
+        throw error;
+    }
+    return [source];
 }
 
 export async function listQualifiedUsageSourcesForRecord(
@@ -2111,7 +2123,7 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
             ) {
                 return [];
             }
-            const source = mapQualifiedSourceRow({
+            return projectOwnedQualifiedUsageSource({
                 accountId: row.sourceAccountId,
                 servicePluginId: row.sourceServicePluginId,
                 serviceLocalId: row.sourceServiceLocalId,
@@ -2130,31 +2142,16 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
                     qualifiedServiceDigest: row.credQualifiedServiceDigest,
                     connectedAccountId: row.credConnectedAccountId,
                     qualifiedIdentityDigest: row.credQualifiedIdentityDigest,
+                    metadata: typeof row.credMetadata === "string" ? JSON.parse(row.credMetadata) : row.credMetadata,
+                },
+                providerAccountUsageRecord: {
+                    providerId: row.rec_providerId,
+                    accountSubjectId: row.rec_accountSubjectId,
+                    subjectKind: row.rec_subjectKind,
+                    quotaScope: row.rec_quotaScope,
+                    quotaScopeId: row.rec_quotaScopeId,
                 },
             });
-            const credMetadata = typeof row.credMetadata === "string"
-                ? JSON.parse(row.credMetadata)
-                : row.credMetadata;
-            const metadata = resolveQualifiedConnectedAccountStoredMetadata({
-                rowId: row.credId,
-                metadata: credMetadata,
-            });
-            try {
-                assertQualifiedUsageOwnership({
-                    ref: source.ref,
-                    providerAccountId: metadata.presentation.providerIdentity?.accountId ?? null,
-                    providerOrganizationId: metadata.presentation.providerIdentity?.organizationId ?? null,
-                    recordProviderId: row.rec_providerId,
-                    recordAccountSubjectId: row.rec_accountSubjectId,
-                    recordSubjectKind: row.rec_subjectKind,
-                    recordQuotaScope: row.rec_quotaScope,
-                    recordQuotaScopeId: row.rec_quotaScopeId,
-                });
-            } catch (error) {
-                if (error instanceof ConnectedServiceUsageSourceOwnershipError) return [];
-                throw error;
-            }
-            return [source];
         });
     if (sources.length === 0) return { status: "not_found" };
 

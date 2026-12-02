@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
@@ -20,7 +20,7 @@ import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessi
 import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
-import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { projectAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
@@ -1235,16 +1235,14 @@ async function readActiveBrokerJobInTx(
         turnId = session.latestTurnId;
     }
     const brokerEndpoint = input.includeBrokerEndpoint
-        ? (row?.brokerMachineFoundId
-            && classifyMachineAvailabilityState({
+        ? projectAvailableMachineIrohEndpointAuthority(row?.brokerMachineFoundId
+            ? {
                 revokedAt: row.brokerRevokedAt ? new Date(row.brokerRevokedAt) : null,
                 replacedByMachineId: row.brokerReplacedByMachineId ?? null,
-            }) === 'available'
-            ? readMachineIrohEndpointAuthorityV1({
-                capabilities: parseJoinedBrokerCapabilities(row.brokerCapabilities),
-                revision: row.brokerCapabilitiesRevision === null || row.brokerCapabilitiesRevision === undefined
+                operationProtocolCapabilities: parseJoinedBrokerCapabilities(row.brokerCapabilities),
+                operationProtocolCapabilitiesRevision: row.brokerCapabilitiesRevision === null || row.brokerCapabilitiesRevision === undefined
                     ? null : Number(row.brokerCapabilitiesRevision),
-            })
+            }
             : null)
         : undefined;
     const activeJob: ActiveBrokerJob = {
