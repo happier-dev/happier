@@ -343,13 +343,15 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
     });
 
-    it('does not construct Widget or Project Worker ports for a scoped Settings Action', async () => {
+    it('does not construct Widget, Project Worker or Work Board ports for a scoped Settings Action', async () => {
         const serverId = await addHome();
-        const [widgets, workers] = await Promise.all([
+        const [widgets, workers, boards] = await Promise.all([
             import('./widgetDefinitionActionDeps'), import('./projectWorkerAction'),
+            import('@happier-dev/protocol/boards/workBoardArtifactV1'),
         ]);
         const createWidgetPorts = vi.spyOn(widgets, 'createWidgetDefinitionActionDepsV1');
         const createWorkerPorts = vi.spyOn(workers, 'createUiProjectWorkerActionV1');
+        const createBoardPorts = vi.spyOn(boards, 'createWorkBoardArtifactPortV1');
         try {
             const result = await executorModule.createDefaultActionExecutor().execute('settings.get',
                 { anchor: 'appearance.glassTint' }, { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
@@ -357,10 +359,12 @@ describe('withDefaultActionExecuteContext', () => {
             expect({
                 widgets: createWidgetPorts.mock.calls.length,
                 workers: createWorkerPorts.mock.calls.length,
-            }).toEqual({ widgets: 0, workers: 0 });
+                boards: createBoardPorts.mock.calls.length,
+            }).toEqual({ widgets: 0, workers: 0, boards: 0 });
         } finally {
             createWidgetPorts.mockRestore();
             createWorkerPorts.mockRestore();
+            createBoardPorts.mockRestore();
         }
     });
 

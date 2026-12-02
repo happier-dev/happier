@@ -1619,6 +1619,10 @@ function deferActionPort<T>(create: () => T): () => T {
     }) : undefined);
   const readConnectedServiceAction = deferActionPort(() => accountContext
     ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined);
+  const readWorkBoardArtifacts = deferActionPort(() => accountContext
+    ? opts?.workBoardArtifacts ?? createWorkBoardArtifactPortV1(accountContext.workflowArtifacts, {
+      shouldContinue: accountContext.accountLifetime.isCurrent,
+    }) : undefined);
   const approvalArtifacts = createApprovalArtifactAccess({
     read: artifactId => accountContext ? accountContext.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false })
       : sync.fetchArtifactWithBody(artifactId, { fresh: true, prepareRecipientKeys: false }),
@@ -2335,9 +2339,7 @@ function deferActionPort<T>(create: () => T): () => T {
         write: (settings: AutomationV3Settings) => accountContext.runPrepared(() => updateAutomationSettings(accountContext.credentials, settings, accountContext)),
       } } : {}),
     }),
-    ...(accountContext ? { workBoardArtifacts: opts?.workBoardArtifacts ?? createWorkBoardArtifactPortV1(accountContext.workflowArtifacts, {
-      shouldContinue: accountContext.accountLifetime.isCurrent,
-    }) } : {}),
+    get workBoardArtifacts() { return readWorkBoardArtifacts(); },
     ...(accountContext ? { launchProfilePublish: async (input, context) => {
       throwIfAborted(context?.signal);
       let capturedRow: Readonly<{ record: ProfileRecordV1; revision: number }> | null = null;
