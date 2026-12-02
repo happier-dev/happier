@@ -987,7 +987,9 @@ describe('Legend transcript renderer adapter', () => {
         // transcript and the last row flush under the floating composer (native occlusion,
         // live-measured ~130pt on 2026-07-08).
         expect(capturedLegendListProps.ListFooterComponent.type).toBe(View);
-        expect(capturedLegendListProps.ListFooterComponent.props.children.type).toBe('HeaderSlot');
+        // On native the slot is followed by the list's end room spacer (zero tall without room).
+        expect(React.Children.toArray(capturedLegendListProps.ListFooterComponent.props.children)
+            .map((child: any) => child.type)[0]).toBe('HeaderSlot');
         expect(capturedLegendListProps.ListHeaderComponent.type).toBe('FooterSlot');
         expect(capturedLegendListProps).not.toHaveProperty('inverted');
         expect(capturedLegendListProps).not.toHaveProperty('drawDistance');

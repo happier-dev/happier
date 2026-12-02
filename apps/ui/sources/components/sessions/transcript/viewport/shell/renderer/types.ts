@@ -312,6 +312,12 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
     onEndReached?: FlatListProps<TItem>['onEndReached'];
     header?: React.ReactNode;
     footer?: React.ReactNode;
+    /**
+     * Room the list keeps after its last row for what floats over its end (the transcript's floating clearance:
+     * the selection bar, a Voice companion). On web it is scroll room past the end that the list's own layout does
+     * not count, so it appearing or going moves no row, at any scroll position: a short scroll reveals the last row.
+     */
+    endRoomPx?: number;
 }>;
 
 export type TranscriptListShellProps<TItem> = TranscriptListRendererProps<TItem> & Readonly<{

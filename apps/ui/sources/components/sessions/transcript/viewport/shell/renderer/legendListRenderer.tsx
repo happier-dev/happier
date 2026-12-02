@@ -1545,13 +1545,31 @@ function LegendListTranscriptRendererInner<TItem>(
             requestHeldIntentSettle();
         }
     }, [advanceMovementEpoch, requestHeldIntentSettle, visualBottomSlot]);
+    // The end room (`endRoomPx`): on web the content container's bottom margin, which the browser adds to the
+    // scroller's extent but no size Legend counts includes (Legend reads padding, not margin, and measures its viewport
+    // and rows), so tail alignment and end maintenance keep every row where it was (owner 12-02, "Nothing moves").
+    // Native scrollers measure their content, so there the room stays a spacer after the visual bottom slot.
+    const endRoomPx = props.endRoomPx !== undefined && props.endRoomPx > 0 ? props.endRoomPx : 0;
+    const legendContentContainerStyle = React.useMemo(
+        () => isWebFrame && endRoomPx > 0 ? { marginBottom: endRoomPx } : undefined,
+        [endRoomPx, isWebFrame],
+    );
+    const nativeEndRoomPx = isWebFrame ? 0 : endRoomPx;
     const legendVisualBottomSlot = React.useMemo<LegendListProps<TItem>['ListFooterComponent']>(() => (
-        visualBottomSlot ? (
-            <View ref={visualBottomSlotHostRef} onLayout={handleVisualBottomSlotLayout}>
-                {visualBottomSlot}
-            </View>
+        visualBottomSlot || nativeEndRoomPx > 0 ? (
+            isWebFrame ? (
+                <View ref={visualBottomSlotHostRef} onLayout={handleVisualBottomSlotLayout}>
+                    {visualBottomSlot}
+                </View>
+            ) : (
+                // The spacer stays mounted (zero tall without end room), so the slot never remounts as room comes and goes.
+                <View ref={visualBottomSlotHostRef} onLayout={handleVisualBottomSlotLayout}>
+                    {visualBottomSlot}
+                    <View style={{ height: nativeEndRoomPx }} />
+                </View>
+            )
         ) : null
-    ), [handleVisualBottomSlotLayout, visualBottomSlot]);
+    ), [handleVisualBottomSlotLayout, isWebFrame, nativeEndRoomPx, visualBottomSlot]);
 
     const recordUserInteraction = React.useCallback(() => {
         lastUserInteractionAtMsRef.current = Date.now();
@@ -1652,6 +1670,7 @@ function LegendListTranscriptRendererInner<TItem>(
         ...legendPlatformInteractionProps,
         ...nativeScrollInteractionAndLifecycleProps,
         style: LEGEND_LIST_STYLE,
+        contentContainerStyle: legendContentContainerStyle,
         // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
         // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
         // from the top under its header instead of sinking to the bottom edge under a void.

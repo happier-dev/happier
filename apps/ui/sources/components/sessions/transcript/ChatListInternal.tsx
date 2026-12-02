@@ -120,6 +120,7 @@ import {
     useOptionalTranscriptSelectionState,
 } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
 import { MessageSelectionMarkPlacementHost } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
+import { useSessionCockpitTranscriptBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import {
     isWebTranscriptScrollable,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
@@ -255,6 +256,9 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const transcriptContentMaxWidth = useLayoutMaxWidth();
+    // What floats over the transcript's end (the selection bar, a desktop Voice companion): the list keeps that
+    // much room after its last row, so a short scroll brings the newest row clear without moving any row.
+    const floatingClearancePx = useSessionCockpitTranscriptBottomClearance();
     const [isLoadingOlder, setIsLoadingOlder] = React.useState(false);
     const [listLayoutHeight, setListLayoutHeight] = React.useState(0);
     const [listLayoutWidthPx, setListLayoutWidthPx] = React.useState(() => {
@@ -2274,6 +2278,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay ?? planStepPinOverlay}
                     catchUpOverlay={transcriptItemsEdgeSlots.catchUpOverlay}
                     jumpToBottom={jumpToBottomAffordanceSlot}
+                    endRoomPx={floatingClearancePx}
                 />
                 </MessageSelectionMarkPlacementHost>
                 <TranscriptNavigationRail
