@@ -45,3 +45,15 @@ test('preview runner exposes channel-switch guidance while stable and dev stay q
   assert.equal(parseRunnerInvocation([]).retirementNotice, null);
   assert.equal(parseRunnerInvocation(['--channel', 'dev']).retirementNotice, null);
 });
+
+
+test('explicit preview server or UI rolling tags expose retirement despite a stable configured channel', () => {
+  const server = parseRunnerInvocation(['--channel', 'stable', '--tag', 'server-preview']);
+  assert.equal(server.channel, 'preview');
+  assert.match(server.retirementNotice, /no longer receives updates/);
+  assert.match(server.retirementNotice, /happier-server --channel stable/);
+  assert.match(parseRunnerInvocation(['--ui-tag', 'ui-web-preview']).retirementNotice, /no longer receives updates/);
+  assert.equal(parseRunnerInvocation(['--channel', 'preview', '--tag', 'server-stable']).retirementNotice, null);
+  assert.equal(parseRunnerInvocation(['--tag', 'server-dev']).retirementNotice, null);
+  assert.equal(parseRunnerInvocation(['--ui-tag', 'ui-web-preview', '--without-ui']).retirementNotice, null);
+});
