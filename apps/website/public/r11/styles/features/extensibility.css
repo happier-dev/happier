@@ -1,6 +1,7 @@
-/* Build & Extend Happier (.ed--extensibility): the UI surface map, contribution families and the spectrum.
-   Colours come from the page theme tokens (--bg-*, --fg-*, --line*, --fill*, --sun, --azure), so light and
-   dark follow the site theme. The notch stays hardware black in both themes, as on the desktop. */
+/* Build & Extend Happier (.ed--extensibility): the ladder, tools both ways, event to step, the UI surface map, templates,
+   publishing and the family catalog. Colours come from the page theme tokens (--bg-*, --fg-*, --line*, --fill*, --sun,
+   --azure), so light and dark follow the site theme.
+   The notch stays hardware black in both themes, as on the desktop. */
 
 .ed--extensibility {
   --xm-shell: var(--bg-1);
@@ -25,9 +26,8 @@
 .ed--extensibility .ed-hero__lede code,
 .ed--extensibility .ed-lede code,
 .ed--extensibility .ed-spot__text code,
-.ed--extensibility .ed-qa code,
-.ed--extensibility .xs__text code,
-.ed--extensibility .xs__foot code {
+.ed--extensibility .ed-spot__pts code,
+.ed--extensibility .ed-qa code {
   padding: 1px 6px;
   border-radius: 6px;
   font: 400 0.86em/1.2 var(--mono);
@@ -616,7 +616,541 @@
   }
 }
 
-/* ── 2. Contribution families (#families) ─────────────────────────────────────────────────────────────────────────── */
+/* ── Shared to this page: links under a demo, inline code, the numbered list that picks a panel ────────────────────── */
+.ed--extensibility .xx-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font: 500 14px/1.3 var(--sans);
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ed--extensibility .xx-go:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-2);
+}
+.ed--extensibility :is(.xl__links, .xt__links, .xe__links, .xu__links) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+.ed--extensibility :is(.xl__text, .xl__cli, .xt__facts, .xp__facts, .xu__keys) code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+/* Family keys: the same amber mono chip everywhere on this page */
+.ed--extensibility :is(.xe__keys, .xf__keys) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ed--extensibility :is(.xe__keys, .xf__keys) code {
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font: 400 12px/1.45 var(--mono);
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+/* A list button that picks a panel (ladder rungs, event steps): the families rail's selected look */
+.ed--extensibility :is(.xl__rung, .xe__step) {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg-2);
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.2s, background-color 0.2s, box-shadow 0.2s;
+}
+.ed--extensibility :is(.xl__rung, .xe__step):hover {
+  color: var(--fg);
+  background: var(--fill);
+}
+.ed--extensibility :is(.xl__rung, .xe__step)[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 60%, transparent) inset;
+}
+.ed--extensibility :is(.xl__rung, .xe__step):focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--extensibility :is(.xl__n, .xe__n, .xp__n) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font: 500 12px/1 var(--sans);
+  color: var(--fg-3);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  transition: color 0.2s, background-color 0.2s, box-shadow 0.2s;
+}
+.ed--extensibility :is(.xl__rung, .xe__step)[aria-selected='true'] :is(.xl__n, .xe__n) {
+  color: #1a1408;
+  background: var(--sun);
+  box-shadow: none;
+}
+/* Panels that share one grid cell: the stage keeps its tallest panel's height, so a pick moves nothing */
+.ed--extensibility :is(.xl__stage, .xe__stage) {
+  display: grid;
+  min-width: 0;
+}
+.ed--extensibility :is(.xl__panel, .xe__panel) {
+  grid-area: 1 / 1;
+  min-width: 0;
+  visibility: hidden;
+  opacity: 0;
+}
+.ed--extensibility :is(.xl__panel, .xe__panel)[data-on] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.24s var(--xm-ease);
+}
+
+/* ── 1. Start in Settings, grow into a plugin (#start) ────────────────────────────────────────────────────────────── */
+.ed--extensibility .xl {
+  display: grid;
+  grid-template-columns: minmax(250px, 330px) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: start;
+}
+.ed--extensibility .xl__side {
+  display: grid;
+  gap: 18px;
+}
+.ed--extensibility .xl__rungs {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xl__rt {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.ed--extensibility .xl__rt b {
+  font: 600 15px/1.3 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility .xl__rt small {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+.ed--extensibility .xl__cli {
+  margin: 0;
+  padding: 0 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--fg-3);
+}
+.ed--extensibility .xl__stage {
+  padding: clamp(18px, 2.4vw, 28px);
+}
+.ed--extensibility .xl__panel {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+.ed--extensibility .xl__text {
+  max-width: 62ch;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility .xl__code pre {
+  font-size: 12.5px;
+}
+/* The provider form and the model picker it turns into share one cell */
+.ed--extensibility .xl__try {
+  display: grid;
+}
+.ed--extensibility .xl__try > .aui {
+  grid-area: 1 / 1;
+  transition: opacity 0.28s var(--xm-ease), transform 0.28s var(--xm-ease), visibility 0s;
+}
+.ed--extensibility .xl__picked,
+.ed--extensibility .xl__try[data-picked] .xl__form {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.2s, transform 0.2s, visibility 0s 0.2s;
+}
+.ed--extensibility .xl__try[data-picked] .xl__picked {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+}
+.ed--extensibility .xl__try button.aui-btn {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+.ed--extensibility .xl__try button.aui-btn--primary:hover {
+  opacity: 0.88;
+}
+.ed--extensibility .xl__check {
+  display: grid;
+  flex: none;
+  color: var(--fg);
+}
+
+/* ── 2. Tools both ways (#tools) and 7. Publish (#publish): two stills, side by side ──────────────────────────────── */
+.ed--extensibility :is(.xt__seg, .xu__seg) {
+  display: none;
+}
+.ed--extensibility :is(.xt__pair, .xu__pair) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 2.4vw, 28px);
+}
+.ed--extensibility :is(.xt__card, .xu__card) {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+}
+.ed--extensibility .xu__card {
+  grid-template-rows: auto 1fr auto;
+}
+.ed--extensibility :is(.xt__cap, .xu__cap) {
+  display: grid;
+  gap: 4px;
+  max-width: 52ch;
+}
+.ed--extensibility :is(.xt__cap, .xu__cap) b {
+  font: 600 16px/1.3 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility :is(.xt__cap, .xu__cap) span {
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility :is(.xt__stage, .xu__stage) {
+  display: grid;
+  min-width: 0;
+  padding: clamp(14px, 2vw, 22px);
+  border-radius: 20px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--extensibility :is(.xt__win, .xu__win) {
+  align-self: stretch;
+}
+.ed--extensibility .xt__feed {
+  display: grid;
+  gap: 12px;
+  padding: 4px 2px 0;
+}
+.ed--extensibility .xt__ask {
+  height: 22px;
+}
+.ed--extensibility .xt__more {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px clamp(20px, 3vw, 40px);
+  align-items: start;
+  margin-top: clamp(20px, 2.6vw, 32px);
+}
+.ed--extensibility .xt__code pre {
+  font-size: 12.5px;
+}
+.ed--extensibility :is(.xt__facts, .xp__facts) {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility :is(.xt__facts, .xp__facts) li {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.ed--extensibility :is(.xt__facts, .xp__facts) b {
+  font: 600 14.5px/1.35 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility :is(.xt__facts, .xp__facts) span {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility .xt__links {
+  grid-column: 1 / -1;
+}
+.ed--extensibility .xu__keys {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+.ed--extensibility .xu__links {
+  margin-top: clamp(18px, 2.4vw, 28px);
+}
+/* A plugin's Store kind beside the built-in kinds */
+.ed--extensibility .xu__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 14px 16px 2px;
+}
+.ed--extensibility .xu__tabs span {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--extensibility .xu__tabs span[data-on] {
+  color: var(--fg);
+  background: var(--aui-fill-2);
+}
+.ed--extensibility .xu__win .aui-group__d {
+  margin-top: -2px;
+}
+
+/* ── 3. An event becomes a Workflow step (#events) ────────────────────────────────────────────────────────────────── */
+.ed--extensibility .xe {
+  display: grid;
+  grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: start;
+}
+.ed--extensibility .xe__steps {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* The sequence's thread, behind the step numbers */
+.ed--extensibility .xe__steps::before {
+  content: '';
+  position: absolute;
+  top: 28px;
+  bottom: 28px;
+  left: 27px;
+  width: 1px;
+  background: var(--line-2);
+}
+.ed--extensibility .xe__step {
+  position: relative;
+}
+.ed--extensibility .xe__t {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.ed--extensibility .xe__t b {
+  font: 600 15px/1.3 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility .xe__t small {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility .xe__keys {
+  margin-top: 4px;
+}
+.ed--extensibility .xe__stage {
+  padding: clamp(14px, 2vw, 22px);
+  align-self: center;
+}
+.ed--extensibility .xe__panel {
+  align-self: center;
+}
+.ed--extensibility .xe__rule {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-2);
+}
+.ed--extensibility .xe__rule b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--extensibility .xe__code pre {
+  font-size: 12.5px;
+}
+.ed--extensibility .xe__links {
+  margin-top: clamp(18px, 2.4vw, 28px);
+}
+
+/* ── 5. Projects and templates (#templates) ───────────────────────────────────────────────────────────────────────── */
+.ed--extensibility .xp__cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(14px, 2vw, 24px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xp__card {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 14px;
+  min-width: 0;
+}
+.ed--extensibility .xp__h {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: center;
+  margin: 0;
+}
+.ed--extensibility .xp__n {
+  grid-row: span 2;
+}
+.ed--extensibility .xp__h b {
+  font: 600 15px/1.3 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility .xp__h small {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--extensibility .xp__win .aui-body {
+  gap: 14px;
+  padding: 14px;
+}
+.ed--extensibility .xp__win .aui-acts {
+  flex-wrap: wrap;
+}
+.ed--extensibility .xp__facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px clamp(14px, 2vw, 24px);
+  margin-top: clamp(22px, 2.8vw, 34px);
+}
+.ed--extensibility .xp__facts .xx-go {
+  margin-top: 4px;
+  justify-self: start;
+}
+
+/* ── 6. A DESIGN.md system as tokens (#look, second spotlight) ────────────────────────────────────────────────────── */
+.ed--extensibility .xd .aui-body {
+  gap: 16px;
+}
+.ed--extensibility .xd__block {
+  display: grid;
+  gap: 8px;
+}
+.ed--extensibility .xd__k {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.ed--extensibility .xd code {
+  font: 400 11px/1.3 var(--mono);
+  color: var(--fg-3);
+}
+.ed--extensibility .xd__sw {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.ed--extensibility .xd__sw li {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ed--extensibility .xd__sw i {
+  height: 40px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+}
+.ed--extensibility .xd__sw span {
+  font-size: 12px;
+  font-weight: 500;
+}
+.ed--extensibility .xd__type {
+  display: grid;
+  gap: 6px;
+}
+.ed--extensibility .xd__type li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.ed--extensibility .xd__type span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--extensibility .xd__t1 {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.ed--extensibility .xd__t2 {
+  font-size: 19px;
+  font-weight: 600;
+}
+.ed--extensibility .xd__t3 {
+  font-size: 14px;
+  color: var(--fg-2);
+}
+.ed--extensibility .xd__sp {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+}
+.ed--extensibility .xd__sp li {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+.ed--extensibility .xd__sp i {
+  width: calc(var(--v) * 1px + 4px);
+  height: calc(var(--v) * 1px + 4px);
+  border-radius: 3px;
+  background: color-mix(in srgb, #1f6feb 55%, transparent);
+}
+.ed--extensibility .xd__modes {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ed--extensibility .xd__modes small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* ── 8. Every contribution family (#catalog) ──────────────────────────────────────────────────────────────────────── */
 .ed--extensibility .xf {
   display: grid;
   grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
@@ -625,7 +1159,7 @@
 }
 .ed--extensibility .xf__rail {
   display: grid;
-  gap: 6px;
+  gap: 4px;
   position: sticky;
   top: 88px;
 }
@@ -634,7 +1168,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 11px 14px;
+  padding: 10px 14px;
   border: 0;
   border-radius: 12px;
   font: 500 14px/1.3 var(--sans);
@@ -642,10 +1176,7 @@
   background: transparent;
   text-align: left;
   cursor: pointer;
-  transition:
-    color 0.2s,
-    background-color 0.2s,
-    box-shadow 0.2s;
+  transition: color 0.2s, background-color 0.2s, box-shadow 0.2s;
 }
 .ed--extensibility .xf__tab:hover {
   color: var(--fg);
@@ -682,13 +1213,13 @@
   font-size: 12.5px;
   color: var(--fg-3);
 }
-
 .ed--extensibility .xf__stage {
   min-width: 0;
 }
 .ed--extensibility .xf__panel {
   display: grid;
-  gap: 16px;
+  gap: 14px;
+  justify-items: start;
 }
 .ed--extensibility .xf__panel[hidden] {
   display: none;
@@ -702,45 +1233,48 @@
   line-height: 1.5;
   color: var(--fg-2);
 }
-.ed--extensibility .xf__grid {
+.ed--extensibility .xf__list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 236px), 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: clamp(20px, 2.6vw, 36px);
+  width: 100%;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.ed--extensibility .xf__card {
+.ed--extensibility .xf__row {
   display: grid;
   align-content: start;
-  gap: 8px;
-  padding: 16px 16px 18px;
-  border-radius: 14px;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 0 16px;
+  border-top: 1px solid var(--line);
 }
-.ed--extensibility .xf__card h3 {
+.ed--extensibility .xf__row h3 {
   margin: 0;
   font: 600 15px/1.3 var(--sans);
   color: var(--fg);
-  text-wrap: balance;
 }
-.ed--extensibility .xf__card code {
-  justify-self: start;
-  max-width: 100%;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font: 400 12px/1.45 var(--mono);
-  color: var(--sun-ink);
-  background: color-mix(in srgb, var(--sun) 10%, transparent);
-  overflow-wrap: anywhere;
-}
-.ed--extensibility .xf__card p {
+.ed--extensibility .xf__row p {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--fg-2);
   text-wrap: pretty;
 }
+.ed--extensibility .xf__keys {
+  margin-top: 4px;
+}
 
+/* ── Tablets: one column per demo ─────────────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .ed--extensibility :is(.xl, .xe, .xt__more) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--extensibility .xp__facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 860px) {
   .ed--extensibility .xf {
     grid-template-columns: minmax(0, 1fr);
@@ -769,122 +1303,6 @@
   }
 }
 
-/* ── 3. Spectrum (#spectrum) ──────────────────────────────────────────────────────────────────────────────────────── */
-.ed--extensibility .xs {
-  display: grid;
-  gap: 22px;
-}
-.ed--extensibility .xs__rungs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ed--extensibility .xs__rung {
-  display: grid;
-  grid-template-rows: auto auto 1fr;
-  gap: 12px;
-  min-width: 0;
-  padding: 18px;
-  border-radius: 16px;
-  background: var(--bg-1);
-  box-shadow: 0 0 0 1px var(--line) inset;
-}
-.ed--extensibility .xs__rung:last-child {
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 50%, transparent) inset;
-}
-.ed--extensibility .xs__head {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.ed--extensibility .xs__n {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  font: 600 13px/1 var(--sans);
-  color: var(--fg);
-  background: var(--fill-2);
-}
-.ed--extensibility .xs__rung:last-child .xs__n {
-  color: var(--on-sun, #fff8ee);
-  background: var(--sun);
-}
-.ed--extensibility .xs__head h3 {
-  margin: 2px 0 0;
-  font: 600 17px/1.25 var(--sans);
-  color: var(--fg);
-}
-.ed--extensibility .xs__effort {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: var(--fg-3);
-}
-.ed--extensibility .xs__text {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--fg-2);
-  text-wrap: pretty;
-}
-.ed--extensibility .xs__code {
-  /* Fill the rung's last row so a short snippet in a tall row reads as a full panel, not a gap above it. */
-  align-self: stretch;
-  box-shadow: 0 0 0 1px var(--line-2) inset;
-}
-.ed--extensibility .xs__code .ed-code__bar span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ed--extensibility .xs__code pre {
-  padding: 14px 16px 16px;
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-.ed--extensibility .xs__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 24px;
-  padding: 16px 18px;
-  border-radius: 14px;
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--line) inset;
-}
-.ed--extensibility .xs__foot p {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--fg-2);
-}
-.ed--extensibility .xs__links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-}
-.ed--extensibility .xs__links a {
-  font-weight: 500;
-  color: var(--fg);
-  text-decoration: none;
-}
-.ed--extensibility .xs__links a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-@media (max-width: 760px) {
-  .ed--extensibility .xs__rungs {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .ed--extensibility .xm__panel[data-on],
   .ed--extensibility .xf__panel[data-on] {
@@ -892,27 +1310,82 @@
   }
   .ed--extensibility .xm__hot,
   .ed--extensibility .xm__hot::after,
-  .ed--extensibility .xm__wire {
+  .ed--extensibility .xm__wire,
+  .ed--extensibility .xl__try > .aui,
+  .ed--extensibility :is(.xl__panel, .xe__panel)[data-on] {
     transition: none;
   }
 }
 
 /* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #start: pick how far you go. The rungs become one swipeable row; the stage keeps each rung's sentence and sample (a long
+     sample scrolls in its own box); the CLI line returns on wider screens.
+   #tools and #publish: a segmented control picks one of the two stills; the script, facts and second caption line return
+     on wider screens.
+   #events: the four steps stay a vertical sequence; the stage under it shows the chosen step.
    #surface-map: tap a region of the app to see what a plugin adds there. The map, the regions (one swipeable row) and each
-   region's sentence and code stay (a long sample scrolls in its own box); its bullet list and the key chips (the code
-   names them) return on wider screens.
-   #families: what a plugin can contribute, family by family. Each card keeps its name and key, two to a row; its sentence
-   returns on wider screens.
-   #spectrum: four ways to extend Happier, from a Markdown file to a full plugin. Each rung keeps its effort and sentence;
-   the code samples (cut off at this width) and the CLI line under them return on wider screens; the three links stay. */
+     region's sentence and code stay; its bullet list and the key chips (the code names them) return on wider screens.
+   #templates: the three states swipe sideways; each fact keeps its name and link.
+   #catalog: each family keeps its name and first key, two to a row; its sentence returns on wider screens. */
 @media (max-width: 720px) {
   .ed--extensibility .xm__rail-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
   .ed--extensibility .xm__rail-tabs::-webkit-scrollbar { display: none; }
   .ed--extensibility .xm__chip { flex: none; scroll-snap-align: start; }
   .ed--extensibility .xm__adds, .ed--extensibility .xm__keys { display: none; }
   .ed--extensibility .xm__code pre { max-height: 220px; overflow: auto; }
-  .ed--extensibility .xf__card p { display: none; }
-  .ed--extensibility .xf__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .ed--extensibility .xf__card { gap: 6px; padding: 12px; }
-  .ed--extensibility .xs__code, .ed--extensibility .xs__foot > p:not(.xs__links) { display: none; }
+  .ed--extensibility .xm__hint { font-size: 12.5px; }
+  .ed--extensibility .xm__hint-more, .ed--extensibility .xt__feed .aui-say { display: none; }
+
+  .ed--extensibility .xl { gap: 14px; }
+  .ed--extensibility .xl__side { gap: 0; }
+  .ed--extensibility .xl__rungs { display: flex; gap: 8px; margin-inline: -20px; padding: 0 20px 2px; overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 20px; scrollbar-width: none; }
+  .ed--extensibility .xl__rungs::-webkit-scrollbar { display: none; }
+  .ed--extensibility .xl__rungs > li { flex: none; scroll-snap-align: start; }
+  .ed--extensibility .xl__rung { align-items: center; gap: 8px; padding: 6px 14px 6px 6px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
+  .ed--extensibility .xl__n { width: 24px; height: 24px; }
+  .ed--extensibility .xl__rt { padding: 0; }
+  .ed--extensibility .xl__rt b { font-size: 14px; font-weight: 500; }
+  .ed--extensibility .xl__rt small, .ed--extensibility .xl__cli { display: none; }
+  .ed--extensibility .xl__stage { padding: 14px; }
+  .ed--extensibility .xl__panel { gap: 14px; }
+  .ed--extensibility .xl__text { font-size: 15px; }
+  .ed--extensibility .xl__code pre { max-height: 220px; overflow: auto; font-size: 12px; }
+  .ed--extensibility .xl__try .aui-body { gap: 12px; padding: 14px; }
+  .ed--extensibility .xl__try .aui-group__t { display: none; }
+
+  .ed--extensibility :is(.xt__seg, .xu__seg) { display: inline-flex; margin-bottom: 14px; }
+  .ed--extensibility :is(.xt__pair, .xu__pair) { grid-template-columns: minmax(0, 1fr); }
+  .ed--extensibility :is(.xt__card, .xu__card) { grid-area: 1 / 1; visibility: hidden; }
+  .ed--extensibility :is(.xt__card, .xu__card)[data-on] { visibility: visible; }
+  .ed--extensibility :is(.xt__cap, .xu__cap) b, .ed--extensibility .xu__keys { display: none; }
+  .ed--extensibility :is(.xt__stage, .xu__stage) { padding: 10px; border-radius: 16px; }
+  .ed--extensibility .xt__more { display: block; margin-top: 16px; }
+  .ed--extensibility .xt__code, .ed--extensibility .xt__facts { display: none; }
+  .ed--extensibility .xu__links { margin-top: 16px; }
+
+  .ed--extensibility .xe { gap: 12px; }
+  .ed--extensibility .xe__steps { gap: 2px; }
+  .ed--extensibility .xe__steps::before { top: 22px; bottom: 22px; left: 22px; }
+  .ed--extensibility .xe__step { gap: 10px; padding: 8px 10px; }
+  .ed--extensibility .xe__n { width: 24px; height: 24px; }
+  .ed--extensibility .xe__t small { font-size: 13px; min-height: calc(1.5em * 3); }
+  .ed--extensibility .xe__step:not([aria-selected='true']) small { display: none; }
+  .ed--extensibility .xe__keys { display: none; }
+  .ed--extensibility .xe__stage { padding: 10px; }
+  .ed--extensibility .xe__code pre { max-height: 240px; overflow: auto; font-size: 12px; }
+  .ed--extensibility .xe__links { margin-top: 16px; }
+
+  .ed--extensibility .xp__cards { display: flex; gap: 12px; margin-inline: -20px; padding: 0 20px 4px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 20px; scrollbar-width: none; }
+  .ed--extensibility .xp__cards::-webkit-scrollbar { display: none; }
+  .ed--extensibility .xp__card { flex: 0 0 84%; scroll-snap-align: start; }
+  .ed--extensibility .xp__facts { gap: 10px; margin-top: 18px; }
+  .ed--extensibility .xp__facts li { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+  .ed--extensibility .xp__facts span { display: none; }
+  .ed--extensibility .xp__facts .xx-go { margin: 0; }
+
+  .ed--extensibility .xd__sw code { display: none; }
+  .ed--extensibility .xf__row p, .ed--extensibility .xf__keys code + code { display: none; }
+  .ed--extensibility .xf__list { column-gap: 12px; }
+  .ed--extensibility .xf__row { padding: 10px 0 12px; }
+  .ed--extensibility .xf__row h3 { font-size: 14px; }
 }

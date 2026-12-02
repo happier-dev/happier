@@ -74,6 +74,16 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     facts: 'What it installs',
   },
   {
+    id: 'designSystem',
+    label: 'Design systems',
+    one: 'Design system',
+    hint: 'DESIGN.md systems for Happier Design',
+    icon: 'markdown',
+    desc: 'Browse design systems from your registries.',
+    inApp:
+      'Design systems come from DESIGN.md catalogs such as Open Design and Awesome Design MD, or any you add. Pick one and Happier Design reads its colors, type and spacing for your project.',
+  },
+  {
     id: 'starter',
     label: 'Starters',
     one: 'Starter',
