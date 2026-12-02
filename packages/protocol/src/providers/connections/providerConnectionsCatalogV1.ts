@@ -12,6 +12,7 @@ import { addProviderConnectionV1, addOrUpdateProviderManualModelV1, bindProvider
 import { readOwnRecordValue } from '../ownRecordValue.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../../account/settings/accountSettingsLegacyCleanup.js';
 
 export { listProviderConnectionsCatalogSavedSecretRefsV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1 } from './connectionRowsV1.js';
@@ -213,12 +214,19 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
     if (retained.status !== 'ready') return retained.status === 'partial'
       ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
-    const receipt = await transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version });
-    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    if (receipt.status === 'settings-conflict') return { status: 'unavailable', reason: 'source-version-conflict' };
-    catalog = receipt.status === 'updated'
-      ? { status: 'ready', revision: receipt.revision, catalog: retained.catalog }
-      : await readCatalog(input);
+    const sourceVersion = source.version;
+    const initialized = await resolveCatalogRowInitializationV1({
+      initialize: () => transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
+      onUpdated: revision => ({ status: 'ready' as const, revision, catalog: retained.catalog }),
+      reread: () => readCatalog(input),
+      isAborted: () => Boolean(input.signal?.aborted),
+      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+      onSettingsConflict: () => ({ status: 'unavailable' as const, reason: 'source-version-conflict' as const }),
+    });
+    if (initialized.status === 'reread' && initialized.threw) {
+      return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
+    }
+    catalog = initialized.value;
   }
   if (catalog.status !== 'ready') return catalog;
   if (!source && transfer.needsSourceCleanup?.() === false) {

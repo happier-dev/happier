@@ -3,6 +3,7 @@ export { ConnectedMetadataCleanupV1Schema } from "./connectedAccountPresentation
 export type { ConnectedMetadataCleanupV1 } from "./connectedAccountPresentationSchemasV1.js";
 import * as z from '../zodRuntimePolicy.js';
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
 import { type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1, type ConnectedPresentationCatalogSnapshotV1, type ConnectedAcknowledgementsCatalogSnapshotV1, type LegacyConnectedMetadataInventoryV1, type ConnectedPresentationRowReadResponseV1Schema, type ConnectedAcknowledgementsRowReadResponseV1Schema, type ConnectedMetadataRowMutationResponseV1Schema, openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, type ConnectedMetadataDiagnosticV1 } from './connectedAccountPresentationRowsV1.js';
 
@@ -127,56 +128,54 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     let acknowledgementFailure: string | undefined;
     const initializePresentation = missingPresentation && presentationDiagnostics.length === 0;
     const initializeAcknowledgements = missingAcknowledgements && acknowledgementDiagnostics.length === 0;
-    const [presentationInit, acknowledgementInit] = await Promise.all([
+    const [presentationOutcome, acknowledgementOutcome] = await Promise.all([
         initializePresentation
-            ? transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version })
-                .then(receipt => ({ ok: true as const, receipt }), () => ({ ok: false as const }))
+            ? resolveCatalogRowInitializationV1({
+                initialize: () => transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+                onUpdated: revision => ({ status: 'ready' as const, entries: retained.presentation.entries, revision, diagnostics: [] as const }),
+                reread: async () => (await readRows(input, { acknowledgements: rows.acknowledgements })).presentation,
+                isAborted: () => Boolean(input.signal?.aborted),
+                onAborted: () => ({ status: 'transport-unavailable' as const, reason: 'cancelled' }),
+            })
             : Promise.resolve(null),
         initializeAcknowledgements
-            ? transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version })
-                .then(receipt => ({ ok: true as const, receipt }), () => ({ ok: false as const }))
+            ? resolveCatalogRowInitializationV1({
+                initialize: () => transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+                onUpdated: revision => ({ status: 'ready' as const, entries: retained.acknowledgements.entries, revision, diagnostics: [] as const }),
+                reread: async () => (await readRows(input, { presentation: rows.presentation })).acknowledgements,
+                isAborted: () => Boolean(input.signal?.aborted),
+                onAborted: () => ({ status: 'transport-unavailable' as const, reason: 'cancelled' }),
+            })
             : Promise.resolve(null),
     ]);
     if (input.signal?.aborted) return unavailable('cancelled');
     let presentationUpdated = false;
     let acknowledgementUpdated = false;
-    if (presentationInit) {
-        if (!presentationInit.ok) presentationFailure = 'unreachable';
-        else if (presentationInit.receipt.status === 'updated') {
+    if (presentationOutcome) {
+        if (presentationOutcome.status === 'initialized') {
             presentationUpdated = true;
-            catalog = {
-                ...catalog,
-                presentation: { status: 'ready', entries: retained.presentation.entries, revision: presentationInit.receipt.revision, diagnostics: [] },
-            };
-        } else if (presentationInit.receipt.status !== 'conflict') {
-            presentationFailure = presentationInit.receipt.status === 'settings-conflict' ? 'source-version-conflict' : presentationInit.receipt.status;
+            catalog = { ...catalog, presentation: presentationOutcome.value };
+        } else {
+            if (presentationOutcome.threw) presentationFailure = 'unreachable';
+            else if (presentationOutcome.receipt && presentationOutcome.receipt.status !== 'conflict') {
+                presentationFailure = presentationOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : presentationOutcome.receipt.status;
+            }
+            rows = { ...rows, presentation: presentationOutcome.value };
+            catalog = { ...catalog, presentation: presentationSnapshot(input, presentationOutcome.value) };
         }
     }
-    if (acknowledgementInit) {
-        if (!acknowledgementInit.ok) acknowledgementFailure = 'unreachable';
-        else if (acknowledgementInit.receipt.status === 'updated') {
+    if (acknowledgementOutcome) {
+        if (acknowledgementOutcome.status === 'initialized') {
             acknowledgementUpdated = true;
-            catalog = {
-                ...catalog,
-                acknowledgements: { status: 'ready', entries: retained.acknowledgements.entries, revision: acknowledgementInit.receipt.revision, diagnostics: [] },
-            };
-        } else if (acknowledgementInit.receipt.status !== 'conflict') {
-            acknowledgementFailure = acknowledgementInit.receipt.status === 'settings-conflict' ? 'source-version-conflict' : acknowledgementInit.receipt.status;
+            catalog = { ...catalog, acknowledgements: acknowledgementOutcome.value };
+        } else {
+            if (acknowledgementOutcome.threw) acknowledgementFailure = 'unreachable';
+            else if (acknowledgementOutcome.receipt && acknowledgementOutcome.receipt.status !== 'conflict') {
+                acknowledgementFailure = acknowledgementOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : acknowledgementOutcome.receipt.status;
+            }
+            rows = { ...rows, acknowledgements: acknowledgementOutcome.value };
+            catalog = { ...catalog, acknowledgements: acknowledgementSnapshot(input, acknowledgementOutcome.value) };
         }
-    }
-    const rereadPresentation = initializePresentation && !presentationUpdated;
-    const rereadAcknowledgements = initializeAcknowledgements && !acknowledgementUpdated;
-    if (rereadPresentation || rereadAcknowledgements) {
-        // Confirm only unacknowledged writes (conflict or transport uncertainty).
-        rows = await readRows(input, {
-            ...(rereadPresentation ? {} : { presentation: rows.presentation }),
-            ...(rereadAcknowledgements ? {} : { acknowledgements: rows.acknowledgements }),
-        });
-        if (input.signal?.aborted) return unavailable('cancelled');
-        catalog = {
-            presentation: rereadPresentation ? presentationSnapshot(input, rows.presentation) : catalog.presentation,
-            acknowledgements: rereadAcknowledgements ? acknowledgementSnapshot(input, rows.acknowledgements) : catalog.acknowledgements,
-        };
     }
     if (missingPresentation && !presentationUpdated && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
         diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }] } };

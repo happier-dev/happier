@@ -456,4 +456,49 @@ describe('MCP catalog row authority', () => {
       target: { t: 'allMachines' }, createdAt: 1, updatedAt: 2,
     }]);
   });
+
+  it('publishes acknowledged initialization without re-reading while keeping conflict winner readback', async () => {
+    let reads = 0;
+    let writes = 0;
+    const initialized = await loadMcpServerCatalogV1({
+      mode: 'plain',
+      material: null,
+      readRow: async () => {
+        reads++;
+        if (reads > 1) throw new Error('must not re-read acknowledged MCP initialization write');
+        return { status: 'absent' };
+      },
+      transfer: {
+        readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
+        initializeCatalog: async () => {
+          writes++;
+          return { status: 'updated', revision: 1, cursor: 1 };
+        },
+        replaceSource: async () => ({ status: 'applied', settingsVersion: 2 }),
+        normalizeHistory: async () => ({ status: 'complete' }),
+      },
+    });
+    expect(initialized).toMatchObject({ status: 'ready', authority: 'active', revision: 1, catalog: { v: 1, servers: [], bindings: [] } });
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+
+    // Conflict still re-reads the concurrent winner.
+    let conflictReads = 0;
+    const winner = await loadMcpServerCatalogV1({
+      mode: 'plain',
+      material: null,
+      readRow: async () => {
+        conflictReads++;
+        return conflictReads === 1
+          ? { status: 'absent' }
+          : { status: 'present', revision: 4, content: { t: 'plain', v: catalog } };
+      },
+      transfer: {
+        readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
+        initializeCatalog: async () => ({ status: 'conflict', revision: 4 }),
+      },
+    });
+    expect(winner).toMatchObject({ status: 'ready', authority: 'active', revision: 4, catalog });
+    expect(conflictReads).toBe(2);
+  });
 });

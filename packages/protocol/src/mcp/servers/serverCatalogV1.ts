@@ -5,6 +5,7 @@ export { McpServerCatalogMutationV1Schema, McpServerCatalogSnapshotV1Schema } fr
 export type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerCatalogUnavailableReasonV1, McpServerCatalogSourceCleanupV1,
   McpServerCatalogScopeV1, McpServerCatalogMutationResponseV1 } from "./catalogSchemasV1.js";
 import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
 import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
 import { isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
 import { applyReachRulesChangeV1, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
@@ -288,10 +289,15 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
       if (typeof source.raw.mcpServersStrictMode !== 'boolean') return { status: 'unavailable', reason: 'source-version-conflict' };
     }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    let receipt: McpServerCatalogRowMutationResponseV1 | undefined;
-    try { receipt = await transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version }); }
-    catch { /* A lost receipt needs actual authority readback, not another initialization. */ }
-    catalog = await readDestination(input);
+    const initialized = await resolveCatalogRowInitializationV1({
+      initialize: () => transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+      onUpdated: revision => ({ status: 'ready' as const, catalog: retained.catalog, authority: 'active' as const, revision, diagnostics: [] as const }),
+      reread: () => readDestination(input),
+      isAborted: () => Boolean(input.signal?.aborted),
+      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+    });
+    catalog = initialized.value;
+    const receipt = initialized.receipt;
     if (catalog.status === 'absent') return { status: 'unavailable', reason: receipt?.status === 'settings-conflict' ? 'source-version-conflict' : 'authority-not-confirmed' };
     if (catalog.status !== 'ready') return catalog;
     await input.onReadyBeforeCleanup?.(catalog);

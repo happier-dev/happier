@@ -1,5 +1,6 @@
 import { deriveSettingsSecretsKeySetV1, decryptSecretValueWithKeysV1 } from '../../crypto/settingsSecretStringsV1.js';
 import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { resolveCatalogRowInitializationV1 } from './catalogRowInitialization.js';
 import { deriveSavedSecretImportResourceIdV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -126,13 +127,16 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
       if (prepared.status === 'unavailable') return prepared;
       if (prepared.status === 'partial') return { status: 'partial', channels: prepared.record.channels,
         revision: 'absent', diagnostics: prepared.diagnostics };
-      let sourceConflict = false;
-      try {
-        const receipt = await transfer.initializeRecord({ record: prepared.record, signingSecrets: prepared.signingSecrets,
-          expectedRevision: 'absent', sourceSettingsVersion: source.version });
-        sourceConflict = receipt.status === 'settings-conflict';
-      } catch { /* Unknown outcomes are read back, never blindly replayed. */ }
-      catalog = await readCatalog(input);
+      const initialized = await resolveCatalogRowInitializationV1({
+        initialize: () => transfer.initializeRecord({ record: prepared.record, signingSecrets: prepared.signingSecrets,
+          expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+        onUpdated: revision => ({ status: 'ready' as const, channels: prepared.record.channels, revision, diagnostics: [] as const }),
+        reread: () => readCatalog(input),
+        isAborted: () => Boolean(input.signal?.aborted),
+        onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+      });
+      const sourceConflict = initialized.status === 'reread' && initialized.receipt?.status === 'settings-conflict';
+      catalog = initialized.value;
       if (catalog.status === 'absent') return { status: 'unavailable', reason: sourceConflict ? 'source-version-conflict' : 'authority-not-confirmed' };
       if (catalog.status !== 'ready') return catalog;
       await input.onReadyBeforeCleanup?.(catalog);

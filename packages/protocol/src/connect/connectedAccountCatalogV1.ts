@@ -1,5 +1,6 @@
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import type { AgentConnectedAccountPurposeMigrationDescriptor } from '../account/settings/connectedServicesSettings.js';
+import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
 import type { ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
 export { ConnectedAccountCatalogUnavailableReasonV1Schema, type ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
@@ -137,13 +138,15 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
       record = { key: 'purposes', value: migrated.purposeBindings };
     }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    let receipt: ConnectedAccountCatalogRowMutationResponseV1 | undefined;
-    try { receipt = await input.transfer.initializeRecord({ record, expectedRevision: 'absent', sourceSettingsVersion: source.version }); }
-    catch { /* Ambiguous transport outcome is decided by the actual row read below. */ }
-    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    destination = receipt?.status === 'updated'
-      ? { status: 'ready', record, revision: receipt.revision }
-      : await readDestination(input);
+    const initialized = await resolveCatalogRowInitializationV1({
+      initialize: () => input.transfer!.initializeRecord({ record, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+      onUpdated: revision => ({ status: 'ready' as const, record, revision }),
+      reread: () => readDestination(input),
+      isAborted: () => Boolean(input.signal?.aborted),
+      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+    });
+    destination = initialized.value;
+    const receipt = initialized.receipt;
     if (destination.status === 'unavailable' || destination.status === 'partial') return destination;
     if (destination.status === 'absent') return { status: 'unavailable', reason: receipt?.status === 'settings-conflict'
       ? 'source-version-conflict' : receipt && receipt.status !== 'updated' && receipt.status !== 'conflict' ? receipt.status : 'authority-not-confirmed' };

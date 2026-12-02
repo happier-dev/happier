@@ -153,4 +153,50 @@ describe('notification channel catalog', () => {
     expect(await loadNotificationChannelCatalogV1({ mode: 'plain', material: null,
       readRow: async () => { throw refused; } })).toEqual({ status: 'unavailable', reason: 'unauthorized' });
   });
+
+  it('publishes acknowledged initialization without re-reading while keeping conflict winner readback', async () => {
+    let reads = 0;
+    let writes = 0;
+    const initialized = await loadNotificationChannelCatalogV1({
+      mode: 'plain',
+      material: null,
+      readRow: async () => {
+        reads++;
+        if (reads > 1) throw new Error('must not re-read acknowledged notification channel initialization write');
+        return { status: 'absent' };
+      },
+      transfer: {
+        accountId: 'owner',
+        readSourceSnapshot: async () => ({ raw: { notificationChannelsV1: [] }, version: 7 }),
+        initializeRecord: async () => {
+          writes++;
+          return { status: 'updated', revision: 2 };
+        },
+        replaceSource: async () => ({ status: 'applied', settingsVersion: 8 }),
+        normalizeHistory: async () => ({ status: 'complete' }),
+      },
+    });
+    expect(initialized).toMatchObject({ status: 'ready', revision: 2, channels: [] });
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+
+    let conflictReads = 0;
+    const winner = await loadNotificationChannelCatalogV1({
+      mode: 'plain',
+      material: null,
+      readRow: async () => {
+        conflictReads++;
+        return conflictReads === 1
+          ? { status: 'absent' }
+          : { status: 'present', revision: 5, content: { t: 'plain', v: { v: 1, channels: [] } } };
+      },
+      transfer: {
+        accountId: 'owner',
+        readSourceSnapshot: async () => ({ raw: { notificationChannelsV1: [] }, version: 7 }),
+        initializeRecord: async () => ({ status: 'conflict', revision: 5 }),
+      },
+    });
+    expect(winner).toMatchObject({ status: 'ready', revision: 5, channels: [] });
+    expect(conflictReads).toBe(2);
+  });
 });
