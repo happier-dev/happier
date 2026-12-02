@@ -3897,6 +3897,14 @@ export function useAutomationDefinitionNextCursor(enabled = true): string | null
   return getStorage()((state) => enabled ? state.automationDefinitionNextCursor : null);
 }
 
+/** Definitions named by the consuming window; other catalog rows do not invalidate that window. */
+export function useAutomationDefinitionsById(automationIds: readonly string[]): Readonly<Record<string, AutomationDefinition>> {
+  return getStorage()(useShallow((state) => Object.fromEntries(automationIds.flatMap(id => {
+    const definition = state.automations[id];
+    return definition ? [[id, definition] as const] : [];
+  }))), { automations: automationIds });
+}
+
 export function useEnabledAutomationsCountForSession(
   sessionId: string | null | undefined,
   options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},

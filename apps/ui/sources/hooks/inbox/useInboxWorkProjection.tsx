@@ -6,7 +6,7 @@ import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/or
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
-import { buildInboxSessionPresentation, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
@@ -52,8 +52,20 @@ const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean) {
     const { overview } = useActivityOverview();
-    // Request details and row lookups read the live source (transcripts move without moving the overview).
-    const source = useActivityAttentionSource({ changeDetection: 'identity' });
+    const detailAddresses = React.useMemo(() => overview.candidates.flatMap(candidate => {
+        const serverId = candidate.address?.serverId ?? candidate.serverId;
+        if (!serverId) return [];
+        const addresses: SessionAddress[] = [];
+        if (inboxSessionCandidateNeedsRequestDetails(candidate)) {
+            addresses.push({ serverId, sessionId: candidate.sessionId });
+        }
+        const managerSessionId = readSessionManagerSessionIdV1(candidate.presentationSource?.relations ?? candidate.session);
+        if (managerSessionId) addresses.push({ serverId, sessionId: managerSessionId });
+        return addresses;
+    }), [overview.candidates]);
+    // Only request rows and worker headlines consume transcript details. The Activity source owns
+    // address admission and keeps unrelated transcript arrivals outside this projection.
+    const source = useActivityAttentionSource({ detailAddresses });
     // Grouping lists every open request: the full Inbox census while this projection is mounted.
     useInboxArtifactRowDemand();
     const openApprovalEntries = storage(state => state.artifactListedOpenApprovals);

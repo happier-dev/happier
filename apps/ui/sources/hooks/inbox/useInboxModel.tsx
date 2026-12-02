@@ -34,7 +34,7 @@ import {
 import type { InboxActionOperationEntry } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
-import { useActiveServerAccountScopeLifetime, useAutomationCatalogRead, useFriendsLoaded, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useAutomationCatalogRead, useAutomationDefinitionsById, useFriendsLoaded, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 
@@ -279,8 +279,11 @@ function useCreateInboxModel(
     const approvalSourceDisplayNames = React.useMemo(() => new Map(approvalSourceAddresses.map((address, index) =>
         [address.artifactId, isRecordingVisible(address) ? approvalSourceTitles[index] ?? null : null] as const)),
         [approvalSourceAddresses, approvalSourceTitles, isRecordingVisible]);
-    const automations = storage((state) => state.automations);
     const automationDefinitionsAreCurrent = selectActiveServerAccountScopeForServer(profileScope, automationAttention.serverId) !== null;
+    const automationIds = React.useMemo(() => automationDefinitionsAreCurrent
+        ? [...new Set(automationRuns.flatMap(row => row.automation ? [row.automation.automationId] : []))]
+        : [], [automationRuns, automationDefinitionsAreCurrent]);
+    const automations = useAutomationDefinitionsById(automationIds);
     useAutomationCatalogRead(automationDefinitionsAreCurrent && automationRuns.length > 0, automationAttention.serverId);
     const workflowRefs = React.useMemo(() => automationDefinitionsAreCurrent
         ? [...new Set(automationRuns.flatMap(row => {

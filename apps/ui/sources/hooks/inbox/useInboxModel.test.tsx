@@ -82,6 +82,9 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { InboxPluginSessionLines } from '@/components/inbox/InboxPluginSessionLines';
 import { InboxContent } from '@/components/inbox/InboxContent';
 import { InboxDismissRowMenu } from '@/components/inbox/InboxRowMenu';
+import * as inboxItemProjection from '@/components/inbox/inboxItems';
+import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -160,6 +163,12 @@ function readInbox(accountId = 'account-a') {
 function Probe(): null {
     model = useInboxModel();
     executionRunCount = useInboxExecutionRunCount();
+    return null;
+}
+
+function CountInboxRenders({ onRender }: Readonly<{ onRender: () => void }>): null {
+    useInboxModel();
+    onRender();
     return null;
 }
 
@@ -571,6 +580,32 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); actionOperationStore.reset(); }
     });
 
+    it('does not revisit requested Activity detail addresses for unrelated transcript changes and follows requested content', async () => {
+        const serverId = appliedSnapshot().serverId;
+        const session = createSessionFixture({ id: 'keyed-detail', serverId });
+        const transcript = createSessionMessagesFixture({ isLoaded: true, messagesVersion: 1 });
+        storage.setState({ sessions: { [session.id]: session }, sessionMessages: { [session.id]: transcript } });
+        let addressReads = 0;
+        const address = { serverId, sessionId: session.id };
+        Object.defineProperty(address, 'sessionId', { get: () => { addressReads++; return session.id; } });
+        const detailAddresses = [address];
+        const hook = await renderHook(() => useActivityAttentionSource({ detailAddresses }));
+        try {
+            expect(hook.getCurrent().sessionMessagesById?.[session.id]).toBe(transcript);
+            const source = hook.getCurrent();
+            addressReads = 0;
+            await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages,
+                unrelated: createSessionMessagesFixture({ messagesVersion: 2 }),
+            } })));
+            expect(hook.getCurrent()).toBe(source);
+            expect(addressReads).toBe(0);
+            const updated = { ...transcript, messagesVersion: 2 };
+            await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages, [session.id]: updated } })));
+            expect(hook.getCurrent().sessionMessagesById?.[session.id]).toBe(updated);
+            expect(addressReads).toBeGreaterThan(0);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps a list-only lead title current and private without reading transcript bodies on unrelated arrivals', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;
@@ -583,18 +618,22 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 [lead.id]: lead,
                 [worker.id]: createSessionListRenderableSessionFixture({ ...worker, hasPendingPermissionRequests: true }),
             } }, ordinarySessionListMembershipByServerId: { [serverId]: [lead.id, worker.id] } });
-        const screen = await renderModel(<MountedInboxContent />);
+        const renders = vi.fn();
+        const screen = await renderModel(<><MountedInboxContent /><CountInboxRenders onRender={renders} /></>);
         try {
             await vi.waitFor(() => expect(model?.items.find(item => item.focus.id === worker.id)?.reportsTo)
                 .toEqual({ address: { serverId, sessionId: lead.id }, title: 'Payments rollout' }));
             expect(screen.getTextContent()).toContain('Reports to Payments rollout');
             const row = model!.items.find(item => item.focus.id === worker.id);
+            const projectItems = vi.spyOn(inboxItemProjection, 'buildInboxItems');
+            renders.mockClear();
             let bodyReads = 0;
             const messages = Array.from({ length: 1_000 }, (_, index): import('@happier-dev/session-core/raw').NormalizedMessage => ({
                 id: `unrelated-${index}`, seq: index + 1, localId: null, createdAt: index + 1, role: 'user', isSidechain: false,
                 content: { type: 'text', text: 'Unrelated work' },
             }));
             await act(async () => { storage.getState().applyMessages('unrelated-session', messages); });
+            expect(projectItems).not.toHaveBeenCalled();
             const transcript = storage.getState().sessionMessages['unrelated-session']!;
             for (const message of Object.values(transcript.messagesById)) {
                 const kind = message.kind;
@@ -606,6 +645,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             } })));
             expect(model!.items.find(item => item.focus.id === worker.id)).toBe(row);
             expect(bodyReads).toBe(0);
+            expect(projectItems).not.toHaveBeenCalled();
+            expect(renders).not.toHaveBeenCalled();
             const appearanceKey = buildSessionOrganizationSessionKey(serverId, worker.id);
             await act(async () => { storage.getState().setSessionAppearanceOptimistic(serverId, worker.id, {
                 sessionId: worker.id, display: { t: 'plain', v: { color: { kind: 'accent', key: 'purple' } } },
@@ -613,6 +654,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             }); });
             await vi.waitFor(() => expect(model?.sessionPresentation.sessionsNeedingAttention.find(entry => entry.candidate.sessionId === worker.id)?.appearanceColor)
                 .toEqual({ kind: 'accent', key: 'purple' }));
+            expect(projectItems).toHaveBeenCalled();
+            projectItems.mockRestore();
             expect(model?.items.find(item => item.focus.id === worker.id)).toHaveProperty('appearanceColor', { kind: 'accent', key: 'purple' });
             expect(storage.getState().sessionOrganizationAppearancesBySessionKey[appearanceKey]).toBeDefined();
             await act(async () => { storage.getState().setSessionAppearanceOptimistic(serverId, worker.id, null); });
@@ -2492,13 +2535,24 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         // mounting another real consumer must not consume a one-shot fixture.
         automationBoundary.request.mockImplementation(async () => Response.json({ runs: needsAttention ? [run] : [], nextCursor: null }));
         const opened = vi.fn();
-        const screen = await renderModel(<BriefRows onOpen={opened} />);
+        const renders = vi.fn();
+        const screen = await renderModel(<><BriefRows onOpen={opened} /><CountInboxRenders onRender={renders} /></>);
         expect(model?.automationAttentionItems).toEqual([expect.objectContaining({
             key: 'automation-run:pre-session', title: automation.name, run: expect.objectContaining({ producedSessionId: null }),
             route: expect.stringMatching(/^\/workflows\/runs\/pre-session\?target=occurrence&automationId=automation-1&serverId=/),
         })]);
         expect(model?.hasPrimaryAttention).toBe(true);
         expect(screen.findAllByType(Item).map(item => item.props.title)).toEqual([automation.name]);
+        const projectItems = vi.spyOn(inboxItemProjection, 'buildInboxItems');
+        const automationItems = model!.automationAttentionItems;
+        renders.mockClear();
+        await act(async () => { storage.setState(state => ({ automations: { ...state.automations,
+            unrelated: { ...automation, id: 'unrelated', name: 'Unrelated automation' },
+        } })); });
+        expect(model!.automationAttentionItems).toBe(automationItems);
+        expect(projectItems).not.toHaveBeenCalled();
+        expect(renders).not.toHaveBeenCalled();
+        projectItems.mockRestore();
         await screen.pressByTestIdAsync('voice-brief.item.automation-run:pre-session');
         expect(opened.mock.lastCall?.[0].destination).toEqual({ kind: 'automation', route: model?.automationAttentionItems[0]?.route });
         await act(async () => { storage.setState({ automations: { [automation.id]: { ...automation, name: 'Morning dependency check' } } }); });
@@ -2597,7 +2651,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 .find(row => row.id === 'ready-work-0')?.revision).toBe(runs[0]!.revision));
             expect(membershipRenders).toBe(0);
             runs = [createWorkflowRunSummaryFixture({ id: 'different-work', state: 'interrupted' })];
-            await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:ready-work-0']); });
+            // Replacing the complete window is a structural change, not a change to just ready-work-0.
+            await act(async () => { publishHomeAccountChange(serverId); });
             await vi.waitFor(() => expect(membership!.members.map(member => member.ref.qualifiedId.id)).toEqual(['different-work']));
             expect(membershipRenders).toBeGreaterThan(0);
             expect(rows).not.toHaveBeenCalled();

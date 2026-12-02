@@ -60,6 +60,16 @@ export function classifyInboxSessionCandidate(
     });
 }
 
+/** The request-detail demand shared by Inbox's source and its presentation. */
+export function inboxSessionCandidateNeedsRequestDetails(
+    candidate: SessionActivityAttention,
+    classification: InboxSessionCandidateClassification = classifyInboxSessionCandidate(candidate),
+): boolean {
+    return classification.section === 'needs_attention'
+        && isSessionAwarenessContentReadableV1(candidate.awareness.encryption)
+        && candidate.personalAttention.reasons.some(reason => reason === 'permission_required' || reason === 'user_action_required');
+}
+
 /**
  * Inbox is a presentation of the canonical Activity projection. It chooses a
  * section and builds action targets, but never decides whether attention exists.
@@ -93,7 +103,7 @@ export function buildInboxSessionPresentation(params: Readonly<{
             // Missing exact-Home data must not fall back to the ambient same-id transcript.
             // Failure/blocked-delivery rows have no request details. Materialize a
             // transcript only for the request lanes that consume it below.
-            const messages = mayShowDetails && (reasons.includes('permission_required') || reasons.includes('user_action_required'))
+            const messages = inboxSessionCandidateNeedsRequestDetails(candidate, classification)
                 ? params.resolveMessages?.(candidate) ?? [] : [];
             const permissions = mayShowDetails && reasons.includes('permission_required')
                 ? (candidate.presentationSource ? listSessionListPresentationPermissionRequests(candidate.presentationSource, messages)

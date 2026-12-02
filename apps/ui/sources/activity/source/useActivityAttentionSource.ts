@@ -143,7 +143,10 @@ export function useActivityAttentionSource(options?: Readonly<{
 
 function useActivityAttentionSourceContext(includeSessionMessages: boolean, detailAddresses?: readonly SessionAddress[],
     changeDetection?: Parameters<typeof createActivityAttentionSourceSelector>[0]['changeDetection']): MountedActivityAttentionSource {
-    const summarySource = storage(useActivityAttentionStoreSelector(includeSessionMessages, detailAddresses, changeDetection));
+    const subscriptionScope = React.useMemo(() => includeSessionMessages && detailAddresses
+        ? { sessionMessages: detailAddresses.map(address => address.sessionId) }
+        : undefined, [includeSessionMessages, detailAddresses]);
+    const summarySource = storage(useActivityAttentionStoreSelector(includeSessionMessages, detailAddresses, changeDetection), subscriptionScope);
     const audienceAddresses = React.useMemo(() => collectActivityAudienceAddresses(summarySource), [
         summarySource.ordinarySessionListMembershipByServerId,
         summarySource.personalSessionListMembershipByServerId,
