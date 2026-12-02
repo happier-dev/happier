@@ -1692,10 +1692,7 @@ describe('Environment draft Machine Home', () => {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
-      if (reviewNotice) homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
-        workspaceRefs: [{ id: 'checkout', serverId, machineId: 'runtime', rootPath: '/work/app', createdAtMs: 1,
-          source: { sourceId: 'source-app', revision: 3 } }],
-      }) });
+      if (reviewNotice) homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({}) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0,
         execute: input => {
@@ -1781,7 +1778,7 @@ describe('Environment draft Machine Home', () => {
           ?? (typeof result === 'object' && result !== null && 'refused' in result
             ? { errorCode: refusal.code, error: refusal.code, effectAttempted: true,
               details: refusal.details, failureCause } : null) });
-      if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
+      if (checkout || reviewNotice) await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime', installationId: 'runtime-installation', actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
         failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
           ? { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
@@ -1926,7 +1923,10 @@ describe('Environment draft Machine Home', () => {
         await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
-        await settle(() => expect(attempts, screen.getTextContent()).toEqual(['deploy']));
+        await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
+        expect(attempts).toEqual([]);
+        await act(async () => frame().press());
+        await settle(() => expect(attempts, screen.getTextContent()).toEqual(['open', 'deploy']));
         expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
         expect(creates).toBe(1);
         expect(links).toBe(1);
@@ -1941,6 +1941,15 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.findAllByType(DeploymentPlatformTargetEditor)[0]!.props.onUseExistingEnvironment!({
           environment: { serverId: existing.serverId, projectSourceId: 'source-app', environmentId: 'existing-environment' },
           targetLinkId: 'existing-link' }));
+        // It asks in one line: that Environment deploys with its own settings; the facts wait behind Details (R7 #2).
+        await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+        const ask = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
+          .find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
+        expect(ask.props.reason).toBeTruthy();
+        expect(frame().status).toBe([ask.props.title, ask.props.reason].join(' · '));
+        expect(frame().secondary).toBeNull();
+        expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
+        await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
         await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
           .toEqual(['deployments.deploy']));
         expect(deployedExisting).toEqual([]);
@@ -1959,6 +1968,9 @@ describe('Environment draft Machine Home', () => {
         const conflict = 'project-deployments.draft.duplicateEnvironment';
         await settle(() => expect(screen.findByTestId(conflict)).not.toBeNull());
         expect(frame().step).toBe('configure');
+        // The disabled press keeps its reason where a phone's press is (R7 #3).
+        expect(frame().primary.disabled).toBe(true);
+        expect(frame().status?.startsWith(t('newApp.deploy.plan.nameTaken'))).toBe(true);
         expect(saved).toEqual([]);
         const card = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
           .find(node => node.props.testID === conflict);

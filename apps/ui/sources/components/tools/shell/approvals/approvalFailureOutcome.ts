@@ -208,11 +208,16 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
             ? t('projects.deployments.receipt.missingSecrets', { names: missingSecrets.data.missingRequiredSecretNames.join(', ') })
             : retiredDomain ? `${retiredDomain} · ${remedy}`
             : deploymentRecovery?.remedy || fallback || null);
+    // A missing connection permission is the cause, said once as the reason: the executor's generic words and the
+    // generic remedy for its code are the same cause in other words, so Technical details keep only its facts (R7 #11).
+    const permissionRemedy = scope === 'deployment' ? readDeploymentConnectionPermissionRemedy(failure.errorCode, failure.details) : null;
     return {
-        reason: scope === 'deployment' ? readDeploymentConnectionPermissionRemedy(failure.errorCode, failure.details) ?? reason : reason,
-        message: presented.code === null || failure.error === failure.errorCode ? null : failure.error,
+        reason: permissionRemedy ?? reason,
+        message: permissionRemedy || presented.code === null || failure.error === failure.errorCode ? null : failure.error,
         code: presented.code,
-        technicalDetails: technicalDetails.filter(line => line.key !== 'failure-message' || line.value !== reason),
+        technicalDetails: permissionRemedy
+            ? technicalDetails.filter(line => line.key !== 'failure-message' && line.key !== 'failure-remedy')
+            : technicalDetails.filter(line => line.key !== 'failure-message' || line.value !== reason),
         recoveryAction: deploymentRecovery?.nextAction ?? null,
     };
 }

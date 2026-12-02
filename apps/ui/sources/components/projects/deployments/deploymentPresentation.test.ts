@@ -6,7 +6,7 @@ import { DeploymentDataTeardownContentV1Schema } from '@happier-dev/deployments/
 import { projectDeploymentReceiptSourceFactsV1 } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1 } from '@happier-dev/deployment-protocol/v1';
 import { t } from '@/text';
-import { deploymentDeployAvailability, deploymentFailureTitle, deploymentReceiptTitle, deploymentRevisionLabel, deploymentStateLabel, deploymentHistoryLead, deploymentStateNotice, deploymentRailState, deploymentEnvironmentAttention, DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER, deploymentAttentionLeaves, deploymentEnvironmentRowState, deploymentHealthFact, deploymentSettledStateLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentDeployAvailability, deploymentFailureTitle, deploymentReceiptTitle, deploymentRevisionLabel, deploymentStateLabel, deploymentHistoryLead, deploymentStateNotice, deploymentRailState, deploymentEnvironmentAttention, DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER, deploymentAttentionLeaves, deploymentEnvironmentRowState, deploymentHealthFact, deploymentSettledStateLabel, readDeploymentRefusalRecovery, readDeploymentReadRefusalRecovery } from './deploymentPresentation';
 
 it('presents the recorded interruption reason on the receipt and its history row', () => {
     const receipt = createDeploymentReceiptHeaderV1({ state: 'outcome_unknown' });
@@ -306,4 +306,14 @@ it('a catch-all deployment failure says the step it failed at, not the generic r
     expect(deploymentHistoryLead(receipt, { code: 'deployment_failed', phase: 'build' })).toEqual({
         tone: 'danger', text: t('projects.deployments.failureBuild'),
     });
+});
+
+describe('readDeploymentReadRefusalRecovery (R7 #8)', () => {
+  it('never answers a failed read with a change outcome: a read changed nothing, so it is retried', () => {
+    expect(readDeploymentRefusalRecovery('outcome_unknown')?.nextAction.destination).toBe('history');
+    expect(readDeploymentReadRefusalRecovery('outcome_unknown')).toBeNull();
+    expect(readDeploymentReadRefusalRecovery('database_transaction_conflict_exhausted')).toBeNull();
+    // A read refused for a cause the person can fix keeps that fix.
+    expect(readDeploymentReadRefusalRecovery('machine_unavailable')?.nextAction.destination).toBe('machines');
+  });
 });

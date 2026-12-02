@@ -136,6 +136,49 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
   }
 });
 
+it('leads a failed band with the error that stopped it, never code fences, log paths or the throw site (R7 #7)', async () => {
+  const { DeploymentLogBand } = await import('./DeploymentStepLogs');
+  const serverId = await homes.addHome({ name: 'Band failure', serverUrl: 'https://deploy-band-failure.test',
+    accountId: 'alice', serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const machine = createMachineFixture({ id: 'band-machine', installationId: 'band-installation',
+    active: true, activeAt: Date.now(), storageMode: 'plain' });
+  const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+  receipt.content.machines = [machine.id];
+  receipt.content.steps = [];
+  const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
+  const facts = projectDeploymentReceiptFactsV1(receipt);
+  // A Wrangler upload that found no entry point, then the controller's wrapper threw (the R7 field-guide log's shape).
+  const text = ['Uploading field-guide-r7', '✘ [ERROR] Missing entry-point to Worker script or to assets directory', '',
+    '  If there is code to deploy, you can either:', '  ```', '  {', '    "main": "src/index.ts"', '  }', '  ```', '',
+    '🪵  Logs were written to "/tmp/.config/.wrangler/logs/wrangler-2026-12-02_07-38-44_666.log"',
+    'file:///workspace/controller/prepare.mjs:9',
+    "  if (result.error || result.status !== 0) throw new Error('Cloudflare preparation command failed');",
+    '                                                  ^', '', 'Error: Cloudflare preparation command failed',
+    '    at file:///workspace/controller/prepare.mjs:9:51', 'Node.js v22.12.0'].join('\n');
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'page-1', text, truncated: false, nextCursor: null,
+    } } }));
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+    screen = await renderScreen(<DeploymentLogBand testID="band" serverId={serverId} running={false}
+      facts={{ ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
+      readLogs={readLogs} lines={6} active />);
+    await vi.waitFor(() => expect(screen!.findByTestId('band.log.lines')).not.toBeNull());
+    const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
+      .map(node => node.props.children as string));
+    // Line 2 is Wrangler's cause and line 16 the wrapper's error: those two, and nothing else.
+    expect([...numbers].sort()).toEqual(['16', '2']);
+  } finally {
+    await screen?.unmount();
+    account.dispose();
+    await homes.reset();
+  }
+});
+
 describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', () => {
   it.each([false, true])('keeps the mounted receipt readable when its Machine-less platform log arrives and disappears (single log: %s)', async single => {
     const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();

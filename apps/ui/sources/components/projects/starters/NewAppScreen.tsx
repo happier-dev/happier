@@ -748,6 +748,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : step === 'describe'
         ? createNeed ? t(`newApp.createNeeds.${createNeed}`) : t('newApp.reviewNote')
         : null;
+  // A phone keeps what Setup's press waits on or asks in view beside the press (R7 #2, #3); wide, Setup's own line says it
+  // where the person is looking, so the footer stays quiet (R6 D7).
+  const footerStatus = phone && !addingMachine && deployStep === 'configure' ? deployFrame?.status ?? null : null;
   // A selected managed creation owns Cancel, including its disabled state while acquisition is pending.
   const machineOwnsExit = addingMachine && machineCreationDraft !== null;
   const showBack = !machineOwnsExit && (
@@ -1196,7 +1199,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             // The hand-off has no step of the flow left to count (lab dt10).
             actions: deployHandedOff ? null : <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
             footer: (
-              <ModalCardFooterActions note={footerNote}>
+              <ModalCardFooterActions note={footerNote} status={footerStatus} statusTestID="newApp.footerStatus">
                 {step === 'start' && !addingMachine ? (
                   <RoundButton
                     testID="newApp.cancel"
@@ -1244,6 +1247,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       deployStep,
       deployHandedOff,
       footerNote,
+      footerStatus,
       primary?.disabled,
       primary && 'loading' in primary ? primary.loading : false,
       primary?.testID,
@@ -1281,13 +1285,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         <KeyboardStickyFooter>
           {/* On a wide page the bar's contents stand on the page's content column (QA #35), not across the pane. */}
           <PagePinnedBar style={phone ? styles.phoneFooter : [styles.wideFooter, { maxWidth: pageMaxWidth }]}>
-            {footerNote ? (
+            {footerStatus ?? footerNote ? (
               <Text
+                testID={footerStatus ? 'newApp.footerStatus' : undefined}
                 variant="meta"
-                numberOfLines={1}
+                numberOfLines={footerStatus ? 2 : 1}
                 style={{ color: theme.colors.text.secondary }}
               >
-                {footerNote}
+                {footerStatus ?? footerNote}
               </Text>
             ) : null}
             {/* The secondary and the primary stand together on the right (jdF lab footers); only the note leads. */}

@@ -46,6 +46,7 @@ const { captureLazyActionAccountContext } =
 const { publishMachineInventoryForTest } =
   await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { t: translate } = await import('@/text');
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
@@ -868,11 +869,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
       const shownBefore = modalShow.mock.calls.length;
       await act(async () => { void frame().press(); });
-      // Deploy's review is Setup's, under the result, named by what deploys where; its primary is the deploy itself.
+      // Deploy's review asks on Setup in one line naming what is new; its facts wait behind Details, and the footer
+      // carries the same line where a phone's press is (R7 #2). Its primary is the deploy itself, with nothing beside it.
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
+      expect(frame()).toMatchObject({ step: 'configure', handedOff: false, status: translate('newApp.deploy.askOther'), secondary: null,
+        primary: { title: 'Deploy', disabled: false, loading: false } });
+      await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
       await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
         .toEqual(['deployments.deploy']));
-      expect(screen.findByTestId('project-deployments.draft.deployReview')).not.toBeNull();
-      expect(frame()).toMatchObject({ step: 'configure', handedOff: false, primary: { title: 'Deploy', disabled: false, loading: false } });
       expect(deployed).toEqual([]);
       await act(async () => frame().press());
       await settle(() => expect(deployed).toHaveLength(1));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  readDeployReviewNews,
   setupShowedDeployReview,
   type DeploySetupFacts,
 } from './deploymentSetupDeployReview';
@@ -100,6 +101,17 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     expect(setupShowedDeployReview(request(notice), shown)).toBe(true);
     expect(setupShowedDeployReview(request(notice), SHOWN)).toBe(false);
     expect(setupShowedDeployReview(request(`${notice} New provider conditions apply.`), shown)).toBe(false);
+  });
+
+  it('names what Setup did not show, so the inline ask can say it in one line (R7 #2)', () => {
+    const notice = 'Uploads build on the controller using the pinned toolchain.';
+    const withNotice = platformPreview({ platform: { preparedNative: { projectName: 'field-guide-site', reviewNotice: notice } } });
+    const read = (preview: unknown, shown: DeploySetupFacts = SHOWN) =>
+      readDeployReviewNews({ actionId: 'deployments.deploy', input, preview }, shown);
+    expect(read(withNotice)).toEqual({ kind: 'providerNotice', notice });
+    expect(read(withNotice, { ...SHOWN, renderedProviderNotice: notice })).toBeNull();
+    expect(read(platformPreview({ review: { controllerMachineId: 'other' } }))).toEqual({ kind: 'other' });
+    expect(read(platformPreview())).toBeNull();
   });
 
   it('Setup’s press answers a platform deploy whose every fact was on Setup: the link it made, its Machine, delivery and branch', () => {

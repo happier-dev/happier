@@ -38,7 +38,8 @@ import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
-import { setupShowedDeployReview } from './deploymentSetupDeployReview';
+import { readDeployReviewNews, type DeployReviewNews } from './deploymentSetupDeployReview';
+import { useEnvironmentName } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -227,6 +228,11 @@ export type DeploymentDraftFrame = Readonly<{
   step: DeploymentDraftStep;
   /** What the step's disabled action waits for, for the host's footer: an answering Machine on Where, an empty field on Configure. */
   waitingFor?: string | null;
+  /**
+   * What the person must read before the press, said where the press is when Setup's own line may be out of view (a
+   * phone): why it cannot be pressed (Name taken, already linked) or what it newly asks (R7 #2, #3).
+   */
+  status?: string | null;
   /** The answered Where: a platform's name (and its plugin, for its mark) or the Machine's. */
   runsOn: Readonly<{ kind: 'machine' | 'platform'; title: string | null; pluginId?: string | null;
     /** The platform's own word for what Setup's press makes new ("Worker"), once that is the answer. */
@@ -321,6 +327,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A fresh Machine's setup questions open behind Setup's one-line prerequisite (lab deploy-target-step r4/r5).
     const [hostSetupOpen, setHostSetupOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
+    // When Deploy's carried review must ask (R7 #2): what is new, said in one line; its facts wait behind Details.
+    const [deployAsk, setDeployAsk] = React.useState<Readonly<{ news: DeployReviewNews | { kind: 'existingEnvironment' };
+      environmentId: string }> | null>(null);
+    const [deployAskOpen, setDeployAskOpen] = React.useState(false);
+    // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
+    const [placeStop, setPlaceStop] = React.useState<string | null>(null);
+    const askEnvironment = useEnvironmentName(props.lifetime?.scope.serverId ?? null,
+      deployAsk?.news.kind === 'existingEnvironment' ? deployAsk.environmentId : null);
     const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{
       environmentId: string;
@@ -750,7 +764,13 @@ export const DeploymentEnvironmentDraft = React.memo(
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
-            confirm: (request) => setupShowedDeployReview(request, setupFacts) ? Promise.resolve(true) : confirmFromPress(request),
+            confirm: (request) => {
+              const news = readDeployReviewNews(request, setupFacts);
+              if (news === null) return Promise.resolve(true);
+              setDeployAsk({ news, environmentId: createdEnvironment.environmentId });
+              setDeployAskOpen(false);
+              return confirmFromPress(request);
+            },
             onDispatch: () => {
               // The receipt answers admission. Keep Setup available for a checkout decision or pre-admission refusal.
               sentDeploy = true;
@@ -812,7 +832,11 @@ export const DeploymentEnvironmentDraft = React.memo(
           controllerMachineId: environment.controllerMachineId, platform: onPlatform, sourceMethod: undefined,
           // That Environment's own ref, controller, delivery and credential were never on Setup: its review always asks in
           // place, as the after-Create review did before R6 D4 (SEC-BATCH-6 M1).
-          confirm: confirmFromPress,
+          confirm: (request) => {
+            setDeployAsk({ news: { kind: 'existingEnvironment' }, environmentId: existing.environmentId });
+            setDeployAskOpen(false);
+            return confirmFromPress(request);
+          },
           onDispatch: () => { sentDeploy = true; setHandoff(current => current ?? { ...handoffTarget, progress: null }); },
           checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation } });
         const refusedBeforeReceipt = deployed.kind === 'refused' && refusedBeforeDeployReceipt(deployed, sentDeploy);
@@ -1029,11 +1053,24 @@ export const DeploymentEnvironmentDraft = React.memo(
     const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
       : source?.repository?.provider.displayName ?? null;
     const sourceIsRepository = source?.repository != null;
+    // When Deploy's carried review asks (R7 #2): one line in the person's words naming what is new; the press answers it.
+    const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.news.kind === 'providerNotice'
+      ? { title: runsOnTitle ?? t('projects.deployments.platformLink.platform'), reason: deployAsk.news.notice }
+      : deployAsk.news.kind === 'existingEnvironment'
+        ? { title: askEnvironment.name ?? t('projects.deployments.platformLink.anotherEnvironment'),
+          reason: t('newApp.deploy.askExisting', { what: resultWhat }) }
+        : { title: t('newApp.deploy.askOther'), reason: null } : null;
+    const footerStatus = deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
+      : draftStep !== 'configure' ? null
+      : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
+        t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name })].join(' · ')
+      : placeStop;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
       runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}),
         ...(platformSetup?.heading ? { heading: platformSetup.heading } : {}) } : null,
       waitingFor: whereWaitingFor ?? configureWaitingFor,
+      status: footerStatus,
       source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
       appName,
       refused: !partialEnvironment && !createOutcomeUnknown && refusal?.kind === 'refused',
@@ -1046,11 +1083,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
       // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3). Failed, it is the
       // primary itself (R6 D13), so it is not said twice.
-      secondary: handoffPhase && !deployFailed ? { title: t('projects.deployments.openEnvironment'),
+      // While Deploy's review asks in place, the ask is the step: its press and Back answer it, nothing beside them.
+      secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
       press: pressStep, back: backStep, toWhere,
     }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
-      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy]);
+      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
@@ -1376,7 +1414,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
-              {...(stepped ? { onUseExistingEnvironment: chooseExisting } : {})}
+              {...(stepped ? { onUseExistingEnvironment: chooseExisting, onStopChange: setPlaceStop } : {})}
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
@@ -1856,11 +1894,17 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
         {reviewingCheckout && stepReview
           ? <ItemGroup title={t('projects.open.title')} description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
-          // Deploy's review names what deploys where, in Setup's words; its steps and technical details follow (R5 E1).
-          : reviewingDeploy && stepReview ? <ItemGroup testID="project-deployments.draft.deployReview" surface="none"
-              title={t('newApp.deploy.reviewTitle', { name: resultWhat, target: resultResource && runsOnTitle
-                ? t('newApp.deploy.setupTitle', { name: resultResource, target: runsOnTitle }) : runsOnTitle ?? '' })}
-              description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
+          // Deploy's review asks in one line on the text edge, in the person's words: what is new, beside Details; its
+          // steps and technical facts wait behind Details, and the footer's Deploy answers it (R7 #2).
+          : reviewingDeploy && stepReview && deployAskLine ? <>
+            <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
+              <SurfaceStateCard testID="project-deployments.draft.deployAsk" size="line" kind="warning"
+                title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})}
+                action={{ label: t('newApp.deploy.details'),
+                  testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
+            </ItemGroup>
+            {deployAskOpen ? reviewFacts : null}
+          </>
           : stepReview ? reviewFacts : null}
         {nameTakenStop ? <ItemGroup surface="none" header="none">{nameTakenStop}</ItemGroup> : null}
         {moreOpen ? <>

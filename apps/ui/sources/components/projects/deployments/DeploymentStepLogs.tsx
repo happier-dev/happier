@@ -602,7 +602,7 @@ function StepLogBody(
           getLineRanges={viewer.getLineRanges}
           revealedLine={viewer.viewState?.revealedLine ?? null}
           navigation={logs.navigation}
-          {...(props.tail !== undefined ? { tail: props.working ? Math.max(1, props.tail - 1) : props.tail } : {})}
+          {...(props.tail !== undefined ? { tail: props.working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !props.working } : {})}
         />
       )}
       {props.working ? <BandWorkingLine testID={id} /> : null}

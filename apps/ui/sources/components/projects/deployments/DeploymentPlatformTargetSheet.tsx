@@ -30,7 +30,7 @@ import { readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DeploymentSourceMethodV1Schema, type DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { readDeploymentReadRefusalRecovery, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import {
@@ -268,6 +268,8 @@ export function DeploymentPlatformTargetEditor(
      * keeps them (it hands off to that Environment) instead of the sheet leaving for its page.
      */
     onUseExistingEnvironment?: (existing: Readonly<{ environment: DeploymentEnvironmentRefV1; targetLinkId: string }>) => void;
+    /** The already-linked stop's line while it stands, so a phone host can say it where its disabled press is (R7 #3). */
+    onStopChange?: (line: string | null) => void;
     /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
     platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
     onWaitingForChange?: (waitingFor: string | null) => void;
@@ -597,7 +599,7 @@ export function DeploymentPlatformTargetEditor(
   const visibleFields = renderedFields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
     && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
-  const optionRecovery = optionRefusal && readDeploymentRefusalRecovery(optionRefusal.code, optionRefusal);
+  const optionRecovery = optionRefusal && readDeploymentReadRefusalRecovery(optionRefusal.code, optionRefusal);
   const linkRefusalRecovery = linkRefused && readDeploymentRefusalRecovery(linkRefused.code, linkRefused.details,
     undefined, linkRefused.failureCause?.errorCode, { failureCause: linkRefused.failureCause });
   const isMissing = (field: EffectiveActionInputField) => {
@@ -1308,7 +1310,7 @@ export function DeploymentPlatformTargetEditor(
                 ))}
                 {recoveryDrawn.failure ? <SurfaceStateCard testID="project-deployments.platform.createRecoveryFailed" size="line" kind="error"
                   title={recoveryDrawn.failure.field.title ?? recoveryDrawn.failure.field.path}
-                  reason={readDeploymentRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
+                  reason={readDeploymentReadRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
                     ?? t('projects.deployments.platformLink.choicesFailedBody')}
                   diagnosticCode={recoveryDrawn.failure.diagnostic?.reason ?? recoveryDrawn.failure.code}
                   action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
@@ -1317,6 +1319,7 @@ export function DeploymentPlatformTargetEditor(
               {/* Already deployed by another Environment (R6 D9): the place's stop line under the choice it is about, in
                   the person's words; choosing another resource above clears it, and Use stays where the person is. */}
               {duplicate ? <AlreadyLinkedStop serverId={props.lifetime.scope.serverId} environmentId={duplicate.environment.environmentId}
+                onSaid={props.onStopChange}
                 onUse={() => {
                   if (props.onUseExistingEnvironment) {
                     props.onUseExistingEnvironment({ environment: duplicate.environment, targetLinkId: duplicate.targetLinkId });
@@ -1446,11 +1449,19 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** The resource already belongs to an Environment: named by that Environment, with Use as its one way on (R6 D9). */
-function AlreadyLinkedStop(props: Readonly<{ serverId: string; environmentId: string; onUse: () => void }>) {
+function AlreadyLinkedStop(props: Readonly<{ serverId: string; environmentId: string; onUse: () => void;
+  onSaid?: (line: string | null) => void }>) {
   const { name } = useEnvironmentName(props.serverId, props.environmentId);
   const environment = name ?? t('projects.deployments.platformLink.anotherEnvironment');
+  const line = t('projects.deployments.platformLink.duplicate', { environment });
+  const { onSaid } = props;
+  React.useEffect(() => {
+    if (!onSaid) return undefined;
+    onSaid(line);
+    return () => onSaid(null);
+  }, [onSaid, line]);
   return <SurfaceStateCard testID="project-deployments.platform.duplicate" size="line" kind="unavailable" iconName="link"
-    title={t('projects.deployments.platformLink.duplicate', { environment })}
+    title={line}
     reason={t('projects.deployments.platformLink.duplicateBody')}
     action={{ label: t('projects.deployments.platformLink.useExisting', { environment }), onPress: props.onUse,
       testID: 'project-deployments.platform.duplicate.use' }} />;

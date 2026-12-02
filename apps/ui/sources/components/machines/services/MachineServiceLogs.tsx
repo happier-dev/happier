@@ -347,9 +347,13 @@ export function NativeLogLines(
      * the oldest one quieter, the newest rising into place as it arrives. The whole log stays one press away.
      */
     tail?: number;
+    /** The band's run has ended (it failed): the lines that say what stopped it lead (R7 #7). */
+    tailSettled?: boolean;
   }>,
 ) {
-  if (props.tail !== undefined) return <NativeLogTail testID={props.testID} lines={props.lines} count={props.tail} />;
+  if (props.tail !== undefined) {
+    return <NativeLogTail testID={props.testID} lines={props.lines} count={props.tail} settled={props.tailSettled === true} />;
+  }
   return <NativeLogScroller {...props} />;
 }
 
@@ -421,9 +425,10 @@ const logLineKey = (line: ForgeCiLogLineV1) => line.id;
 const NO_RANGES: readonly FindTextRange[] = [];
 
 /** The newest `count` lines, drawn as the scroller draws them; a line that arrives after the first paint rises 4 px. */
-function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number }>) {
+function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number; settled: boolean }>) {
   const reducedMotion = useReducedMotionPreference();
-  const shown = newestWrittenLines(props.lines, props.count);
+  const shown = React.useMemo(() => newestWrittenLines(props.lines, props.count, props.settled),
+    [props.lines, props.count, props.settled]);
   const digits = String(props.lines[props.lines.length - 1]?.number ?? 1).length;
   // Lines present at the first paint simply show; only later arrivals move.
   const firstIds = React.useRef<ReadonlySet<string> | null>(null);
@@ -447,22 +452,38 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
 /**
  * The band's newest `count` lines that carry text: a blank line spends a numbered row on nothing in a six-line
  * preview (DR4 D6). A runtime's stack frames and version footer ("    at ModuleJob.run (node:internal/…)", "Node.js
- * v24") would fill the preview with its internals, so it keeps the error they belong to instead (R6 D13). The whole
- * log, blank lines and frames included, stays one press away.
+ * v24") would fill the preview with its internals, so it keeps the error they belong to instead (R6 D13); so would a
+ * tool's help block fences, the path its own log was written to, and the throw site's source line (R7 #7). Once the run
+ * has ended, the lines that say what stopped it ("✘ [ERROR] Missing entry-point…", "Error: …") are the preview when
+ * there are any. The whole log, every line included, stays one press away.
  */
-function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number): readonly ForgeCiLogLineV1[] {
-  const shown: ForgeCiLogLineV1[] = [];
-  for (let index = lines.length - 1; index >= 0 && shown.length < count; index -= 1) {
+function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number, settled: boolean): readonly ForgeCiLogLineV1[] {
+  const written: ForgeCiLogLineV1[] = [];
+  const errors: ForgeCiLogLineV1[] = [];
+  // Newest first, stopping once the preview is full; a settled run reads on for the error lines, once, since it no
+  // longer grows.
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (written.length >= count && (!settled || errors.length >= count)) break;
     const text = lines[index]!.plainText;
-    if (text.trim().length > 0 && !RUNTIME_INTERNALS.test(text)) shown.push(lines[index]!);
+    if (text.trim().length === 0 || RUNTIME_INTERNALS.test(text) || TOOL_NOISE.test(text)) continue;
+    // The throw site's source line is the one a runtime prints right above its caret.
+    const next = lines[index + 1]?.plainText;
+    if (next !== undefined && CARET_LINE.test(next)) continue;
+    if (written.length < count) written.push(lines[index]!);
+    if (settled && errors.length < count && ERROR_LINE.test(text)) errors.push(lines[index]!);
   }
-  return shown.reverse();
+  return (errors.length > 0 ? errors : written).reverse();
 }
 /**
  * What a runtime prints around an uncaught error rather than what failed: stack frames, its version footer, and the
  * throw site's location and caret lines (Node's `file:///…:9` / `^` header).
  */
 const RUNTIME_INTERNALS = /^\s+at\s|^Node\.js v\d|^(?:file|node):\S*:\d+$|^\s*\^+\s*$/u;
+const CARET_LINE = /^\s*\^+\s*$/u;
+/** A Markdown fence around a tool's help example, and the line naming where the tool wrote its own log. */
+const TOOL_NOISE = /^\s*```|\blogs? (?:were |was )?written to\b/iu;
+/** A line that says what failed: a tool's error marker ("✘ [ERROR]", "error:", "error[E0425]:") or a thrown Error. */
+const ERROR_LINE = /^\s*(?:✘|\[ERROR\]|(?:[A-Za-z]*Error|error|ERROR|fatal|FATAL)(?:\[[^\]]+\])?:\s)/u;
 
 /** The newest line rises 4 px as it fades in (lab siaR3 `r3-log`), on the owner's fast duration and standard curve. */
 function logLineRise() {

@@ -19,6 +19,13 @@ export function ModalCardFooterActions(props: Readonly<{
   noteAction?: Readonly<{ label: string; onPress: () => void; testID?: string }> | null;
   /** A control in the note's place (a Review start's Machine chip); it wins over `noteAction` and `note`. */
   lead?: React.ReactNode;
+  /**
+   * What the person must read before the primary (why it cannot be pressed, or what it asks), where its own line may be
+   * out of view. A phone sheet keeps it on its own line above the actions, where a note has no room; elsewhere it takes
+   * the note's place.
+   */
+  status?: string | null;
+  statusTestID?: string;
   children?: React.ReactNode;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
@@ -26,9 +33,13 @@ export function ModalCardFooterActions(props: Readonly<{
   const phone = useDeviceType() === 'phone';
   const noteAction = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
-  // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them.
-  if (noteAction && phone) return <View style={{ gap: theme.space.s12 }}>
-    {noteAction}
+  const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
+    style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
+  // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
+  // status does on a phone sheet, which keeps only its actions on their row.
+  const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction : null;
+  if (ownLine) return <View style={{ gap: theme.space.s12 }}>
+    {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
       cancel={props.cancel ? <RoundButton {...props.cancel} display="inverted" title={props.cancel.title ?? t('common.cancel')} /> : null}>
       {props.children}
@@ -36,7 +47,7 @@ export function ModalCardFooterActions(props: Readonly<{
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
     cancel={props.cancel ? <RoundButton {...props.cancel} display="inverted" title={props.cancel.title ?? t('common.cancel')} /> : null}
-    note={props.lead ?? noteAction ?? (props.note ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2}
+    note={props.lead ?? status ?? noteAction ?? (props.note ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2}
       style={{ color: theme.colors.text.secondary }}>{props.note}</Text> : null)}>
     {props.children}
   </HappierModalCardFooterActions>;

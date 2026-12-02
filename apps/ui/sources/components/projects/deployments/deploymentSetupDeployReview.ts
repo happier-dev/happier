@@ -67,23 +67,39 @@ export function setupShowedDeployReview(
   request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
   shown: DeploySetupFacts,
 ): boolean {
-  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return false;
+  return readDeployReviewNews(request, shown) === null;
+}
+
+/**
+ * What the carried review names that Setup did not show, by the same rule as {@link setupShowedDeployReview}: null when
+ * Setup showed everything, the provider notice when that is the new fact, and `other` for any other new fact. The inline
+ * ask says it in one line (R7 #2); the decision to ask is this rule's alone.
+ */
+export type DeployReviewNews = Readonly<{ kind: 'providerNotice'; notice: string }> | Readonly<{ kind: 'other' }>;
+
+const OTHER_NEWS: DeployReviewNews = { kind: 'other' };
+
+export function readDeployReviewNews(
+  request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
+  shown: DeploySetupFacts,
+): DeployReviewNews | null {
+  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return OTHER_NEWS;
   const input = readRecord(request.input);
   if (
     input.environmentId !== shown.environmentId ||
     input.targetLinkId !== shown.targetLinkId
   )
-    return false;
+    return OTHER_NEWS;
   const preview = readRecord(request.preview);
-  if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return false;
+  if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return OTHER_NEWS;
   if (
     Array.isArray(preview.teamCredentialSources) &&
     preview.teamCredentialSources.length > 0
   )
-    return false;
+    return OTHER_NEWS;
   const steps = readApprovalIncludedSteps(request.preview);
   if (preview.hostReviewedChildren !== undefined && steps.length === 0)
-    return false;
+    return OTHER_NEWS;
   if (
     steps.some(
       (step) =>
@@ -91,39 +107,39 @@ export function setupShowedDeployReview(
         step.machineIds.some((id) => id !== shown.machineId),
     )
   )
-    return false;
-  if (preview.deploymentReview === undefined) return true;
+    return OTHER_NEWS;
+  if (preview.deploymentReview === undefined) return null;
   // A Machine's own review (services, risks, storage, ports) comes from inspecting what Create made: always new.
   if (
     DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success
   )
-    return false;
+    return OTHER_NEWS;
   const platform = PlatformDeployReviewSchema.safeParse(
     preview.deploymentReview,
   );
-  if (!platform.success) return false;
+  if (!platform.success) return OTHER_NEWS;
   const review = platform.data;
-  if (review.controllerMachineId !== shown.machineId) return false;
+  if (review.controllerMachineId !== shown.machineId) return OTHER_NEWS;
   if (
     shown.sourceMethod !== undefined &&
     review.sourceMethod !== undefined &&
     review.sourceMethod !== shown.sourceMethod
   )
-    return false;
+    return OTHER_NEWS;
   if (
     review.platform.repositoryAccess &&
     review.platform.repositoryAccess.status !== 'ready'
   )
-    return false;
+    return OTHER_NEWS;
   const native = review.platform.preparedNative;
   if (native?.reviewNotice && native.reviewNotice !== shown.renderedProviderNotice)
-    return false;
+    return { kind: 'providerNotice', notice: native.reviewNotice };
   const branch = native?.productionBranchOutcome;
   if (
     branch &&
     (branch.status !== 'set' ||
       (shown.ref !== null && branch.branch !== shown.ref))
   )
-    return false;
-  return true;
+    return OTHER_NEWS;
+  return null;
 }

@@ -677,6 +677,15 @@ export function readDeploymentRefusalRecovery(
   return reason ? { ...recovery, remedy: reason } : nameRecoveryMachine(recovery);
 }
 
+/**
+ * A refused read's recovery (a platform's options, a field's choices): the same owner, without a change outcome's
+ * "check deployment history" remedy, because a read changed nothing; the person retries it (R7 #8).
+ */
+export function readDeploymentReadRefusalRecovery(...args: Parameters<typeof readDeploymentRefusalRecovery>) {
+  const recovery = readDeploymentRefusalRecovery(...args);
+  return recovery?.nextAction.destination === 'history' ? null : recovery;
+}
+
 /** The native refusal records why the Machine could not perform the change. The Machine owns its setup instructions. */
 function describeDeploymentDomainAdminAccessRefusal(causeCode: string | null | undefined, machineLabel: string | null): string | null {
   const machine = machineLabel ?? t('machine.thisMachineInSentence');

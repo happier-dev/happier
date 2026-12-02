@@ -46,6 +46,19 @@ it('shows the missing Compose file in both the immediate refusal and its technic
     expect(outcome.technicalDetails).toContainEqual(expect.objectContaining({ key: 'failure-remedy', value: outcome.reason }));
 });
 
+it('says a missing connection permission once: Technical details keep the facts, not two more remedies (R7 #11)', () => {
+    const failure = ActionExecuteFailureSchema.parse({
+        ok: false, errorCode: 'credential_unavailable', error: 'Sign in again, then retry.',
+        details: { requiredPermission: 'Pages Write' }, effectAttempted: false,
+    });
+    const outcome = presentActionFailureOutcome(failure, 'deployment');
+    expect(outcome.reason).toBe(t('projects.deployments.platformLink.connectionRequiresPermission', { permission: 'Pages Write' }));
+    const keys = outcome.technicalDetails.map(line => line.key);
+    expect(keys).toContain('failure-code');
+    expect(keys).not.toContain('failure-remedy');
+    expect(keys).not.toContain('failure-message');
+});
+
 const response = DaemonLocalServiceLauncherStartResponseV1Schema.parse({
     protocolVersion: 1, machineId: 'machine', targetId: 'declared:lumen', status: 'failed',
     reasonCode: 'plugin_managed_service_establishment_failed',
