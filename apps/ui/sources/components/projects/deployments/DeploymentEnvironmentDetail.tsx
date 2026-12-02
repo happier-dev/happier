@@ -794,6 +794,8 @@ export const DeploymentEnvironmentDetail = React.memo(
           // ("Delete Team Wiki Production"), so two Productions read apart (R21-D7).
           name: deploymentEnvironmentSubject(props.project?.name, detail.content.name) ?? detail.content.name,
           machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
+          telemetryCollector: !targetLinkId && detail.environment.telemetryMachineId
+            ? machineName(detail.environment.telemetryMachineId) : null,
           provider,
           running,
           teardownRequired: requiresTeardown,

@@ -20095,6 +20095,8 @@ settingsSession: {
         factSecretsValue: "サービス内に残る場合があります。アクセスを失った人がいる場合は、発行元でローテーションしてください。",
         factCosts: "費用",
         factCostsValue: ({ machine }: { machine: string }) => `${machine} での費用は引き続き発生します。Happier はその費用を把握できません。`,
+        factTelemetry: "テレメトリ",
+        factTelemetryValue: ({ machine }: { machine: string }) => `${machine} に保存されているこの環境のテレメトリ履歴は削除されます。`,
         factData: "データ",
         factDataValue: "「削除」を選び、正確な名前を確認しない限り、ボリュームは保持されます。",
         volumeConfirmation: ({ name }: { name: string }) => `このボリュームを削除するには ${name} と入力してください`,

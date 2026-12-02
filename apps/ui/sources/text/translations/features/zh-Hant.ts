@@ -10799,11 +10799,11 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     tail: "時",
                 },
                 logs: {
-                    title: "保留記錄和工具追蹤",
-                    subtitle: "較舊的會在 Happier 啟動時清除。",
-                    label: "記錄保留時長",
+                    title: "保留記錄、工具追蹤和遙測",
+                    subtitle: "較舊的記錄、工具追蹤和已擷取的遙測資料會按排程自動清理。",
+                    label: "記錄和遙測保留時長",
                     forever: "永久",
-                    customTitle: "記錄保留時長",
+                    customTitle: "記錄和遙測保留時長",
                 },
                 trash: {
                     title: "清空 Happier 垃圾桶",

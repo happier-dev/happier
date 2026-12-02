@@ -10912,11 +10912,11 @@ const machineDetailPageTranslations = { it: translated({
                     tail: "liberi",
                 },
                 logs: {
-                    title: "Conserva log e tracce degli strumenti",
-                    subtitle: "Quelli più vecchi vengono cancellati all’avvio di Happier.",
-                    label: "Conserva i log per",
+                    title: "Conserva log, tracce degli strumenti e telemetria",
+                    subtitle: "I log, le tracce degli strumenti e la telemetria acquisita più vecchi vengono eliminati automaticamente in base alla pianificazione.",
+                    label: "Conserva log e telemetria per",
                     forever: "Per sempre",
-                    customTitle: "Conserva i log per",
+                    customTitle: "Conserva log e telemetria per",
                 },
                 trash: {
                     title: "Svuota il Cestino di Happier",

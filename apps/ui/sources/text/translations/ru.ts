@@ -20135,6 +20135,8 @@ settingsSession: {
         factSecretsValue: "Они могут остаться в службах. Если кто-то потерял доступ, замените их там, где они выданы.",
         factCosts: "Расходы",
         factCostsValue: ({ machine }: { machine: string }) => `Расходы на ${machine} продолжатся. Happier их не видит.`,
+        factTelemetry: "Телеметрия",
+        factTelemetryValue: ({ machine }: { machine: string }) => `Сохранённая история телеметрии этого окружения на ${machine} будет удалена.`,
         factData: "Данные",
         factDataValue: "Тома сохраняются, если не выбрать удаление и не подтвердить точное имя.",
         volumeConfirmation: ({ name }: { name: string }) => `Введите ${name}, чтобы удалить этот том`,

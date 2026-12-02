@@ -10905,11 +10905,11 @@ const machineDetailPageTranslations = { ca: translated({
                     tail: "lliures",
                 },
                 logs: {
-                    title: "Conserva els registres i les traces d’eines",
-                    subtitle: "Els més antics s’esborren quan s’inicia Happier.",
-                    label: "Conserva els registres durant",
+                    title: "Conserva els registres, les traces d’eines i la telemetria",
+                    subtitle: "Els registres, les traces d’eines i la telemetria capturada més antics s’esborren automàticament segons la programació.",
+                    label: "Conserva els registres i la telemetria durant",
                     forever: "Per sempre",
-                    customTitle: "Conserva els registres durant",
+                    customTitle: "Conserva els registres i la telemetria durant",
                 },
                 trash: {
                     title: "Buida la Paperera de Happier",

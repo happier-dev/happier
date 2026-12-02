@@ -23470,6 +23470,8 @@ const enProjects = {
       factSecretsValue: "They may stay inside services. If someone lost access, rotate them where they were issued.",
       factCosts: "Costs",
       factCostsValue: ({ machine }: { machine: string }) => `Whatever it costs on ${machine} keeps going. Happier can’t see those costs.`,
+      factTelemetry: "Telemetry",
+      factTelemetryValue: ({ machine }: { machine: string }) => `Retained telemetry history for this Environment on ${machine} will be deleted.`,
       factData: "Data",
       factDataValue: "Volumes are kept unless you choose Delete and confirm their exact name.",
       volumeConfirmation: ({ name }: { name: string }) => `Type ${name} to delete this volume`,

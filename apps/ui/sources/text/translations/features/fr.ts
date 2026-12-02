@@ -10921,11 +10921,11 @@ const machineDetailPageTranslations = { fr: translated({
                     tail: "libres",
                 },
                 logs: {
-                    title: "Conserver les journaux et traces d’outils",
-                    subtitle: "Les plus anciens sont effacés au démarrage de Happier.",
-                    label: "Conserver les journaux pendant",
+                    title: "Conserver les journaux, traces d’outils et télémétrie",
+                    subtitle: "Les journaux, traces d’outils et données de télémétrie les plus anciens sont purgés automatiquement selon le calendrier.",
+                    label: "Conserver les journaux et la télémétrie pendant",
                     forever: "Toujours",
-                    customTitle: "Conserver les journaux pendant",
+                    customTitle: "Conserver les journaux et la télémétrie pendant",
                 },
                 trash: {
                     title: "Vider la Corbeille de Happier",

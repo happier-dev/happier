@@ -19801,6 +19801,8 @@ settingsSession: {
         factSecretsValue: "它们可能保留在服务中。如果有人失去了访问权限，请在签发处轮换它们。",
         factCosts: "费用",
         factCostsValue: ({ machine }: { machine: string }) => `${machine} 上产生的费用会继续。Happier 无法看到这些费用。`,
+        factTelemetry: "遥测",
+        factTelemetryValue: ({ machine }: { machine: string }) => `此环境保存在 ${machine} 上的遥测历史将被删除。`,
         factData: "数据",
         factDataValue: "除非选择删除并确认确切名称，否则将保留卷。",
         volumeConfirmation: ({ name }: { name: string }) => `输入 ${name} 以删除此卷`,

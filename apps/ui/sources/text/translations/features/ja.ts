@@ -10859,11 +10859,11 @@ const machineDetailPageTranslations = { ja: translated({
                     tail: "未満のとき",
                 },
                 logs: {
-                    title: "ログとツールトレースを保持",
-                    subtitle: "古いものは Happier の起動時に消去されます。",
-                    label: "ログの保持期間",
+                    title: "ログ・ツールトレース・テレメトリを保持",
+                    subtitle: "古いログ、ツールトレース、収集済みテレメトリはスケジュールに従って自動的に削除されます。",
+                    label: "ログとテレメトリの保持期間",
                     forever: "無期限",
-                    customTitle: "ログの保持期間",
+                    customTitle: "ログとテレメトリの保持期間",
                 },
                 trash: {
                     title: "Happier のゴミ箱を空にする",

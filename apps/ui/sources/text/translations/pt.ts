@@ -20287,6 +20287,8 @@ settingsSession: {
         factSecretsValue: "Podem ficar nos serviços. Se alguém perdeu o acesso, rode-os onde foram emitidos.",
         factCosts: "Custos",
         factCostsValue: ({ machine }: { machine: string }) => `O que custa em ${machine} continua. O Happier não vê esses custos.`,
+        factTelemetry: "Telemetria",
+        factTelemetryValue: ({ machine }: { machine: string }) => `O histórico de telemetria mantido para este ambiente em ${machine} será eliminado.`,
         factData: "Dados",
         factDataValue: "Os volumes são mantidos, a menos que escolhas Eliminar e confirmes o nome exato.",
         volumeConfirmation: ({ name }: { name: string }) => `Escreve ${name} para eliminar este volume`,

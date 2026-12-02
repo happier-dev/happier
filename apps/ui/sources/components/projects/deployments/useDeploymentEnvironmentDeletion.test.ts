@@ -220,6 +220,50 @@ describe('Environment deletion client over the Action owner', () => {
         expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
     });
 
+    it('discloses telemetry history deletion for whole-Environment Detach and Stop and remove, but not target-only removal', async () => {
+        const { ModalProvider } = await import('@/modal');
+        const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
+        const screen = await renderScreen(React.createElement(ModalProvider));
+        await act(async () => {
+            showDeploymentDispositionSheet({
+                subject: { kind: 'environment' },
+                name: 'Production',
+                machine: 'Server',
+                telemetryCollector: 'Collector Box',
+                running: true,
+                canRemove: true,
+                run: async () => ({ kind: 'deleted', detached: true }),
+                onApproval: () => {},
+                onDone: () => {},
+            });
+        });
+        // Starts on Detach when running: must disclose telemetry deletion on Collector Box.
+        expect(screen.getTextContent()).toContain('Collector Box');
+        expect(screen.getTextContent()).toMatch(/telemetry/i);
+        // Switch to Stop and remove: must also disclose telemetry deletion.
+        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain('Collector Box');
+        expect(screen.getTextContent()).toMatch(/telemetry/i);
+        await screen.pressByTestIdAsync('project-deployments.disposition.cancel');
+        await flushHookEffects();
+        // Target-only removal must NOT disclose whole-Environment telemetry deletion.
+        await act(async () => {
+            showDeploymentDispositionSheet({
+                subject: { kind: 'target', targetLinkId: 'target-a' },
+                name: 'Production',
+                machine: 'Server',
+                telemetryCollector: 'Collector Box',
+                running: true,
+                canRemove: true,
+                run: async () => ({ kind: 'unlinked', detached: true }),
+                onApproval: () => {},
+                onDone: () => {},
+            });
+        });
+        expect(screen.getTextContent()).not.toContain('Collector Box');
+    });
+
     it.each([
         { state: 'configured', activeDeploymentId: undefined, detachedAtMs: undefined },
         { state: 'detached', activeDeploymentId: 'retained-receipt', detachedAtMs: 1 },

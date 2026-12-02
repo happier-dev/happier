@@ -10899,11 +10899,11 @@ const machineDetailPageTranslations = { pt: translated({
                     tail: "livres",
                 },
                 logs: {
-                    title: "Manter registos e vestígios de ferramentas",
-                    subtitle: "Os mais antigos são apagados quando o Happier arranca.",
-                    label: "Manter registos durante",
+                    title: "Manter registos, vestígios de ferramentas e telemetria",
+                    subtitle: "Os registos, vestígios de ferramentas e telemetria capturada mais antigos são limpos automaticamente de acordo com o agendamento.",
+                    label: "Manter registos e telemetria durante",
                     forever: "Para sempre",
-                    customTitle: "Manter registos durante",
+                    customTitle: "Manter registos e telemetria durante",
                 },
                 trash: {
                     title: "Esvaziar a Lixeira do Happier",

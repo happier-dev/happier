@@ -55,6 +55,8 @@ export type DeploymentDispositionSheetInput = Readonly<{
   initialChoice?: 'detach';
   /** Where its services run, by name ("vps-1"); null when no Machine is linked. */
   machine: string | null;
+  /** Collector Machine name when Environment telemetry is configured; whole-Environment removal purges its retained history. */
+  telemetryCollector?: string | null;
   /** The hosting provider, when the target is a contributed platform. */
   provider?: string | null;
   /**
@@ -261,8 +263,15 @@ function DeploymentDispositionSheet(
     props.services?.length ? props.services.join(', ') : null,
     domainNames.length > 0 ? t('projects.deployments.factStopsDomains', { domains: domainNames.join(', ') }) : null,
   );
-  const facts: Array<Readonly<{ key: string; label: string; value: string }>> =
-    resource
+  const telemetryFact = !target && props.telemetryCollector
+    ? [{
+        key: 'telemetry',
+        label: t('projects.deployments.factTelemetry'),
+        value: t('projects.deployments.factTelemetryValue', { machine: props.telemetryCollector }),
+      }]
+    : [];
+  const facts: Array<Readonly<{ key: string; label: string; value: string }>> = [
+    ...(resource
       // A provider resource's tile already says where it keeps running or what the provider deletes.
       ? choice === 'detach'
         ? [
@@ -332,7 +341,9 @@ function DeploymentDispositionSheet(
             label: t('projects.deployments.factKeeps'),
             value: t('projects.deployments.factKeepsValue'),
           }]),
-        ];
+        ]),
+    ...telemetryFact,
+  ];
   // A lone "Keeps" is one sentence of the lead, not a bordered box without a control (R14-D9).
   const keepsOnly = facts.length === 1 && facts[0]!.key === 'keeps';
 

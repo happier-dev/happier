@@ -10916,11 +10916,11 @@ const machineDetailPageTranslations = { de: translated({
                     tail: "frei sind",
                 },
                 logs: {
-                    title: "Logs und Tool-Traces aufbewahren",
-                    subtitle: "Ältere werden beim Start von Happier gelöscht.",
-                    label: "Logs aufbewahren für",
+                    title: "Logs, Tool-Traces und Telemetrie aufbewahren",
+                    subtitle: "Ältere Logs, Tool-Traces und erfasste Telemetrie werden automatisch nach Zeitplan bereinigt.",
+                    label: "Logs und Telemetrie aufbewahren für",
                     forever: "Für immer",
-                    customTitle: "Logs aufbewahren für",
+                    customTitle: "Logs und Telemetrie aufbewahren für",
                 },
                 trash: {
                     title: "Papierkorb von Happier leeren",

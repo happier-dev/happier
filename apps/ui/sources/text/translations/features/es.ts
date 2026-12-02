@@ -10800,11 +10800,11 @@ const machineDetailPageTranslations = { es: translated({
                     tail: "libres",
                 },
                 logs: {
-                    title: "Conservar registros y trazas de herramientas",
-                    subtitle: "Los más antiguos se borran cuando se inicia Happier.",
-                    label: "Conservar registros durante",
+                    title: "Conservar registros, trazas de herramientas y telemetría",
+                    subtitle: "Los registros, trazas de herramientas y telemetría capturada más antiguos se eliminan automáticamente según lo programado.",
+                    label: "Conservar registros y telemetría durante",
                     forever: "Para siempre",
-                    customTitle: "Conservar registros durante",
+                    customTitle: "Conservar registros y telemetría durante",
                 },
                 trash: {
                     title: "Vaciar la Papelera de Happier",

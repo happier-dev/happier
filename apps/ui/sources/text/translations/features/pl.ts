@@ -10939,11 +10939,11 @@ const machineDetailPageTranslations = { pl: translated({
                     tail: "wolnego miejsca",
                 },
                 logs: {
-                    title: "Przechowuj logi i ślady narzędzi",
-                    subtitle: "Starsze są czyszczone przy uruchomieniu Happier.",
-                    label: "Przechowuj logi przez",
+                    title: "Przechowuj logi, ślady narzędzi i telemetrię",
+                    subtitle: "Starsze logi, ślady narzędzi i zebrana telemetria są automatycznie usuwane zgodnie z harmonogramem.",
+                    label: "Przechowuj logi i telemetrię przez",
                     forever: "Zawsze",
-                    customTitle: "Przechowuj logi przez",
+                    customTitle: "Przechowuj logi i telemetrię przez",
                 },
                 trash: {
                     title: "Opróżniaj Kosz Happier",

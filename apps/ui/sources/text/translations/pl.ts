@@ -20006,6 +20006,8 @@ settingsSession: {
         factSecretsValue: "Mogą pozostać w usługach. Jeśli ktoś stracił dostęp, wymień je tam, gdzie zostały wydane.",
         factCosts: "Koszty",
         factCostsValue: ({ machine }: { machine: string }) => `Koszty na ${machine} będą naliczane dalej. Happier ich nie widzi.`,
+        factTelemetry: "Telemetria",
+        factTelemetryValue: ({ machine }: { machine: string }) => `Zachowana historia telemetrii tego środowiska na ${machine} zostanie usunięta.`,
         factData: "Dane",
         factDataValue: "Woluminy zostają, chyba że wybierzesz Usuń i potwierdzisz ich dokładną nazwę.",
         volumeConfirmation: ({ name }: { name: string }) => `Wpisz ${name}, aby usunąć ten wolumin`,

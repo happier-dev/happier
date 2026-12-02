@@ -1528,11 +1528,11 @@ export const english = {
                 tail: 'free',
             },
             logs: {
-                title: 'Keep logs and tool traces',
-                subtitle: 'Older ones are cleared when Happier starts.',
-                label: 'Keep logs for',
+                title: 'Keep logs, tool traces and telemetry',
+                subtitle: 'Older logs, tool traces and captured telemetry are pruned automatically on schedule.',
+                label: 'Keep logs and telemetry for',
                 forever: 'Forever',
-                customTitle: 'Keep logs for',
+                customTitle: 'Keep logs and telemetry for',
             },
             trash: {
                 title: 'Empty Happier’s Trash',
