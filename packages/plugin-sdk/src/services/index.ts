@@ -378,6 +378,9 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
             /** Relative filenames read by the same preparation, including files with no matching binding. */
             filesRead: readonly string[];
         }> | undefined>;
+    /** Reads files inside one requester-admitted checkout. Unavailable files retain their input position. */
+    readFiles?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
+        Readonly<{ paths: readonly string[] }>): Promise<readonly (Uint8Array | undefined)[] | undefined>;
     /** A private local filesystem path for the admitted existing file in this exact checkout. */
     resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string }>): Promise<string | undefined>;

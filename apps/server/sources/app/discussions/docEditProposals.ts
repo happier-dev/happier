@@ -5,17 +5,18 @@ import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { readDiscussionMessageInTx } from './queries';
-import { resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, type DiscussionDocSource } from './docPassages';
+import { resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, type DiscussionArtifactSource, type DiscussionDocSource } from './docPassages';
 import { markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
-export interface StoredDocEditProposal {
+export interface StoredArtifactEditProposal {
     message: DiscussionMessageV1;
-    source: DiscussionDocSource;
+    source: DiscussionArtifactSource;
 }
+export type StoredDocEditProposal = Omit<StoredArtifactEditProposal, 'source'> & { source: DiscussionDocSource };
 
 /** Discover immutable reply ancestry before C5 admits either resource's Accounts. */
-export async function discoverDocEditProposalSourceInTx(tx: Tx, proposalRef: DiscussionMessageRefV1): Promise<DiscussionDocSource | null> {
+export async function discoverArtifactEditProposalSourceInTx(tx: Tx, proposalRef: DiscussionMessageRefV1): Promise<DiscussionArtifactSource | null> {
     const message = await tx.discussionMessage.findFirst({ where: {
         id: proposalRef.messageId, discussionId: proposalRef.discussion.discussionId,
     }, select: { id: true, replyTargetV1: true } });
@@ -40,9 +41,9 @@ async function lockProposalMessageInTx(tx: Tx, proposalRef: DiscussionMessageRef
 }
 
 /** C5 owns complete Account admission before this exact message/resource lock, including settled retries. */
-export async function readDocEditProposalInTx(tx: Tx, input: Readonly<{
+export async function readArtifactEditProposalInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication; proposalRef: DiscussionMessageRefV1;
-}>): Promise<DiscussionResult<StoredDocEditProposal>> {
+}>): Promise<DiscussionResult<StoredArtifactEditProposal>> {
     await lockProposalMessageInTx(tx, input.proposalRef);
     const read = await readDiscussionMessageInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication,
         discussionId: input.proposalRef.discussion.discussionId, messageId: input.proposalRef.messageId });
@@ -54,6 +55,13 @@ export async function readDocEditProposalInTx(tx: Tx, input: Readonly<{
     // Client-local Home profile labels are not portable server identities.
     if (!source.value) return discussionFailure('discussion_invalid_reply_target');
     return discussionSuccess({ message: read.value, source: source.value });
+}
+
+export async function readDocEditProposalInTx(tx: Tx, input: Parameters<typeof readArtifactEditProposalInTx>[1]): Promise<DiscussionResult<StoredDocEditProposal>> {
+    const stored = await readArtifactEditProposalInTx(tx, input);
+    if (!stored.ok) return stored;
+    return stored.value.source.kind === 'canvas' ? discussionFailure('discussion_invalid_reply_target')
+        : discussionSuccess({ message: stored.value.message, source: stored.value.source });
 }
 
 /** Only the person-authorized C5 owner writes this same-row transition; no authored message patch can call it. */

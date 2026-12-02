@@ -60,6 +60,11 @@
       "types": "./dist/presentation/layout/pageMetrics.d.ts",
       "default": "./dist/presentation/layout/pageMetrics.js"
     },
+    "./presentation/controlMetrics": {
+      "happier-source": "./src/presentation/controlMetrics.ts",
+      "types": "./dist/presentation/controlMetrics.d.ts",
+      "default": "./dist/presentation/controlMetrics.js"
+    },
     "./declarative": {
       "happier-source": "./src/declarative/index.ts",
       "types": "./dist/declarative/index.d.ts",

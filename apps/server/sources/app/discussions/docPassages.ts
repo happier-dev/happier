@@ -1,4 +1,5 @@
-import { DiscussionReplyTargetV1Schema, type DiscussionDocPassageReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -11,9 +12,17 @@ import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
 import { discussionJsonText, discussionSqlName as name } from './readSql';
 
 export type DiscussionDocSource = DiscussionDocPassageReplyTargetV1['doc'];
+export type DiscussionArtifactSource = (DiscussionDocSource & { kind?: never })
+    | (DiscussionCanvasNodeReplyTargetV1['canvas'] & { kind: 'canvas' });
+
+export function discussionArtifactSource(target?: DiscussionReplyTargetV1 | null): DiscussionArtifactSource | null {
+    if (target?.kind === 'doc_passage') return target.doc;
+    if (target?.kind === 'canvas_node') return { kind: 'canvas', ...target.canvas };
+    return null;
+}
 
 /** Admit the source's full publication cohort before its parent; the reader below still decides disclosure. */
-export async function readDiscussionDocSourceAuthorityAccountIdsInTx(tx: Tx, source: DiscussionDocSource | null): Promise<string[]> {
+export async function readDiscussionDocSourceAuthorityAccountIdsInTx(tx: Tx, source: DiscussionArtifactSource | null): Promise<string[]> {
     if (!source) return [];
     return resolveArtifactAudienceInTx(tx, source.ref.artifactId);
 }
@@ -21,8 +30,8 @@ export async function readDiscussionDocSourceAuthorityAccountIdsInTx(tx: Tx, sou
 /** New posts resolve the existing parent rather than inventing a pending message identity. */
 export async function resolveDiscussionDocTargetInTx(tx: Tx, input: Readonly<{
     discussionId: string; replyTarget?: ReturnType<typeof DiscussionReplyTargetV1Schema.parse>;
-}>): Promise<DiscussionResult<DiscussionDocSource | null>> {
-    if (input.replyTarget?.kind !== 'message') return discussionSuccess(input.replyTarget?.kind === 'doc_passage' ? input.replyTarget.doc : null);
+}>): Promise<DiscussionResult<DiscussionArtifactSource | null>> {
+    if (input.replyTarget?.kind !== 'message') return discussionSuccess(discussionArtifactSource(input.replyTarget));
     const parent = await tx.discussionMessage.findFirst({ where: { discussionId: input.discussionId, id: input.replyTarget.messageId },
         select: { id: true, replyTargetV1: true } });
     if (!parent) return discussionFailure('discussion_invalid_reply_target');
@@ -37,7 +46,7 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
     rootMessageIds?: Map<string, string>;
 }> & (Readonly<{ messages: readonly Readonly<{ id: string; replyTargetV1: unknown }>[]; admittedMessages?: never }>
     | Readonly<{ admittedMessages: readonly Readonly<{ id: string; replyTargetV1: ReturnType<typeof DiscussionReplyTargetV1Schema.parse> | null }>[]; messages?: never }>)
-): Promise<DiscussionResult<ReadonlyMap<string, DiscussionDocSource | null>>> {
+): Promise<DiscussionResult<ReadonlyMap<string, DiscussionArtifactSource | null>>> {
     const targets = new Map<string, ReturnType<typeof DiscussionReplyTargetV1Schema.parse> | null>(
         input.admittedMessages?.map(row => [row.id, row.replyTargetV1]));
     const messages = input.admittedMessages ?? input.messages!;
@@ -90,10 +99,10 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
         }
         break;
     }
-    const sources = new Map<string, DiscussionDocSource | null>();
+    const sources = new Map<string, DiscussionArtifactSource | null>();
     // Resolve each captured node once. Null marks a node on the current walk.
     // Resolved roots always carry an ID, even without a Doc source.
-    const roots = new Map<string, { id: string; doc: DiscussionDocSource | null } | null>();
+    const roots = new Map<string, { id: string; source: DiscussionArtifactSource | null } | null>();
     const path: string[] = [];
     for (const row of messages) {
         let id = row.id;
@@ -103,7 +112,7 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
             path.push(id);
             const target = targets.get(id);
             if (target?.kind !== 'message') {
-                root = { id, doc: target?.kind === 'doc_passage' ? target.doc : null };
+                root = { id, source: discussionArtifactSource(target) };
                 break;
             }
             id = target.messageId;
@@ -113,25 +122,31 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
         for (const visitedId of path) roots.set(visitedId, root);
         path.length = 0;
         input.rootMessageIds?.set(row.id, root.id);
-        sources.set(row.id, root.doc);
+        sources.set(row.id, root.source);
     }
     return discussionSuccess(sources);
 }
 
 /** A decoded plain payload cannot claim a different Doc from its admitted root. */
 export function validateDiscussionDocContentSource(input: Readonly<{
-    content: StrictSessionStoredMessageContentEnvelope; source: DiscussionDocSource | null; root: boolean;
+    content: StrictSessionStoredMessageContentEnvelope; source: DiscussionArtifactSource | null; root: boolean;
 }>): boolean {
     if (input.content.t === 'encrypted') return true;
     const parsed = DiscussionMessageContentV1StoredSchema.safeParse(input.content.v);
     if (!parsed.success) return false;
     const value = parsed.data;
+    if ('kind' in value && (value.kind === 'canvas_node_comment' || value.kind === 'canvas_edit_proposal')) {
+        const node = value.kind === 'canvas_node_comment' ? value.node : value.proposal.target;
+        return input.source?.kind === 'canvas' && node.ref.artifactId === input.source.ref.artifactId
+            && (!input.root || (node.baseRevision.headerVersion === input.source.revision.headerVersion
+                && node.baseRevision.bodyVersion === input.source.revision.bodyVersion));
+    }
     const passage = 'kind' in value
         ? value.kind === 'doc_passage_comment' ? value.passage : value.kind === 'doc_edit_proposal' ? value.proposal.target : null : null;
     if (!passage) return !input.root;
     // Both references are admitted on this authenticated Home. Profile labels
     // can differ across clients; the stored Artifact identity is authoritative.
-    if (!input.source || passage.ref.artifactId !== input.source.ref.artifactId) return false;
+    if (!input.source || input.source.kind === 'canvas' || passage.ref.artifactId !== input.source.ref.artifactId) return false;
     // A redo proposal may use a later revision in the same thread. A new root
     // binds its full source basis; replies inherit the original root identity.
     return !input.root || (passage.revision.headerVersion === input.source.revision.headerVersion
@@ -141,11 +156,14 @@ export function validateDiscussionDocContentSource(input: Readonly<{
 /** Quote writes and executable reads both reuse G's current source→destination policy. */
 export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication;
-    source: DiscussionDocSource | null; destination?: ContextDisclosureResource;
+    source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource;
 }>): Promise<DiscussionResult<void>> {
     if (!input.source) return discussionSuccess(undefined);
     const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.source.ref.artifactId });
     if (!read.ok) return discussionFailure('discussion_content_unavailable');
+    if (input.source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) {
+        return discussionFailure('discussion_invalid_reply_target');
+    }
     if (input.destination) {
         const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
             authentication: input.authentication,

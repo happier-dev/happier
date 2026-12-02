@@ -102,6 +102,23 @@ export function createPluginUiHostSubscriptionRegistry(options: Readonly<{
         return publishKnown(surface, subscriptionId, input.value);
     }
 
+    /** One release and delivery lifetime for native structured snapshot subscriptions. */
+    function registerValue(
+        surface: PluginUiSurfaceContextV1,
+        subscriptionId: string,
+        deliverValue: (value: unknown) => void,
+    ) {
+        let active = true;
+        let release: (() => void) | undefined;
+        const key = { surface, subscriptionId };
+        register({ ...key, deliverValue, release: () => { active = false; release?.(); } });
+        return {
+            retain: (off: () => void) => { if (active) release = off; else off(); },
+            publish: (value: unknown) => { publishValue(surface, { subscriptionId, value }); },
+            dispose: () => { dispose(key); },
+        };
+    }
+
     function disposeSurface(surface: PluginUiSurfaceContextV1): void {
         const surfaceKey = createSurfaceKey(surface);
         for (const key of [...activeSubscriptionKeys.keys()]) {
@@ -115,6 +132,7 @@ export function createPluginUiHostSubscriptionRegistry(options: Readonly<{
 
     return Object.freeze({
         register,
+        registerValue,
         dispose,
         publish,
         publishValue,

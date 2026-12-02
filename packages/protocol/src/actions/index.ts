@@ -56,6 +56,7 @@ export * from './notificationConfigurationActionFamily.js';
 export * from './appUpdateActionFamily.js';
 export * from './themeActionFamily.js';
 export * from './executor/artifactPublicLinkActions.js';
+export { executeCanvasEditDecisionV1, isCanvasEditDecisionPerson } from './executor/canvasEditDecision.js';
 export * from './decisionAuthority.js';
 export { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations, type WorkflowDefinitionArtifactHeaderRow } from './executor/workflowDefinitions.js';
 export {

@@ -1,0 +1,465 @@
+/**
+ * What the canvas editor shows, read from one `DesignWorkV1` (the scene owner, `artifacts/designWorkV1.ts`).
+ *
+ * Pure: no DOM, no React. Each function answers one question the chrome asks (which pages, where each frame sits on
+ * the page, which rows the Layers body draws, which colours and styles the selection carries), so the Studio, the
+ * Details pane and the phone sheets read the same answers.
+ */
+import type { DesignLayerV1 } from '../../artifacts/designMarkup.js';
+import { DEFAULT_DESIGN_BREAKPOINTS, type DesignBreakpointProjection } from '../../artifacts/designSystemV1.js';
+import type {
+  DesignFrameV1,
+  DesignWorkV1,
+} from '../../artifacts/designWorkV1.js';
+
+type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
+/** A layer's effective styles; callers pass the cascade (`inlineDesignCascade`) to read class rules too. */
+export type DesignStylesOf = (layerId: string, layer: ElementLayer) => Readonly<Record<string, string>>;
+const inlineStyles: DesignStylesOf = (_id, layer) => layer.styles;
+export type DesignViewport = Readonly<{
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+}>;
+
+export type DesignPageSummary = Readonly<{
+  id: string;
+  title: string;
+  frameCount: number;
+}>;
+
+/** Root scene nodes are the Work's pages. */
+export function designPages(work: DesignWorkV1): readonly DesignPageSummary[] {
+  return work.roots.map((id) => ({
+    id,
+    title: work.nodes[id]?.title ?? '',
+    frameCount: frameIdsUnder(work, id).length,
+  }));
+}
+
+export function frameIdsUnder(
+  work: DesignWorkV1,
+  nodeId: string,
+): readonly string[] {
+  const out: string[] = [];
+  const visit = (id: string) => {
+    const node = work.nodes[id];
+    if (!node) return;
+    if (node.kind === 'frame') out.push(id);
+    for (const child of node.children) visit(child);
+  };
+  visit(nodeId);
+  return out;
+}
+
+function breakpointViewport(width: number, id = `bp-${width}`): DesignViewport {
+  return {
+    id,
+    name: width >= 1024 ? 'Desktop' : width >= 600 ? 'Tablet' : 'Mobile',
+    width,
+    height: width >= 1024 ? 900 : width >= 600 ? 1024 : 844,
+  };
+}
+
+/** Use explicit viewports when available, or draw at the inherited breakpoints. Personal widths are view-only. */
+export function designViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): readonly DesignViewport[] {
+  const viewports = work.viewports.length
+    ? [...work.viewports]
+    : (projection?.breakpoints ?? work.breakpoints ?? DEFAULT_DESIGN_BREAKPOINTS).map(width => breakpointViewport(width));
+  for (const width of projection?.personalBreakpoints ?? []) {
+    if (viewports.some(viewport => viewport.width === width)) continue;
+    let id = `bp-${width}`;
+    for (let suffix = 2; viewports.some(viewport => viewport.id === id); suffix++) id = `bp-${width}-${suffix}`;
+    viewports.push(breakpointViewport(width, id));
+  }
+  return viewports;
+}
+
+/** Materialize viewer widths for each consumer of the same opened Work. */
+export function designWorkWithEffectiveViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1 {
+  return projection ? { ...work, viewports: [...designViewports(work, projection)] } : work;
+}
+
+/** One frame drawn at one viewport, placed on the page in design pixels. */
+export type DesignFramePlacement = Readonly<{
+  key: string;
+  frameId: string;
+  title: string;
+  viewport: DesignViewport;
+  /** Drawn at every viewport of the Work (one layer tree, edits land in each); false for an independent scene. */
+  linked: boolean;
+  /** The first placement of a linked frame (its label names the frame; its twins name only the viewport). */
+  primary: boolean;
+  x: number;
+  y: number;
+}>;
+
+/** Page layout: linked viewports of one frame sit side by side, then each independent scene, left to right. */
+export const DESIGN_PAGE_LAYOUT = Object.freeze({ twinGap: 40, sceneGap: 120, slotWidth: 300, slotHeight: 340 });
+
+/** The `+ Add viewport` slot after a linked group (design pixels). */
+export type DesignAddViewportSlot = Readonly<{ frameId: string; x: number; y: number; width: number; height: number }>;
+
+export function designFramePlacements(
+  work: DesignWorkV1,
+  pageId: string,
+  projection?: DesignBreakpointProjection,
+): readonly DesignFramePlacement[] {
+  const viewports = designViewports(work, projection);
+  const byId = new Map(viewports.map((viewport) => [viewport.id, viewport]));
+  const placements: DesignFramePlacement[] = [];
+  let x = 0;
+  for (const frameId of frameIdsUnder(work, pageId)) {
+    const frame = work.frames[frameId];
+    if (!frame) continue;
+    const title = work.nodes[frameId]?.title ?? frameId;
+    const fixed =
+      frame.viewportId === undefined ? undefined : byId.get(frame.viewportId);
+    const at = fixed ? [fixed] : viewports;
+    at.forEach((viewport, index) => {
+      if (index > 0) x += DESIGN_PAGE_LAYOUT.twinGap;
+      placements.push({
+        key: `${frameId}:${viewport.id}`,
+        frameId,
+        title,
+        viewport,
+        linked: !fixed && at.length > 1,
+        primary: index === 0,
+        x,
+        y: 0,
+      });
+      x += viewport.width;
+    });
+    if (!fixed && at.length > 1) x += DESIGN_PAGE_LAYOUT.twinGap + DESIGN_PAGE_LAYOUT.slotWidth;
+    x += DESIGN_PAGE_LAYOUT.sceneGap;
+  }
+  return placements;
+}
+
+/** Where each linked group's `+ Add viewport` slot sits: right after its last viewport. */
+export function designAddViewportSlots(placements: readonly DesignFramePlacement[]): readonly DesignAddViewportSlot[] {
+  const last = new Map<string, DesignFramePlacement>();
+  for (const placement of placements) if (placement.linked) last.set(placement.frameId, placement);
+  return [...last.values()].map((placement) => ({
+    frameId: placement.frameId,
+    x: placement.x + placement.viewport.width + DESIGN_PAGE_LAYOUT.twinGap,
+    y: 0,
+    width: DESIGN_PAGE_LAYOUT.slotWidth,
+    height: DESIGN_PAGE_LAYOUT.slotHeight,
+  }));
+}
+
+export type DesignLayerGlyph =
+  | 'frame'
+  | 'text'
+  | 'autoV'
+  | 'autoH'
+  | 'component'
+  | 'image'
+  | 'vector'
+  | 'box';
+export type DesignLayerRow = Readonly<{
+  id: string;
+  depth: number;
+  name: string;
+  glyph: DesignLayerGlyph;
+  expandable: boolean;
+  expanded: boolean;
+}>;
+
+const TAG_NAMES: Readonly<Record<string, string>> = {
+  h1: 'Heading',
+  h2: 'Heading',
+  h3: 'Heading',
+  h4: 'Heading',
+  h5: 'Heading',
+  h6: 'Heading',
+  p: 'Paragraph',
+  span: 'Text',
+  img: 'Image',
+  svg: 'Vector',
+  button: 'Button',
+  nav: 'Nav',
+  header: 'Header',
+  footer: 'Footer',
+  section: 'Section',
+  article: 'Card',
+  ul: 'List',
+  ol: 'List',
+  li: 'Item',
+  main: 'Main',
+  aside: 'Aside',
+  label: 'Label',
+  div: 'Box',
+};
+
+function textOf(frame: DesignFrameV1, layer: ElementLayer): string | null {
+  if (layer.children.length === 0) return null;
+  let text = '';
+  for (const id of layer.children) {
+    const child = frame.layerTree.nodes[id];
+    if (child?.kind !== 'text') return null;
+    text += child.text;
+  }
+  return text.trim() || null;
+}
+
+function elementChildren(
+  frame: DesignFrameV1,
+  layer: ElementLayer,
+): readonly string[] {
+  return layer.children.filter(
+    (id) => frame.layerTree.nodes[id]?.kind === 'element',
+  );
+}
+
+/** A layer's name: its `data-name` (agents and imports set it), its label, its text, or its element's role. */
+export function designLayerName(frame: DesignFrameV1, layerId: string): string {
+  const layer = frame.layerTree.nodes[layerId];
+  if (!layer) return '';
+  if (layer.kind === 'text') return layer.text.trim().slice(0, 40) || 'Text';
+  const named =
+    layer.attributes['data-name'] ??
+    layer.attributes['aria-label'] ??
+    layer.attributes.title;
+  if (named) return named;
+  const text = textOf(frame, layer);
+  if (text) return text.length > 32 ? `${text.slice(0, 31)}…` : text;
+  return TAG_NAMES[layer.tag] ?? layer.tag;
+}
+
+export function designLayerGlyph(
+  frame: DesignFrameV1,
+  layerId: string,
+  layer: ElementLayer,
+  stylesOf: DesignStylesOf = inlineStyles,
+): DesignLayerGlyph {
+  const styles = stylesOf(layerId, layer);
+  if (layer.attributes['data-component']) return 'component';
+  if (layer.tag === 'img') return 'image';
+  if (layer.namespace === 'svg') return 'vector';
+  if (textOf(frame, layer) !== null) return 'text';
+  if (styles.display === 'flex' || styles.display === 'inline-flex') {
+    return styles['flex-direction']?.startsWith('column')
+      ? 'autoV'
+      : 'autoH';
+  }
+  return 'box';
+}
+
+/** The Layers body's rows for one frame: element layers in tree order, collapsed subtrees left out. */
+export function designLayerRows(
+  frame: DesignFrameV1,
+  expanded: ReadonlySet<string>,
+  stylesOf: DesignStylesOf = inlineStyles,
+): readonly DesignLayerRow[] {
+  const rows: DesignLayerRow[] = [];
+  const visit = (id: string, depth: number) => {
+    const layer = frame.layerTree.nodes[id];
+    if (layer?.kind !== 'element') return;
+    const children =
+      textOf(frame, layer) === null ? elementChildren(frame, layer) : [];
+    const open = expanded.has(id);
+    rows.push({
+      id,
+      depth,
+      name: designLayerName(frame, id),
+      glyph: designLayerGlyph(frame, id, layer, stylesOf),
+      expandable: children.length > 0,
+      expanded: open,
+    });
+    if (open) for (const child of children) visit(child, depth + 1);
+  };
+  for (const id of frame.layerTree.roots) visit(id, 0);
+  return rows;
+}
+
+/** The ids from a root down to a layer (to open its ancestors when it is selected on the canvas). */
+export function designLayerPath(
+  frame: DesignFrameV1,
+  layerId: string,
+): readonly string[] {
+  const parents = new Map<string, string>();
+  for (const [id, layer] of Object.entries(frame.layerTree.nodes)) {
+    if (layer.kind === 'element')
+      for (const child of layer.children) parents.set(child, id);
+  }
+  const path = [layerId];
+  let at = parents.get(layerId);
+  while (at !== undefined) {
+    path.unshift(at);
+    at = parents.get(at);
+  }
+  return path;
+}
+
+const COLOR_PROPERTIES = [
+  'color',
+  'background',
+  'background-color',
+  'border-color',
+  'outline',
+  'fill',
+  'stroke',
+  'border',
+  'box-shadow',
+];
+const TOKEN_REFERENCE = /var\(\s*(--sc-[a-zA-Z0-9_-]+)\s*(?:,[^)]*)?\)/gu;
+const RAW_COLOR =
+  /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\([^)]*\)/gu;
+
+export type DesignSelectionColor = Readonly<{
+  value: string;
+  token: string | null;
+  uses: number;
+}>;
+
+/**
+ * The colours a selection carries (itself and everything inside it): bound tokens by name, raw colours by value, most
+ * used first. A raw colour is what `Make token` turns into a token.
+ */
+export function designSelectionColors(
+  frame: DesignFrameV1,
+  layerId: string,
+  stylesOf: DesignStylesOf = inlineStyles,
+): readonly DesignSelectionColor[] {
+  const counts = new Map<
+    string,
+    { value: string; token: string | null; uses: number }
+  >();
+  const add = (key: string, token: string | null) => {
+    const entry = counts.get(key);
+    if (entry) entry.uses += 1;
+    else counts.set(key, { value: key, token, uses: 1 });
+  };
+  const visit = (id: string) => {
+    const layer = frame.layerTree.nodes[id];
+    if (layer?.kind !== 'element') return;
+    for (const property of COLOR_PROPERTIES) {
+      const value = stylesOf(id, layer)[property];
+      if (!value) continue;
+      for (const match of value.matchAll(TOKEN_REFERENCE))
+        add(match[1]!, match[1]!);
+      for (const match of value
+        .replace(TOKEN_REFERENCE, '')
+        .matchAll(RAW_COLOR))
+        add(match[0].toUpperCase(), null);
+    }
+    for (const child of layer.children) visit(child);
+  };
+  visit(layerId);
+  return [...counts.values()].sort(
+    (a, b) =>
+      Number(a.token === null) - Number(b.token === null) || b.uses - a.uses,
+  );
+}
+
+/** Properties a Style control owns (Layout, Fill, Border, Radius · Effects); everything else is shown as CSS. */
+const OWNED_STYLE = new Set([
+  'display',
+  'flex-direction',
+  'flex-wrap',
+  'align-items',
+  'justify-content',
+  'gap',
+  'row-gap',
+  'column-gap',
+  'padding',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left',
+  'padding-block',
+  'padding-inline',
+  'width',
+  'height',
+  'min-width',
+  'max-width',
+  'min-height',
+  'max-height',
+  'background',
+  'background-color',
+  'border',
+  'border-color',
+  'border-width',
+  'border-style',
+  'border-radius',
+  'box-shadow',
+  'opacity',
+  'color',
+]);
+
+/** Agent-written CSS no Style control owns, kept as CSS so nothing an agent wrote is invisible. */
+export function designOtherStyles(
+  frame: DesignFrameV1,
+  layerId: string,
+  stylesOf: DesignStylesOf = inlineStyles,
+): readonly Readonly<{ property: string; value: string }>[] {
+  const layer = frame.layerTree.nodes[layerId];
+  if (layer?.kind !== 'element') return [];
+  return Object.entries(stylesOf(layerId, layer))
+    .filter(([property]) => !OWNED_STYLE.has(property))
+    .map(([property, value]) => ({ property, value }));
+}
+
+/** `--sc-primary` → `--primary`: tokens read in the shadcn names people and agents use. */
+export function designTokenLabel(token: string): string {
+  return token.replace(/^--sc-/u, '--');
+}
+
+/** A value as the Inspector shows it: every bound token (`var(--sc-card)`) reads by its name (`--card`). */
+export function designTokenText(value: string): string {
+  return value.replace(/var\(\s*--sc-([a-zA-Z0-9_-]+)\s*\)/gu, '--$1');
+}
+
+/** The inverse for a typed value: a name of one of the Work's tokens (`--card`) writes its binding (`var(--sc-card)`). */
+export function designTokenBinding(value: string, tokens: Readonly<Record<string, string>>): string {
+  return value.replace(/(^|[\s,(])--([a-zA-Z0-9_-]+)(?=$|[\s,)])/gu, (match, lead: string, name: string) =>
+    `--sc-${name}` in tokens ? `${lead}var(--sc-${name})` : match);
+}
+
+const RGB_COLOR = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/iu;
+const hex2 = (value: number) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0').toUpperCase();
+
+/** How a colour value reads in the Inspector: `#RRGGBB`, with ` · NN%` when it is see-through; other notations as written. */
+export function designColorLabel(value: string): string {
+  const trimmed = value.trim();
+  if (/^#[0-9a-f]{3,8}$/iu.test(trimmed)) return trimmed.toUpperCase();
+  const rgb = RGB_COLOR.exec(trimmed);
+  if (!rgb) return trimmed;
+  const [, r, g, b, alpha, percent] = rgb;
+  const hex = `#${hex2(Number(r))}${hex2(Number(g))}${hex2(Number(b))}`;
+  if (alpha === undefined) return hex;
+  const opacity = Math.round(percent ? Number(alpha) : Number(alpha) * 100);
+  return opacity >= 100 ? hex : `${hex} · ${opacity}%`;
+}
+
+/** The mode a work opens in: the one matching the app's appearance when the work has it, else its first mode. */
+export function designDefaultModeId(work: DesignWorkV1, appearance: 'light' | 'dark' | undefined): string | null {
+  const matching = appearance ? work.themeModes.find((mode) => mode.kind === appearance) : undefined;
+  return (matching ?? work.themeModes[0])?.id ?? null;
+}
+
+/** The common widths Add viewport offers, in order; the first one the work is not drawn at is added. */
+const NEXT_VIEWPORTS = [
+  { width: 768, height: 1024, name: 'Tablet' },
+  { width: 1024, height: 768, name: 'Laptop' },
+  { width: 1280, height: 800, name: 'Desktop' },
+  { width: 1920, height: 1080, name: 'Wide' },
+] as const;
+
+/**
+ * The Work's viewports with one more: the widths it is drawn at today (its breakpoints when it lists no viewports, so
+ * adding one never drops the ones on the canvas), then the next common width it lacks. The one decision both the
+ * editor's Add viewport label and the `viewports/update` write read.
+ */
+export function designNextViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1['viewports'] {
+  const current = designViewports(work, projection).map(({ id, name, width, height }) => ({ id, name, width, height }));
+  const taken = new Set(current.map((viewport) => viewport.width));
+  const next = NEXT_VIEWPORTS.find((candidate) => !taken.has(candidate.width))
+    ?? { width: Math.max(...taken) + 160, height: 1024, name: 'Custom' };
+  let id = `vp-${next.width}`;
+  for (let n = 2; current.some((viewport) => viewport.id === id); n++) id = `vp-${next.width}-${n}`;
+  return [...current, { id, name: next.name, width: next.width, height: next.height }];
+}

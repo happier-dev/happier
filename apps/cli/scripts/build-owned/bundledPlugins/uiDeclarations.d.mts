@@ -47,7 +47,8 @@ export declare function projectBundledPluginUiExternalTargetDeclarations(
 
 export declare function projectBundledPluginUiFirstPaintDeclaration(
   declaration: BundledPluginUiDeclaration,
-): Promise<Omit<BundledPluginUiDeclaration, 'normalizedManifest'> & {
+): Promise<Omit<BundledPluginUiDeclaration, 'normalizedManifest' | 'artifactGraphs'> & {
+  artifactGraphs?: BundledPluginUiDeclaration['artifactGraphs'];
   presentationManifest: PluginPortableReleaseManifestV1;
   healthCheckKindTitles?: readonly Readonly<{ id: string; title: string }>[];
   actionPresentations?: readonly Pick<PluginActionContributionV2,

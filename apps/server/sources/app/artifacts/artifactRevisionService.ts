@@ -1,7 +1,9 @@
+import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
-import { readArtifactStorageUsageInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
+import { readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { viewerMayTrimArtifactRevisions } from './artifactClassification';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -80,11 +82,14 @@ export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: st
         const access = await readArtifactHeaderForCallerInTx(tx, input);
         if (!access.ok || !viewerMayTrimArtifactRevisions(access.artifact.access, access.artifact.kindHint)) return null;
         const { sql, identifier: name, bytes } = storageSql();
+        const pinnedBodyVersions = await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, access.artifact.kindHint);
         const [total] = await tx.$queryRaw<Array<{ freedBytes: number | bigint | string }>>(sql.sql`
             SELECT COALESCE(SUM(${bytes('body')} + COALESCE(${bytes('provenance')}, 0)), 0) AS ${name('freedBytes')}
-            FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}`);
+            FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
+                ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${name('bodyVersion')} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
         const freedBytes = storageSize(total?.freedBytes ?? 0);
-        const removed = await tx.artifactRevision.deleteMany({ where: { artifactId } });
+        const removed = await tx.artifactRevision.deleteMany({ where: { artifactId,
+            ...(pinnedBodyVersions.length > 0 ? { bodyVersion: { notIn: pinnedBodyVersions } } : {}) } });
         if (removed.count > 0) await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, artifactId),
             kind: 'artifact', entityId: artifactId });
         return freedBytes;
@@ -100,6 +105,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
     actorUserId: string;
     artifactId: string;
     bodyVersion: number;
+    authentication?: SessionAccessAuthentication;
     header: Uint8Array;
     kind?: string;
     body?: Uint8Array;
@@ -112,6 +118,9 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
             await acquireArtifactPublicationLocksInTx(tx, input.artifactId);
             const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId });
             if (!read.ok || read.artifact.access === "view") return { ok: false, error: "not-found" };
+            if (artifactRestoreRequiresContentOwnerV1(read.artifact.kindHint)) {
+                return { ok: false, error: 'invalid-params' };
+            }
             const revision = await tx.artifactRevision.findUnique({ where: {
                 artifactId_bodyVersion: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
             } });
@@ -129,7 +138,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
             }
             return await updateArtifactTx(tx, { actorUserId: input.actorUserId, artifactId: input.artifactId,
                 kind: input.kind,
-                expectedRevision: input.expectedRevision,
+                expectedRevision: input.expectedRevision, authentication: input.authentication,
                 provenance: input.provenance, provenanceDataEncryptionKey: input.provenanceDataEncryptionKey,
                 header: { bytes: input.header, expectedVersion: input.expectedRevision.headerVersion },
                 body: { bytes: input.body ?? bytes, expectedVersion: input.expectedRevision.bodyVersion }, restoredBlobId: revision.blobId });

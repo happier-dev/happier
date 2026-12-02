@@ -35,6 +35,8 @@ export function registryFormatIcon(
       return 'globe';
     case 'open-vsx':
       return 'palette';
+    case 'design-md':
+      return 'palette';
   }
 }
 
@@ -62,6 +64,8 @@ export function registryFormatLabel(format: RegistryFormatV1): string {
       return t('capabilities.registries.format.chromeWebStore');
     case 'open-vsx':
       return 'Open VSX';
+    case 'design-md':
+      return 'DESIGN.md';
   }
 }
 

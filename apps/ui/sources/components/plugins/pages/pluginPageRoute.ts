@@ -4,6 +4,19 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
+
+/** Use a host-issued page route and a Home address; the browser resolves its own Account. */
+export function buildPluginPageWebRecoveryUrl(routePath: string, serverUrl: string): string | null {
+    const home = canonicalizeServerUrl(serverUrl);
+    if (!home || !routePath.startsWith('/') || /^[\/][\/\\]/u.test(routePath)) return null;
+    const webapp = new URL(resolveWebappUrlFromServerUrl(home));
+    const url = new URL(routePath, webapp);
+    if (url.origin !== webapp.origin || url.hash) return null;
+    url.searchParams.set('server', home);
+    return url.href;
+}
 
 /** Read the raw path before URL can erase traversal segments. */
 export function parsePluginProjectPageRoutePath(href: string): Readonly<{

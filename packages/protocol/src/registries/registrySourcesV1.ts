@@ -9,16 +9,16 @@ import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTe
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
 
 export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
-  'skills-sh', 'git', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
+  'skills-sh', 'git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
 ]));
 export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 
-export const REGISTRY_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'starter', 'browserExtension', 'theme', 'pet'] as const;
+export const REGISTRY_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'starter', 'browserExtension', 'theme', 'pet', 'designSystem'] as const;
 export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
 export const REGISTRY_FORMAT_KINDS_V1: Readonly<Record<RegistryFormatV1, readonly RegistryKindV1[]>> = {
-  'skills-sh': ['skill'], git: ['skill'], 'claude-marketplace': ['skill', 'plugin'], 'mcp-registry': ['mcpServer'],
-  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1, 'happier-npm': ['plugin', 'agent'],
+  'skills-sh': ['skill'], git: ['skill'], 'design-md': ['designSystem'], 'claude-marketplace': ['skill', 'plugin'], 'mcp-registry': ['mcpServer'],
+  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1.filter(kind => kind !== 'designSystem'), 'happier-npm': ['plugin', 'agent'],
   'coolify-templates': ['app'], 'dokploy-templates': ['app'], 'chrome-web-store': ['browserExtension'], 'open-vsx': ['theme'],
   'codex-pets': ['pet'], petdex: ['pet'],
 };
@@ -101,8 +101,10 @@ export function normalizeRegistrySourceUrlV1(raw: string): string {
   if (url.hostname === 'github.com') url.pathname = url.pathname.replace(/\.git$/, '');
   return url.toString().replace(/\/$/, '');
 }
-export function deriveRegistrySourceIdV1(url: string): string {
-  return `registry:${bytesToHex(sha256(new TextEncoder().encode(normalizeRegistrySourceUrlV1(url)))).slice(0, 12)}`;
+export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1): string {
+  const normalized = normalizeRegistrySourceUrlV1(url);
+  const identity = format === 'design-md' ? `${format}:${normalized}` : normalized;
+  return `registry:${bytesToHex(sha256(new TextEncoder().encode(identity))).slice(0, 12)}`;
 }
 export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL);
 
@@ -172,6 +174,18 @@ export function readRegistrySourcesInventoryV1(raw: unknown): RegistrySourcesInv
 export function readRegistrySourcesRecordV1(raw: unknown): RegistrySourcesRecordV1 {
   return readRegistrySourcesInventoryV1(raw).record;
 }
+// Design contributes these upstream catalogs through its bundled manifest.
+export const DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 = {
+    'open-design': {
+        title: 'Open Design', format: 'design-md', kinds: ['designSystem'],
+        url: 'https://github.com/attentiondotnet/open-design', path: 'design-systems',
+    },
+    'awesome-design-md': {
+        title: 'Awesome Design MD', format: 'design-md', kinds: ['designSystem'],
+        url: 'https://github.com/VoltAgent/awesome-design-md', path: 'design-md',
+    },
+} satisfies Record<string, Pick<RegistrySourceV1, 'title' | 'format' | 'kinds' | 'url' | 'path'>>;
+
 // Other built-ins co-land with their format's first consuming unit.
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: REGISTRY_FORMAT_KINDS_V1['happier-catalog'].filter(kind => kind !== 'starter'),

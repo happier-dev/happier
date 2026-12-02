@@ -1,4 +1,6 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
+import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { readProjectDotenvEnvironment } from '@/workspaces/projectSetup/projectDotenv';
@@ -38,7 +40,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SharedManagedProviderGatewayBinding } from './invocation/services/managedServicesAdapter';
@@ -213,6 +215,8 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
+import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -4825,6 +4829,23 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     filesRead: selected.filesRead,
                 } : undefined;
             },
+            async readFiles({ paths, ...scope }) {
+                const selected = await readAcceptedWorkspace(scope);
+                if (!selected) return undefined;
+                const root = selected.accepted.workspace.rootPath;
+                return Promise.all(paths.map(async path => {
+                    const file = validatePath(path, root);
+                    if (!file.valid) return undefined;
+                    try {
+                        if (!(await stat(file.resolvedPath)).isFile()) return undefined;
+                        return await readFile(file.resolvedPath, { signal: seed.signal });
+                    } catch (error) {
+                        seed.signal.throwIfAborted();
+                        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
+                        throw error;
+                    }
+                }));
+            },
             async resolveExistingFile({ path, ...scope }) {
                 const selected = await readAcceptedWorkspace(scope);
                 if (!selected) return undefined;
@@ -4873,7 +4894,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const read = DatabaseAccessReadResultV1Schema.safeParse(result.value);
             return read.success && read.data.setBy === 'machine' ? read.data.agentAccess : undefined;
         };
+    const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
+    const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
+        ...(designRender ? { bindNativeDaemonAction: identity => bindDaemonDesignRenderAction(designRender, identity) } : {}),
         ...(params?.resolveSessionResourceAccess ? {
             resourceSessionHomeServerId: sessionCredentialsHomeServerIdentityId ?? sessionCredentialsServerId,
         } : {}),
@@ -4897,6 +4921,27 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     'deployment.target_role.approval_scope.host', 'client_required');
         },
         readMachineLocalDatabaseAgentLevel,
+        bindCanvasEditDecision(context) {
+            const authority = params?.accountExecution;
+            const serverId = authority?.serverIdentityId ?? authority?.serverId;
+            const requestedHome = context.serverId;
+            if (!authority || !serverId || !requestedHome || !isCanvasEditDecisionPerson(context)
+                || ![serverId, authority.serverId].some(id => id && areServerProfileIdentifiersEquivalent(id, requestedHome)))
+                return undefined;
+            return async (input, prepare) => {
+                const errorCode = 'doc_edit_proposal_present_person_required';
+                const credentials = await readSessionCredentials();
+                if (!credentials || !await authority.isCurrent()
+                    || !await canUseLocalRuntimeAccount(context, readAccountIdFromToken(credentials.token), serverId))
+                    return { ok: false, errorCode, error: errorCode };
+                const { createDiscussionActionDeps } = await import('@/discussions/discussionActionDeps');
+                const discussion = createDiscussionActionDeps({ credentials, serverId: requestedHome, serverHttpBaseUrl: authority.serverUrl,
+                    ...(authority.readHomeFeatures ? { resolveServerFeaturesSnapshot: authority.readHomeFeatures } : {}) }).discussionAction;
+                return await runWithServerHttpBaseUrl(authority.serverUrl, () =>
+                    createCredentialedAccountArtifactStore(credentials).decideCanvasEditProposal(input, context, args => discussion({ ...args,
+                        context: { ...args.context, externalActionExecutionAuthorization: undefined } }), prepare));
+            };
+        },
         async readAccountScope(signal) {
             const authority = params?.accountExecution;
             const serverId = authority?.serverIdentityId ?? authority?.serverId;

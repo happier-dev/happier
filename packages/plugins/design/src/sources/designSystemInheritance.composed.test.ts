@@ -1,0 +1,204 @@
+import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { describe, expect, it } from 'vitest';
+import { ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { activate, activateAccount, manifest as designManifest } from '../manifest.js';
+import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+
+const proposed = {
+    serverId: 'home', sourceId: 'project', expectedRevision: 1,
+    patch: {
+        designBreakpoints: [1440, 390],
+        attachment: { kind: 'attach', attachment: {
+            purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'system' },
+            revision: { kind: 'published', bodyVersion: 3 },
+        } },
+    },
+};
+
+describe('Project Design System attachment admission', () => {
+    it('qualifies the published reference and verifies the selected revision with the requester reader', async () => {
+        const input = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const result = await prepareProjectSourceUpdateV1({
+            input,
+            readSource: async () => { throw new Error('Unchanged audience should not require a separate Source read'); },
+            readArtifact: async (ref, options) => {
+                expect(ref).toEqual({ kind: 'design_system', artifactId: 'system', serverId: 'home' });
+                expect(options?.bodyVersion).toBe(3);
+                return { artifactId: ref.artifactId, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 } };
+            },
+        });
+        expect(result).toEqual({ ok: true });
+    });
+
+    it('returns the saved attachment in the Project Source update acknowledgement', async () => {
+        const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const source = { id: sourceId, revision: expectedRevision, name: 'Checkout' };
+        const attachment = { ...proposed.patch.attachment.attachment,
+            ref: { ...proposed.patch.attachment.attachment.ref, serverId } };
+        const saved = { ...source, revision: expectedRevision + 1, designBreakpoints: patch.designBreakpoints, attachments: [attachment] };
+        const actions = {
+            async execute(id: string, value: unknown) {
+                if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
+                if (id === 'artifact.get') return { artifact: { header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
+                    revision: { headerVersion: 1, bodyVersion: attachment.revision.bodyVersion } } };
+                if (id === 'projects.sources.update') {
+                    expect(ProjectSourcesUpdateInputV1Schema.parse(value)).toMatchObject({
+                        serverId, sourceId, expectedRevision, patch: { designBreakpoints: patch.designBreakpoints,
+                            attachment: { kind: 'attach', attachment } },
+                    });
+                    return { ok: true, source: saved };
+                }
+                throw new Error(`Unexpected Action ${id}`);
+            },
+        } as ActionsService;
+        const kit = await createPluginTestkit({ manifest: designManifest, module: { activate, activateAccount }, services: { actions } });
+        try {
+            const result = await kit.invokeAction(DESIGN_ACTION_IDS.attach, { sourceId, serverId, expectedRevision,
+                artifactId: attachment.ref.artifactId, revision: attachment.revision,
+                breakpoints: proposed.patch.designBreakpoints }, { accountScope: { serverId, accountId: 'designer' }, surface: 'ui' });
+            expect(result).toEqual({ sourceId, revision: saved.revision, source: saved });
+        } finally { await kit.dispose(); }
+    });
+
+    it('returns typed unavailable when a Source viewer cannot open the Artifact', async () => {
+        const input = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const result = await prepareProjectSourceUpdateV1({
+            input,
+            readSource: async () => { throw new Error('Source membership does not grant Artifact access'); },
+            readArtifact: async () => null,
+        });
+        expect(result).toEqual({ ok: false, error: 'artifact_unavailable' });
+    });
+});
+it('publishes the pinned Design registry sources through the plugin manifest', () => {
+    const declared = designManifest.contributes.registrySources?.filter(source => source.format === 'design-md');
+    expect(declared).toEqual(Object.entries(DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1)
+        .map(([id, source]) => expect.objectContaining({ id, kinds: ['designSystem'], url: source.url })));
+});
+
+it('publishes the strict evidence extractor protocol in the plugin manifest', () => {
+    const point = designManifest.contributes.pluginContributionPoints?.find(({ id }) => id === 'evidence-extract');
+    expect(point?.protocols).toEqual([expect.objectContaining({ id: 'happier.design/evidence-extract', version: 1 })]);
+    const protocol = point?.protocols[0];
+    if (!protocol) throw new Error('Expected the published extraction protocol');
+    const extract = rehydratePluginContributionPointSemanticsV1(protocol)?.operations.find(({ role }) => role === 'extract');
+    if (extract?.input.kind !== 'protocolDefined') throw new Error('Expected typed extraction input');
+
+    const input = { sourceRef: 'source-1' };
+    expect(extract.input.schema.safeParse(input).success).toBe(true);
+    expect(extract.input.schema.safeParse({ ...input, projectRef: 'project-1' }).success).toBe(true);
+    expect(extract.input.schema.safeParse({ projectRef: 'project' }).success).toBe(false);
+    expect(extract.input.schema.safeParse({ ...input, allowInput: true }).success).toBe(false);
+    const result = { evidenceRef: 'evidence-1', completeness: 'partial' };
+    expect(extract.resultSchema.safeParse(result).success).toBe(true);
+    expect(extract.resultSchema.safeParse({ ...result, completeness: 'unknown' }).success).toBe(false);
+});
+
+it('extracts declared checkout evidence and consumes it through the Blend Action without publishing an Artifact', async () => {
+    const checkout = { projectKey: 'checkout-project', workspace: { serverId: 'requester-home', workspaceId: 'checkout', machineId: 'requester-machine', rootPath: '/project/checkout' } };
+    const unexpectedFs = async () => { throw new Error('Unexpected filesystem operation'); };
+    const kit = await createPluginTestkit({ manifest: designManifest, module: { activate }, services: {
+        fs: {
+            getPluginDataDirectory: unexpectedFs, observeMachinePath: unexpectedFs, prepareDownload: unexpectedFs,
+            writeFile: unexpectedFs, stat: unexpectedFs, list: unexpectedFs, remove: unexpectedFs,
+            readFile: unexpectedFs,
+        },
+        worktreeEnvironment: {
+            readDotenv: unexpectedFs,
+            listDotenv: unexpectedFs,
+            async readFiles({ paths, ...scope }) {
+                expect(scope).toEqual(checkout);
+                const files: Record<string, string> = {
+                    'DESIGN.md': 'Use plain language.',
+                    'tokens.css': ':root { --background: #fff; --foreground: #000 }',
+                    'app.css': '@theme { --spacing-panel: 24px }',
+                    'tailwind.config.json': JSON.stringify({
+                        theme: { extend: { colors: { accent: { 500: '#5d53d9' } }, borderRadius: { panel: '12px' } } },
+                    }),
+                };
+                return paths.map(path => files[path] === undefined ? undefined : new TextEncoder().encode(files[path]));
+            },
+        },
+    } });
+    try {
+        const extracted = await kit.invokeAction(DESIGN_ACTION_IDS.extract, { kind: 'repo', themeCssPath: 'app.css', checkout }) as { evidence: import('./designEvidenceV1.js').DesignEvidenceV1 };
+        expect(extracted.evidence).toMatchObject({ completeness: 'partial', aspects: { spacing: { origin: 'declared' } } });
+        const result = await kit.invokeAction(DESIGN_ACTION_IDS.blend, { evidence: [extracted.evidence] });
+        expect(result).toMatchObject({
+            designMarkdown: expect.stringContaining('Use plain language.'),
+            tokensCss: expect.stringContaining('--sc-spacing-panel: 24px'),
+            contrast: [{ ratio: 21, foreground: '--sc-foreground', background: '--sc-background' }],
+        });
+        expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-color-accent-500: #5d53d9'));
+        expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-radius-panel: 12px'));
+    } finally { await kit.dispose(); }
+});
+
+it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads a Website with navigation %s', async state => {
+    const readyOnOpen = state === 'ready on open';
+    const browserSessionId = 'requester-session';
+    const viewId = 'reference';
+    const input = { kind: 'website', url: 'https://website.example.com/page', viewId };
+    const view = { browserSessionId, viewId };
+    const navigation = (loadingState: 'loading' | 'ready', navigationGeneration: number): BrowserEventV1 => ({
+        ...view, kind: 'navigationStateChanged', eventId: `event-${navigationGeneration}`, occurredAt: 1,
+        currentUrl: 'https://redirect.example.com/article', loadingState, navigationGeneration, canGoBack: false, canGoForward: false,
+    });
+    const media = { mediaId: 'image-1', mediaKind: 'image' as const, sizeBytes: 4, width: 1, height: 1, file: {
+        sessionId: 'requester-session', storage: 'session' as const, path: 'media/reference.png', sha256: 'a'.repeat(64), mimeType: 'image/png' as const,
+    } };
+    const calls: string[] = [];
+    const actions = {
+        async execute(id: string, value: unknown) {
+            calls.push(id);
+            if (id === 'browser.view.open') {
+                expect(value).toMatchObject({ browserSessionId });
+                return BrowserCommandDispatchResultV1Schema.parse({
+                v: 1, status: 'dispatched', commandId: (value as { commandId: string }).commandId, adapterKind: 'chromiumSidecar',
+                events: [navigation(readyOnOpen ? 'ready' : 'loading', 0)],
+                });
+            }
+            if (id === 'browser.view.list') return { protocolVersion: 1, views: [{ ...view, sourceId: viewId, platform: 'web',
+                target: { kind: 'externalUrl', targetId: viewId, url: input.url }, adapterKind: 'chromiumSidecar',
+                events: [navigation(state === 'still loading' ? 'loading' : 'ready', readyOnOpen ? 0 : 1)],
+            }] };
+            if (id === 'browser.context.captureScreenshot') {
+                const navigationGeneration = readyOnOpen ? 0 : 1;
+                expect(value).toEqual({ ...view, navigationGeneration, includeDesignStyles: true });
+                return BrowserContextItemV1Schema.parse({
+                    v: 1, contextId: 'capture', kind: 'browserScreenshot', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+                    fidelity: 'cdp', capturedAtMs: 1, navigationGeneration, lifecycleState: 'available', redactionLevel: 'metadataOnly',
+                    media, designStyles: { background: '#112233' },
+                });
+            }
+            throw new Error(`Unexpected Action ${id}`);
+        },
+    } as ActionsService;
+    const sessions = { current: { media: { async readImagePixels(reference: unknown) {
+        expect(reference).toEqual(media);
+        return { width: 1, height: 1, rgba: Uint8Array.of(17, 34, 51, 255) };
+    } } } } as SessionsService;
+    const kit = await createPluginTestkit({ manifest: designManifest, module: { activate }, services: { actions, sessions } });
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.extract, { ...input, browserSessionId: 'someone-else' }, { sessionId: 'requester-session' })).rejects.toMatchObject({ code: 'session_access_denied' });
+        expect(calls).toEqual([]);
+        const result = kit.invokeAction(DESIGN_ACTION_IDS.extract, input, { sessionId: browserSessionId });
+        if (state === 'still loading') await expect(result).rejects.toMatchObject({ code: 'design_website_loading' });
+        else await expect(result).resolves.toMatchObject({ evidence: { source: 'website', locator: 'https://redirect.example.com' } });
+        expect(calls).toEqual([
+            'browser.view.open',
+            ...(readyOnOpen ? [] : ['browser.view.list']),
+            ...(state === 'still loading' ? [] : ['browser.context.captureScreenshot']),
+        ]);
+    } finally { await kit.dispose(); }
+});

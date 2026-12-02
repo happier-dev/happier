@@ -140,6 +140,25 @@ function createTestPluginSessionsInventory(
   });
 }
 
+it('decodes an inline raster without a Session read and rejects malformed or mislabeled uploads', async () => {
+  const readCredentials = vi.fn(async () => credentials);
+  const sessions = createTestPluginSessionsInventory({
+    credentials, readCredentials, currentSessionId: null, isCurrent: () => true,
+  });
+  const sharp = (await import('sharp')).default;
+  const png = await sharp({ create: { width: 80, height: 40, channels: 3, background: '#112233' } }).png().toBuffer();
+  const base64 = png.toString('base64');
+  const decode = sessions.decodeImagePixels!;
+  const preview = await decode({ mimeType: 'image/png', base64 });
+  expect(preview).toMatchObject({ width: 64, height: 32 });
+  expect([...preview.rgba.subarray(0, 4)]).toEqual([17, 34, 51, 255]);
+  await expect(decode({ mimeType: 'image/jpeg', base64 })).rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
+  await expect(decode({ mimeType: 'image/png', base64: 'AA=A' })).rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
+  await expect(decode({ mimeType: 'image/png', base64: png.subarray(0, 12).toString('base64') }))
+    .rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
+  expect(readCredentials).not.toHaveBeenCalled();
+});
+
 describe('Plugin Sessions External Sessions binding', () => {
   it('publishes the injected author service unchanged', () => {
     const unavailable = Object.freeze({ status: 'unavailable' as const, code: 'not_ready' });

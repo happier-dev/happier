@@ -1,0 +1,322 @@
+import { describe, expect, it } from 'vitest';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+
+import { manifest } from '../manifest.js';
+import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { decodeDesignWorkContent, designAccountStorageAccess, designActions } from './designActions.js';
+import { designExportActions } from './designExportActions.js';
+
+const codeActions = { ...designExportActions, [DESIGN_ACTION_IDS.code]: designActions[DESIGN_ACTION_IDS.code],
+    [DESIGN_ACTION_IDS.tokens]: designActions[DESIGN_ACTION_IDS.tokens],
+    [DESIGN_ACTION_IDS.read]: designActions[DESIGN_ACTION_IDS.read] };
+const exportRuntime = definePlugin({ id: manifest.id, version: manifest.version,
+    hostAccess: { required: [designAccountStorageAccess] }, actions: codeActions });
+const exportManifest = {
+    ...exportRuntime.manifest,
+    contributes: { actions: manifest.contributes.actions?.filter(action => Object.hasOwn(codeActions, action.id)) ?? [] },
+};
+
+
+const accountScope = { serverId: 'home', accountId: 'requester' };
+const workRef = { serverId: 'home', artifactId: 'work' };
+const systemRef = { serverId: 'home', artifactId: 'system' };
+const revision = { headerVersion: 1, bodyVersion: 2 };
+const tokenModes = [{
+    id: 'sunrise', name: 'Sunrise', kind: 'light', tokens: {
+        '--sc-ink': '#1234', '--sc-space': '1.25rem', '--sc-alpha': '0.5',
+        '--sc-surface': 'oklch(0.65 0.21 30)', '--sc-composite': 'linear-gradient(#123, #456)',
+    },
+}, {
+    id: 'midnight', name: 'Midnight', kind: 'dark', tokens: { '--sc-ink': '#fed', '--sc-space': '16px' },
+}];
+const rawText = '{globalThis.executed = true} {{ app }} & <script>oops</script>';
+const tree = importDesignHtml('<article class="card"><span></span><img alt="preview"><svg viewBox="0 0 16 16"><path d="M 0 0 L 16 16" stroke-width="2"></path></svg></article>');
+const span = Object.values(tree.nodes).find(node => node.kind === 'element' && node.tag === 'span');
+const img = Object.values(tree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+if (span?.kind !== 'element' || img?.kind !== 'element') throw new Error('Invalid scene fixture');
+span.children.push('label');
+tree.nodes.label = { kind: 'text', text: rawText };
+const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+img.assetId = image.assetId;
+const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 1));
+const work = DesignWorkV1Schema.parse({
+    v: 1, kind: 'design_work.v1', roots: ['frame', 'icon'],
+    nodes: {
+        frame: { kind: 'frame', title: 'Preview', children: [] },
+        icon: { kind: 'frame', title: 'Icon', children: [] },
+    },
+    frames: {
+        frame: { frameId: 'frame', frameRevision: 2, viewportId: 'phone', modeId: 'sunrise',
+            layerTree: tree, styles: { height: '200px' },
+            stylesheet: '.card { display: flex; padding: var(--sc-space); color: var(--sc-ink) } @media (width < 400px) { .card { display: grid } }',
+        },
+        icon: { frameId: 'icon', frameRevision: 2, styles: {}, stylesheet: '.glyph { display: block }',
+            layerTree: importDesignHtml('<svg class="glyph" viewBox="0 0 16 16"><path d="M 0 0 L 16 16"></path></svg>'),
+        },
+    },
+    viewports: [{ id: 'phone', name: 'Phone', width: 390, height: 240 }, { id: 'screen', name: 'Screen', width: 800, height: 700 }],
+    themeModes: tokenModes, assets: [image.assetId],
+});
+const system = { v: 1, kind: 'design_system.v1', designMarkdown: '# The system\n\nUse the palette.\n',
+    tokenModes, provenance: [], specimens: [], assets: [] };
+async function startFixture(input: {
+    snapshot?: typeof work;
+    retainedSnapshot?: typeof work;
+    projectBreakpoints?: number[];
+    preferences?: { breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean };
+} = {}) {
+    const snapshot = input.snapshot ?? work;
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [image, font],
+        fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] });
+    const reads: string[] = [];
+    const projectReads: string[] = [];
+    const retainedReads: number[] = [];
+    // The testkit runs the Action handlers over requester-scoped Artifact, Project Source, and storage fixtures.
+    const actions = {
+        async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+            import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
+            if (id === 'projects.sources.read') {
+                expect(value).toEqual({ serverId: accountScope.serverId, sourceId: 'design-source' });
+                projectReads.push('design-source');
+                return { ok: true, source: { id: 'design-source', designBreakpoints: input.projectBreakpoints } };
+            }
+            if (id === 'artifact.revisions.list' && input.retainedSnapshot) {
+                const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                const retained = options?.artifactBinaryTransfer?.retained;
+                expect(artifactId).toBe(workRef.artifactId);
+                expect(retained?.bodyVersion).toBe(1);
+                retainedReads.push(retained!.bodyVersion);
+                retained?.opened(artifactId, encodeDesignPackageV1({ snapshot: JSON.stringify(input.retainedSnapshot),
+                    assets: [image, font], fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] }));
+                return { revisions: [{ bodyVersion: 1, body: { mime: DESIGN_PACKAGE_MIME_V1 } }] };
+            }
+            if (id !== 'artifact.get') throw new Error(`Unexpected native Action ${id}`);
+            const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+            reads.push(artifactId);
+            if (artifactId === workRef.artifactId) {
+                options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+                return { artifact: { artifactId, header: { kind: work.kind,
+                    ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision,
+                    body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+            }
+            if (artifactId === systemRef.artifactId) {
+                return { artifact: { artifactId, header: { kind: system.kind }, revision, body: JSON.stringify(system) } };
+            }
+            throw new PluginError({ code: 'artifact_forbidden', message: 'Artifact unavailable to this requester.' });
+        },
+    } as ActionsService;
+    const storage = { account: {
+        kv: { async get(key: string) {
+            expect(key).toBe('design-preferences');
+            return { key, version: 1, value: input.preferences ?? {} };
+        } },
+    } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const kit = await createPluginTestkit({ manifest: exportManifest, module: exportRuntime, services: { actions, storage } });
+    return { kit, reads, projectReads, retainedReads };
+}
+
+describe('Design export through the registered Actions', () => {
+    it('exports only the selected subtree at the addressed viewport', async () => {
+        const { kit } = await startFixture();
+        try {
+            const nodeId = Object.entries(tree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'span')![0];
+            const result = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
+                ref: workRef, frameId: 'frame', modeId: 'midnight', viewportId: 'phone', nodeId, format: 'html-css',
+            }, { accountScope, surface: 'cli' });
+            expect(result).toMatchObject({ code: expect.stringContaining('<span>') });
+            expect((result as { code: string }).code).not.toContain('alt="preview"');
+        } finally { await kit.dispose(); }
+    });
+
+    it('validates a packaged Work for text-only consumers without materializing its media members', () => {
+        const artifact = { header: { kind: work.kind }, body: { mime: DESIGN_PACKAGE_MIME_V1 } };
+        const store = (snapshot: typeof work, assets = [image, font]) => encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot),
+            assets, fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] });
+        const options = { includeAssets: false } as const;
+        const stored = store(work);
+        const opened = decodeDesignWorkContent(artifact, stored, options);
+        expect(opened.work.themeModes).toEqual(tokenModes);
+        expect(opened.media).toBeUndefined();
+        expect(() => decodeDesignWorkContent(artifact, store(work, [font]), options))
+            .toThrow(expect.objectContaining({ code: 'design_invalid_snapshot' }));
+        const damaged = stored.slice();
+        damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 1;
+        expect(() => decodeDesignWorkContent(artifact, damaged, options))
+            .toThrow(expect.objectContaining({ code: 'design_package_invalid' }));
+    });
+
+    it('reads and exports the token modes from a packaged Work with one Artifact open each', async () => {
+        const { kit, reads } = await startFixture();
+        try {
+            const read = await kit.invokeAction(DESIGN_ACTION_IDS.tokens, { ref: workRef }, { accountScope, surface: 'cli' });
+            const exported = await kit.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ref: workRef, format: 'css-tokens' }, { accountScope, surface: 'cli' });
+            expect(read).toMatchObject({ modes: tokenModes, css: expect.stringContaining('--sc-ink: #1234') });
+            expect(exported).toMatchObject({ code: (read as { css: string }).css });
+            expect(reads).toEqual(['work', 'work']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('exports tokens from the retained Work revision shown in Studio', async () => {
+        const { kit, retainedReads } = await startFixture({ retainedSnapshot: {
+            ...work, themeModes: [{ ...work.themeModes[0]!, tokens: { '--sc-ink': '#abcdef' } }],
+        } });
+        try {
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.exportTokens, {
+                ref: workRef, revision: { headerVersion: 1, bodyVersion: 1 }, format: 'css-tokens',
+            }, { accountScope, surface: 'cli' })).resolves.toMatchObject({ code: expect.stringContaining('--sc-ink: #abcdef') });
+            expect(retainedReads).toEqual([1]);
+        } finally { await kit.dispose(); }
+    });
+
+    it('reads the same React scene as export, with its viewport, conditional CSS and packaged media', async () => {
+        const { kit, reads } = await startFixture();
+        try {
+            const input = { ref: workRef, frameId: 'frame', modeId: 'midnight', format: 'react-inline' };
+            const invoke = (action: string, value: typeof input) => kit.invokeAction(action, value, { accountScope, surface: 'cli' });
+            const exported = await invoke(DESIGN_ACTION_IDS.exportCode, input) as { code: string };
+            expect(exported.code).toContain('"width":"390px"');
+            expect(exported.code).toContain('data:image/png;base64,iVBORw==');
+            expect(exported.code).toContain('data:font/woff2;base64,d09GMgE=');
+            expect(exported.code).toContain('@media (width');
+            expect(exported.code).toContain('"--sc-ink":"#fed"');
+            await expect(invoke(DESIGN_ACTION_IDS.code, input)).resolves.toEqual({ format: input.format, code: exported.code });
+            expect(reads).toEqual(['work', 'work']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('exports inherited and personal viewports from the opened Work without persisting them', async () => {
+        const { kit, reads, projectReads } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },
+            nodes: { icon: work.nodes.icon! }, roots: ['icon'] }, projectBreakpoints: [1200, 390],
+            preferences: { breakpoints: [390, 720], alwaysIncludePersonalBreakpoints: true } });
+        try {
+            const invoke = (action: string, value: Record<string, JsonValue>) =>
+                kit.invokeAction(action, { ref: workRef, ...value }, { accountScope, surface: 'cli' });
+            await expect(invoke(DESIGN_ACTION_IDS.exportCode, { frameId: 'icon', format: 'svg' }))
+                .resolves.toMatchObject({ code: expect.stringContaining('viewBox="0 0 1200 900"') });
+            await expect(invoke(DESIGN_ACTION_IDS.code, { frameId: 'icon', viewportId: 'bp-720', format: 'react-inline' }))
+                .resolves.toMatchObject({ code: expect.stringContaining('"width":"720px"') });
+            const result = await invoke(DESIGN_ACTION_IDS.read, {}) as { work: typeof work; breakpoints: number[] };
+            expect(result.breakpoints).toEqual([1200, 390, 720]);
+            expect(result.work.viewports).toEqual([]);
+            expect(result.work.breakpoints).toBeUndefined();
+            expect(reads).toEqual(['work', 'work', 'work']);
+            expect(projectReads).toEqual(['design-source', 'design-source', 'design-source']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('uses the requested retained body for both frame code Actions after the head advances', async () => {
+        const { kit, retainedReads } = await startFixture({ retainedSnapshot: {
+            ...work, frames: { ...work.frames, frame: { ...work.frames.frame!, frameRevision: 1,
+                layerTree: { ...tree, nodes: { ...tree.nodes, label: { kind: 'text', text: 'Retained label' } } } } },
+        } });
+        try {
+            const input = { ref: workRef, frameId: 'frame', format: 'react-inline' };
+            const invoke = (action: string, value: typeof input & { revision?: typeof revision }) =>
+                kit.invokeAction(action, value, { accountScope, surface: 'cli' });
+            const head = await invoke(DESIGN_ACTION_IDS.exportCode, input) as { code: string };
+            const selected = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } };
+            const retained = await invoke(DESIGN_ACTION_IDS.exportCode, selected) as { code: string };
+            expect(head.code).not.toContain('Retained label');
+            expect(retained.code).toContain('Retained label');
+            expect(retained.code).toContain('data:image/png;base64,iVBORw==');
+            await expect(invoke(DESIGN_ACTION_IDS.code, selected)).resolves.toEqual({ format: input.format, code: retained.code });
+            expect(retainedReads).toEqual([1, 1]);
+        } finally { await kit.dispose(); }
+    });
+
+    it.each([
+        ['ui', 'react-tailwind', 'DesignFrame.tsx'],
+        ['mcp', 'react-inline', 'DesignFrame.tsx'],
+        ['cli', 'html-css', 'design.html'],
+        ['ui', 'vue', 'DesignFrame.vue'],
+        ['cli', 'svelte', 'DesignFrame.svelte'],
+        ['mcp', 'svg', 'design.svg'],
+    ] as const)('exports the styled scene through %s as %s', async (surface, format, filename) => {
+        const { kit, reads } = await startFixture();
+        try {
+            const result = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, { ref: workRef, frameId: 'frame', format }, { accountScope, surface });
+            expect(result).toMatchObject({ format, filename, mimeType: expect.any(String), code: expect.any(String) });
+            const { code } = result as { code: string };
+            expect(code).toContain('--sc-ink');
+            expect(code).toContain('var(--sc-space)');
+            expect(code).toContain('data:image/png;base64,iVBORw==');
+            expect(code).toContain('data:font/woff2;base64,d09GMgE=');
+            expect(code).not.toContain('<script>oops</script>');
+            if (format === 'vue' || format === 'svelte') expect(code).not.toContain('{globalThis.executed = true}');
+            if (format === 'svg') {
+                expect(code).toContain('<foreignObject');
+                expect(code).toContain('xmlns="http://www.w3.org/1999/xhtml"');
+                expect(code).toContain('viewBox="0 0 390 240"');
+            }
+            const css = format.startsWith('react') ? code.replaceAll('\\u003c', '<') : code.replaceAll('&lt;', '<');
+            expect(css).toContain('@media (width < 400px)');
+            expect(reads).toEqual(['work']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('uses the selected placement and mode and preserves vector layers as native SVG', async () => {
+        const { kit, reads } = await startFixture();
+        try {
+            const invoke = async (format: string) => await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
+                ref: workRef, frameId: 'icon', viewportId: 'screen', modeId: 'midnight', format,
+            }, { accountScope, surface: 'ui' }) as { code: string };
+            const svg = (await invoke('svg')).code;
+            expect(svg).toContain('viewBox="0 0 800 700"');
+            expect(svg).toContain('--sc-ink:#fed');
+            expect(svg).toContain('<path d="M 0 0 L 16 16"');
+            expect(svg).not.toContain('foreignObject');
+            expect((await invoke('react-tailwind')).code).toContain('className={"glyph block"}');
+            expect((await invoke('react-inline')).code).toContain('"display":"block"');
+            expect(reads).toEqual(['work', 'work', 'work']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('exports modes as CSS, Tailwind configuration and interoperable token JSON from the same System', async () => {
+        const { kit, reads } = await startFixture();
+        try {
+            const exportTokens = async (format: string) => await kit.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ref: systemRef, format },
+                { accountScope, surface: 'cli' }) as { code: string };
+            expect(await exportTokens('design-md')).toMatchObject({ filename: 'DESIGN.md', code: system.designMarkdown });
+            expect((await exportTokens('css-tokens')).code).toContain('[data-design-mode="midnight"]');
+            const tailwind = (await exportTokens('tailwind-config')).code;
+            expect(tailwind).toContain('var(--sc-ink)');
+            expect(tailwind).toContain('var(--sc-space)');
+            const tokens = JSON.parse((await exportTokens('tokens-json')).code);
+            expect(tokens).toMatchObject({
+                $schema: 'https://www.designtokens.org/schemas/2025.10/format.json',
+                sunrise: {
+                    'sc-ink': { $type: 'color', $value: { colorSpace: 'srgb', components: [17 / 255, 34 / 255, 51 / 255], alpha: 68 / 255 } },
+                    'sc-space': { $type: 'dimension', $value: { value: 1.25, unit: 'rem' } },
+                    'sc-alpha': { $type: 'number', $value: 0.5 },
+                    'sc-surface': { $type: 'color', $value: { colorSpace: 'oklch', components: [0.65, 0.21, 30] } },
+                    $extensions: { 'dev.happier.design': { css: { '--sc-composite': 'linear-gradient(#123, #456)' } } },
+                },
+                midnight: { 'sc-space': { $type: 'dimension', $value: { value: 16, unit: 'px' } } },
+            });
+            expect(reads).toEqual(['system', 'system', 'system', 'system']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('rejects unknown formats, a wrong Home, a missing frame and an unavailable Artifact with typed causes', async () => {
+        const { kit, reads } = await startFixture();
+        try {
+            const input = { ref: workRef, frameId: 'frame', format: 'html-css' };
+            const invoke = (value: typeof input) => kit.invokeAction(DESIGN_ACTION_IDS.exportCode, value, { accountScope, surface: 'mcp' });
+            await expect(invoke({ ...input, format: 'unknown' })).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            await expect(invoke({ ...input, ref: { ...workRef, serverId: 'other-home' } }))
+                .rejects.toMatchObject({ code: 'design_content_unavailable' });
+            expect(reads).toEqual([]);
+            await expect(invoke({ ...input, frameId: 'missing' })).rejects.toMatchObject({ code: 'design_invalid_edit' });
+            await expect(invoke({ ...input, ref: { ...workRef, artifactId: 'inaccessible' } }))
+                .rejects.toMatchObject({ code: 'artifact_forbidden' });
+            expect(reads).toEqual(['work', 'inaccessible']);
+        } finally { await kit.dispose(); }
+    });
+});

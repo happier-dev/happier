@@ -6135,7 +6135,7 @@ Optional document and Account budgets default to unlimited. A rejected write ret
 provides recovery; a rejected write changes neither content nor history.
 
 Operators configure retention with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`
-(default 10, zero disables retention), and optional byte limits with
+(default 10, zero disables ordinary history retention), and optional byte limits with
 `HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES` and
 `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`. These are live policy entries in the
 existing server configuration owner. The document limit covers its current
@@ -6144,7 +6144,9 @@ limit counts these bytes across ordinary documents. In unreleased 0.3, approval 
 retained versions are excluded from Account usage and the Account limit, but
 remain subject to the document limit, which is checked first. Consents, notices
 and deployment receipts still count toward both budgets. Plain server-sealing overhead
-counts toward the billed bytes.
+counts toward the billed bytes. In 0.3 development, a live Project Design source preserves
+its exact pinned or published Design System body version through automatic retention and
+manual history trimming. Those versions and their Blobs count toward existing storage budgets.
 
 Sharing remains with `artifact.access.grants.*` and the server grant owner.
 In 0.3 development, grant-list reads consume only the authenticated access

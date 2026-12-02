@@ -46,7 +46,9 @@ import {
     usePluginPageLaunch,
 } from '@/components/plugins/pages/pluginPageNavigation';
 import { createPluginPageLocationOwner, type PluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
-import { pluginPageTargetKey } from './pluginPageRoute';
+import { buildPluginPageWebRecoveryUrl, pluginPageTargetKey } from './pluginPageRoute';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { PagePinnedBarGutterContext } from '@/components/ui/layout/PagePinnedBar';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -368,6 +370,15 @@ export function PluginPageContent(props: Readonly<{
     // The route's `?view=` is the view on screen until the page settles another: losing liveness for a moment (its
     // execution origin revalidating) retires the owner's step and view without any location change.
     const selectedView = settledView ?? props.initialView ?? null;
+    const home = projection.platform === 'desktop' && accountLifetime
+        ? getServerProfileById(accountLifetime.scope.serverId) : null;
+    const browserHref = props.subPath !== null && home
+        ? buildPluginPageWebRecoveryUrl(props.routePathFor(props.subPath, selectedView), home.canonicalServerUrl ?? home.serverUrl)
+        : null;
+    const webRecoveryAction = browserHref ? {
+        label: t('machineProcesses.portMenu.openInBrowser'),
+        onPress: () => { if (accountLifetime?.isCurrent()) void openExternalUrl(browserHref); },
+    } : undefined;
     const chromeTitle = resolvePluginPageView(page, props.views, props.pluginId, selectedView)?.label ?? null;
     const headerTitle = chromeTitle ?? t('pluginSurfaces.appPage.title');
 

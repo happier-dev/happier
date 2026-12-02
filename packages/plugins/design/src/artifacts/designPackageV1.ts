@@ -1,0 +1,152 @@
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { z } from 'zod/v4';
+
+export const DESIGN_PACKAGE_MIME_V1 = 'application/vnd.happier.design-package.v1';
+
+export type DesignPackageAssetV1 = Readonly<{
+    assetId: string;
+    mime: string;
+    bytes: Uint8Array;
+}>;
+
+type AssetEntry = Readonly<{
+    assetId: string;
+    path: string;
+    mime: string;
+    sizeBytes: number;
+    sha256: string;
+}>;
+
+const fontFacesSchema = z.array(z.strictObject({
+    assetId: z.string(),
+    family: z.string().min(1),
+    style: z.string().optional(),
+    weight: z.string().optional(),
+    unicodeRange: z.string().optional(),
+}));
+
+export type DesignPackageFontFaceV1 = Readonly<z.infer<typeof fontFacesSchema>[number]>;
+
+type Manifest = Readonly<{
+    v: 1;
+    snapshot: string;
+    assets: readonly AssetEntry[];
+    fontFaces: readonly DesignPackageFontFaceV1[];
+}>;
+
+const utf8 = new TextEncoder();
+const readUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+function invalidPackage(message: string): never {
+    throw new PluginError({ code: 'design_package_invalid', message });
+}
+
+function assetPath(assetId: string): string {
+    // This is a package address, never a native file path or a caller-provided URL.
+    if (!/^[a-z0-9][a-z0-9_-]*$/u.test(assetId)) invalidPackage('Invalid Design package asset identity.');
+    return `assets/${assetId}`;
+}
+
+function checkMedia(mime: string, bytes: Uint8Array): void {
+    if (mime === 'font/woff2' && bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && bytes[3] === 0x32) return;
+    if (/^image\/[a-z0-9][a-z0-9.+-]*$/u.test(mime) && bytes.length > 0) return;
+    invalidPackage('Design package assets must be images or WOFF2 fonts.');
+}
+
+export function createDesignPackageAssetV1(mime: string, bytes: Uint8Array): DesignPackageAssetV1 {
+    checkMedia(mime, bytes);
+    const assetId = `asset-${computeSha256HexDigest(`${mime}:${computeSha256HexDigest(bytes)}`)}`;
+    return { assetId, mime, bytes };
+}
+
+function hasKeys<K extends string>(value: unknown, keys: readonly K[]): value is Record<K, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+        && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function parseFontFaces(value: unknown, mimeByAssetId: ReadonlyMap<string, string>): readonly DesignPackageFontFaceV1[] {
+    const parsed = fontFacesSchema.safeParse(value);
+    if (!parsed.success || parsed.data.some(face => mimeByAssetId.get(face.assetId) !== 'font/woff2')) {
+        invalidPackage('Design package font faces must reference bundled WOFF2 assets.');
+    }
+    return parsed.data;
+}
+
+/**
+ * One UTF-8 JSON manifest line followed by the asset bytes in manifest order.
+ * The snapshot is the existing Design body text, so its owning reducer parses
+ * the same format for inline and packaged snapshots.
+ */
+export function encodeDesignPackageV1(input: Readonly<{
+    snapshot: string;
+    assets: readonly DesignPackageAssetV1[];
+    fontFaces?: readonly DesignPackageFontFaceV1[];
+}>): Uint8Array {
+    const mimeByAssetId = new Map<string, string>();
+    let payloadSize = 0;
+    const assets: AssetEntry[] = input.assets.map(asset => {
+        const { assetId, mime, bytes } = asset;
+        const path = assetPath(assetId);
+        if (mimeByAssetId.has(assetId)) invalidPackage('Duplicate Design package asset identity.');
+        mimeByAssetId.set(assetId, mime);
+        checkMedia(mime, bytes);
+        payloadSize += bytes.byteLength;
+        return { assetId, path, mime, sizeBytes: bytes.byteLength, sha256: computeSha256HexDigest(bytes) };
+    });
+
+    const manifest: Manifest = { v: 1, snapshot: input.snapshot, assets, fontFaces: parseFontFaces(input.fontFaces ?? [], mimeByAssetId) };
+    const header = utf8.encode(JSON.stringify(manifest) + '\n');
+    const result = new Uint8Array(header.byteLength + payloadSize);
+    result.set(header);
+    let offset = header.byteLength;
+    for (const { bytes } of input.assets) {
+        result.set(bytes, offset);
+        offset += bytes.byteLength;
+    }
+    return result;
+}
+
+export function decodeDesignPackageV1(bytes: Uint8Array, options?: Readonly<{ includeAssets?: boolean }>): Readonly<{
+    snapshot: string;
+    assets: ReadonlyMap<string, DesignPackageAssetV1>;
+    mimeByAssetId: ReadonlyMap<string, string>;
+    fontFaces: readonly DesignPackageFontFaceV1[];
+}> {
+    const newline = bytes.indexOf(10);
+    if (newline < 0) invalidPackage('Missing Design package manifest.');
+    let manifest: unknown;
+    try {
+        manifest = JSON.parse(readUtf8.decode(bytes.subarray(0, newline)));
+    } catch {
+        invalidPackage('Invalid Design package manifest.');
+    }
+    if (!hasKeys(manifest, ['v', 'snapshot', 'assets', 'fontFaces']) || manifest.v !== 1
+        || typeof manifest.snapshot !== 'string' || !Array.isArray(manifest.assets)) {
+        invalidPackage('Unsupported or invalid Design package manifest.');
+    }
+
+    const assets = new Map<string, DesignPackageAssetV1>();
+    const mimeByAssetId = new Map<string, string>();
+    let offset = newline + 1;
+    for (const entry of manifest.assets as readonly unknown[]) {
+        if (!hasKeys(entry, ['assetId', 'path', 'mime', 'sizeBytes', 'sha256'])
+            || typeof entry.assetId !== 'string' || typeof entry.mime !== 'string'
+            || typeof entry.sha256 !== 'string' || typeof entry.sizeBytes !== 'number'
+            || !Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes <= 0) {
+            invalidPackage('Invalid Design package asset entry.');
+        }
+        const { assetId, path, mime, sizeBytes, sha256 } = entry;
+        if (path !== assetPath(assetId)) invalidPackage('Invalid Design package asset path.');
+        if (mimeByAssetId.has(assetId)) invalidPackage('Duplicate Design package asset identity.');
+        mimeByAssetId.set(assetId, mime);
+        if (sizeBytes > bytes.byteLength - offset) invalidPackage('Invalid Design package asset length.');
+        const content = bytes.subarray(offset, offset + sizeBytes);
+        if (computeSha256HexDigest(content) !== sha256) invalidPackage('Design package asset digest mismatch.');
+        checkMedia(mime, content);
+        if (options?.includeAssets !== false) assets.set(assetId, { assetId, mime, bytes: new Uint8Array(content) });
+        offset += sizeBytes;
+    }
+    if (offset !== bytes.byteLength) invalidPackage('Invalid Design package length.');
+    return { snapshot: manifest.snapshot, assets, mimeByAssetId, fontFaces: parseFontFaces(manifest.fontFaces, mimeByAssetId) };
+}

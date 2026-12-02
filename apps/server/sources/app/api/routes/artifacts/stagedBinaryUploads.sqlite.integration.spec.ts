@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
+import { decodeBase64 } from 'privacy-kit';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
 import { openDiscussionAttachmentBytes } from '@/app/discussions/attachmentService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -48,6 +50,42 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('uses the verified requester when replacing a shared Team Design Blob', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Design' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
+        const artifactId = randomUUID();
+        expect(await createArtifact({ artifactId, actorUserId: account.id,
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Design' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await db.artifactGrant.create({ data: { artifactId, principalKind: 'team', teamId: team.id,
+            accessLevel: 'edit', createdByAccountId: account.id } });
+        let authority: 'account_automation' | 'present_user' = 'account_automation';
+        const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = authority; } });
+        registerArtifactUploadRoutes(app);
+        const blobId = randomUUID();
+        const body = encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } });
+        const metadata = { kind: 'update', t: 'plain', artifactId, blobId, sizeBytes, body, expectedBodyVersion: 1 };
+        const upload = () => app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+            payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), ...payload()]),
+        });
+        try {
+            expect(await upload()).toMatchObject({ statusCode: 403 });
+            expect(await db.artifactBlob.count({ where: { id: blobId } })).toBe(0);
+            authority = 'present_user';
+            const response = await upload();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
+                .toEqual({ currentBlobId: blobId, bodyVersion: 2 });
+        } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
 
     for (const kind of ['artifact', 'discussion'] as const) {
         it.runIf(!profile || profile === kind)(`commits a staged ${kind} upload, retries and cleans up`, async () => {

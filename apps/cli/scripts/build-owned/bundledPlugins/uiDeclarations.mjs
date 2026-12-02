@@ -75,17 +75,21 @@ export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
   const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { derivePluginContributionRegistrationRights } = await import('@happier-dev/protocol/plugins/contributions/catalog');
   const { resolvePluginLocalizedStringV2Text } = await import('@happier-dev/protocol/plugins/contributions/public-types');
-  const { normalizedManifest, entriesById, ...identity } = declaration;
+  const { normalizedManifest, entriesById, artifactGraphs, ...identity } = declaration;
   const contributes = normalizedManifest.contributes;
+  // Design's Actions use the full declaration acquired by the mounted surface.
+  // Keep the navigation index available before that surface opens.
+  const deferDesignDetails = normalizedManifest.id === 'happier.design';
+  const discoveryActions = deferDesignDetails ? [] : contributes.actions ?? [];
   const clientFamilies = new Set(derivePluginContributionRegistrationRights(contributes)
     .filter(right => right.target.realm === 'client').map(right => right.family));
   const emptyUi = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: normalizedManifest.id,
     version: normalizedManifest.version, displayName: normalizedManifest.displayName,
     runtime: { apiVersion: 1 }, contributes: {} }).contributes.ui;
-  const actions = (contributes.actions ?? []).filter(action => action.execution.target === 'account')
+  const actions = discoveryActions.filter(action => action.execution.target === 'account')
     .map(({ inputSchema, resultSchema, ...descriptor }) => descriptor);
   // Account Actions already carry these facts in the discovery manifest.
-  const actionPresentations = (contributes.actions ?? []).filter(action => action.execution.target !== 'account')
+  const actionPresentations = discoveryActions.filter(action => action.execution.target !== 'account')
     .map(({ id, title, dangerLevel, inputHints, confirmation, confirmVerb, irreversible }) => ({
       id, title, dangerLevel,
       ...(inputHints ? { inputHints } : {}),
@@ -133,6 +137,7 @@ export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
       .map(([locale, bundle]) => [locale, Object.fromEntries(Object.entries(bundle).filter(([key]) => keys.has(key)))])) } : {}) };
   }
   return { ...identity, entriesById: entries, presentationManifest,
+    ...(deferDesignDetails ? {} : { artifactGraphs }),
     ...(actionPresentations.length > 0 ? { actionPresentations } : {}),
     ...(healthCheckKindTitles.length > 0 ? { healthCheckKindTitles } : {}),
     targetedPluginIds: [...new Set((contributes.targetedPluginContributions ?? []).map(row => row.target.pluginId))].sort() };

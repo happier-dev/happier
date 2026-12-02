@@ -22,6 +22,7 @@ import {
     type PluginHostedHtmlSourceV1,
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -84,6 +85,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
 import { measureWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import type { HostedMountedRenderScope } from '../surfaces/mountedRenderReceiver';
 
 type PluginHostedWebPanePlatform = 'web' | 'ios' | 'android' | 'desktop';
 const INLINE_DOCUMENT_SANDBOX: PluginHostedWebSandboxPolicy = Object.freeze({
@@ -403,6 +405,7 @@ export function PluginHostedWebPane(props: Readonly<{
     onUnavailableRetry?: () => void;
     /** Existing route-owned recovery callback for settings/update/enable actions. */
     unavailableAction?: SurfaceStateAction;
+    webRecoveryAction?: SurfaceStateAction;
     /**
      * Existing target/caller fallback for a targeted surface. The host owns
      * selection and contributor attribution; the pane consumes this only for
@@ -422,6 +425,7 @@ export function PluginHostedWebPane(props: Readonly<{
      * Account owner or retain any Account facts.
      */
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
+    prepareMountedRenderScope?: () => HostedMountedRenderScope | undefined;
     navigationCommand?: BrowserFrameNavigationCommand;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     mountLifetime: Parameters<typeof useUiSurfaceRendererMount>[0]['lifetime'];
@@ -849,6 +853,11 @@ export function PluginHostedWebPane(props: Readonly<{
         && allowedMessageKinds.includes(PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1);
     const accountDataBridgeAllowed = accountDataMessageAllowed
         && props.createAccountDataBridge !== undefined;
+    const mountedRenderDeclared = canonicalHostApi !== undefined
+        && allowedMessageKinds.includes(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1);
+    const prepareMountedRenderScope = props.prepareMountedRenderScope;
+    const mountedRender = React.useMemo(() => mountedRenderDeclared
+        ? prepareMountedRenderScope?.() : undefined, [mountedRenderDeclared, prepareMountedRenderScope]);
     // `ready` is an internal lifecycle handshake for the canonical host API,
     // not an author-selected bridge method. A canonical frame cannot receive its
     // post-ready bootstrap without it, even when the declared author vocabulary
@@ -859,8 +868,9 @@ export function PluginHostedWebPane(props: Readonly<{
         if (!accountDataMessageAllowed) {
             kinds.delete(PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1);
         }
+        if (!mountedRender) kinds.delete(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1);
         return kinds;
-    }, [allowedMessageKinds, canonicalHostApi, accountDataMessageAllowed]);
+    }, [allowedMessageKinds, canonicalHostApi, accountDataMessageAllowed, mountedRender]);
     // EU-8: the mounted frame lends its host->frame delivery primitive here for
     // as long as it is mounted. The registry is a ref, not state, so attaching a
     // frame never re-creates the bridge handler — a handler churn would retire
@@ -969,6 +979,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        mountedRenderMachineId: mountedRender?.machineId ?? null,
         surfaceIdentity: bridgeSurfaceIdentityKey,
     }), [
         bridgeNonce,
@@ -982,6 +993,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        mountedRender,
         bridgeSurfaceIdentityKey,
     ]);
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
@@ -1034,6 +1046,7 @@ export function PluginHostedWebPane(props: Readonly<{
             ...(accountDataBridgeAllowed
                 ? { createAccountDataBridge }
                 : {}),
+            ...(mountedRender ? { mountedRender } : {}),
             isCurrent: isSurfaceCurrent,
             ...(handleRequestInstalled ? { handleRequest } : {}),
             onReadyStateChange: (state) => {
@@ -1055,6 +1068,7 @@ export function PluginHostedWebPane(props: Readonly<{
         handleRequestInstalled,
         postToFrame,
         accountDataBridgeAllowed,
+        mountedRender,
         createAccountDataBridge,
         heightReporter,
         isSurfaceCurrent,
@@ -1205,6 +1219,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 diagnosticCode={unavailableDiagnosticCode}
                 onRetry={lifecycle.failure ? lifecycle.reload : props.onUnavailableRetry}
                 recoveryAction={props.unavailableAction}
+                {...(props.webRecoveryAction ? { webRecoveryAction: props.webRecoveryAction } : {})}
             />
         );
     }

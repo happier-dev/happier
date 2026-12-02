@@ -5,6 +5,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 
 import { resolvePluginLocalizedText, type PluginLocalizedTextResolver } from './i18n';
 import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from './projection';
+import type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
 
 /**
  * The wire-carried presentation subset of an admitted Action. Keeping this
@@ -16,10 +17,7 @@ export type PluginProjectedActionPresentation = Pick<
     'title' | 'description' | 'inputHints'
 >;
 
-export type PluginProjectedActionReviewPresentation = Pick<
-    PluginProjectedActionV2,
-    'title' | 'dangerLevel' | 'inputHints' | 'confirmation' | 'confirmVerb' | 'irreversible'
->;
+export type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
 
 export type ResolvedPluginProjectedActionPresentation = Readonly<{
     title: string;

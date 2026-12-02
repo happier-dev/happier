@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, buildPluginAppPageRoutePath, parsePluginAppPageRoutePath, buildPluginMachinePageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey } from './pluginPageRoute';
+import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, buildPluginAppPageRoutePath, buildPluginPageWebRecoveryUrl, parsePluginAppPageRoutePath, buildPluginMachinePageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey } from './pluginPageRoute';
 
 describe('host plugin page route generation', () => {
+    it('reopens the same Project and Design Artifact in an independently authenticated browser', () => {
+        const path = buildPluginProjectPageRoutePath({ workspaceRefId: 'ref/one', pluginId: 'happier.design',
+            localId: 'design', subPath: 'work/artifact-1', serverId: 'home-one', rawWorktreeId: 'tree-one' });
+        const href = buildPluginPageWebRecoveryUrl(path, 'https://account:secret@home.example.test?bearer=hidden#account-key');
+        const url = new URL(href!);
+
+        expect(url.origin).toBe('https://home.example.test');
+        expect(url.pathname).toBe('/projects/ref%2Fone/plugins/happier.design/design/work/artifact-1');
+        expect([...url.searchParams]).toEqual([
+            ['serverId', 'home-one'], ['worktreeId', 'tree-one'], ['server', 'https://home.example.test'],
+        ]);
+        expect(url.hash).toBe('');
+        expect(href).not.toContain('secret');
+        expect(buildPluginPageWebRecoveryUrl('//unrelated.example.test/plugins/notes', 'https://home.example.test')).toBeNull();
+    });
+
     it('keeps a contextual plugin page inside its opened Review and separates launch custody', () => {
         const target = { kind: 'app' as const, context: { kind: 'review' as const, reviewId: 'review/one' } };
         expect(buildPluginPageRoutePath({ ...target, pluginId: 'acme.notes', localId: 'overview',

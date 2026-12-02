@@ -1,10 +1,14 @@
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { expect, it, vi } from 'vitest';
 
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+
+vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -21,6 +25,42 @@ const workbench: PluginUiSurfaceContextV1 = {
     resourceScope: [],
     diagnostics: [],
 };
+
+it('opens the existing document share sheet for an Artifact admitted in the mounted Home', async () => {
+    const scope = { serverId: 'home', accountId: 'author' };
+    const executeAction = vi.fn(async (_request: unknown): Promise<{ artifact: ReturnType<typeof ArtifactDocumentV1Schema.parse> | null }> => ({
+        artifact: {
+            artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing' }, seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
+        },
+    }));
+    const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
+        handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, deviceScope: scope, executeAction }) });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+        surface: createPluginSurfaceContextFixture({
+            mount: { kind: 'destination', destination: { pluginId: workbench.pluginId, localId: workbench.contributionId }, container: 'appPage' },
+            target: { kind: 'app' },
+        }),
+        requestSurface: workbench, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
+    });
+    try {
+        const intent = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share', projectSourceId: 'source' } as const;
+        await adapter.api.openResource(intent);
+        expect(executeAction.mock.calls[0]?.[0]).toMatchObject({
+            method: 'executeAction', payload: { action: 'artifact.get', input: { artifactId: intent.artifactId, projectSourceId: intent.projectSourceId } },
+        });
+        expect(showDocumentShareSheet).toHaveBeenCalledWith(expect.objectContaining({
+            artifactId: intent.artifactId, kind: 'design_work.v1', name: 'Pricing', scope,
+        }));
+        executeAction.mockResolvedValueOnce({ artifact: null });
+        await expect(adapter.api.openResource(intent)).rejects.toMatchObject({ code: 'unavailable' });
+        expect(showDocumentShareSheet).toHaveBeenCalledTimes(1);
+    } finally {
+        adapter.dispose();
+        host.dispose?.();
+    }
+});
 
 function mountDeviceState(serverId: string, accountId: string, requestSurface = workbench) {
     const host = createPluginSurfaceHostApi({

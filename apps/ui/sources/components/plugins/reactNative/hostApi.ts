@@ -83,6 +83,8 @@ import {
     OpenableContentStatResultV1Schema,
 } from '@happier-dev/protocol/plugins/openableContent';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginUiPresenceLocationV1Schema, PluginUiPresenceSnapshotV1Schema, PluginUiWatchPresenceRequestV1Schema,
+    type PluginUiPresenceSnapshotV1, type PluginUiWatchPresenceRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type {
     PluginUiHostApi,
     PluginUiActionExecutionOptions,
@@ -132,6 +134,8 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
  * context or a second source of author-visible surface facts.
  */
 type PluginReactNativeHostRequestTransport = Readonly<{
+    watchPresence: (payload: PluginUiWatchPresenceRequestV1, listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     actionControl: (payload: Extract<import('@happier-dev/protocol/plugins/ui').PluginUiActionControlRequestV1, { kind: 'bind' }>, listener: (event: unknown, subscriptionId: string) => void, onRetire: () => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchEntityDragDrop: (payload: import('@happier-dev/protocol/plugins/ui').PluginUiWatchEntityDragDropRequestV1 & Readonly<{ subscriptionId: string }>, listener: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchLiveStream: (payload: import('@happier-dev/protocol/plugins/ui').PluginUiWatchLiveStreamRequestV1,
@@ -382,7 +386,10 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
         listener: (event: PluginUiResourceSubscriptionEventV1) => void,
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<PluginReactNativeHostRequestSubscription> {
-        const parsedPayload = PluginUiWatchSessionRequestV1Schema.safeParse({ sessionId: payload.sessionId });
+        const parsedPayload = PluginUiWatchSessionRequestV1Schema.safeParse({
+            sessionId: payload.sessionId,
+            ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
+        });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
             throwHostApiError('invalid_payload');
@@ -625,17 +632,22 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
                 dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
         },
         watchEntityDragDrop: async (payload, listener, options) => {
-            let active = true;
-            let release: (() => void) | undefined;
-            const retire = () => { active = false; release?.(); };
-            subscriptions.register({ surface: params.requestSurface, subscriptionId: payload.subscriptionId, release: retire, deliverValue: value => listener(PluginUiEntityDragDropStateV1Schema.parse(value)) });
+            const subscription = subscriptions.registerValue(params.requestSurface, payload.subscriptionId,
+                value => listener(PluginUiEntityDragDropStateV1Schema.parse(value)));
             try {
-                await request('watchEntityDragDrop', payload, { ...options, entityDragDropSubscription: {
-                    retain: value => { if (active) release = value; else value(); },
-                    publish: state => { subscriptions.publishValue(params.requestSurface, { subscriptionId: payload.subscriptionId, value: state }); },
-                } });
-            } catch (error) { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); throw error; }
-            return { subscriptionId: payload.subscriptionId, dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
+                await request('watchEntityDragDrop', payload, { ...options, entityDragDropSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId: payload.subscriptionId, dispose: async () => { subscription.dispose(); } };
+        },
+        watchPresence: async (payload, listener, options) => {
+            const parsed = PluginUiWatchPresenceRequestV1Schema.safeParse(payload);
+            if (!parsed.success) throwHostApiError('invalid_payload');
+            const subscription = subscriptions.registerValue(params.requestSurface, parsed.data.subscriptionId,
+                value => listener(PluginUiPresenceSnapshotV1Schema.parse(value)));
+            try {
+                await request('watchPresence', parsed.data, { ...options, presenceSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId: parsed.data.subscriptionId, dispose: async () => { subscription.dispose(); } };
         },
         watchResource,
         watchSession,
@@ -1300,7 +1312,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         readSession: async (sessionId, options) => {
             assertActive(options?.signal);
             assertInstalled('readSession');
-            const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId });
+            const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
+                ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+            });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
                 'readSession',
@@ -1341,6 +1355,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 {
                     subscriptionId: randomUUID(),
                     sessionId,
+                    ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,
@@ -1356,6 +1371,14 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const subscription = await transport.watchLiveStream({ reference,
                 subscriptionId: randomUUID() }, deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined);
+            if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
+            return disposable(() => { void subscription.dispose(); });
+        },
+        watchPresence: async (location, listener, options) => {
+            assertActive(options?.signal); assertInstalled('watchPresence');
+            const parsed = PluginUiPresenceLocationV1Schema.safeParse(location);
+            if (!parsed.success) throwHostApiError('invalid_payload');
+            const subscription = await transport.watchPresence({ location: parsed.data, subscriptionId: randomUUID() }, listener, options);
             if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
             return disposable(() => { void subscription.dispose(); });
         },

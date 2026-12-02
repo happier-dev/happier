@@ -44,6 +44,9 @@ let beforeArtifactResponse: ((id: string) => Promise<void>) | undefined;
 let afterArtifactResponse: ((id: string) => void) | undefined;
 let artifactReadAvailable: boolean;
 let unavailableArtifactId: string | null;
+let projectDesignVersion: number | undefined;
+let projectDesignReadable: boolean;
+let retainedDesign: ReturnType<typeof storedDocument> | undefined;
 let admittedRoute: string;
 let catalogReads: number;
 let catalogReadAvailable: boolean;
@@ -96,6 +99,9 @@ beforeEach(async () => {
   afterArtifactResponse = undefined;
   artifactReadAvailable = true;
   unavailableArtifactId = null;
+  projectDesignVersion = undefined;
+  projectDesignReadable = true;
+  retainedDesign = undefined;
   catalogReads = 0;
   catalogReadAvailable = false;
   beforeCatalogResponse = undefined;
@@ -118,7 +124,11 @@ beforeEach(async () => {
   const source = { id: 'source', revision: 2, name: 'Current Source', createdByAccountId: 'context-account', audience: [],
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' },
-    attachments: [{ purpose: 'context', entry: entry('source') }],
+    get designBreakpoints() { return projectDesignVersion === undefined ? undefined : [1200, 390]; },
+    get attachments() { return [{ purpose: 'context', entry: entry('source') }, ...(projectDesignVersion === undefined ? [] : [{
+      purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'design-system' },
+      revision: { kind: 'published', bodyVersion: projectDesignVersion },
+    }])]; },
   };
   documents = ['account', 'profile', 'worker_profile', 'source', 'personal', 'session'].map(id => storedDocument(id));
   peer = createServer(async (request, response) => {
@@ -155,12 +165,16 @@ beforeEach(async () => {
       }));
       data = ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items });
     } else if (path === '/v1/artifacts') data = artifactListResponse(request.url ?? '/', documents);
+    else if (path === `/v1/artifacts/design-system/revisions/${retainedDesign?.bodyVersion}` && retainedDesign && projectDesignReadable) {
+      data = { bodyVersion: retainedDesign.bodyVersion, body: retainedDesign.body, createdAt: 1,
+        sizeBytes: Buffer.from(retainedDesign.body, 'base64').length };
+    }
     else if (path.startsWith('/v1/artifacts/')) {
       onArtifactRead?.();
       const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
       response.once('finish', () => afterArtifactResponse?.(id));
       await beforeArtifactResponse?.(id);
-      data = documents.find(document => document.id === id);
+      data = id === 'design-system' && !projectDesignReadable ? undefined : documents.find(document => document.id === id);
       if (!data) { status = 404; data = { error: 'artifact_not_found' }; }
       if ((!artifactReadAvailable || id === unavailableArtifactId) && !admitted) { status = 503; data = { error: 'artifact_backend_unavailable' }; }
     } else if (path === '/v1/account/encryption/currentness') {
@@ -263,6 +277,33 @@ it('prepares Account → Profile → current Source Project → Session before R
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((left, right) => left - right));
   expect(text).not.toContain('CONTEXT_PERSONAL');
+});
+
+it('inherits the selected Design snapshot for the requester and keeps it through publication', async () => {
+  const design = (version: number) => ({
+    ...storedDocument('design-system', '', version), access: 'view', ownerAccountId: 'other-team-member',
+    header: encodePlainArtifactStoredContent({ v: 1, kind: 'design_system.v1', title: 'Team design' }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+      v: 1, kind: 'design_system.v1', designMarkdown: `DESIGN_VERSION_${version}`,
+      tokenModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-surface': '#fff' } }],
+      provenance: [], specimens: [], assets: [],
+    }) }),
+  });
+  projectDesignVersion = 2;
+  retainedDesign = design(2);
+  documents.push(design(3));
+  const running = await resolver(false, true, true);
+  const first = await running();
+  expect(first).toContain('DESIGN_VERSION_2');
+  expect(first).not.toContain('DESIGN_VERSION_3');
+  expect(first).toContain('--sc-surface: #fff');
+  expect(first).toContain('Project breakpoints (px): 1200, 390');
+  projectDesignVersion = 3;
+  expect(await running()).toContain('DESIGN_VERSION_2');
+  expect(await (await resolver(false, true))()).toContain('DESIGN_VERSION_3');
+  projectDesignReadable = false;
+  const sourceOnly = await resolver(false, true, true);
+  await expect(sourceOnly()).rejects.toMatchObject({ code: 'artifact_unavailable' });
 });
 
 it.each([false, true])('prepares current Account sources while daemon prompt contributions are pending (retired: %s)', async retired => {

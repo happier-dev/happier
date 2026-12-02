@@ -14,6 +14,7 @@ export function usePluginSurfaceActionApproval(input: Readonly<{
     serverId?: string | null;
     hasCustomExecutor: boolean;
     scopeActionOwner?: import('@/sync/ops/actions/scopeActionFamily').MountedScopeActionOwner;
+    hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
 }>) {
     const { accountLifetime, serverId, hasCustomExecutor } = input;
     const approval = useActionApprovalContinuation({
@@ -38,7 +39,7 @@ export function usePluginSurfaceActionApproval(input: Readonly<{
             });
         };
         const executor = scopedHomeActionExecutor(accountLifetime.scope, {
-            onBlockingApprovalPending: present, scopeActionOwner: input.scopeActionOwner,
+            onBlockingApprovalPending: present, scopeActionOwner: input.scopeActionOwner, hostedArtifactBinary: input.hostedArtifactBinary,
         });
         const observe = async (operation: ReturnType<typeof executor>, signal?: AbortSignal) => {
             const result = await operation;
@@ -50,6 +51,6 @@ export function usePluginSurfaceActionApproval(input: Readonly<{
             confirmed: (...args: Parameters<typeof executor>) => observe(executor.confirmed(...args), args[2]?.signal),
             prepare: executor.prepare,
         });
-    }, [accountLifetime, hasCustomExecutor, requestApproval, serverId, input.scopeActionOwner]);
+    }, [accountLifetime, hasCustomExecutor, requestApproval, serverId, input.scopeActionOwner, input.hostedArtifactBinary]);
     return { approval, pendingApproval, execute };
 }

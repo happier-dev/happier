@@ -2,7 +2,8 @@ import type { z } from '../../zodRuntimePolicy.js';
 import type { PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
-  type ProjectSourcesUpdateInputV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1 } from './projectSourceV1.js';
+  type ProjectSourcesUpdateInputV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
 
@@ -10,7 +11,9 @@ export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   signal?: AbortSignal;
   projectSourceId?: string;
   projectSourcePatch?: ProjectSourcePublicationPatchV1;
+  bodyVersion?: number;
 }>;
+export type SourceArtifactRefV1 = (PromptArtifactRefV1 | ProjectDesignSystemAttachmentV1['ref']) & Readonly<{ serverId: string }>;
 
 /** A Source owner or audience edit is what changes who reads the Source's content. */
 export function changesProjectSourceAudienceV1(input: Readonly<{ patch: Readonly<{ owner?: unknown; audience?: unknown }> }>): boolean {
@@ -19,10 +22,11 @@ export function changesProjectSourceAudienceV1(input: Readonly<{ patch: Readonly
 
 /** Content kind is read from the current Artifact, never from an attachment or Source grant. */
 export function isProjectSourceAttachmentKindV1(
-  purpose: SourceAttachmentV1['purpose'], refKind: 'doc' | 'bundle', header: unknown,
+  purpose: SourceAttachmentV1['purpose'], refKind: SourceArtifactRefV1['kind'], header: unknown,
 ): boolean {
   if (!header || typeof header !== 'object') return false;
   const kind: unknown = Reflect.get(header, 'kind');
+  if (purpose === 'design_system') return refKind === 'design_system' && kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1;
   if (purpose === 'onboarding_task') return refKind === 'doc' && kind === 'prompt_doc.v2';
   if (purpose === 'setup') return refKind === 'doc' && kind === PROJECT_SETUP_ARTIFACT_KIND_V1;
   if (purpose === 'dashboard') return refKind === 'doc' && kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -34,7 +38,7 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
   attachment: z.input<typeof SourceAttachmentV1Schema>;
   sourceServerId: string;
   signal?: AbortSignal;
-  readArtifact(ref: PromptArtifactRefV1 & Readonly<{ serverId: string }>, options?: ProjectSourceArtifactReadOptionsV1): Promise<Readonly<{
+  readArtifact(ref: SourceArtifactRefV1, options?: ProjectSourceArtifactReadOptionsV1): Promise<Readonly<{
     artifactId: string; header: unknown;
   }> | null>;
 }>): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: 'artifact_unavailable' | 'artifact_wrong_kind' }>> {
@@ -45,7 +49,9 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
   const ref = attachment.purpose === 'context' ? attachment.entry.ref : attachment.ref;
   const qualified = { ...ref, serverId: ref.serverId ?? input.sourceServerId };
   try {
-    const artifact = await input.readArtifact(qualified, input.signal ? { signal: input.signal } : undefined);
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const artifact = await input.readArtifact(qualified, attachment.purpose === 'design_system'
+      ? { ...options, bodyVersion: attachment.revision.bodyVersion } : options);
     input.signal?.throwIfAborted();
     if (!artifact || artifact.artifactId !== ref.artifactId) return { ok: false, error: 'artifact_unavailable' };
     return isProjectSourceAttachmentKindV1(attachment.purpose, ref.kind, artifact.header)

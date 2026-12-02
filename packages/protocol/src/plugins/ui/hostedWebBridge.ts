@@ -29,6 +29,8 @@ import {
   PluginHostedWebAccountDataBridgeChangeV1Schema,
 } from '../data/hostedWebAccountDataBridgeV1.js';
 import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '../data/hostedWebAccountDataBridgeKindV1.js';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from './mountedRenderBridgeKindV1.js';
+import { HostedMountedRenderHostMessageV1Schema } from './mountedRenderV1.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import {
   PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
@@ -98,6 +100,7 @@ export const PLUGIN_HOSTED_WEB_BRIDGE_HOST_MESSAGE_KINDS_V1 = Object.freeze([
   'hostApi',
   'bootstrap',
   PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
+  PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1,
 ] as const);
 export const PluginHostedWebBridgeHostMessageKindV1Schema = z.enum(
   PLUGIN_HOSTED_WEB_BRIDGE_HOST_MESSAGE_KINDS_V1,
@@ -157,6 +160,7 @@ export const PluginHostedWebBridgeBootstrapPayloadV1Schema = z.strictObject({
   composerRef: zMini.optional(ComposerRefV1ZodSchema),
   capabilities: z.optional(z.strictObject({
     accountData: z.boolean(),
+    mountedRender: z.optional(z.literal(true)),
   })),
   initialContext: zMini.optional(PluginUiJsonValueV1Schema),
 });
@@ -185,10 +189,17 @@ export const PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema =
 export type PluginHostedWebBridgeAccountDataMessageEnvelopeV1 =
   z.infer<typeof PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema>;
 
+const PluginHostedWebBridgeMountedRenderEnvelopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ ...FrameBridgeHostToFrameEnvelopeBaseV1Schema.shape,
+    kind: z.literal(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1),
+    payload: HostedMountedRenderHostMessageV1Schema,
+  }));
+
 export const PluginHostedWebBridgeHostMessageEnvelopeV1Schema = z.union([
   PluginHostedWebBridgeHostApiMessageEnvelopeV1Schema,
   PluginHostedWebBridgeBootstrapEnvelopeV1Schema,
   PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema,
+  PluginHostedWebBridgeMountedRenderEnvelopeV1Schema,
 ]);
 export type PluginHostedWebBridgeHostMessageEnvelopeV1 =
   z.infer<typeof PluginHostedWebBridgeHostMessageEnvelopeV1Schema>;

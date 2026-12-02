@@ -12,6 +12,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
@@ -24,6 +25,7 @@ import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRout
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 
 const repository = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' }, protocol: 'https' };
 const serverId = 'home';
@@ -469,6 +471,46 @@ describe('Source catalog real SQLite owner', () => {
         expect(await inTx(tx => deleteProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision: foreignDetached.source.revision }))).toMatchObject({ ok: true });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: b.id } })).body).toEqual(b.body);
         expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: b.id } })).toBe(1);
+    });
+    it('attaches one readable Design revision to a Team Source without giving Source-only readers Artifact rights', async () => {
+        const [owner, member, sourceViewer] = await Promise.all([account(), account(), account()]);
+        await makeShareEligibleForTest(owner.id, sourceViewer.id);
+        const team = await db.team.create({ data: { name: 'Design team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, owner: { kind: 'team', teamId: team.id }, name: 'Design Source', requestKey: crypto.randomUUID(),
+            audience: [{ principal: { kind: 'account', accountId: sourceViewer.id }, level: 'view' }],
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, v: 1 })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Design' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 2 } });
+        await db.artifactRevision.create({ data: { artifactId: artifact.id, bodyVersion: 1, body: artifact.body } });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const ref = { kind: 'design_system', artifactId: artifact.id };
+        const sourceId = created.source.id;
+        const attach = (bodyVersion: number, expectedRevision: number, kind: 'pinned' | 'published') =>
+            inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId, expectedRevision, patch: {
+                attachment: { kind: 'attach', attachment: { purpose: 'design_system', ref, revision: { kind, bodyVersion } } },
+                designBreakpoints: [1200, 390],
+            } }));
+        expect(await attach(3, created.source.revision, 'published')).toEqual({ ok: false, error: 'artifact_unavailable' });
+        const pinned = await attach(1, created.source.revision, 'pinned');
+        if (!pinned.ok) throw new Error(pinned.error);
+        const published = await attach(2, pinned.source.revision, 'published');
+        expect(published).toMatchObject({ ok: true, source: { designBreakpoints: [1200, 390],
+            attachments: [{ purpose: 'design_system', ref, revision: { kind: 'published', bodyVersion: 2 } }] } });
+        for (const actor of [member, sourceViewer]) {
+            expect(await inTx(tx => readProjectSourceInTx(tx, actor.id, { serverId, sourceId })))
+                .toMatchObject({ ok: true, source: { id: sourceId, designBreakpoints: [1200, 390] } });
+        }
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: member.id, artifactId: artifact.id })))
+            .toMatchObject({ ok: true });
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: sourceViewer.id, artifactId: artifact.id })))
+            .toEqual({ ok: false, error: 'artifact_not_found' });
     });
     it('setup attachment admits the author draft and refuses a borrowed readable Artifact', async () => {
         const [publisher, reader] = await Promise.all([account(), account()]);

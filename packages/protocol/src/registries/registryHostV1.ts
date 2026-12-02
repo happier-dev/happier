@@ -5,6 +5,7 @@ import { decodeBase64,encodeBase64 } from '../crypto/base64.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1,REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,type RegistryActionIdV1 } from './registryActionsV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { githubRegistryAdapterV1,createGitHubRegistryOperationV1,readGitHubRepositoryV1 } from './formats/github.js';
+import { detectDesignMdGitHubSourceV1 } from './formats/designMd.js';
 import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarketplace.js';
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
@@ -82,10 +83,11 @@ function applyRegistryAppTemplateHintsV1(item: RegistryItemV1, hints: ReturnType
   return { ...item, summary: { ...item.summary, problem: { code: 'needs_review', diagnostics } },
     payload: { kind: 'app', state: 'needs_review', ref: item.payload.ref, diagnostics } };
 }
-export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:string,kind?:'skill'):Promise<RegistryDetectedSourceV1> {
+export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:string,kind?:'skill'|'designSystem'):Promise<RegistryDetectedSourceV1> {
   const normalized=normalizeRegistrySourceUrlV1(url);
   const repo=readGitHubRepositoryV1(normalized);
   if(repo) {
+    if (kind === 'designSystem') return detectDesignMdGitHubSourceV1(ctx, normalized, repo);
     // An explicit skill file selects its folder; otherwise detect the format at
     // the selected folder/ref, which may differ from the repository root.
     if (!new URL(normalized).pathname.endsWith('/SKILL.md')) {
@@ -99,6 +101,7 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
     if(!response.ok) return {unsupported:response.status.state==='auth_failed'?'needs_token':'unreachable'};
     return {format:'git',kinds:['skill'],title:repo.repo};
   }
+  if (kind === 'designSystem') return { unsupported: 'unknown_format' };
   if(/^https:\/\/github\.com\/[^/?#]+\/?$/.test(normalized)) return {unsupported:'organisation'};
   if(new URL(normalized).hostname==='skills.sh') return {format:'skills-sh',kinds:['skill'],title:'skills.sh'};
   if(normalized.endsWith('.git')) return {format:'git',kinds:['skill'],title:new URL(normalized).pathname.split('/').at(-1)!.replace(/\.git$/,'')};
@@ -341,7 +344,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     // through its canonical detector before a format-specific fetch plan.
     if (request.op === 'detect') {
       try {
-        const detected = await detectRegistrySourceV1(ctx, normalized);
+        const detected = await detectRegistrySourceV1(operationCtx, normalized, request.kind);
         return { op: 'detect', detected: 'unsupported' in detected ? detected : { ...detected, kinds: [...detected.kinds] } };
       } catch (error) {
         if (error instanceof RegistryTransportFailureV1 && deps.host === 'web' && deps.daemonFetch) return viaDaemon(request);
@@ -495,7 +498,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       }
       case 'registries.sources.detect': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
-        const response = await fetchRequest({ op: 'detect', url: args.url });
+        const response = await fetchRequest({ op: 'detect', ...args });
         if (response.op !== 'detect') {
           throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok'
             ? response.status : { state: 'invalid_source' });
@@ -506,7 +509,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       case 'registries.sources.create': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
         const url = normalizeRegistrySourceUrlV1(args.url);
-        const existing = (await deps.readSources()).find(source => !('packageContent' in source) && (source.url === url
+        const design = args.kinds?.includes('designSystem') === true;
+        const existing = (await deps.readSources()).find(source => !('packageContent' in source) && (source.format === 'design-md') === design && (source.url === url
           || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url));
         if (existing) {
           output = { source: existing, existing: true };
@@ -517,7 +521,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           output=await deps.createSourceOnDaemon({...args,url});
           break;
         }
-        const tokenSource:RegistryRemoteSourceDescriptorV1|undefined=args.token?{origin:{kind:'user'},removable:true,id:deriveRegistrySourceIdV1(url),title:url,format:'git',kinds:['skill'],url,
+        const tokenSource:RegistryRemoteSourceDescriptorV1|undefined=args.token?{origin:{kind:'user'},removable:true,id:deriveRegistrySourceIdV1(url, design ? 'design-md' : 'git'),title:url,
+          ...(design ? { format: 'design-md', kinds: ['designSystem'] } : { format: 'git', kinds: ['skill'] }),url,
           enabled:true,addedAt:0,token:args.token}:undefined;
         const admittedCtx = tokenSource && deps.admitSource ? await deps.admitSource(tokenSource) : ctx;
         const admittedHttp = admittedCtx === ctx ? ctx.http : wrapHttp(admittedCtx.http);
@@ -526,7 +531,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           getBytes:(url)=>admittedHttp.getBytes(url,{source:tokenSource}),
           ...(admittedHttp.postForm ? { postForm:(url,body)=>admittedHttp.postForm!(url,body,{source:tokenSource}) } : {}),
         }}:ctx;
-        const detection = tokenSource?{op:'detect' as const,detected:await detectRegistrySourceV1(tokenCtx,url)}:await fetchRequest({ op: 'detect', url });
+        const detection = tokenSource?{op:'detect' as const,detected:await detectRegistrySourceV1(tokenCtx,url,design ? 'designSystem' : undefined)}
+          :await fetchRequest({ op: 'detect', url, ...(design ? { kind: 'designSystem' } : {}) });
         if (detection.op !== 'detect') {
           throw new RegistryFetchErrorV1(detection.op === 'error' && detection.status.state !== 'ok'
             ? detection.status : { state: 'invalid_source' });
@@ -537,7 +543,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         if(args.npmRegistryProfileId && detected.format!=='happier-catalog')throw new Error('invalid_source_profile');
         const sourceUrl = detected.format === 'happier-catalog' ? normalizeMarketplaceSourceUrlV1(url) : url;
         const source: RegistrySourceV1 = {
-          id: detected.format === 'happier-catalog' ? deriveMarketplaceSourceId(sourceUrl) : deriveRegistrySourceIdV1(sourceUrl),
+          id: detected.format === 'happier-catalog' ? deriveMarketplaceSourceId(sourceUrl) : deriveRegistrySourceIdV1(sourceUrl, detected.format),
           url: sourceUrl, title: args.title ?? detected.title, format: detected.format,
           kinds: args.kinds ?? [...detected.kinds], enabled: true, addedAt: Date.now(),
           ...(args.token?{token:args.token}:{}),...(args.npmRegistryProfileId?{npmRegistryProfileId:args.npmRegistryProfileId}:{}),

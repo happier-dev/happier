@@ -1,7 +1,5 @@
 // @happier-test-preparation source
 // Preparation imports authored SDK TypeScript, as the source child does.
-import '../../../packages/cli-common/registerSourceRuntime.mjs';
-import './bundledPluginUiMembership.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -18,16 +16,25 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { withPatchedProcessEnv } from '../../stack/scripts/testkit/core/env_scope.mjs';
 import { readBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readIndexedBundledDeclarationManifest } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
-import {
-  computePluginUiArtifactFileSetSha256DigestV1,
-  computePluginUiArtifactSha256DigestV1,
-} from '@happier-dev/protocol/plugins/ui';
+const execFileAsync = promisify(execFile);
+const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const require = createRequire(join(packageRoot, 'package.json'));
+// Load Expo's native config plugins in the same Node loader Metro uses. The
+// source loader below is for the workspace producer and its TypeScript inputs.
+const metroConfigPath = require.resolve(join(packageRoot, 'metro.config.js'));
+require(metroConfigPath);
+delete require.cache[metroConfigPath];
+await import('../../../packages/cli-common/registerSourceRuntime.mjs');
+await import('./bundledPluginUiMembership.test.mjs');
 
-import {
+const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+const { pluginPackageNameToPackageId, readBundledPluginPackageNames } =
+  await import('../../cli/scripts/build-owned/bundledPluginMembership.ts');
+const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } =
+  await import('@happier-dev/protocol/plugins/ui');
+const {
   generateBundledPluginUiArtifacts,
   listBundledPluginUiArtifactExports,
   reapBundledPluginUiArtifactStore,
@@ -35,10 +42,80 @@ import {
   resolveBundledPluginUiArtifactsInputPaths,
   resolveBundledPluginUiArtifactsOutputPath,
   resolveBundledPluginUiArtifactsRetainedRoots,
-} from './generateBundledPluginUiArtifacts.mjs';
+} = await import('./generateBundledPluginUiArtifacts.mjs');
 
-const execFileAsync = promisify(execFile);
-const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+test('Metro imports every hosted file as opaque bytes at its original guest path', async t => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
+  const entry = 'hosted-web/fixture-panel/index.html';
+  const files = [
+    { relativePath: 'hosted-web/fixture-panel/assets/config.json', bytes: Buffer.from('{"guest":true}') },
+    { relativePath: entry, bytes: Buffer.from('<script src="./assets/app.js"></script>') },
+    { relativePath: 'hosted-web/fixture-panel/assets/app.js', bytes: Buffer.from('document.title = "Guest";') },
+    { relativePath: 'hosted-web/fixture-panel/assets/app.css', bytes: Buffer.from('body { color: red }') },
+  ];
+  for (const { relativePath, bytes } of files) {
+    const path = join(fixture.artifactRoot, relativePath);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  }
+  const digest = computePluginUiArtifactFileSetSha256DigestV1(files);
+  await writeFile(join(fixture.artifactRoot, 'ui-artifacts.json'), JSON.stringify({ version: 2, entries: [{
+    artifactId: 'fixture-panel', tier: 'hostedWeb', entry, digest,
+    files: files.map(({ relativePath, bytes }) => ({ relativePath, byteSize: bytes.length,
+      digest: computePluginUiArtifactSha256DigestV1(bytes) })),
+    builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+  }] }));
+  const options = { repoRoot: fixture.repoRoot, publicationMode: 'artifact' };
+  const generated = await generateBundledPluginUiArtifacts(options);
+  const requiredPaths = resolveBundledPluginUiArtifactsInputPaths(generated.outputPath);
+  const emitted = readEmittedPluginUiInventory(await readFile(generated.outputPath, 'utf8'), path => path);
+  const [artifact] = emitted.BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
+  assert.equal(artifact.digest, digest);
+  for (const { relativePath, bytes } of files) {
+    const asset = artifact.files.find(file => file.relativePath === relativePath).asset;
+    assert.ok(asset.endsWith('.bundle'), asset);
+    assert.ok(requiredPaths.includes(asset));
+    assert.ok(!requiredPaths.includes(join(fixture.artifactRoot, relativePath)));
+    assert.deepEqual(await readFile(asset), bytes);
+  }
+  await generateBundledPluginUiArtifacts({ ...options, mode: 'check' });
+});
+
+test('Cold Home publishes Design navigation and defers Action and declaration bodies until demand', async t => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
+  const manifestPath = join(fixture.repoRoot, 'packages/plugins/fixture/.happier-plugin/plugin.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  manifest.id = 'happier.design';
+  manifest.displayName = 'Design';
+  manifest.contributes.ui.views[0] = { ...manifest.contributes.ui.views[0],
+    id: 'project-design', title: 'Design', target: { kind: 'project' } };
+  const action = { id: 'work/read', title: 'Design work title for Action review', scopes: ['global'], surfaces: ['ui'],
+    placementBindings: [], dangerLevel: 'safe', inputSchema: { type: 'object', additionalProperties: false } };
+  manifest.contributes.actions = [
+    { ...action, execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } },
+    { ...action, id: 'guide', title: 'Design guide title for Action review', execution: { target: 'daemon' } },
+  ];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+
+  const { outputPath } = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, publicationMode: 'artifact' });
+  const output = await readFile(outputPath, 'utf8');
+  const [discovery] = readEmittedPluginUiInventory(output).BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+  assert.equal(discovery.pluginId, 'happier.design');
+  assert.equal(discovery.presentationManifest.contributes.actions.length, 0);
+  assert.equal(discovery.actionPresentations, undefined);
+  assert.equal(discovery.normalizedManifest, undefined);
+  assert.equal(discovery.artifactGraphs, undefined);
+  assert.ok(!output.includes('title for Action review'));
+  assert.ok(Object.values(discovery.entriesById).some(entry => entry.contributionKind === 'surfacePlacement'
+    && entry.descriptorId === 'project-design'));
+
+  const loaded = await discovery.loadDeclaration();
+  assert.equal(loaded.artifactGraphs.length, 1);
+  assert.equal(loaded.normalizedManifest.contributes.actions.length, 2);
+  assert.equal(loaded.normalizedManifest.contributes.actions.find(entry => entry.id === action.id).inputSchema.type, 'object');
+});
 
 test('Metro resolves freshly published retained declarations and assets on native and web', { timeout: 15000 }, async t => {
   const fixture = await createFixture();
@@ -98,7 +175,7 @@ test('Metro bundle admission serves last-good during source preparation and igno
   await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, outputPath: inventoryPath,
     artifactRoots: { fixture: fixture.artifactRoot }, artifactStoreDir: join(fixture.repoRoot, 'consumer/artifacts') });
   const incumbent = await readFile(inventoryPath, 'utf8');
-  withPatchedProcessEnv(t, { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath });
+  withPatchedProcessEnv(t, { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath, CI: 'false' });
   const uiRoot = fileURLToPath(new URL('..', import.meta.url));
   const require = createRequire(join(uiRoot, 'package.json'));
   const configPath = join(uiRoot, 'metro.config.js');
@@ -109,7 +186,10 @@ test('Metro bundle admission serves last-good during source preparation and igno
   const graph = new EventEmitter();
   graph.doesFileExist = path => fs.existsSync(path);
   const metroServer = { getWatchFolders: () => config.watchFolders,
-    getBundler: () => ({ getBundler: () => ({ getWatcher: () => watcher, getDependencyGraph: async () => graph }) }),
+    getBundler: () => ({
+      getDeltaBundler: () => ({ unstable_setDependencyConsumption() {} }),
+      getBundler: () => ({ getWatcher: () => watcher, getDependencyGraph: async () => graph }),
+    }),
     async end() {} };
   let compilerStarted;
   let compilerFailed;
@@ -169,7 +249,7 @@ test('Metro bundle admission serves last-good during source preparation and igno
   assert.deepEqual(await request(), { status: 200, body: incumbent }, 'failed preparation also leaves last-good served');
 });
 
-test('cold declaration inventory defers full manifests and loads only the demanded plugin in a compiled bundle', async () => {
+test('cold declaration inventory defers full manifests and loads only the demanded plugin in a compiled bundle', async t => {
   const fixture = await createFixture();
   try {
     await addSecondPlugin(fixture.repoRoot);
@@ -184,25 +264,39 @@ test('cold declaration inventory defers full manifests and loads only the demand
     }
     const { build } = await import('esbuild');
     const outdir = join(fixture.repoRoot, 'compiled');
-    const built = await build({ entryPoints: [result.outputPath], outdir, bundle: true, splitting: true,
-      format: 'esm', platform: 'neutral', outExtension: { '.js': '.mjs' }, metafile: true,
+    const assetUris = new Map();
+    const built = await build({
+      entryPoints: [result.outputPath], outdir, bundle: true, format: 'esm',
+      platform: 'neutral', outExtension: { '.js': '.mjs' }, metafile: true,
+      alias: { '@': join(packageRoot, 'sources') },
+      external: ['expo-file-system'],
       plugins: [{ name: 'packaged-assets', setup(build) {
-        build.onResolve({ filter: /\.bundle$/ }, args => ({ path: args.path, namespace: 'asset' }));
-        build.onLoad({ filter: /.*/, namespace: 'asset' }, () => ({ contents: 'export default 1', loader: 'js' }));
-      } }] });
-    const { pathToFileURL } = await import('node:url');
-    const compiled = await import(pathToFileURL(join(outdir, 'generatedBundledPluginUiArtifacts.mjs')).href);
+        build.onResolve({ filter: /^expo-asset$/ }, args => ({ path: args.path, namespace: 'expo' }));
+        build.onLoad({ filter: /.*/, namespace: 'expo' }, () => ({
+          contents: 'export const Asset = { fromModule: uri => ({ uri, downloadAsync: async () => {} }) };',
+        }));
+        build.onResolve({ filter: /\.bundle$/ }, ({ path }) => ({ path, namespace: 'asset' }));
+        build.onLoad({ filter: /.*/, namespace: 'asset' }, ({ path }) => {
+          const uri = new URL(`/assets/${assetUris.size}`, 'https://metro.fixture').href;
+          assetUris.set(uri, path);
+          return { contents: `module.exports = ${JSON.stringify(uri)};`, loader: 'js' };
+        });
+      } }],
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async uri => new Response(await readFile(assetUris.get(uri))));
+    const entry = join(outdir, 'generatedBundledPluginUiArtifacts.mjs');
+    const compiled = await import(pathToFileURL(entry).href);
+    assert.equal(fetch.mock.callCount(), 0, 'loading the inventory must not read declaration data');
     const first = compiled.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === 'happier.fixture');
     const declaration = await first.loadDeclaration();
     assert.equal(declaration.normalizedManifest.id, 'happier.fixture');
     assert.ok(Object.keys(declaration.entriesById).length > 0);
-    const compiledEntry = await readFile(join(outdir, 'generatedBundledPluginUiArtifacts.mjs'), 'utf8');
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.ok(assetUris.get(fetch.mock.calls[0].arguments[0]).endsWith('/declaration.json.bundle'));
+    const compiledEntry = await readFile(entry, 'utf8');
     assert.doesNotMatch(compiledEntry, /normalizedManifest/);
-    const chunks = Object.values(built.metafile.outputs).filter(output => Object.keys(output.inputs)
-      .some(input => /[/\\]declarations[/\\][a-f0-9]+[/\\]declaration\.js$/.test(input)));
-    assert.equal(chunks.length, 2, 'each plugin has one independent declaration chunk');
-    assert.ok(chunks.every(output => Object.keys(output.inputs)
-      .filter(input => /[/\\]declaration\.js$/.test(input)).length === 1));
+    const declarationAssets = Object.keys(built.metafile.inputs).filter(input => input.endsWith('/declaration.json.bundle'));
+    assert.equal(declarationAssets.length, 2, 'each plugin has one separate declaration asset');
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
@@ -1144,15 +1238,13 @@ test('the emitted JavaScript and committed declaration satisfy the inventory con
     await writeFile(join(fixtureDir, 'generatedBundledPluginUiArtifacts.d.ts'),
       await readFile(join(contractDir, 'generatedBundledPluginUiArtifacts.d.ts')));
     // Resolve the real inventory contract at its owner, including relative imports.
-    // Copying that source file alone severs its ../ui/projection dependency.
+    // Resolve the Action review type through the same module the app consumes.
     await writeFile(join(fixtureDir, 'bundledPluginUiArtifactInventory.ts'),
       `export type * from ${JSON.stringify(join(contractDir, 'bundledPluginUiArtifactInventory'))};\n`);
     const ambientPath = join(fixtureDir, 'asset-boundaries.d.ts');
-    // Compile against the actual Protocol declarations; only the native asset
-    // module is synthetic in this disposable output tree.
+    // Compile against actual Protocol declarations with the app's installed native asset typings.
     await symlink(resolve(packageRoot, '../../node_modules'), join(fixture.repoRoot, 'node_modules'), 'dir');
     await writeFile(ambientPath, [
-      "declare module 'expo-asset' { export class Asset { static fromModule(id: number): number; } }",
       "declare module '*.bundle' { const asset: number; export = asset; }",
       '',
     ].join('\n'));

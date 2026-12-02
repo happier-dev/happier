@@ -24,6 +24,8 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'themes' : 'theme';
     case 'pet':
       return plural ? 'pets' : 'pet';
+    case 'designSystem':
+      return plural ? 'design systems' : 'design system';
     case 'starter':
       return plural ? 'starters' : 'starter';
   }

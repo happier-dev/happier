@@ -17,6 +17,7 @@ import {
   PluginAccountStorageLogicalKeyV1Schema,
 } from './accountKvValueV1.js';
 import { TaskResourceAddressV1Schema } from '../../todos/taskResourceV1.js';
+import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { AccountDataCollectionValueV1Schema } from './collectionLogicalValueV1.js';
 import { PluginCollectionLogicalQueryV1Schema } from './collectionQueryWireV1.js';
@@ -159,6 +160,31 @@ const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.rollback'), arguments: z.tuple([z.string().check(z.minLength(1))]) }),
 ]));
 
+export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.read'),
+    arguments: z.tuple([z.strictObject({
+      artifactId: z.string().check(z.minLength(1)),
+      revision: ArtifactRevisionV1Schema,
+    })]),
+  }),
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.stage'),
+    arguments: z.tuple([z.strictObject({
+      artifactId: z.string().check(z.minLength(1)),
+      expectedRevision: ArtifactRevisionV1Schema,
+      uploadHandle: z.uuid(),
+      mime: z.string().check(z.minLength(1)),
+      base64: z.base64(),
+    })]),
+  }),
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.release'),
+    arguments: z.tuple([z.uuid()]),
+  }),
+]));
+export type PluginHostedWebArtifactBinaryOperationV1 = z.infer<typeof PluginHostedWebArtifactBinaryOperationV1Schema>;
+
 /**
  * The complete Account Data operation grammar. Each method has one named,
  * strict tuple schema, so scalar and option values are checked before either
@@ -169,6 +195,7 @@ const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z
 const PluginHostedWebAccountDataOperationV1Schema = lazyZodSchema(() => z.union([
   PluginHostedWebAccountDataCollectionOperationV1Schema,
   PluginHostedWebAccountDataStorageOperationV1Schema,
+  PluginHostedWebArtifactBinaryOperationV1Schema,
 ]));
 
 export const PluginHostedWebAccountDataBridgeOperationV1Schema = lazyZodSchema(() => z.union([

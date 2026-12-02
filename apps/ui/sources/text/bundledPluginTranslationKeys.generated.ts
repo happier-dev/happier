@@ -3913,7 +3913,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.unreadable.title'
     | 'plugins.triage.sourceWrite.applied'
     | 'plugins.triage.sourceWrite.approval'
-    | 'plugins.triage.sourceWrite.comment.internal'
     | 'plugins.triage.sourceWrite.comment.label'
     | 'plugins.triage.sourceWrite.comment.placeholder'
     | 'plugins.triage.sourceWrite.comment.publish'
@@ -4651,6 +4650,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.relations.open'
     | 'plugins.triage.tasks.relations.subTasks'
     | 'plugins.triage.tasks.relations.unlisted'
+    | 'plugins.triage.tasks.relations.unseenBlockers.one'
+    | 'plugins.triage.tasks.relations.unseenBlockers.other'
     | 'plugins.triage.tasks.released.hostLost'
     | 'plugins.triage.tasks.released.runEnded'
     | 'plugins.triage.tasks.released.title'
@@ -4712,6 +4713,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.widget.error'
     | 'plugins.triage.widget.latest'
     | 'plugins.triage.widget.loading'
+    | 'plugins.triage.widget.needYou'
     | 'plugins.triage.widget.noSources'
     | 'plugins.triage.widget.noSources.description'
     | 'plugins.triage.widget.retry'
@@ -8755,7 +8757,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.unreadable.title",
   "plugins.triage.sourceWrite.applied",
   "plugins.triage.sourceWrite.approval",
-  "plugins.triage.sourceWrite.comment.internal",
   "plugins.triage.sourceWrite.comment.label",
   "plugins.triage.sourceWrite.comment.placeholder",
   "plugins.triage.sourceWrite.comment.publish",
@@ -9493,6 +9494,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.relations.open",
   "plugins.triage.tasks.relations.subTasks",
   "plugins.triage.tasks.relations.unlisted",
+  "plugins.triage.tasks.relations.unseenBlockers.one",
+  "plugins.triage.tasks.relations.unseenBlockers.other",
   "plugins.triage.tasks.released.hostLost",
   "plugins.triage.tasks.released.runEnded",
   "plugins.triage.tasks.released.title",
@@ -9554,6 +9557,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.widget.error",
   "plugins.triage.widget.latest",
   "plugins.triage.widget.loading",
+  "plugins.triage.widget.needYou",
   "plugins.triage.widget.noSources",
   "plugins.triage.widget.noSources.description",
   "plugins.triage.widget.retry",

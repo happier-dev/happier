@@ -303,6 +303,7 @@ describe('author package boundary', () => {
     expect(packageJson.exports).toHaveProperty('./presentation');
     expect(packageJson.exports).toHaveProperty('./environment');
     expect(packageJson.exports).toHaveProperty('./advanced');
+    expect(packageJson.exports).toHaveProperty('./presentation/controlMetrics');
     expect(packageJson.exports).not.toHaveProperty('./compatibility');
     expect(existsSync(join(packageRoot, 'src/compatibility.ts'))).toBe(false);
     expect(readFileSync(join(packageRoot, 'src/index.public.ts'), 'utf8'))
@@ -399,6 +400,33 @@ describe('author package boundary', () => {
         });
         const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
         expect(importedSpecifiers(source)).toEqual([]);
+        continue;
+      }
+      if (specifier === './presentation/controlMetrics') {
+        // Hosted frames (plugin pages, Design) draw Happier's controls from these geometries without React/Native.
+        expect(packageJson.exports[specifier]).toEqual({
+          'happier-source': './src/presentation/controlMetrics.ts',
+          types: './dist/presentation/controlMetrics.d.ts',
+          default: './dist/presentation/controlMetrics.js',
+        });
+        const leaves = ['form/switchMetrics.ts', 'form/segmentedMetrics.ts', 'interaction/buttonMetrics.ts', 'form/fieldBoxMetrics.ts', 'form/sliderMetrics.ts'];
+        const runtimeImports = (path: string) => {
+          const syntax = ts.createSourceFile(path, readFileSync(join(packageRoot, path), 'utf8'), ts.ScriptTarget.Latest, true);
+          return syntax.statements
+            .filter((statement): statement is ts.ImportDeclaration => ts.isImportDeclaration(statement)
+              && !statement.importClause?.isTypeOnly && ts.isStringLiteral(statement.moduleSpecifier))
+            .map(statement => (statement.moduleSpecifier as ts.StringLiteral).text);
+        };
+        const reexports = ts.createSourceFile('controlMetrics.ts', readFileSync(join(packageRoot, 'src/presentation/controlMetrics.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
+          .statements.flatMap(statement => ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+            ? [statement.moduleSpecifier.text] : []);
+        expect(reexports.sort()).toEqual(leaves.map(leaf => `./${leaf.replace(/\.ts$/u, '.js')}`).sort());
+        expect(runtimeImports('src/presentation/controlMetrics.ts')).toEqual([]);
+        // Each leaf reads only the radius scale and page metrics, which are themselves framework-free.
+        for (const leaf of leaves) {
+          expect(runtimeImports(`src/presentation/${leaf}`).every(specifier =>
+            specifier === '../../environment/radius.js' || specifier === '../layout/pageMetrics.js')).toBe(true);
+        }
         continue;
       }
       if (specifier === './presentation/pageMetrics') {

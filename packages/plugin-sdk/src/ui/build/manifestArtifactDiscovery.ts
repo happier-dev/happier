@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep, type win32 } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep, type win32 } from 'node:path';
 
 import { PluginCollectionMigrationArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 
@@ -258,10 +258,8 @@ export async function discoverExecutablePluginUiArtifacts(
 }
 
 /**
- * Hosted content deliberately uses a static directory rather than a package
- * export or executable module. The artifact id in the manifest is the only
- * author-owned identity; its source bytes live at the matching conventional
- * directory beneath the manifest root.
+ * Hosted content stages a static directory. The exact index export lets a
+ * source checkout keep authored files outside the generated manifest tree.
  */
 export async function discoverHostedStaticPluginUiArtifacts(
   projectRoot: string,
@@ -284,16 +282,22 @@ export async function discoverHostedStaticPluginUiArtifacts(
       continue;
     artifactIds.add(source.artifact);
   }
-  return Object.freeze(
-    [...artifactIds].sort().map((artifactId) =>
-      Object.freeze({
-        artifactId,
-        sourceRoot: resolve(
-          projectRoot,
-          '.happier-plugin/ui/hosted-web',
-          artifactId,
-        ),
-      }),
-    ),
-  );
+  if (artifactIds.size === 0) return Object.freeze([]);
+  const packageJson = JSON.parse(await readFile(resolve(projectRoot, 'package.json'), 'utf8')) as UnknownRecord;
+  const exportsMap = asRecord(packageJson.exports);
+  return Object.freeze([...artifactIds].sort().map((artifactId) => {
+    const exportKey = `./happier-plugin-ui/hosted-web/${artifactId}/index.html`;
+    const target = exportsMap?.[exportKey];
+    if (target === undefined) {
+      return Object.freeze({ artifactId, sourceRoot: resolve(projectRoot, '.happier-plugin/ui/hosted-web', artifactId) });
+    }
+    if (typeof target !== 'string' || basename(target) !== 'index.html') {
+      throw new PluginUiBuildError('hosted_static_index_missing', `Package export "${exportKey}" must name a source index.html`, artifactId);
+    }
+    const indexPath = resolve(projectRoot, target);
+    if (!target.startsWith('./') || !isManifestArtifactPathWithinProjectRoot(projectRoot, indexPath)) {
+      throw new PluginUiBuildError('artifact_export_escapes_root', `Package export "${exportKey}" escapes the plugin root`, artifactId);
+    }
+    return Object.freeze({ artifactId, sourceRoot: dirname(indexPath) });
+  }));
 }

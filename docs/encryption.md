@@ -6046,7 +6046,7 @@ Revision reads and restores recheck current grants and the owner's persisted
 Account mode. Restore atomically advances the current header and body versions,
 using the key-holder's kind-owned header projection for the restored body,
 and preserves historical rows subject to the operator's retention count
-(default 10).
+(default 10) and the [Project Design source pin policy](actions.md#ordinary-account-artifacts-development).
 
 Development ordinary Artifact create/update/restore/retirement transactions use
 ReadCommitted with the existing ordered Account publication locks acquired

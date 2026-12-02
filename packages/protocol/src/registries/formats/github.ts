@@ -42,8 +42,16 @@ async function readCommittedTree(ctx: RegistryFetchContextV1, resolved: Awaited<
   if (tree.truncated) throw new RegistryFetchErrorV1({state:'invalid_source'});
   return {repo, commit, tree, fetchedAt: result.ok ? result.fetchedAt : 0};
 }
-async function readTree(ctx: RegistryFetchContextV1, source: RegistrySourceV1, version?: string) {
+export async function readRegistryGitHubTreeV1(ctx: RegistryFetchContextV1, source: RegistrySourceV1, version?: string) {
   return readCommittedTree(ctx, await readRegistryGitHubCommitV1(ctx, source, version), source);
+}
+export async function readRegistryGitHubTextV1(
+  ctx: RegistryFetchContextV1, source: RegistrySourceV1,
+  resolved: Pick<Awaited<ReturnType<typeof readRegistryGitHubCommitV1>>, 'repo' | 'commit'>, path: string,
+): Promise<string> {
+  const { repo, commit } = resolved;
+  const encoded = registryRelativePathV1(path).split('/').map(encodeURIComponent).join('/');
+  return requireHttp(await ctx.http.getText(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${commit}/${encoded}`, { source }));
 }
 function skillPaths(tree: z.infer<typeof treeSchema>, source: RegistrySourceV1): string[] {
   const root = registryRelativePathV1(source.path ?? readGitHubRepositoryV1(source.url)?.path ?? '');
@@ -52,7 +60,7 @@ function skillPaths(tree: z.infer<typeof treeSchema>, source: RegistrySourceV1):
     .filter(path => !root || path === root || path.startsWith(root + '/'))
     .map(path => root ? path.slice(root.length).replace(/^\//, '') : path);
 }
-function createGitHubRegistryAdapterV1(readRepositoryTree: typeof readTree): RegistrySkillFormatAdapterV1 {
+function createGitHubRegistryAdapterV1(readRepositoryTree: typeof readRegistryGitHubTreeV1): RegistrySkillFormatAdapterV1 {
 return {
   format:'git', kinds:['skill'], browserFetchable: source => readGitHubRepositoryV1(source.url) !== null, supportsQuery:true,
   async list(ctx, req): Promise<RegistryListPageV1> {
@@ -86,7 +94,7 @@ return {
     const unsupported = entries.find(entry => entry.mode === '120000' || entry.mode === '160000' || entry.type === 'commit');
     const files = entries.filter(entry => entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755'))
       .map(entry => ({path:entry.path.slice(prefix.length),size:entry.size ?? 0,unixMode:entry.mode === '100755' ? 0o755 as const : 0o644 as const,blobSha:entry.sha}));
-    const skillMarkdown = unsupported ? '' : requireHttp(await ctx.http.getText(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${commit}/${prefix}SKILL.md`,{source:req.source}));
+    const skillMarkdown = unsupported ? '' : await readRegistryGitHubTextV1(ctx, req.source, { repo, commit }, prefix + 'SKILL.md');
     const frontmatter = readSkillFrontmatterV1(skillMarkdown);
     return {summary:{sourceId:req.source.id,kind:'skill',itemId:req.itemId,title:frontmatter.name || req.itemId.split('/').at(-1) || req.source.title,
       ...(frontmatter.description ? {description:frontmatter.description} : {}),version:commit,links:{repository:repo.url},
@@ -129,12 +137,12 @@ return {
   },
 };
 }
-export const githubRegistryAdapterV1 = createGitHubRegistryAdapterV1(readTree);
+export const githubRegistryAdapterV1 = createGitHubRegistryAdapterV1(readRegistryGitHubTreeV1);
 
 /** One link listing and its pinned reads share the repository result. The
  * caller creates this reader per operation; no result survives that operation. */
 export function createGitHubRegistryOperationV1(): RegistrySkillFormatAdapterV1 {
-  const reads = new Map<string, ReturnType<typeof readTree>>();
+  const reads = new Map<string, ReturnType<typeof readRegistryGitHubTreeV1>>();
   const keyFor = (source: RegistrySourceV1, ref: string) => JSON.stringify([
     readGitHubRepositoryV1(source.url)?.url, ref, source.token ?? null,
   ]);
@@ -143,7 +151,7 @@ export function createGitHubRegistryOperationV1(): RegistrySkillFormatAdapterV1 
     const key = keyFor(source, ref);
     const existing = reads.get(key);
     if (existing) return existing;
-    const pending = readTree(ctx, source, version).then(result => {
+    const pending = readRegistryGitHubTreeV1(ctx, source, version).then(result => {
       reads.set(keyFor(source, result.commit), Promise.resolve(result));
       return result;
     });

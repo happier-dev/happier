@@ -1,0 +1,1130 @@
+/**
+ * The Design editor's contextual parts, mounted by `DesignCanvasEditor` (one editor for Studio, Details and phone):
+ * the result's level bar and Mix bar (Lab 1), the phone's top bar, quick bar, tool pill and sheets (Lab 2 scene 4),
+ * the Tokens body (List | Grid), Selection colors with Make token, Other styles with Edit CSS, and Draw markup.
+ * Each body is placed, never copied: the phone sheet shows the same Layers, Tokens and Style bodies as the rails.
+ */
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+
+import { parseDesignCssDeclarations } from '../../artifacts/designMarkup.js';
+import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { DesignCanvasStore } from '../../render/designCanvasStore.js';
+import { DesignIcon, type DesignIconName } from './designIcons.js';
+import {
+  designFoldCrumbs,
+  designMixCounts,
+  designMixPartKey,
+  type DesignLevel,
+  type DesignLevelNav,
+  type DesignMixPart,
+} from './designNavigation.js';
+import {
+  designColorLabel,
+  designTokenLabel,
+  type DesignSelectionColor,
+} from './designWorkProjection.js';
+
+/* ───────── result navigation (Details) ───────── */
+
+export function DesignLevelBar(props: {
+  nav: DesignLevelNav;
+  compact: boolean;
+  showAll: boolean;
+  mixParts: readonly DesignMixPart[];
+  onLevel: (nodeId: string) => void;
+  onVariant: (variantId: string | 'all') => void;
+  onStep: (delta: -1 | 1) => void;
+  /** Controls that end the variant row (Details: Add frame and zoom). */
+  trailing?: ReactNode;
+}) {
+  const { nav } = props;
+  const [open, setOpen] = useState<string | null>(null);
+  const counts = designMixCounts(props.mixParts);
+  // Variants beyond what the row holds fold into one More menu; the variant in view always stays inline.
+  const maxInline = props.compact ? 2 : 4;
+  const inlineVariants = nav.variants.length <= maxInline ? nav.variants : (() => {
+    const head = nav.variants.slice(0, maxInline - 1);
+    const current = nav.variants.find((variant) => variant.id === nav.variantId);
+    return current && !head.includes(current) ? [...head.slice(0, -1), current] : head;
+  })();
+  const overflowVariants = nav.variants.filter((variant) => !inlineVariants.includes(variant));
+  const variantSwitch =
+    nav.variants.length > 1 ? (
+      <div className="dce-seg dce-vseg" role="tablist" aria-label="Variant">
+        {inlineVariants.map((variant) => (
+          <button
+            key={variant.id}
+            type="button"
+            role="tab"
+            aria-selected={!props.showAll && variant.id === nav.variantId}
+            className={
+              !props.showAll && variant.id === nav.variantId ? 'on' : ''
+            }
+            onClick={() => props.onVariant(variant.id)}
+          >
+            #{variant.index} {variant.title}
+            {counts.get(variant.index) ? (
+              <em className="dce-count">{counts.get(variant.index)}</em>
+            ) : null}
+          </button>
+        ))}
+        {overflowVariants.length ? (
+          <span className="dce-crumbw">
+            <button type="button" className="dce-vmore" aria-haspopup="menu" aria-expanded={open === 'variants'} onClick={() => setOpen(open === 'variants' ? null : 'variants')}>
+              {overflowVariants.length} more<DesignIcon name="chevD" size={12} />
+            </button>
+            {open === 'variants' ? (
+              <div className="dce-flt dce-lmenu" role="menu" aria-label="More variants">
+                {overflowVariants.map((variant) => (
+                  <button key={variant.id} type="button" role="menuitem" className="dce-mi2" onClick={() => { setOpen(null); props.onVariant(variant.id); }}>
+                    <span className="t">#{variant.index} {variant.title}</span>
+                    {counts.get(variant.index) ? <em className="dce-count">{counts.get(variant.index)}</em> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.showAll}
+          className={props.showAll ? 'on' : ''}
+          onClick={() => props.onVariant('all')}
+        >
+          All
+        </button>
+      </div>
+    ) : null;
+  if (nav.shape === 'none') return null;
+  if (nav.shape === 'row') {
+    const axis = nav.levels.find((level) => level.options.length > 1);
+    return (
+      <div className="dce-levels">
+        {axis && nav.variants.length <= 1 ? (
+          <div
+            className="dce-seg dce-vseg"
+            role="tablist"
+            aria-label={axis.label}
+          >
+            {axis.options.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="tab"
+                aria-selected={option.id === axis.selectedId}
+                className={option.id === axis.selectedId ? 'on' : ''}
+                onClick={() => props.onLevel(option.id)}
+              >
+                {option.title}
+              </button>
+            ))}
+          </div>
+        ) : (
+          variantSwitch
+        )}
+        {props.trailing ? <><span className="sp" />{props.trailing}</> : null}
+      </div>
+    );
+  }
+  const choice = nav.levels.filter(
+    (level) => level.options.length > 1 || level === nav.levels[0],
+  );
+  const { folded, visible } = designFoldCrumbs(choice, props.compact ? 2 : 6);
+  const crumb = (level: DesignLevel, last: boolean) => (
+    <span key={level.selectedId} className="dce-crumbw">
+      <button
+        type="button"
+        className={`dce-crumb${last ? ' last' : ''}`}
+        aria-haspopup="menu"
+        aria-expanded={open === level.selectedId}
+        onClick={() =>
+          setOpen(open === level.selectedId ? null : level.selectedId)
+        }
+      >
+        {level.title}
+        <DesignIcon name="chevD" size={12} />
+      </button>
+      {open === level.selectedId ? (
+        <div className="dce-flt dce-lmenu" role="menu" aria-label={level.label}>
+          <div className="h">
+            {level.label}
+            {nav.levels.indexOf(level) > 0
+              ? ` · ${nav.levels[nav.levels.indexOf(level) - 1]!.title}`
+              : ''}
+          </div>
+          {level.options.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={option.id === level.selectedId}
+              className={`dce-mi2${option.id === level.selectedId ? ' on' : ''}`}
+              onClick={() => {
+                setOpen(null);
+                props.onLevel(option.id);
+              }}
+            >
+              <span className="t">{option.title}</span>
+              {option.cases ? (
+                <span className="c">{option.cases} cases</span>
+              ) : null}
+              {option.id === level.selectedId ? (
+                <DesignIcon name="check" size={13} />
+              ) : option.cases ? (
+                <DesignIcon name="chevR" size={13} />
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
+  );
+  return (
+    <div className="dce-levels">
+      <nav className="dce-crumbs" aria-label="Screens">
+        {folded.length ? (
+          <>
+            <button
+              type="button"
+              className="dce-crumb"
+              aria-label={folded.map((level) => level.title).join(' › ')}
+            >
+              …
+            </button>
+            <i className="dce-sep">
+              <DesignIcon name="chevR" size={11} />
+            </i>
+          </>
+        ) : null}
+        {visible.map((level, index) => (
+          <span key={level.selectedId} className="dce-crumbw">
+            {index > 0 ? (
+              <i className="dce-sep">
+                <DesignIcon name="chevR" size={11} />
+              </i>
+            ) : null}
+            {crumb(level, index === visible.length - 1)}
+          </span>
+        ))}
+      </nav>
+      <span className="sp" />
+      <span className="dce-pos">
+        {nav.position.index} of {nav.position.total}
+      </span>
+      <button
+        type="button"
+        className="dce-ib"
+        aria-label="Previous screen"
+        onClick={() => props.onStep(-1)}
+      >
+        <DesignIcon name="back" />
+      </button>
+      <button
+        type="button"
+        className="dce-ib"
+        aria-label="Next screen"
+        onClick={() => props.onStep(1)}
+      >
+        <DesignIcon name="chevR" />
+      </button>
+      {variantSwitch || props.trailing ? (
+        <div className="dce-levels2">{variantSwitch}{props.trailing ? <><span className="sp" />{props.trailing}</> : null}</div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Retain the panel's picks while its mounted editor switches between exact variants. */
+export const DesignMixDraftObserver = createContext<((parts: readonly DesignMixPart[], prompt: string) => void) | null>(null);
+
+/** Targeted Mix: picked parts as chips, an optional prompt, Cancel and zero-typing Mix selected. */
+export function DesignMixBar(props: {
+  parts: readonly DesignMixPart[];
+  prompt: string;
+  onPrompt: (prompt: string) => void;
+  onRemove: (part: DesignMixPart) => void;
+  onCancel: () => void;
+  onMix: () => void;
+}) {
+  const updateDraft = useContext(DesignMixDraftObserver);
+  const { parts, prompt } = props;
+  useEffect(() => { updateDraft?.(parts, prompt); }, [updateDraft, parts, prompt]);
+  return (
+    <div className="dce-mixbar" role="region" aria-label="Mix">
+      {props.parts.length === 0 ? (
+        <span className="hint">
+          Click parts of each variant to mix them, or Mix selected for whole
+          variants
+        </span>
+      ) : null}
+      {props.parts.map((part) => (
+        <span key={designMixPartKey(part)} className="dce-chip">
+          {part.label}
+          <button
+            type="button"
+            aria-label={`Remove ${part.label}`}
+            onClick={() => props.onRemove(part)}
+          >
+            <DesignIcon name="x" size={11} />
+          </button>
+        </span>
+      ))}
+      <input
+        className="dce-prompt"
+        value={props.prompt}
+        placeholder="What to keep (optional)"
+        onChange={(event) => props.onPrompt(event.target.value)}
+      />
+      <button type="button" className="dce-btn ghost" onClick={() => { updateDraft?.([], ''); props.onCancel(); }}>
+        Cancel
+      </button>
+      <button type="button" className="dce-btn primary" onClick={props.onMix}>
+        <DesignIcon name="mix" />
+        Mix selected
+      </button>
+    </div>
+  );
+}
+
+/* ───────── phone (390): top bar, quick bar, pill, sheet ───────── */
+
+export function DesignTouchTopBar(props: {
+  title: string;
+  subtitle?: string;
+  onBack?: () => void;
+  onShare?: () => void;
+}) {
+  return (
+    <div className="dce-ttop">
+      <button
+        type="button"
+        className="dce-flt dce-tcirc"
+        aria-label="Back"
+        onClick={props.onBack}
+      >
+        <DesignIcon name="back" size={20} />
+      </button>
+      <div className="dce-flt dce-ttitle">
+        <b>{props.title}</b>
+        {props.subtitle ? <span>{props.subtitle}</span> : null}
+      </div>
+      <button
+        type="button"
+        className="dce-flt dce-tcirc"
+        aria-label="Share"
+        onClick={props.onShare}
+      >
+        <DesignIcon name="share" size={20} />
+      </button>
+    </div>
+  );
+}
+
+export function DesignTouchQuickBar(props: {
+  agentName: string;
+  onAsk: () => void;
+  onStyle: () => void;
+  onComment: () => void;
+}) {
+  return (
+    <div className="dce-flt dce-tquick" role="toolbar" aria-label="Selection">
+      <button type="button" className="ask" onClick={props.onAsk}>
+        <DesignIcon name="sparkle" size={16} />
+        Ask {props.agentName}
+      </button>
+      <button type="button" onClick={props.onStyle}>
+        <DesignIcon name="sliders" size={16} />
+        Style
+      </button>
+      <button type="button" onClick={props.onComment}>
+        <DesignIcon name="comment" size={16} />
+        Comment
+      </button>
+      <button type="button" className="more" aria-label="More">
+        <DesignIcon name="more" size={18} />
+      </button>
+    </div>
+  );
+}
+
+export type DesignTouchSheet = 'layers' | 'inspector' | null;
+const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
+  ['select', 'select', 'Select'],
+  ['comment', 'comment', 'Comment'],
+  ['draw', 'draw', 'Draw'],
+  ['tokens', 'palette', 'Tokens'],
+  ['layers', 'layers', 'Layers'],
+];
+
+export function DesignTouchPill(props: {
+  active: string;
+  /** The buttons offered (all when absent): a frozen preview keeps only what looks. */
+  only?: ReadonlySet<string>;
+  onPress: (id: string) => void;
+}) {
+  return (
+    <div className="dce-flt dce-tpill" role="toolbar" aria-label="Canvas tools">
+      {PILL.filter(([id]) => !props.only || props.only.has(id)).map(([id, icon, label]) => (
+        <button
+          key={id}
+          type="button"
+          className={props.active === id ? 'on' : ''}
+          aria-pressed={props.active === id}
+          onClick={() => props.onPress(id)}
+        >
+          <DesignIcon name={icon} size={20} />
+          <span>{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The shared phone sheet: medium detent by default, the canvas stays live above it. */
+export function DesignSheet(props: {
+  label: string;
+  /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
+  detent: 'fit' | 'medium' | 'large';
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      className={`dce-sheet ${props.detent}`}
+      role="dialog"
+      aria-label={props.label}
+    >
+      <button
+        type="button"
+        className="grab"
+        aria-label="Close"
+        onClick={props.onClose}
+      >
+        <i />
+      </button>
+      <div className="sbody">{props.children}</div>
+    </div>
+  );
+}
+
+/* ───────── Tokens body (rail, floating panel, phone sheet) ───────── */
+
+export const isColor = (value: string) =>
+  /^#|^rgb|^hsl|^oklch|^oklab|^color\(/u.test(value.trim());
+
+export function DesignTokensBody(props: {
+  work: DesignWorkV1;
+  modeId: string | null;
+  onMode: (id: string) => void;
+  view: 'list' | 'grid';
+  onView: (view: 'list' | 'grid') => void;
+  selected: string | null;
+  onSelect: (token: string) => void;
+  phone?: boolean;
+  /** Write this mode's tokens; radius and spacing values become a slider and a stepper when present. */
+  onSetTokens?: (tokens: Readonly<Record<string, string>>) => void;
+}) {
+  const mode =
+    props.work.themeModes.find((candidate) => candidate.id === props.modeId) ??
+    props.work.themeModes[0];
+  if (!mode)
+    return (
+      <p className="dce-none">
+        This work has no tokens yet. Ask the agent to add them, or link a design
+        system.
+      </p>
+    );
+  const entries = Object.entries(mode.tokens);
+  const colors = entries.filter(([, value]) => isColor(value));
+  const other = entries.filter(([, value]) => !isColor(value));
+  const name = (token: string) =>
+    props.phone ? designTokenLabel(token).slice(2) : designTokenLabel(token);
+  const selected = colors.find(([token]) => token === props.selected);
+  const light = props.work.themeModes.find(
+    (candidate) => candidate.kind === 'light',
+  );
+  const dark = props.work.themeModes.find(
+    (candidate) => candidate.kind === 'dark',
+  );
+  return (
+    <div className={`dce-tokens${props.phone ? ' phone' : ''}`}>
+      <div className="dce-tokhead">
+        <span className="t">
+          Colors <span className="n">{colors.length}</span>
+        </span>
+        <div className="dce-dir" role="radiogroup" aria-label="Show tokens as">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={props.view === 'list'}
+            aria-label="List"
+            className={props.view === 'list' ? 'on' : ''}
+            onClick={() => props.onView('list')}
+          >
+            <DesignIcon name="list" />
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={props.view === 'grid'}
+            aria-label="Grid"
+            className={props.view === 'grid' ? 'on' : ''}
+            onClick={() => props.onView('grid')}
+          >
+            <DesignIcon name="grid" />
+          </button>
+        </div>
+        {light && dark ? (
+          <div className="dce-dir" role="radiogroup" aria-label="Mode">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode.id === light.id}
+              aria-label={light.name}
+              className={mode.id === light.id ? 'on' : ''}
+              onClick={() => props.onMode(light.id)}
+            >
+              <DesignIcon name="sun" />
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode.id === dark.id}
+              aria-label={dark.name}
+              className={mode.id === dark.id ? 'on' : ''}
+              onClick={() => props.onMode(dark.id)}
+            >
+              <DesignIcon name="moon" />
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {props.view === 'grid' ? (
+        <>
+          <div className="dce-tokcap">
+            {selected ? (
+              <>
+                <i style={{ background: selected[1] }} />
+                <span className="mono">{name(selected[0])}</span>
+                <span className="sp" />
+                <span className="mono v">{designColorLabel(selected[1])}</span>
+              </>
+            ) : (
+              <span className="dce-none">Pick a colour to see its token</span>
+            )}
+          </div>
+          <div className="dce-tokgrid" role="listbox" aria-label="Colors">
+            {colors.map(([token, value]) => (
+              <button
+                key={token}
+                type="button"
+                role="option"
+                aria-selected={token === props.selected}
+                aria-label={`${name(token)} ${value}`}
+                className={token === props.selected ? 'on' : ''}
+                style={{ background: value }}
+                onClick={() => props.onSelect(token)}
+              />
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="dce-toklist" role="listbox" aria-label="Colors">
+          {colors.map(([token, value]) => (
+            <button
+              key={token}
+              type="button"
+              role="option"
+              aria-selected={token === props.selected}
+              className={`dce-tokrow${token === props.selected ? ' on' : ''}`}
+              onClick={() => props.onSelect(token)}
+            >
+              <i className="sw" style={{ background: value }} />
+              <span className="n mono">{name(token)}</span>
+              <span className="v mono">{designColorLabel(value)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {other.length ? (
+        <div className="dce-tokother">
+          {other.map(([token, value]) => {
+            const label = (
+              <span className="nm">
+                <b>{name(token).replace(/^-*/u, '').replace(/^./u, (letter) => letter.toUpperCase())}</b>
+                <span className="mono">{designTokenLabel(token)}</span>
+              </span>
+            );
+            const write = props.onSetTokens;
+            const px = /^(\d+(?:\.\d+)?)px$/u.exec(value.trim());
+            const unitless = /^\d+$/u.test(value.trim());
+            const commit = (next: string) => write?.({ ...mode.tokens, [token]: next });
+            if (write && px && /radius/iu.test(token))
+              return <DesignTokenSlider key={token} label={label} value={Number(px[1])} onCommit={(next) => commit(`${next}px`)} />;
+            if (write && (px || unitless) && /spac/iu.test(token)) {
+              const current = Number(px ? px[1] : value);
+              const unit = px ? 'px' : '';
+              return (
+                <div key={token} className="dce-tokrow other">
+                  {label}
+                  <span className="dce-step" role="group" aria-label={`${designTokenLabel(token)} value`}>
+                    <button type="button" aria-label="Less" disabled={current <= 0} onClick={() => commit(`${Math.max(0, current - 1)}${unit}`)}><DesignIcon name="minus" size={14} /></button>
+                    <b>{current}</b>
+                    <button type="button" aria-label="More" onClick={() => commit(`${current + 1}${unit}`)}><DesignIcon name="plus" size={14} /></button>
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div key={token} className="dce-tokrow other">
+                {label}
+                <span className="v mono">{value}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A px token on a slider: follows the drag, writes once when it ends (the range input's `change`). */
+function DesignTokenSlider(props: { label: ReactNode; value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState(props.value);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const commitRef = useRef(props.onCommit);
+  commitRef.current = props.onCommit;
+  useEffect(() => setDraft(props.value), [props.value]);
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    // React folds `change` into `input` for ranges; the native `change` fires once, when the drag or key press ends.
+    const commit = () => {
+      const next = Number(input.value);
+      if (Number.isFinite(next)) commitRef.current(next);
+    };
+    input.addEventListener('change', commit);
+    return () => input.removeEventListener('change', commit);
+  }, []);
+  const max = Math.max(32, props.value * 2);
+  return (
+    <div className="dce-tokrow other slider">
+      {props.label}
+      <input
+        ref={inputRef}
+        type="range"
+        min={0}
+        max={max}
+        step={1}
+        value={draft}
+        style={{ ['--fill' as string]: `${(draft / max) * 100}%` }}
+        onChange={(event) => setDraft(Number(event.target.value))}
+      />
+      <span className="v mono">{draft}</span>
+    </div>
+  );
+}
+
+/* ───────── Inspector: Selection colors (Make token) and Other styles (Edit CSS) ───────── */
+
+export function DesignSelectionColorsSection(props: {
+  colors: readonly DesignSelectionColor[];
+  tokens: Readonly<Record<string, string>>;
+  canMakeToken: boolean;
+  onMakeToken: (value: string, name: string) => void;
+}) {
+  const [naming, setNaming] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  if (!props.colors.length) return null;
+  const commit = () => {
+    const name = draft
+      .trim()
+      .replace(/^--/u, '')
+      .replace(/[^a-zA-Z0-9_-]+/gu, '-');
+    if (naming && name) props.onMakeToken(naming, name);
+    setNaming(null);
+    setDraft('');
+  };
+  return (
+    <section className="dce-sec">
+      <div className="dce-sh">
+        <span>Selection colors</span>
+        <span className="n">{props.colors.length}</span>
+      </div>
+      {props.colors.map((color) => (
+        <div key={color.value} className="dce-sc">
+          <i
+            className="sw"
+            style={{
+              background: color.token
+                ? (props.tokens[color.token] ?? 'transparent')
+                : color.value,
+            }}
+          />
+          {naming === color.value ? (
+            <label className="dce-f grow">
+              <i>--</i>
+              <input
+                autoFocus
+                value={draft}
+                placeholder="token-name"
+                onChange={(event) => setDraft(event.target.value)}
+                onBlur={commit}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') commit();
+                  if (event.key === 'Escape') setNaming(null);
+                }}
+              />
+            </label>
+          ) : (
+            <>
+              <span className="n mono" title={color.token ? undefined : color.value}>
+                {color.token ? designTokenLabel(color.token) : designColorLabel(color.value)}
+              </span>
+              {!color.token && props.canMakeToken ? (
+                <button
+                  type="button"
+                  className="mk"
+                  onClick={() => setNaming(color.value)}
+                >
+                  Make token
+                </button>
+              ) : null}
+            </>
+          )}
+          <span className="c">{color.uses}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** `prop: value;` lines to a style patch (removed lines become null). */
+export function parseDesignCssLines(
+  text: string,
+  before: readonly Readonly<{ property: string; value: string }>[],
+): Record<string, string | null> | undefined {
+  const next = parseDesignCssDeclarations(text);
+  if (!next) return;
+  const patch: Record<string, string | null> = {};
+  for (const { property } of before)
+    if (!Object.hasOwn(next, property)) patch[property] = null;
+  for (const [property, value] of Object.entries(next))
+    if (before.find((entry) => entry.property === property)?.value !== value)
+      patch[property] = value;
+  return patch;
+}
+
+export function DesignOtherStylesSection(props: {
+  styles: readonly Readonly<{ property: string; value: string }>[];
+  inline: Readonly<Record<string, string>>;
+  /** Absent on a read-only canvas: the styles read, Edit CSS is not offered. */
+  onCommit?: (patch: Record<string, string | null>) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  const start = () => {
+    setInvalid(false);
+    setDraft(
+      Object.entries(props.inline)
+        .map(([property, value]) => `${property}: ${value};`)
+        .join('\n'),
+    );
+    setEditing(true);
+  };
+  const save = () => {
+    const patch = parseDesignCssLines(draft, Object.entries(props.inline).map(([property, value]) => ({ property, value })));
+    if (!patch) {
+      setInvalid(true);
+      return;
+    }
+    if (Object.keys(patch).length) props.onCommit?.(patch);
+    setEditing(false);
+  };
+  return (
+    <section className="dce-sec">
+      <div className="dce-sh">
+        <span>{editing ? 'Layer CSS' : 'Other styles'}</span>
+        {editing || !props.onCommit ? null : (
+          <button
+            type="button"
+            className="dce-ib"
+            aria-label="Edit CSS"
+            title="Edit CSS"
+            onClick={start}
+          >
+            <DesignIcon name="code" />
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <>
+          <textarea
+            className="dce-cssedit"
+            aria-label="CSS"
+            aria-invalid={invalid}
+            value={draft}
+            spellCheck={false}
+            rows={Math.max(3, draft.split('\n').length + 1)}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setEditing(false);
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey))
+                save();
+            }}
+          />
+          {invalid && <p role="alert">Enter valid Design CSS declarations.</p>}
+          <div className="dce-row2">
+            <span className="sp" />
+            <button
+              type="button"
+              className="dce-btn ghost sm"
+              onClick={() => setEditing(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="dce-btn secondary sm"
+              onClick={save}
+            >
+              Apply
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="dce-css">
+          {props.styles.map(({ property, value }) => (
+            <div key={property} className="r">
+              <span className="p">{property}</span>
+              <span className="v">{value}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ───────── Draw markup (AnnotatorCanvas vocabulary: red marks, white halo, numbered steps) ───────── */
+
+export type DesignMarkupStroke = Readonly<{
+  points: readonly (readonly [number, number])[];
+  width: number;
+}>;
+
+/**
+ * Marks drawn in design space: they stay on the design while the canvas pans and zooms. The live stroke paints on
+ * the SVG directly; a finished stroke is added once, on release.
+ */
+export function DesignMarkupLayer(props: {
+  store: DesignCanvasStore;
+  active: boolean;
+  strokes: readonly DesignMarkupStroke[];
+  onStroke: (stroke: DesignMarkupStroke) => void;
+}) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const groupRef = useRef<SVGGElement>(null);
+  useLayoutEffect(() => {
+    const paint = () => {
+      const { x, y, zoom } = props.store.camera();
+      groupRef.current?.setAttribute(
+        'transform',
+        `translate(${x} ${y}) scale(${zoom})`,
+      );
+    };
+    paint();
+    return props.store.subscribe('camera', paint);
+  }, [props.store]);
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || !props.active) return;
+    let live: {
+      points: [number, number][];
+      halo: SVGPathElement;
+      line: SVGPathElement;
+      width: number;
+    } | null = null;
+    const toWorld = (event: PointerEvent): [number, number] => {
+      const rect = svg.getBoundingClientRect();
+      const { x, y, zoom } = props.store.camera();
+      return [
+        (event.clientX - rect.left - x) / zoom,
+        (event.clientY - rect.top - y) / zoom,
+      ];
+    };
+    const d = (points: readonly (readonly [number, number])[]) =>
+      points
+        .map(
+          ([px, py], index) =>
+            `${index ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`,
+        )
+        .join('');
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const width = 3 / props.store.camera().zoom;
+      const halo = document.createElementNS(
+        'http://www.w3.org/2000/svg',
+        'path',
+      );
+      const line = document.createElementNS(
+        'http://www.w3.org/2000/svg',
+        'path',
+      );
+      halo.setAttribute('class', 'halo');
+      line.setAttribute('class', 'mark');
+      halo.setAttribute('stroke-width', String(width * 2.4));
+      line.setAttribute('stroke-width', String(width));
+      groupRef.current?.append(halo, line);
+      live = { points: [toWorld(event)], halo, line, width };
+      try {
+        svg.setPointerCapture(event.pointerId);
+      } catch {
+        /* ended pointer */
+      }
+    };
+    const move = (event: PointerEvent) => {
+      if (!live) return;
+      live.points.push(toWorld(event));
+      const path = d(live.points);
+      live.halo.setAttribute('d', path);
+      live.line.setAttribute('d', path);
+    };
+    const up = () => {
+      if (!live) return;
+      const done = live;
+      live = null;
+      done.halo.remove();
+      done.line.remove();
+      if (done.points.length > 1)
+        props.onStroke({ points: done.points, width: done.width });
+    };
+    svg.addEventListener('pointerdown', down);
+    svg.addEventListener('pointermove', move);
+    svg.addEventListener('pointerup', up);
+    svg.addEventListener('pointercancel', up);
+    return () => {
+      svg.removeEventListener('pointerdown', down);
+      svg.removeEventListener('pointermove', move);
+      svg.removeEventListener('pointerup', up);
+      svg.removeEventListener('pointercancel', up);
+    };
+  }, [props.active, props.store, props.onStroke]);
+  return (
+    <svg
+      ref={svgRef}
+      className={`dce-markup${props.active ? ' on' : ''}`}
+      aria-label="Markup"
+    >
+      <g ref={groupRef}>
+        {props.strokes.map((stroke, index) => {
+          const path = stroke.points
+            .map(([px, py], at) => `${at ? 'L' : 'M'}${px} ${py}`)
+            .join('');
+          const [sx, sy] = stroke.points[0]!;
+          return (
+            <g key={index}>
+              <path
+                className="halo"
+                d={path}
+                strokeWidth={stroke.width * 2.4}
+              />
+              <path className="mark" d={path} strokeWidth={stroke.width} />
+              <g
+                transform={`translate(${sx} ${sy}) scale(${stroke.width / 3})`}
+              >
+                <circle className="step" r={10} cx={-14} cy={-14} />
+                <text className="stepn" x={-14} y={-10}>
+                  {index + 1}
+                </text>
+              </g>
+            </g>
+          );
+        })}
+      </g>
+    </svg>
+  );
+}
+
+export function DesignMarkupBar(props: {
+  count: number;
+  target: string;
+  note: string;
+  onNote: (note: string) => void;
+  onClear: () => void;
+  onSend: () => void;
+}) {
+  return (
+    <div className="dce-flt dce-markbar" role="region" aria-label="Markup">
+      <span className="cnt">
+        <i />
+        {props.count === 1 ? '1 mark' : `${props.count} marks`}
+      </span>
+      <input
+        className="dce-prompt"
+        value={props.note}
+        placeholder="Say what to change…"
+        onChange={(event) => props.onNote(event.target.value)}
+      />
+      <button type="button" className="dce-btn ghost" onClick={props.onClear}>
+        Clear
+      </button>
+      <button type="button" className="dce-btn primary" onClick={props.onSend}>
+        <DesignIcon name="arrowUp" />
+        Send to {props.target}
+      </button>
+    </div>
+  );
+}
+
+export const DESIGN_EDITOR_PARTS_CSS = `
+.dce [hidden]{display:none!important}
+.dce-count{margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;display:inline-grid;place-items:center;font-style:normal;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);color:var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 14%,transparent)}
+.dce-levels{display:flex;align-items:center;gap:4px;min-height:44px;padding:0 10px 0 8px;border-bottom:1px solid var(--dce-divider);flex:none;flex-wrap:wrap}
+.dce-levels .sp{flex:1}
+.dce-levels2{flex-basis:100%;display:flex;align-items:center;padding:0 0 8px 2px}
+.dce-vseg{flex:none}
+.dce-vmore{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:7px;color:var(--dce-text2);font-size:var(--dce-body-size)}
+.dce-vmore:hover{color:var(--dce-text)}
+.dce-vseg button{flex:none;padding:0 10px;font-size:var(--dce-body-size);height:var(--dce-seg-c-item-h);border-radius:var(--dce-seg-c-item-r)}
+.dce-vseg{border-radius:var(--dce-seg-c-r)}
+/* A Mix count speaks in the selection blue, over the segmented control's muted counts */
+.dce-vseg button em.dce-count{color:var(--dce-sel);font-weight:var(--dce-semi)}
+.dce-levels2 .sp{flex:1}
+.dce-crumbs{display:flex;align-items:center;min-width:0}
+.dce-crumbw{position:relative;display:inline-flex;align-items:center}
+.dce-crumb{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 8px;border-radius:8px;font-size:var(--dce-label-size);color:var(--dce-text2);white-space:nowrap}
+.dce-crumb svg{color:var(--dce-text3)}
+.dce-crumb:hover,.dce-crumb[aria-expanded=true]{background:var(--dce-row-sel);color:var(--dce-text)}
+.dce-crumb.last{color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-sep{display:grid;place-items:center;color:var(--dce-text3);width:14px}
+.dce-pos{font-size:var(--dce-body-size);color:var(--dce-text2);font-variant-numeric:tabular-nums;margin-right:4px}
+.dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
+.dce-lmenu .h{padding:6px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
+.dce-mi2{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
+.dce-mi2:hover,.dce-mi2.on{background:var(--dce-row-sel)}
+.dce-mi2 .t{flex:1}
+.dce-mi2 .c{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-mi2 svg{color:var(--dce-text3)}
+.dce-mixbar{display:flex;align-items:center;gap:8px;height:56px;padding:0 12px;border-top:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
+.dce-mixbar .hint{color:var(--dce-text3);font-size:var(--dce-body-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;border-radius:8px;background:color-mix(in srgb,var(--dce-sel) 12%,transparent);color:var(--dce-sel);font-size:var(--dce-body-size);font-weight:var(--dce-semi);white-space:nowrap;flex:none}
+.dce-chip button{width:18px;height:18px;display:grid;place-items:center;color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
+.dce-prompt{flex:1;min-width:120px;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--dce-border);background:var(--dce-base);color:var(--dce-text);font:inherit;outline:0;user-select:text}
+.dce-prompt:focus{border-color:var(--dce-sel)}
+.dce-mixring{position:absolute;border:1.5px solid var(--dce-sel);border-radius:6px;box-shadow:0 0 0 3px color-mix(in srgb,var(--dce-sel) 18%,transparent);pointer-events:none}
+.dce-mixbadge{position:absolute;transform:translate(-100%,-50%);display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;background:var(--dce-sel);color:#fff;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);white-space:nowrap;pointer-events:none;box-shadow:0 0 0 2px var(--dce-base)}
+.dce-canvas[data-tool=mix]{cursor:crosshair}
+.dce-dfoot{display:flex;align-items:center;gap:4px;height:56px;padding:0 12px;border-top:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
+.dce-dfoot .sp{flex:1}
+.dce-lr .eye{display:none;margin-left:auto;width:20px;place-items:center;color:var(--dce-text3)}
+.dce-lr:hover .eye{display:grid}
+/* phone */
+.dce-touch .dce-canvas{position:absolute;inset:0}
+.dce-ttop{position:absolute;left:12px;right:12px;top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
+.dce-ttop > *{pointer-events:auto;position:relative}
+.dce-tcirc{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--dce-text);flex:none}
+.dce-ttitle{flex:1;min-width:0;height:44px;border-radius:22px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 14px}
+.dce-ttitle b{font-size:var(--dce-label-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dce-ttitle span{font-size:var(--dce-micro-size);line-height:14px;color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dce-tquick{left:16px;right:16px;bottom:92px;height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 4px}
+.dce-tquick button{flex:1;height:40px;border-radius:20px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:var(--dce-label-size);font-weight:var(--dce-semi);white-space:nowrap}
+.dce-tquick button.ask{flex:1.2;background:var(--dce-text);color:var(--dce-base)}
+.dce-tquick button.more{flex:none;width:40px}
+.dce-tpill{left:16px;right:16px;bottom:16px;height:64px;border-radius:32px;display:flex;align-items:center;justify-content:space-between;padding:0 6px}
+.dce-tpill button{flex:1;height:52px;min-width:48px;border-radius:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--dce-text2)}
+.dce-tpill button span{font-size:var(--dce-micro-size);line-height:14px;font-weight:var(--dce-medium)}
+.dce-tpill button.on{background:var(--dce-row-sel);color:var(--dce-text)}
+.dce-tpill button.on span{font-weight:var(--dce-semi)}
+.dce-sheet{position:absolute;left:0;right:0;bottom:0;z-index:30;background:var(--dce-float);border-radius:18px 18px 0 0;box-shadow:0 -1px 0 color-mix(in srgb,var(--dce-text) 7%,transparent),0 -12px 40px rgba(0,0,0,.14);display:flex;flex-direction:column}
+.dce-sheet.medium{height:56%}.dce-sheet.large{height:74%}
+.dce-sheet.fit{max-height:74%}.dce-sheet.fit .sbody{flex:0 1 auto}
+.dce-sheet .grab{height:22px;display:grid;place-items:center;flex:none}
+.dce-sheet .grab i{width:36px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-sheet .sbody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px}
+/* The sheet body already owns the 16 px gutter; the Inspector body inside it adds none */
+.dce-sheet .dce-ibody{padding:0 0 16px}
+.dce-sheethead{display:flex;align-items:center;gap:8px;height:40px;flex:none}
+.dce-sheethead b{flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
+.dce-pagepick{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
+.dce-pagepick svg{color:var(--dce-text3)}
+/* 30 pt visual rows; the chevron and the eye extend an invisible 44 × 44 target past the row */
+.dce-touch .dce-lr{height:30px;font-size:15px;border-radius:8px;padding-left:calc(4px + var(--d) * 18px)}
+.dce-touch .dce-lr .g svg{width:15px;height:15px}
+.dce-touch .dce-lr .car,.dce-touch .dce-lr .eye{position:relative}
+.dce-touch .dce-lr .car::after,.dce-touch .dce-lr .eye::after{content:'';position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
+.dce-touch .dce-lr .eye{display:grid;place-items:center;width:24px;color:var(--dce-text3)}
+.dce-touch .dce-lr .ag{margin-right:2px}
+.dce-touch .dce-lr.on{background:color-mix(in srgb,var(--dce-sel) 13%,transparent)}
+.dce-touch .dce-seg button{height:32px;font-size:15px}
+.dce-touch .dce-itabs{margin:0 0 10px}
+/* tokens body */
+.dce-tokhead{display:flex;align-items:center;gap:8px;height:40px}
+.dce-tokhead .t{flex:1;font-size:var(--dce-body-size);font-weight:var(--dce-semi);color:var(--dce-text2)}
+.dce-tokhead .t .n{color:var(--dce-text3);font-weight:var(--dce-regular);margin-left:4px}
+.dce-tokhead .dce-dir button{width:30px;height:26px}
+.dce-toklist{display:flex;flex-direction:column;margin:0 -6px}
+.dce-tokrow{display:flex;align-items:center;gap:10px;height:28px;padding:0 6px;border-radius:6px;width:100%;text-align:left}
+.dce-tokrow:hover,.dce-tokrow.on{background:var(--dce-row-sel)}
+.dce-tokrow .sw{width:16px;height:16px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent);flex:none}
+.dce-tokrow.on .sw{box-shadow:0 0 0 1.5px var(--dce-base),0 0 0 3px var(--dce-text)}
+.dce-tokrow .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--dce-meta-size)}
+.dce-tokrow .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-tokens.phone .dce-tokrow{height:32px}
+.dce-tokens.phone .dce-tokrow .sw{width:24px;height:24px;border-radius:6px}
+.dce-tokens.phone .dce-tokrow .n{font-size:14px}
+.dce-tokcap{display:flex;align-items:center;gap:8px;height:30px;font-size:var(--dce-label-size)}
+.dce-tokcap i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-tokcap .sp{flex:1}.dce-tokcap .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-tokgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:4px 0 12px}
+.dce-tokgrid button{aspect-ratio:1;border-radius:10px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-tokgrid button.on{box-shadow:0 0 0 2px var(--dce-base),0 0 0 4px var(--dce-text)}
+.dce-tokother{border-top:1px solid var(--dce-divider);margin-top:6px;padding-top:6px}
+.dce-tokother .dce-tokrow.other{height:auto;padding:6px}
+.dce-tokrow .nm{flex:1;display:flex;flex-direction:column}
+.dce-tokrow .nm b{font-weight:var(--dce-regular);font-size:var(--dce-body-size)}
+.dce-tokrow .nm span{font-size:var(--dce-micro-size);color:var(--dce-text3)}
+.dce-tokens.phone .dce-tokrow .nm b{font-size:15px}
+.dce-tokrow.slider{gap:12px}
+.dce-tokrow.slider .nm{flex:none;min-width:72px}
+/* The slider: plugin-ui's slider metrics (ink track and thumb, surface ring), as the hosted HTML kit draws it. */
+.dce-tokrow.slider input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:var(--dce-slider-thumb);margin:0;background:transparent;cursor:pointer}
+.dce-tokrow.slider input[type=range]::-webkit-slider-runnable-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:linear-gradient(to right,var(--dce-text) var(--fill,50%),var(--happier-plugin-color-control,var(--dce-field)) var(--fill,50%))}
+.dce-tokrow.slider input[type=range]::-moz-range-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--happier-plugin-color-control,var(--dce-field))}
+.dce-tokrow.slider input[type=range]::-moz-range-progress{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--dce-text)}
+.dce-tokrow.slider input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);margin-top:calc((var(--dce-slider-track) - var(--dce-slider-thumb)) / 2);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
+.dce-tokrow.slider input[type=range]::-moz-range-thumb{box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
+.dce-tokrow.slider .v{min-width:24px;text-align:right;font-variant-numeric:tabular-nums}
+.dce-step{display:inline-flex;align-items:center;gap:2px;height:32px;padding:0 2px;border-radius:16px;background:var(--dce-field)}
+.dce-step button{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--dce-text)}
+.dce-step button:disabled{color:var(--dce-text3);cursor:default}
+.dce-step b{min-width:24px;text-align:center;font-weight:var(--dce-semi);font-variant-numeric:tabular-nums}
+/* inspector editing */
+.dce-cssedit{width:100%;resize:vertical;padding:8px;border-radius:6px;border:1px solid var(--dce-sel);background:var(--dce-base);color:var(--dce-text);font-family:var(--dce-mono);font-size:var(--dce-meta-size);line-height:20px;outline:0;user-select:text}
+.dce-row2 .sp{flex:1}
+.dce-btn.sm{height:28px;padding:0 10px;font-size:var(--dce-body-size)}
+.dce-f.grow{flex:1}
+/* markup: red marks, white halo, numbered steps */
+.dce-markup{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:8;overflow:visible}
+.dce-markup.on{pointer-events:auto;cursor:crosshair;touch-action:none}
+.dce-markup .halo{fill:none;stroke:#fff;stroke-linecap:round;stroke-linejoin:round;opacity:.9}
+.dce-markup .mark{fill:none;stroke:#FF3B30;stroke-linecap:round;stroke-linejoin:round}
+.dce-markup .step{fill:#FF3B30;stroke:#fff;stroke-width:2}
+.dce-markup .stepn{fill:#fff;font:600 11px/1 var(--dce-font);text-anchor:middle}
+.dce-markbar{left:50%;bottom:76px;transform:translateX(-50%);width:min(560px,calc(100% - 32px));height:48px;border-radius:24px;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px}
+.dce-markbar .cnt{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-semi);white-space:nowrap}
+.dce-markbar .cnt i{width:8px;height:8px;border-radius:4px;background:#FF3B30}
+.dce-markbar .dce-btn{height:36px;border-radius:18px}
+.dce-touch .dce-markbar{bottom:92px}
+`;

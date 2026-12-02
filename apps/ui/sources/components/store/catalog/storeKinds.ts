@@ -86,6 +86,9 @@ function useBrowserExtensionList(input: StoreListInput, demand: StoreDemand): Re
 function useMcpList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'mcpServer', query: input.query, sourceIds: input.sourceIds }, demand.presented);
 }
+function useDesignSystemList(input: StoreListInput, demand: StoreDemand): RegistryList {
+    return useRegistryItems({ kind: 'designSystem', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+}
 function useSkillList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'skill', query: input.query, sourceIds: input.sourceIds }, demand.presented);
 }
@@ -177,6 +180,7 @@ export const storeKinds = {
     pet: { summary: storePetSummary, useList: usePetList, useInstalled: undefined },
     // Software second: what a Machine runs sits beside the Apps it hosts (S40-R02).
     software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware },
+    designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined },
     starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined },
     browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions },
     mcpServer: { summary: registrySummary, useList: useMcpList, useInstalled: useInstalledMcpServers },

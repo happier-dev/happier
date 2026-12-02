@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MessageActionReferenceV1Schema } from '../messages/messageActionReferenceV1.js';
 
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
@@ -22,3 +23,9 @@ export const SessionImageMediaReferenceV1Schema = lazyZodSchema(() => z.strictOb
   file: z.optional(SessionImageFileReferenceV1Schema),
 }));
 export type SessionImageMediaReferenceV1 = z.infer<typeof SessionImageMediaReferenceV1Schema>;
+
+export const SessionImageReadReferenceV1Schema = lazyZodSchema(() => z.union([
+  SessionImageMediaReferenceV1Schema,
+  z.strictObject({ message: MessageActionReferenceV1Schema, attachmentId: IdSchema }),
+]));
+export type SessionImageReadReferenceV1 = z.infer<typeof SessionImageReadReferenceV1Schema>;

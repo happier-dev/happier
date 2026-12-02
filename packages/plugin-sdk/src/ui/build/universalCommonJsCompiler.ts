@@ -9,7 +9,6 @@ import transformBlockScoping from '@babel/plugin-transform-block-scoping';
 import transformClasses from '@babel/plugin-transform-classes';
 import { build, version as esbuildVersion, type Metafile, type Plugin } from 'esbuild';
 
-import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui/hostRuntimeExternals';
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { describeNonAsciiCode } from '@happier-dev/cli-common/sourceRuntimeEntries';
 
@@ -36,7 +35,6 @@ export type UniversalPluginUiCommonJsCompileResult = Readonly<{
     outputFiles: readonly Readonly<{ path: string; bytes: Uint8Array }>[];
 }>;
 
-const hostExternalSpecifiers = new Set<string>(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS);
 const nodeBuiltins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const unsupportedAssetExtension = /\.(?:avif|bmp|gif|ico|jpe?g|mp3|mp4|otf|pdf|png|svg|ttf|wav|webm|webp|woff2?)$/iu;
 const platformVariantSourceExtension = /\.(?:[cm]?[jt]sx?|json)$/u;
@@ -109,6 +107,7 @@ async function assertPortablePluginOwnedInputs(
 }
 
 function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifier: string) => string | undefined): Plugin {
+    const resolveBrowserBuiltin = Symbol('resolveBrowserBuiltin');
     return {
         name: 'happier-plugin-ui-universal-cjs-policy',
         setup(pluginBuild) {
@@ -128,13 +127,16 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                         `Executable Plugin UI artifact "${artifactId}" must import react-native, not react-native-web`,
                     );
                 }
-                if (
-                    (args.path === 'crypto' || args.path === 'buffer')
-                    && /[/\\]tweetnacl[/\\]/u.test(args.importer)
-                ) {
-                    return { path: args.path, namespace: 'happier-tweetnacl-browser-false' };
-                }
                 if (nodeBuiltins.has(args.path)) {
+                    if (args.pluginData === resolveBrowserBuiltin) return null;
+                    const resolution = await pluginBuild.resolve(args.path, {
+                        importer: args.importer, resolveDir: args.resolveDir, kind: args.kind,
+                        pluginData: resolveBrowserBuiltin,
+                    });
+                    // A dependency's browser map may explicitly turn an optional
+                    // Node import off. Let esbuild emit its empty module.
+                    if (resolution.errors.length === 0 && !resolution.external
+                        && resolution.namespace === '' && resolution.path === args.path) return null;
                     throw new PluginUiUniversalCompilerError(
                         'node_builtin_unsupported',
                         artifactId,
@@ -165,10 +167,6 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                 }
                 return null;
             });
-            pluginBuild.onLoad(
-                { filter: /.*/, namespace: 'happier-tweetnacl-browser-false' },
-                () => ({ contents: 'module.exports = {};', loader: 'js' }),
-            );
         },
     };
 }
@@ -249,7 +247,7 @@ async function reportBundledHostModules(projectRoot: string, artifactId: string,
             const absolutePath = resolve(projectRoot, path);
             const owner = await packageAt(dirname(absolutePath));
             if (!owner) continue;
-            if (hostExternalSpecifiers.has(owner.name)) modules.add(owner.name);
+            if (isPluginUiHostRuntimeExternalSpecifierV1(owner.name)) modules.add(owner.name);
             else if (owner.name === '@happier-dev/plugin-sdk'
                 && /^(?:src|dist)[/\\]ui[/\\]client[/\\]/u.test(relative(owner.root, absolutePath))) {
                 modules.add('@happier-dev/plugin-sdk/ui/client');
@@ -321,7 +319,7 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             outfile: outputPath,
             bundle: true,
             packages: 'bundle',
-            platform: 'neutral',
+            platform: 'browser',
             format: 'cjs',
             splitting: false,
             minify: true,

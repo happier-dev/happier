@@ -23,7 +23,7 @@ export function scopedHomeActionExecutor(
     scope: ServerAccountScope,
     options?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>,
         'savedSecretRevealAction' | 'teamMembershipHistoryAction' | 'onBlockingApprovalPending' | 'hostActionApprovalLifetime'
-        | 'presentUserActionConfirmation' | 'scopeActionOwner' | 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse'>,
+        | 'presentUserActionConfirmation' | 'scopeActionOwner' | 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse' | 'hostedArtifactBinary'>,
 ): ReturnType<typeof createFrontDoorActionExecute> {
     const key = serverAccountScopeKeySuffix(scope);
     const existing = executorsByScope.get(key);

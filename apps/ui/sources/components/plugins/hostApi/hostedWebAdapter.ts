@@ -42,6 +42,7 @@ import {
     type PluginUiTargetedContributionOperationV1,
     type PluginUiSelectActionInputResultV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
 import { readHostedFrameIntrinsicHeight } from './hostedFrameIntrinsicHeight';
 
@@ -59,6 +60,7 @@ import {
 } from '../surfaces/createPluginSurfaceHostApi';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { BrowserFrameMessageReceipt } from '@/components/browser/frame/types';
+import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '../surfaces/mountedRenderReceiver';
 
 export type PluginHostedWebHostApiRequestHandler = (
     request: PluginUiHostApiRequestEnvelopeV1,
@@ -88,6 +90,7 @@ export type CallerHostedHtmlHostApiRequestHandler = (
  * request/cancel/currentness/disposal lifecycle around that owner.
  */
 export type PluginHostedWebAccountDataBridge = Readonly<{
+    artifactBinaryAvailable?: true;
     handle(
         operation: PluginHostedWebAccountDataBridgeOperationV1,
         options?: Readonly<{ signal?: AbortSignal }>,
@@ -137,6 +140,7 @@ const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
         'acquireComposerInputLock',
         'watchSession',
         'watchLiveStream',
+        'watchPresence',
         'watchEntityDragDrop',
     ] as const satisfies readonly PluginUiHostMethodV1[],
 );
@@ -148,6 +152,7 @@ const HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethod
         'acquireComposerInputLock',
         'watchSession',
         'watchLiveStream',
+        'watchPresence',
         'watchEntityDragDrop',
     ] as const satisfies readonly PluginUiHostMethodV1[],
 );
@@ -271,6 +276,7 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
      * Data client and the descriptor's declared bridge arm are both present.
      */
     createAccountDataBridge?: PluginHostedWebAccountDataBridgeFactory;
+    mountedRender?: HostedMountedRenderScope;
     canonicalHostApi?: PluginHostedWebCanonicalHostApiBinding;
     /**
      * The mounted owner may change the factual installed-method set without
@@ -443,6 +449,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
     const currentBootstrap = params.bootstrap;
     let pushSequence = 0;
     let disposed = false;
+    let mountedRender: ReturnType<typeof createHostedMountedRenderBridge> | undefined;
 
     function isCurrent(): boolean {
         try {
@@ -531,9 +538,14 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(bootstrap.launchInput === undefined ? {} : { launchInput: bootstrap.launchInput }),
                 ...(bootstrap.launch === undefined ? {} : { launch: bootstrap.launch }),
                 ...(bootstrap.composerRef === undefined ? {} : { composerRef: bootstrap.composerRef }),
+                ...(includeInitialContext || mountedRender ? {
+                    capabilities: {
+                        accountData: accountDataBridge !== undefined,
+                        ...(mountedRender ? { mountedRender: true as const } : {}),
+                    },
+                } : {}),
                 ...(includeInitialContext
                     ? {
-                        capabilities: { accountData: accountDataBridge !== undefined },
                         initialContext: {
                             surface: currentSurface ?? binding.surface,
                             activity: currentActivity,
@@ -751,6 +763,23 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                                 identity: binding.identity,
                                 subscriptionId: message.subscriptionId,
                                 event: state,
+                            });
+                        },
+                    } } } : {}),
+                    ...(message.method === 'watchPresence' ? { options: { presenceSubscription: {
+                        retain: (release: () => void) => {
+                            const state = hostResourceState(message.subscriptionId);
+                            if (disposed || !isCurrent() || (state !== 'pending' && state !== 'active')) { release(); return; }
+                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
+                        },
+                        publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => {
+                            if (!isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
+                            pushToFrame({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity: binding.identity,
+                                subscriptionId: message.subscriptionId,
+                                event: snapshot,
                             });
                         },
                     } } } : {}),
@@ -1009,6 +1038,12 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         if (disposed) {
             return createBridgeError(envelope, 'unavailable', ['host_api_handler_disposed']);
         }
+        if (envelope.kind === PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1) {
+            if (!mountedRender) return createBridgeError(envelope, 'unsupported_method');
+            return mountedRender.handle(envelope.payload)
+                ? canonicalBridgeAck(envelope)
+                : createBridgeError(envelope, 'invalid_payload');
+        }
 
         if (envelope.kind === 'ready') {
             const recorded = readyState.recordReady();
@@ -1020,6 +1055,19 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     && typeof envelope.payload === 'object'
                     && !Array.isArray(envelope.payload)
                     && Reflect.get(envelope.payload, 'bootstrapContext') === true;
+                const sink = params.postToFrame;
+                if (params.mountedRender && sink && params.canonicalHostApi && params.bootstrap
+                    && envelope.payload !== null && typeof envelope.payload === 'object'
+                    && Reflect.get(envelope.payload, 'mountedRenderV1') === true) {
+                    mountedRender = createHostedMountedRenderBridge({
+                        ...params.mountedRender,
+                        isCurrent,
+                        push: payload => sink({
+                            version: 1, direction: 'hostToFrame', identity: params.identity,
+                            sequence: ++pushSequence, kind: PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1, payload,
+                        }),
+                    });
+                }
                 pushBootstrapToFrame({ includeInitialContext });
                 params.onReadyStateChange?.({
                     state: 'ready',
@@ -1036,6 +1084,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     readyState: recorded.result,
                     capabilities: {
                         accountData: accountDataBridge !== undefined,
+                        ...(accountDataBridge?.artifactBinaryAvailable ? { artifactBinary: true } : {}),
                     },
                 },
             });
@@ -1193,6 +1242,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             for (const cancellation of accountDataPending.values()) cancellation.abort();
             accountDataPending.clear();
             accountDataBridge?.dispose();
+            mountedRender?.dispose();
             readyState.reset();
         },
     });

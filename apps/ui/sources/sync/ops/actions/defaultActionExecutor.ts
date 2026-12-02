@@ -515,7 +515,6 @@ import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDoma
 import { createUiPersonalSavedSecretActionExecute } from '@/sync/ops/settings/personalSavedSecretActionHost';
 import { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } from '@/sync/ops/sessionOrganization/sessionOrganizationAction';
 import { createUiTeamCredentialUsageExportAction } from '@/sync/ops/teams/teamCredentialUsageExportAction';
-import { resolveSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { createApprovalArtifact, writeApprovalRequestArtifact } from './approvalArtifactWriter';
 import { publishAcpSessionModeOverrideToMetadata } from '@/sync/state/acpSessionModeOverridePublish';
 import { createUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
@@ -931,6 +930,7 @@ function deferActionPort<T>(create: () => T): () => T {
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   artifactView?: ArtifactViewCapture;
+  hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
   openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
   /** Optional Session human-discussion family port bound by a mounted surface. */
   discussionAction?: NonNullable<ActionExecutorDeps['discussionAction']>;
@@ -1713,7 +1713,8 @@ function deferActionPort<T>(create: () => T): () => T {
   const readArtifactAction = deferActionPort(() => accountContext
     ? createUiArtifactAction(accountContext, { onPublicLinkIssued,
       consumeArtifactSignedInLinkSecret: opts?.consumeArtifactSignedInLinkSecret,
-      onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView })
+      onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView,
+      hostedArtifactBinary: opts?.hostedArtifactBinary })
     : undefined);
   const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
     runtime: {
@@ -6052,14 +6053,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     }
   };
   const readCollaborationAvailability = async () => {
-    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId });
-    const settings = storage.getState().settings;
-    return resolveSessionCollaborationAvailability(resolveRuntimeFeatureDecisionFromSnapshot({
-      featureId: 'sharing.session',
-      settings,
-      snapshot,
-      scope: { scopeKind: 'spawn', serverId: scope.serverId },
-    })?.state === 'enabled');
+    const { readHomeCollaborationAvailability } = await import('@/sync/api/discussions/discussionActions');
+    return await readHomeCollaborationAvailability(scope.serverId);
   };
   const homeDomainAction = createHomeDomainActionExecutorForScope(scope, undefined, homeReads?.homeDomainReadCurrentness,
     account.requestHomeAction ? {

@@ -9273,6 +9273,9 @@ export async function startDaemonSessionControlRuntime(
     setBrowserRecordingRoutesProvider?: (
       provider: (() => BrowserRecordingRoutes | null) | null,
     ) => void;
+    setDesignRenderRouteProvider?: (
+      provider: (() => import('@/daemon/browser/sidecar/designRenderRoute').DaemonDesignRenderRoute | null) | null,
+    ) => void;
     setLocalServicesRuntimeActionRoutesProvider?: (
       provider: (() => LocalServicesRuntimeActionRoutes | null) | null,
     ) => void;

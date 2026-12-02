@@ -1,0 +1,63 @@
+{
+  "name": "@happier-dev/plugins-design",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./project-prompt": {
+      "happier-source": "./src/artifacts/projectDesignPrompt.ts",
+      "types": "./dist/artifacts/projectDesignPrompt.d.ts",
+      "default": "./dist/artifacts/projectDesignPrompt.js"
+    },
+    "./manifest": {
+      "happier-source": "./src/manifest.ts",
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
+    },
+    "./happier-plugin-ui/account-runtime": "./src/manifest.ts",
+    "./happier-plugin-ui/hosted-web/design-page/index.html": "./src/ui/hosted-web/design-page/index.html",
+    "./happier-plugin-ui/hosted-web/design-settings/index.html": "./src/ui/hosted-web/design-settings/index.html"
+  },
+  "files": [
+    "dist",
+    "src",
+    ".happier-plugin",
+    ".happier-plugin-build",
+    "package.json"
+  ],
+  "scripts": {
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json --happier-staged-output-script build:ui",
+    "build:ui": "happier-plugin-build-ui",
+    "build:finite": "pnpm --silent run build",
+    "project:finite": "node --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs",
+    "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run",
+    "typecheck": "../../../apps/stack/bin/hstack-exec -- node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugin-ui": "0.0.0",
+    "@happier-dev/protocol": "0.0.0",
+    "css-select": "5.2.2",
+    "css-what": "6.2.2",
+    "domhandler": "5.0.3",
+    "htmlparser2": "10.1.0",
+    "postcss": "8.5.6",
+    "postcss-value-parser": "4.2.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "@types/react": "19.2.0",
+    "@types/react-dom": "~19.1.7",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "vitest": "^3.2.4"
+  }
+}

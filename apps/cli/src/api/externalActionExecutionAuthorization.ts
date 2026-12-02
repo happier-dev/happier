@@ -2130,7 +2130,7 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
 }
 
 /** Contributed handlers spend their admitted Account custody, never the daemon's Account. */
-function resolveContributedActionRequesterHttpHeaders(input: Readonly<{
+export function resolveContributedActionRequesterHttpHeaders(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   effectActionId: string;
   authority: ActionExecutorContext['authority'];

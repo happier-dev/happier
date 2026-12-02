@@ -5,6 +5,8 @@ import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/brow
 import type { HostActionOperationRuntime } from './actionOperations/createHostActionOperationRuntime';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { DaemonDesignRenderRoute } from './browser/sidecar/designRenderRoute';
 
 import {
   createBrowserDaemonRuntimeActionExecutor,
@@ -58,6 +60,7 @@ export type DaemonRuntimeActionRouteOwners = Readonly<{
   provisionBrowserAutomationRuntime?: ProvisionBrowserAutomationRuntime | null;
   browserDiagnostics?: BrowserDiagnosticsActionRoutes | null;
   browserRecording?: BrowserRecordingRoutes | null;
+  designRender?: DaemonDesignRenderRoute | null;
   attachBrowserRecordingToComposer?: (
     input: BrowserRecordingComposerAttachInput,
   ) => Promise<BrowserRecordingComposerAttachResult>;
@@ -76,13 +79,17 @@ export type CreateDaemonRuntimeActionExecutorInput = Readonly<{
   observeExecution?: HostActionOperationRuntime['observeExecution'];
 }>;
 
+export type DaemonRuntimeActionExecutor = RuntimeActionExecute & Readonly<{
+  designRender?: DaemonDesignRenderRoute;
+}>;
+
 /**
  * The canonical daemon runtime-Action composition. Physical browser ownership chooses the daemon
  * route or the exact mounted UI owner; feature decisions and family fallbacks stay here.
  */
 export function createDaemonRuntimeActionExecutor(
   input: CreateDaemonRuntimeActionExecutorInput,
-): RuntimeActionExecute {
+): DaemonRuntimeActionExecutor {
   const unavailableRuntimeActionExecutor = createUnavailableRuntimeActionExecutor();
   const browserDaemonFeatureGate = createBrowserDaemonFeatureGate({
     env: input.env,
@@ -179,7 +186,7 @@ export function createDaemonRuntimeActionExecutor(
     return browserRuntimeActionExecutor(args);
   };
 
-  return async args => {
+  const executeObserved: RuntimeActionExecute = async args => {
     args.context.signal?.throwIfAborted();
     // Route availability changes provisioning, not operation ownership. Approval
     // replay and Session dispatch must observe installed opens through this same
@@ -209,4 +216,10 @@ export function createDaemonRuntimeActionExecutor(
     });
     return observed.ok ? observed.result : observed;
   };
+  const designRender: DaemonDesignRenderRoute = async (...args) => {
+    const route = input.resolveRouteOwners().designRender;
+    if (!route) throw new PluginError({ code: 'design_renderer_unavailable', message: 'The Design renderer is unavailable on this host.' });
+    return route(...args);
+  };
+  return Object.assign(executeObserved, { designRender });
 }

@@ -1,0 +1,400 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  DesignLayerTreeV1Schema,
+  type DesignLayerTreeV1,
+  type DesignLayerV1,
+} from '../artifacts/designMarkup.js';
+import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
+import {
+  attachDesignFrameRenderer,
+  type DesignFontFace,
+  type DesignRenderInput,
+} from './renderDesignFrame.js';
+
+type Element_ = Extract<DesignLayerV1, { kind: 'element' }>;
+const el = (
+  tag: string,
+  children: string[] = [],
+  extra: Partial<Element_> = {},
+): Element_ => ({
+  kind: 'element',
+  namespace: 'html',
+  tag,
+  attributes: {},
+  styles: {},
+  children,
+  ...extra,
+});
+const text = (value: string): DesignLayerV1 => ({ kind: 'text', text: value });
+
+function pricingTree(): DesignLayerTreeV1 {
+  return DesignLayerTreeV1Schema.parse({
+    roots: ['hero', 'tiers'],
+    nodes: {
+      hero: el('section', ['headline', 'subhead'], {
+        styles: { padding: '32px' },
+      }),
+      headline: el('h1', ['headline-text'], {
+        styles: { 'font-size': '28px', color: 'var(--sc-primary)' },
+      }),
+      'headline-text': text('Plans that grow with your agents'),
+      subhead: el('p', ['subhead-text']),
+      'subhead-text': text('Start free on your own machines.'),
+      tiers: el('div', ['free', 'pro', 'team'], {
+        attributes: { class: 'tiers' },
+      }),
+      free: el('article', ['free-text']),
+      'free-text': text('Free'),
+      pro: el('article', ['pro-text']),
+      'pro-text': text('Pro'),
+      team: el('article', ['team-text', 'team-photo']),
+      'team-text': text('Team'),
+      'team-photo': el('img', [], {
+        attributes: { alt: 'Team' },
+        assetId: 'photo',
+      }),
+    },
+  });
+}
+
+function frame(
+  layerTree = pricingTree(),
+  overrides: Partial<DesignFrameV1> = {},
+): DesignFrameV1 {
+  return {
+    frameId: 'desktop',
+    frameRevision: 1,
+    layerTree,
+    stylesheet: '.tiers { display: flex }',
+    styles: { background: 'var(--sc-background)' },
+    ...overrides,
+  };
+}
+
+function input(
+  design = frame(),
+  overrides: Partial<DesignRenderInput> = {},
+): DesignRenderInput {
+  return {
+    frame: design,
+    width: 1440,
+    height: 900,
+    tokens: { '--sc-primary': '#2D4A3E', '--sc-background': '#FAF7F2' },
+    ...overrides,
+  };
+}
+
+/** The tree after one edit, as the reducer produces it: every node a fresh object (structured clone). */
+function edited(
+  tree: DesignLayerTreeV1,
+  edit: (nodes: Record<string, DesignLayerV1>, roots: string[]) => void,
+): DesignLayerTreeV1 {
+  const next = structuredClone(tree);
+  edit(next.nodes, next.roots);
+  return next;
+}
+
+const hosts: HTMLElement[] = [];
+function mountHost(): HTMLElement {
+  const host = document.createElement('div');
+  document.body.append(host);
+  hosts.push(host);
+  return host;
+}
+afterEach(() => {
+  for (const host of hosts.splice(0)) host.remove();
+});
+
+function layer(host: HTMLElement, id: string): HTMLElement {
+  const found = host.shadowRoot?.querySelector<HTMLElement>(
+    `[data-sc-layer="${id}"]`,
+  );
+  if (!found) throw new Error(`layer ${id} is not rendered`);
+  return found;
+}
+
+describe('attachDesignFrameRenderer', () => {
+  it('draws the frame inside an isolated open shadow root sized to its viewport, with the mode tokens and frame styles on its root', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host, {
+      resolveAsset: (assetId) =>
+        assetId === 'photo' ? 'blob:https://app/photo' : null,
+    });
+    renderer.render(input());
+
+    const shadow = host.shadowRoot;
+    expect(shadow?.mode).toBe('open');
+    const isolation =
+      shadow?.querySelector('style[data-sc-isolation]')?.textContent ?? '';
+    for (const rule of [
+      'all: initial',
+      'contain: strict',
+      'overflow: clip',
+      'container-type: size',
+    ])
+      expect(isolation).toContain(rule);
+    expect(shadow?.querySelector('style[data-sc-frame-css]')?.textContent).toBe(
+      '.tiers { display: flex }',
+    );
+
+    const root = renderer.frameRoot();
+    expect(root.style.width).toBe('1440px');
+    expect(root.style.height).toBe('900px');
+    expect(root.style.getPropertyValue('--sc-primary')).toBe('#2D4A3E');
+    expect(root.style.background).toBe('var(--sc-background)');
+
+    expect(layer(host, 'headline').tagName).toBe('H1');
+    expect(layer(host, 'headline').textContent).toBe(
+      'Plans that grow with your agents',
+    );
+    expect(layer(host, 'headline').style.fontSize).toBe('28px');
+    expect(layer(host, 'tiers').getAttribute('class')).toBe('tiers');
+    expect(layer(host, 'team-photo').getAttribute('src')).toBe(
+      'blob:https://app/photo',
+    );
+    expect(
+      [...root.children].map((child) => child.getAttribute('data-sc-layer')),
+    ).toEqual(['hero', 'tiers']);
+    expect(renderer.layerElement('team')).toBe(layer(host, 'team'));
+  });
+
+  it('patches only the layers whose content changed, even when the reducer returns every node as a fresh object', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = pricingTree();
+    renderer.render(input(frame(tree)));
+    const ids = ['hero', 'headline', 'subhead', 'tiers', 'free', 'pro', 'team'];
+    const before = new Map(ids.map((id) => [id, layer(host, id)]));
+    const headlineText = layer(host, 'headline').firstChild;
+
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(host.shadowRoot as ShadowRoot, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    renderer.render(
+      input(
+        frame(
+          edited(tree, (nodes) => {
+            nodes['headline-text'] = text('Plans for every team');
+          }),
+          { frameRevision: 2 },
+        ),
+      ),
+    );
+    const records = observer.takeRecords();
+    observer.disconnect();
+
+    expect(records.map((record) => record.target)).toEqual([headlineText]);
+    for (const [id, node] of before) expect(layer(host, id)).toBe(node);
+    expect(layer(host, 'headline').textContent).toBe('Plans for every team');
+  });
+
+  it('moves reordered layers without recreating them, re-parents moved layers and forgets removed ones', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = pricingTree();
+    renderer.render(input(frame(tree)));
+    const team = layer(host, 'team');
+    const free = layer(host, 'free');
+
+    renderer.render(
+      input(
+        frame(
+          edited(tree, (nodes) => {
+            (nodes.tiers as Element_).children = ['team', 'free'];
+            delete nodes.pro;
+            delete nodes['pro-text'];
+            (nodes.hero as Element_).children = ['headline', 'subhead', 'cta'];
+            nodes.cta = el('button', ['cta-text']);
+            nodes['cta-text'] = text('Start a Team');
+          }),
+        ),
+      ),
+    );
+
+    expect(
+      [...layer(host, 'tiers').children].map((child) =>
+        child.getAttribute('data-sc-layer'),
+      ),
+    ).toEqual(['team', 'free']);
+    expect(layer(host, 'team')).toBe(team);
+    expect(layer(host, 'free')).toBe(free);
+    expect(renderer.layerElement('pro')).toBeNull();
+    expect(host.shadowRoot?.querySelector('[data-sc-layer="pro"]')).toBeNull();
+    expect(layer(host, 'cta').parentElement).toBe(layer(host, 'hero'));
+
+    renderer.render(
+      input(
+        frame(
+          edited(tree, (nodes) => {
+            (nodes.tiers as Element_).children = ['free', 'pro'];
+            (nodes.hero as Element_).children = ['headline', 'subhead', 'team'];
+          }),
+        ),
+      ),
+    );
+    expect(layer(host, 'team').parentElement).toBe(layer(host, 'hero'));
+    expect(layer(host, 'team').textContent).toBe('Team');
+  });
+
+  it('draws SVG layers in the SVG namespace and removes attributes and styles an edit took away', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = DesignLayerTreeV1Schema.parse({
+      roots: ['icon'],
+      nodes: {
+        icon: {
+          kind: 'element',
+          namespace: 'svg',
+          tag: 'svg',
+          attributes: { viewBox: '0 0 24 24' },
+          styles: { color: 'red' },
+          children: ['check'],
+        },
+        check: {
+          kind: 'element',
+          namespace: 'svg',
+          tag: 'path',
+          attributes: { d: 'M4 12l5 5L20 6', stroke: 'currentColor' },
+          styles: {},
+          children: [],
+        },
+      },
+    });
+    renderer.render(input(frame(tree)));
+    expect(layer(host, 'check').namespaceURI).toBe(
+      'http://www.w3.org/2000/svg',
+    );
+    expect(layer(host, 'icon').getAttribute('viewBox')).toBe('0 0 24 24');
+
+    renderer.render(
+      input(
+        frame(
+          edited(tree, (nodes) => {
+            (nodes.icon as Element_).styles = {};
+            (nodes.check as Element_).attributes = { d: 'M4 12l5 5L20 6' };
+          }),
+        ),
+      ),
+    );
+    expect(layer(host, 'icon').style.color).toBe('');
+    expect(layer(host, 'check').getAttribute('stroke')).toBeNull();
+  });
+
+  it('leaves the layer being edited inline untouched until the edit ends, then draws its newest content', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = pricingTree();
+    renderer.render(input(frame(tree)));
+    const headline = layer(host, 'headline');
+    headline.textContent = 'Plans that grow wi';
+
+    const agentEdit = input(
+      frame(
+        edited(tree, (nodes) => {
+          nodes['headline-text'] = text('Agent wrote this');
+          (nodes.headline as Element_).styles = { 'font-size': '30px' };
+          nodes['subhead-text'] = text('Agent subhead');
+        }),
+      ),
+    );
+    renderer.render(agentEdit, { skipLayerId: 'headline' });
+    expect(layer(host, 'headline')).toBe(headline);
+    expect(headline.textContent).toBe('Plans that grow wi');
+    expect(headline.style.fontSize).toBe('28px');
+    expect(layer(host, 'subhead').textContent).toBe('Agent subhead');
+
+    renderer.render(agentEdit);
+    expect(headline.textContent).toBe('Agent wrote this');
+    expect(headline.style.fontSize).toBe('30px');
+  });
+
+  it('finds the innermost drawn layer on an event path through the shadow root', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    renderer.render(input());
+    let hit: string | null = null;
+    host.addEventListener('pointerdown', (event) => {
+      hit = renderer.layerIdAt(event);
+    });
+    layer(host, 'team-photo').dispatchEvent(
+      new Event('pointerdown', { bubbles: true, composed: true }),
+    );
+    expect(hit).toBe('team-photo');
+    renderer
+      .frameRoot()
+      .dispatchEvent(
+        new Event('pointerdown', { bubbles: true, composed: true }),
+      );
+    expect(hit).toBeNull();
+  });
+
+  it('registers each offline font face once with the document and removes only its own faces on dispose', () => {
+    const added: FontFace[] = [];
+    const fontSet = {
+      add: (face: FontFace) => {
+        added.push(face);
+        return fontSet as unknown as FontFaceSet;
+      },
+      delete: (face: FontFace) =>
+        added.splice(added.indexOf(face), 1).length > 0,
+    };
+    const created: Array<{ family: string; descriptors: unknown }> = [];
+    class FakeFontFace {
+      constructor(
+        readonly family: string,
+        _source: unknown,
+        descriptors: unknown,
+      ) {
+        created.push({ family, descriptors });
+      }
+      load() {
+        return Promise.resolve(this);
+      }
+    }
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host, {
+      fonts: {
+        set: fontSet,
+        FontFace: FakeFontFace as unknown as typeof FontFace,
+      },
+    });
+    const twinHost = mountHost();
+    const twin = attachDesignFrameRenderer(twinHost, {
+      fonts: { set: fontSet, FontFace: FakeFontFace as unknown as typeof FontFace },
+    });
+    const serif: DesignFontFace = {
+      family: 'Instrument Serif',
+      weight: '400',
+      style: 'normal',
+      bytes: Uint8Array.of(119, 79, 70, 50),
+    };
+    const fonts = [serif];
+    renderer.render(input(frame(), { fonts }));
+    twin.render(input(frame(), { width: 390, fonts }));
+    renderer.render(
+      input(frame(undefined, { frameRevision: 2 }), {
+        fonts: [{ ...serif, bytes: Uint8Array.of(119, 79, 70, 50) }],
+      }),
+    );
+    expect(created).toEqual([
+      {
+        family: 'Instrument Serif',
+        descriptors: { weight: '400', style: 'normal' },
+      },
+    ]);
+    expect(added).toHaveLength(1);
+
+    renderer.render(input());
+    expect(added).toHaveLength(1);
+    twin.dispose();
+    expect(added).toHaveLength(0);
+    renderer.dispose();
+    expect(host.shadowRoot?.childNodes.length ?? 0).toBe(0);
+    expect(twinHost.shadowRoot?.childNodes.length ?? 0).toBe(0);
+  });
+});

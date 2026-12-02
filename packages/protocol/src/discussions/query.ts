@@ -25,15 +25,19 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   anchorSessionId: z.optional(DiscussionIdSchema),
   /** Preparation for one Doc in the authenticated Home; never an archived count. */
   anchorDocArtifactId: z.optional(DiscussionIdSchema),
+  anchorCanvasArtifactId: z.optional(DiscussionIdSchema),
   anchorTask: z.optional(z.pipe(z.transform(value => {
     if (typeof value !== 'string') return value;
     try { return JSON.parse(value) as unknown; } catch { return undefined; }
   }), asProtocolZod(TriageEntryRefV1Schema))),
   /** Reconciliation is always bound to the authenticated original creator. */
   creationLocalId: z.optional(DiscussionLocalIdSchema),
-}).check(z.refine(value => value.anchorDocArtifactId === undefined || value.state !== 'archived',
-  'Doc preparation lists active Discussions only'),
+}).check(z.refine(value => (value.anchorDocArtifactId === undefined && value.anchorCanvasArtifactId === undefined) || value.state !== 'archived',
+  'Artifact preparation lists active Discussions only'),
+z.refine(value => value.anchorDocArtifactId === undefined || value.anchorCanvasArtifactId === undefined,
+  'Select one Artifact source'),
 z.refine(value => !value.anchorTask || (value.anchorSessionId === undefined && value.anchorDocArtifactId === undefined
+  && value.anchorCanvasArtifactId === undefined
   && value.anchorKinds === undefined && value.creationLocalId === undefined && value.sharedWithTeamId === undefined
   && value.cursor === undefined && value.limit === undefined), 'A Task anchor selects one Discussion')));
 export type DiscussionListQueryV1 = z.infer<typeof DiscussionListQueryV1Schema>;

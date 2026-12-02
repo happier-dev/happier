@@ -830,6 +830,7 @@ function omitControllerOwnedHostApiHandlers(
         publishCurrentUiContext: _ignoredCurrentUiContext,
         openConnectedAccounts: _ignoredConnectedAccounts,
         watchLiveStream: _ignoredLiveStream,
+        watchPresence: _ignoredPresence,
         actionControl: _ignoredActionControl,
         ...retained
     } = handlers;
@@ -1257,6 +1258,24 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     // capabilities of this Account (r0.42). They share the mount's one
     // invalidation fan-out and its disposal, so they add no second channel.
     const mountLifetime = new AbortController();
+    const watchPresence: PluginSurfaceHostApiMethodHandler | undefined = accountLifetime && !isOpenableContentViewer
+        ? (request, options) => {
+            const parsed = PluginUiWatchPresenceRequestV1Schema.safeParse(request.payload);
+            if (!parsed.success || !options?.presenceSubscription) {
+                throw new PluginError({ code: 'invalid_payload', message: 'Presence subscription is invalid.' });
+            }
+            if (!isCurrent() || !accountLifetime.isCurrent() || options.signal?.aborted || mountLifetime.signal.aborted) {
+                throw new PluginError({ code: 'unavailable', message: 'Presence is unavailable for this mount.' });
+            }
+            const off = watchArtifactHumanPresence(parsed.data.location, accountLifetime, options.presenceSubscription.publish);
+            const release = () => {
+                mountLifetime.signal.removeEventListener('abort', release);
+                off();
+            };
+            mountLifetime.signal.addEventListener('abort', release, { once: true });
+            options.presenceSubscription.retain(release);
+            return { subscriptionId: parsed.data.subscriptionId };
+        } : undefined;
     const createLiveStreams = () => {
         const target = daemon;
         const authorityKey = readMachineAuthorityKey(readActionInputFacts());
@@ -1326,6 +1345,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             watchSession: sessionHandlers.handlers.watchSession,
             respondToSessionPermission: sessionHandlers.handlers.respondToSessionPermission,
             ...(liveStreams ? { watchLiveStream: liveStreams.watchLiveStream } : {}),
+            ...(watchPresence ? { watchPresence } : {}),
             disposeHostResource: async (request, options) => {
                 liveStreams?.disposeHostResource(request);
                 sessionHandlers.handlers.disposeHostResource(request);

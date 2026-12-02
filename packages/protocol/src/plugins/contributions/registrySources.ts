@@ -8,7 +8,7 @@ import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 const PluginRemoteRegistrySourceContributionV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   title: z.string().check(z.minLength(1)),
-  format: z.enum(['git', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'coolify-templates', 'dokploy-templates']),
+  format: z.enum(['git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'coolify-templates', 'dokploy-templates']),
   kinds: z.array(RegistryKindV1Schema).check(z.minLength(1)),
   url: z.string().check(z.url(), z.refine(value => {
     try {

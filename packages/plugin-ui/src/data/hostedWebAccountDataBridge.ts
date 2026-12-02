@@ -5,6 +5,7 @@ import type { AccountKvEntry } from '@happier-dev/plugin-sdk/storage';
 import {
   PluginHostedWebAccountDataBridgeOperationV1Schema,
   PluginHostedWebAccountDataBridgeResponseV1Schema,
+  createHostedWebArtifactBinaryClient,
   type PluginHostedWebAccountDataBridgeChangeV1,
   type PluginHostedWebAccountDataBridgeOperationV1,
   type PluginHostedWebAccountDataBridgeResponseV1,
@@ -458,5 +459,7 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
     if (options?.signal?.aborted) dispose();
     return Object.freeze({ dispose });
   };
-  return Object.freeze({ collection, openCollectionQuery, accountKv, watchAccountData });
+  return Object.freeze({ collection, openCollectionQuery, accountKv, watchAccountData,
+    artifactBinary: createHostedWebArtifactBinaryClient(input.acquireTransport),
+  });
 }

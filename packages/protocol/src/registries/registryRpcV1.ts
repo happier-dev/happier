@@ -25,7 +25,7 @@ export function readRegistrySourceUrlErrorCodeV1(error:unknown):RegistrySourceUr
   return null;
 }
 export const RegistryFetchRequestV1Schema=lazyZodSchema(()=>z.discriminatedUnion('op',[
-  z.strictObject({op:z.literal('detect'),url:sourceUrl()}),
+  z.strictObject({op:z.literal('detect'),url:sourceUrl(),kind:z.optional(z.literal('designSystem'))}),
   z.strictObject({op:z.literal('link'),url:sourceUrl(),ref:z.optional(RegistrySkillContentRefV1Schema)}),
   z.strictObject({op:z.literal('linkFiles'),url:sourceUrl(),itemId:z.string(),version:identity(),ref:RegistrySkillContentRefV1Schema}),
   z.strictObject({op:z.literal('list'),sourceId:identity(),kind:RegistryKindV1Schema,contributionFamily:z.optional(RegistryContributionFamilyV1Schema),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string()))}),

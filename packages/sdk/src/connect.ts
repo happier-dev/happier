@@ -691,7 +691,10 @@ function createClient(
     const sessionListInput = actionId === 'session.list'
       ? SessionListActionInputV1Schema.parse(input)
       : undefined;
-    const requestInput = sessionListInput ?? input;
+    // Only inspected structurally, parsed and serialized. Assigning instead of `??` keeps the compiler from
+    // building the union of every Action's input (TS2590).
+    let requestInput: unknown = input;
+    if (sessionListInput !== undefined) requestInput = sessionListInput;
     const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, requestInput);
     const requiresSessionListQueryProof = sessionListInput?.query !== undefined;
     const requestId = options.requestId === undefined
@@ -815,7 +818,7 @@ function createClient(
           try {
             const sessionSpawnAdmission = actionId === 'session.spawn_new' && target.data.kind === 'machine'
               ? projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(
-                  SessionSpawnNewActionInputV2Schema.parse({ ...requestInput, executionTarget: {
+                  SessionSpawnNewActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
                     serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
                   } }),
                 ))

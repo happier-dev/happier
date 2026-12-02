@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { RegistryListPageV1 } from '@happier-dev/protocol/registries/registryListV1';
+import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
+import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import { mountProjectDesignPage } from './mountProjectDesignPage.js';
+
+beforeAll(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+const source = (id: string, title: string): RegistrySourceDescriptorV1 => ({
+    id, title, enabled: true, kinds: ['designSystem'], format: 'design-md', url: `https://github.com/example/${id}`,
+    addedAt: 0, origin: { kind: 'user' }, removable: true,
+});
+const sources = [source('first', 'First catalog'), source('second', 'Second catalog')];
+const commit = 'a'.repeat(40);
+const savedSource: ProjectSourceV1 = {
+    id: 'source', revision: 1, name: 'Project', audience: [], createdByAccountId: 'owner',
+    attachments: [{ purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'system' }, revision: { kind: 'pinned', bodyVersion: 1 } }],
+};
+const savedSystem: DesignSystemV1 = {
+    v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '## Voice', tokenModes: [], provenance: [], specimens: [], assets: [],
+};
+function page(sourceId: string, titles: string[], nextCursor: string | null, total = titles.length): RegistryListPageV1 {
+    return {
+        sourceId, total, status: { state: 'ok', fetchedAt: 0 }, nextCursor,
+        items: titles.map(title => ({ sourceId, itemId: title, kind: 'designSystem', title, version: commit })),
+    };
+}
+
+async function mount(executeAction: ExecuteDesignAction, source?: ProjectSourceV1, registry = false) {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const page = new AbortController();
+    await act(async () => {
+        mountProjectDesignPage({ element: container, executeAction, signal: page.signal, source,
+            serverId: 'server-1', projectKey: 'project', projectName: 'Project', phone: false, mode: 'light', onOpenWork() {},
+            ...(registry ? { initialView: { kind: 'registry' } } : {}) });
+    });
+    return {
+        container,
+        button(name: string) {
+            return [...container.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === name);
+        },
+        async fillSearch(query: string) {
+            const search = container.querySelector<HTMLInputElement>('input[aria-label="Search design systems"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, query);
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        },
+        async unmount() {
+            await act(async () => page.abort());
+            container.remove();
+        },
+    };
+}
+
+const click = (button: HTMLButtonElement | undefined) => act(async () => {
+    expect(button).toBeDefined();
+    button!.click();
+});
+
+describe('Design registry demand', () => {
+    it('detects an added URL through Registry Host and browses the resulting Design System source', async () => {
+        const added = source('added', 'Added catalog');
+        const operations: unknown[] = [];
+        let created = false;
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
+            if (id === 'artifact.get') return { artifact: { header: { title: 'Saved system' }, body: JSON.stringify(savedSystem) } };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'registries.sources.list') return { sources: created ? [...sources, added] : sources };
+            if (id === 'registries.items.list') return { pages: created ? [page('added', ['New Design System'], null)] : [] };
+            operations.push([id, input]);
+            if (id === 'registries.sources.detect') return { detected: { format: 'design-md', title: added.title, kinds: added.kinds } };
+            if (id === 'registries.sources.create') { created = true; return { source: added, existing: false }; }
+            throw new Error(id);
+        };
+        const view = await mount(executeAction, undefined, true);
+        try {
+            // One search row: the field filters as it is typed, and Add URL sits at its end.
+            expect(view.button('Search')).toBeUndefined();
+            expect(view.button('Add URL')?.closest('.dss-stb')?.querySelector('input[aria-label="Search design systems"]')).not.toBeNull();
+            await click(view.button('Add URL'));
+            const input = view.container.querySelector<HTMLInputElement>('input[type="url"]')!;
+            await act(async () => { input.value = added.url; input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+            expect(operations).toEqual([
+                ['registries.sources.detect', { url: added.url, kind: 'designSystem' }],
+                ['registries.sources.create', { url: added.url, title: added.title, kinds: ['designSystem'] }],
+            ]);
+            expect(view.button('Import New Design System')).toBeDefined();
+        } finally { await view.unmount(); }
+    });
+
+    it('opens the registry drawer on demand and can attach an item after the first page', async () => {
+        const calls: unknown[] = [];
+        let sourceReads = 0;
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'registries.sources.list') { sourceReads += 1; return { sources }; }
+            if (id !== 'registries.items.list') throw new Error(id);
+            calls.push(input);
+            return { pages: calls.length > 1 ? [page('first', ['Eight'], null, 8)] : [page('first', ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], 'first-more', 8)] };
+        };
+        const view = await mount(executeAction);
+        try {
+            expect(calls).toEqual([]);
+            await click(view.button('New design system'));
+            expect(calls).toEqual([]);
+            expect(sourceReads).toBe(0);
+            await click(view.button('Registry'));
+            expect(calls).toEqual([{ kind: 'designSystem' }]);
+            expect(sourceReads).toBe(1);
+            const choices = () => [...view.container.querySelectorAll('[aria-label="Design systems"] button')];
+            expect(choices()).toHaveLength(7);
+            await click(view.button('Load more'));
+            expect(calls[1]).toEqual({ kind: 'designSystem', sourceIds: ['first'], cursor: 'first-more' });
+            expect(choices()).toHaveLength(8);
+            await click(choices().at(-1) as HTMLButtonElement);
+            await click(view.button('Add'));
+            expect(view.container.textContent).toContain('Eight');
+            expect(view.container.querySelector('[aria-label="Design systems"]')).toBeNull();
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('reads source labels once, pages only the selected source, and ignores a superseded search', async () => {
+        const lists: { input: unknown; signal: AbortSignal }[] = [];
+        let sourceReads = 0;
+        const stale = Promise.withResolvers<unknown>();
+        const fresh = Promise.withResolvers<unknown>();
+        const executeAction: ExecuteDesignAction = async (id, input, { signal }) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
+            if (id === 'artifact.get') return { artifact: { header: { title: 'Saved system' }, body: JSON.stringify(savedSystem) } };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.list) return { items: [], nextCursor: null };
+            if (id === 'registries.sources.list') { sourceReads += 1; return { sources }; }
+            if (id !== 'registries.items.list') throw new Error(id);
+            lists.push({ input, signal });
+            if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new Error('Expected a list request.');
+            if (input.query === 'first draft') return stale.promise;
+            if (input.query === 'new search') return fresh.promise;
+            if (input.query === 'empty') return { pages: [page('second', [], null)] };
+            if (input.query === 'unavailable') throw new Error('The catalog service could not be reached.');
+            if (input.cursor === 'second-more') return { pages: [page('second', ['Second next'], null, 2)] };
+            return { pages: [page('first', ['First initial'], 'first-more', 2), page('second', ['Second initial'], 'second-more', 2)] };
+        };
+        const view = await mount(executeAction, savedSource);
+        try {
+            expect(sourceReads).toBe(0);
+            expect(lists).toHaveLength(0);
+            await click(view.button('Change'));
+            expect(sourceReads).toBe(1);
+            await click(view.button('Second catalog 2'));
+            await click(view.button('Load more'));
+            expect(lists.map(call => call.input)).toEqual([
+                { kind: 'designSystem' }, { kind: 'designSystem', sourceIds: ['second'], cursor: 'second-more' },
+            ]);
+            expect(view.button('Import Second initial')).toBeDefined();
+            expect(view.button('Import Second next')).toBeDefined();
+            expect(view.button('Load more')).toBeUndefined();
+            await view.fillSearch('first draft');
+            expect(lists).toHaveLength(3);
+            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'first draft' });
+            // A trailing space is the same search: nothing is asked again.
+            await view.fillSearch('first draft ');
+            expect(lists).toHaveLength(3);
+            await view.fillSearch('new search');
+            expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'new search' });
+            expect(lists.at(-2)?.signal.aborted).toBe(true);
+            expect(view.container.querySelector('[role=status]')?.textContent).toContain('Loading');
+            expect(view.container.textContent).not.toContain('No design systems match.');
+            await act(async () => fresh.resolve({ pages: [page('second', ['Current match'], null)] }));
+            await act(async () => stale.resolve({ pages: [page('second', ['Superseded match'], null)] }));
+            expect(view.button('Import Current match')).toBeDefined();
+            expect(view.button('Import Superseded match')).toBeUndefined();
+            expect(view.button('Import Second next')).toBeUndefined();
+            expect(view.button('Second catalog 1')).toBeDefined();
+            await view.fillSearch('empty');
+            expect(view.container.textContent).toContain('No design systems match.');
+            await view.fillSearch('unavailable');
+            expect(view.container.querySelector('[role=alert]')?.textContent).toBe('The catalog service could not be reached.');
+            expect(view.container.textContent).not.toContain('No design systems match.');
+            expect(sourceReads).toBe(1);
+        } finally {
+            await view.unmount();
+        }
+    });
+});

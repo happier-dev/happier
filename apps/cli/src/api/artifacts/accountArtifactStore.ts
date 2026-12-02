@@ -5,6 +5,10 @@ import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protoc
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
+  type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
@@ -36,7 +40,7 @@ import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, typ
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
-import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, readArtifactPublicLinkHttpFailureV1, readArtifactPublicLinksV1, type ArtifactPublicLinkRequestV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createCliArtifactSignedInLinkJoinAction } from './artifactSignedInLinkJoin';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -348,7 +352,7 @@ function decodeBody(codec: Codec, value: string): ArtifactBodyV1 | null {
   return parsed.data.body;
 }
 
-type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: never } | {
+export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: never } | {
   binary: Readonly<{ bytes: Uint8Array; mime: string }>; body?: never;
 }>;
 
@@ -507,14 +511,19 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const accessConfig = (signal?: AbortSignal) => ({ headers: headers(),
     ...(signal ? { signal } : {}), validateStatus: () => true });
-  const authorizedAccessConfig = async (artifactId: string, leaf: string,
+  const authorizedArtifactRequestConfig = async (url: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE', signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, body?: unknown) => {
-    const url = new URL(accessUrl(artifactId, leaf));
+    const target = new URL(url);
     return { headers: authorizationHeaders ? await authorizationHeaders({ method,
-      path: `${url.pathname}${url.search}`, ...(body === undefined ? {} : { body }) }) : headers(),
+      path: `${target.pathname}${target.search}`, ...(body === undefined ? {} : { body }) }) : headers(),
       ...(signal ? { signal } : {}), validateStatus: () => true };
   };
+  const authorizedAccessConfig = (artifactId: string, leaf: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders, body?: unknown) =>
+    authorizedArtifactRequestConfig(accessUrl(artifactId, leaf), method, signal, authorizationHeaders, body);
+  const artifactContentUrl = (artifactId: string, leaf: string) =>
+    `${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/${leaf}`;
   const readAccessGrants = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) =>
     ArtifactAccessGrantsListResponseV1Schema.parse(requireAccessResponse(await axios.get(accessUrl(artifactId, 'grants'),
       await authorizedAccessConfig(artifactId, 'grants', 'GET', signal, authorizationHeaders))));
@@ -730,10 +739,60 @@ export function createAccountArtifactStore(params: Readonly<{
     options?.signal?.throwIfAborted();
     return timeWebLatencyPhase('artifact.read.http', () => fetchStored(artifactId, options?.signal, options?.authorizationHeaders, options?.projectSourceId));
   };
-  const read = async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1] & Readonly<{ ownerOnly?: boolean }>): Promise<AccountArtifact | null> => {
+  const fetchStoredRevision = async (artifactId: string, bodyVersion: number, options?: Parameters<typeof projectStoredArtifact>[1]) => {
+    const url = artifactContentUrl(artifactId, `revisions/${bodyVersion}`);
+    const response = await axios.get(url,
+      await authorizedArtifactRequestConfig(url, 'GET', options?.signal, options?.authorizationHeaders));
+    options?.signal?.throwIfAborted();
+    if (response.status === 404) return null;
+    if (response.status < 200 || response.status >= 300) {
+      throw Object.assign(new Error('artifact_revisions_unavailable'), { code: 'artifact_revisions_unavailable' });
+    }
+    const parsed = ArtifactStoredBodyRevisionV1Schema.safeParse(response.data);
+    if (!parsed.success || parsed.data.bodyVersion !== bodyVersion) throw new ArtifactEncryptionMaterialUnavailableError();
+    return parsed.data;
+  };
+  type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{ ownerOnly?: boolean; bodyVersion?: number }>;
+  const selectArtifactRevision = async (artifactId: string, options?: ReadOptions, headerVersion?: number): Promise<StoredArtifact | null> => {
     const stored = await readStoredArtifact(artifactId, options);
     if (!stored || (options?.ownerOnly && stored.access !== 'owner')) return null;
-    return projectStoredArtifact(stored, options);
+    if (headerVersion !== undefined && stored.headerVersion !== headerVersion) {
+      throw Object.assign(new Error('The exact Artifact header revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+    }
+    if (options?.bodyVersion === undefined || stored.bodyVersion === options.bodyVersion) return stored;
+    const selected = await fetchStoredRevision(artifactId, options.bodyVersion, options);
+    return selected && { ...stored, body: selected.body, bodyVersion: selected.bodyVersion, provenance: selected.provenance };
+  };
+  const read = async (artifactId: string, options?: ReadOptions): Promise<AccountArtifact | null> => {
+    const stored = await selectArtifactRevision(artifactId, options);
+    return stored && projectStoredArtifact(stored, options);
+  };
+  async function openArtifactBinary(artifactId: string, body: ArtifactBodyV1, codec: Codec, options?: ReadOptions): Promise<Uint8Array> {
+    const reference = ArtifactBlobReferenceV1Schema.safeParse(body);
+    if (!reference.success) throw unavailableBinary();
+    const url = artifactContentUrl(artifactId, `blobs/${encodeURIComponent(reference.data.blobId)}`);
+    const response = await axios.get(url,
+      await authorizedArtifactRequestConfig(url, 'GET', options?.signal, options?.authorizationHeaders));
+    const parsed = ArtifactBlobReadResponseV1Schema.safeParse(response.data);
+    if (response.status < 200 || response.status >= 300 || !parsed.success || parsed.data.blobId !== reference.data.blobId) throw unavailableBinary();
+    let bytes: Uint8Array;
+    try { bytes = await openResourceBinaryContent(codec, reference.data, parsed.data.content); }
+    catch { throw unavailableBinary(); }
+    options?.signal?.throwIfAborted();
+    return bytes;
+  }
+  const readRevisionContent = async (artifactId: string, options: NonNullable<ReadOptions> & Readonly<{
+    bodyVersion?: number;
+    /** Historical body rows carry no header. Only admit an exact header that still exists. */
+    headerVersion?: number;
+  }>) => {
+    const stored = await selectArtifactRevision(artifactId, options, options.headerVersion);
+    if (!stored) return null;
+    const codec = await openStored(stored, undefined, options);
+    const artifact = await projectStoredArtifact(stored, { ...options, prepareRecipients: false, includeSharedAudience: false }, codec);
+    const bytes = artifact.body === null || typeof artifact.body === 'string'
+      ? undefined : await openArtifactBinary(artifactId, artifact.body, codec, options);
+    return { artifact, bytes };
   };
   const validateHtmlContent = async (header: Readonly<Record<string, unknown>>, content: ArtifactWriteContent,
     artifactId: string, signal?: AbortSignal): Promise<void> => {
@@ -1109,7 +1168,7 @@ export function createAccountArtifactStore(params: Readonly<{
     openAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; content: ArtifactAssociatedStoredContent }>) => unknown;
     sealAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; value: unknown }>) => ArtifactAssociatedStoredContent;
     associatedContentCommitment: (domain: string, components: readonly string[]) => string;
-    update: (content: Omit<UpdateInput, 'artifactId' | 'expectedRevision'>) => Promise<
+    update: (content: Omit<UpdateInput, keyof ArtifactWriteContent | 'artifactId' | 'expectedRevision'> & ArtifactWriteContent) => Promise<
       | Readonly<{ ok: true; revision: AccountArtifactRevision; next: AccountArtifactUpdateHandle }>
       | AccountArtifactUpdateFailure
     >;
@@ -1330,6 +1389,7 @@ export function createAccountArtifactStore(params: Readonly<{
         },
         request: request => requestPublicLink(request, authorizationHeaders),
       })(args),
+    readRevisionContent,
     readBinary: async (input: Readonly<{ artifactId: string; body: ArtifactBodyV1; signal?: AbortSignal }>): Promise<Uint8Array> => {
       input.signal?.throwIfAborted();
       const reference = ArtifactBlobReferenceV1Schema.safeParse(input.body);
@@ -1337,15 +1397,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const stored = await fetchStored(input.artifactId, input.signal);
       if (!stored) throw unavailableBinary();
       const codec = await openStored(stored);
-      const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/blobs/${encodeURIComponent(reference.data.blobId)}`, accessConfig(input.signal));
-      const parsed = ArtifactBlobReadResponseV1Schema.safeParse(response.data);
-      if (response.status < 200 || response.status >= 300 || !parsed.success || parsed.data.blobId !== reference.data.blobId) throw unavailableBinary();
-      let bytes: Uint8Array;
-      try {
-        bytes = await openResourceBinaryContent(codec, reference.data, parsed.data.content);
-      } catch { throw unavailableBinary(); }
-      input.signal?.throwIfAborted();
-      return bytes;
+      return openArtifactBinary(input.artifactId, reference.data, codec, { signal: input.signal });
     },
     reportTemplateAcceptedVersion: async (input: ArtifactTemplateAcceptedVersionInputV1, signal?: AbortSignal,
       options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>): Promise<void> => {
@@ -1373,12 +1425,15 @@ export function createAccountArtifactStore(params: Readonly<{
       },
     },
     revisions: {
-      list: async (input: Readonly<{ artifactId: string }>, signal?: AbortSignal) => {
+      list: async (input: Readonly<{ artifactId: string }>, signal?: AbortSignal,
+        options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+          retained?: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['artifactBinaryTransfer']>['retained'] }>) => {
         signal?.throwIfAborted();
-        const stored = await fetchStored(input.artifactId, signal);
+        const stored = await fetchStored(input.artifactId, signal, options?.authorizationHeaders);
         if (!stored) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
-        const codec = await openStored(stored);
-        const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions`, accessConfig(signal));
+        const codec = await openStored(stored, undefined, { signal, authorizationHeaders: options?.authorizationHeaders });
+        const url = artifactContentUrl(input.artifactId, 'revisions');
+        const response = await axios.get(url, await authorizedArtifactRequestConfig(url, 'GET', signal, options?.authorizationHeaders));
         if (response.status < 200 || response.status >= 300) {
           throw Object.assign(new Error('artifact_revisions_unavailable'), { code: 'artifact_revisions_unavailable' });
         }
@@ -1390,7 +1445,18 @@ export function createAccountArtifactStore(params: Readonly<{
           const { provenance: _sealedProvenance, ...revision } = value;
           return { ...revision, body: decodeBody(codec, value.body), ...(provenance ? { provenance } : {}) };
         });
-        await prepare(stored, codec, signal);
+        if (options?.retained) {
+          const retained = options.retained;
+          const selected = revisions.find(revision => revision.bodyVersion === retained.bodyVersion);
+          const body = ArtifactBlobReferenceV1Schema.safeParse(selected?.body);
+          if (body.success) {
+            const artifact = await projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }, codec);
+            if (isAddressedArtifactReadAllowedV1(artifact)) retained.opened(input.artifactId,
+              await openArtifactBinary(input.artifactId, body.data, codec, { signal, authorizationHeaders: options.authorizationHeaders }));
+          }
+        } else {
+          await prepare(stored, codec, signal, options?.authorizationHeaders);
+        }
         signal?.throwIfAborted();
         return { artifactId: input.artifactId, revisions, retentionCount: parsed.data.retentionCount };
       },
@@ -1404,16 +1470,10 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         const header = decode(codec, stored.header);
         if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
-        const selected = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}`, accessConfig(signal));
-        signal?.throwIfAborted();
-        if (selected.status === 404) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
-        if (selected.status < 200 || selected.status >= 300) {
-          throw Object.assign(new Error('artifact_revisions_unavailable'), { code: 'artifact_revisions_unavailable' });
-        }
-        const parsed = ArtifactStoredBodyRevisionV1Schema.safeParse(selected.data);
-        if (!parsed.success || parsed.data.bodyVersion !== input.bodyVersion) throw new ArtifactEncryptionMaterialUnavailableError();
-        const retained = { body: decodeBody(codec, parsed.data.body),
-          provenance: readProvenance(await openProvenanceCodec(stored), parsed.data.provenance, input.artifactId, input.bodyVersion) };
+        const selected = await fetchStoredRevision(input.artifactId, input.bodyVersion, { signal });
+        if (!selected) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+        const retained = { body: decodeBody(codec, selected.body),
+          provenance: readProvenance(await openProvenanceCodec(stored), selected.provenance, input.artifactId, input.bodyVersion) };
         await prepare(stored, codec, signal);
         const nextHeader = prepareArtifactHeaderForRevisionV1({ artifactId: input.artifactId,
           header: header as Readonly<Record<string, unknown>>, body: retained.body, expectedRevision: input.expectedRevision,
@@ -1757,6 +1817,48 @@ export function createAccountArtifactStore(params: Readonly<{
     readBodies: readListBodies,
     readArtifactContents,
     backfillQueryHints,
+    decideCanvasEditProposal: async (
+      input: CanvasEditDecisionInputV1,
+      context: Parameters<typeof executeCanvasEditDecisionV1>[1],
+      readDiscussion: Parameters<typeof executeCanvasEditDecisionV1>[2]['readDiscussion'],
+      prepare: PrepareCanvasEditCandidateV1,
+    ) => {
+      const { signal } = context;
+      const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+      const send = async (path: string, value: unknown, binary = false) => {
+        signal?.throwIfAborted();
+        const response = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, value, {
+          headers: { ...headers(), ...(binary ? { 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } : {}) },
+          signal, validateStatus: () => true,
+        });
+        return response.status >= 200 && response.status < 300 ? response.data
+          : refuse(typeof response.data?.error === 'string' ? response.data.error : 'action_failed');
+      };
+      return await executeCanvasEditDecisionV1(input, context, {
+        readDiscussion,
+        decline: request => send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),
+        accept: async (request, proposal) => {
+          if (!proposal) return send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, request);
+          const { artifactId } = proposal.target.ref;
+          const stored = await fetchStored(artifactId, signal);
+          if (!stored) return refuse('not_found');
+          const codec = await openStored(stored, undefined, { signal });
+          const artifact = await projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }, codec);
+          if (artifact.revision.headerVersion !== request.expectedRevision.headerVersion
+            || artifact.revision.bodyVersion !== request.expectedRevision.bodyVersion) return refuse('version_mismatch');
+          if (artifact.body === null) return refuse('content_unavailable');
+          const bytes = typeof artifact.body === 'string' ? undefined : await openArtifactBinary(artifactId, artifact.body, codec, { signal });
+          const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
+          const content = await prepareWriteContent(codec, typeof candidate === 'string' ? { body: candidate } : { binary: candidate });
+          const preparation = { canvas: { ref: { serverId: request.proposalRef.discussion.serverId, artifactId },
+            revision: request.expectedRevision }, body: codec.encode({ body: content.body }) };
+          if (!content.blob?.content) return send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, { ...request, preparation });
+          const framed = encodeArtifactUploadFrameV1({ ...request, kind: 'canvas-proposal-accept', artifactId,
+            blobId: content.blob.blobId, preparation }, content.blob.content);
+          return send(ARTIFACT_UPLOAD_PATH_V1, Buffer.from(framed), true);
+        },
+      });
+    },
     /** The public Action stays reference-only; only the admitted keyholding host supplies preparation. */
     decideDocEditProposal: async (args: (Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
       | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>) & Readonly<{

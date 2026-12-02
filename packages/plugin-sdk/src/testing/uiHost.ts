@@ -28,6 +28,7 @@ import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protoco
 import { PluginUiRevealSessionInputRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiReadMachineDisplayNameRequestV1Schema, PluginUiReadMachineDisplayNameResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiDownloadFileRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiPresenceSnapshotV1Schema, PluginUiWatchPresenceRequestV1Schema, type PluginUiPresenceSnapshotV1, type PluginUiWatchPresenceRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
@@ -552,8 +553,7 @@ export type PluginUiTestkitSettleEphemeralInputInput = Readonly<{
 }>;
 
 /** One Session read or watch establishment at the fixture host boundary. */
-export type PluginUiTestkitSessionInput = Readonly<{
-    sessionId: string;
+export type PluginUiTestkitSessionInput = Readonly<import('@happier-dev/protocol/plugins/ui/client').PluginUiReadSessionRequestV1 & {
     signal: AbortSignal;
 }>;
 
@@ -570,6 +570,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         publish(event: PluginUiActionControlEventV1): void;
     }>) => void | Disposable | PluginUiActionControlExecutionV1 | Promise<void | Disposable | PluginUiActionControlExecutionV1>;
     watchEntityDragDrop?: (input: Readonly<{ request: import('../entityDragDrop.js').PluginUiWatchEntityDragDropRequestV1; publish: (state: import('../entityDragDrop.js').PluginUiEntityDragDropStateV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
+    watchPresence?: (input: Readonly<{ request: PluginUiWatchPresenceRequestV1; publish: (state: PluginUiPresenceSnapshotV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     readEntityDragItem?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiReadEntityDragItemRequestV1; signal: AbortSignal }>) => import('../entityDragDrop.js').EntityDragItemV1 | null | Promise<import('../entityDragDrop.js').EntityDragItemV1 | null>;
     updateEntityDragDrop?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiUpdateEntityDragDropRequestV1; signal: AbortSignal }>) => import('../ui/hostApi.js').PluginUiUpdateEntityDragDropResultV1 | Promise<import('../ui/hostApi.js').PluginUiUpdateEntityDragDropResultV1>;
     publishCurrentUiContext?: (
@@ -702,6 +703,7 @@ const hostMethodPolicies = {
     presentActionFailure: 'presentActionFailure',
     publishCurrentUiContext: 'publishCurrentUiContext',
     watchContext: 'fixture',
+    watchPresence: 'watchPresence',
     executeAction: 'executeAction',
     actionControl: 'actionControl',
     downloadFile: 'downloadFile',
@@ -844,7 +846,7 @@ export interface PluginUiTestkit {
 type ActiveRequest = Readonly<{ controller: AbortController }>;
 type ResourceSubscription = Readonly<{ resource: PluginUiResourceWatchReference; controller: AbortController }>;
 type ComposerHostResource = Readonly<{
-    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'actionControl';
+    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'actionControl';
     ref?: ComposerRefV1;
     controller: AbortController;
     release?: Disposable;
@@ -1636,7 +1638,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!handlers.readSession) throw fixtureError('unsupported_method', 'readSession is not installed.');
                 const payload = PluginUiReadSessionRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'readSession payload is invalid.');
-                const state = await handlers.readSession({ sessionId: payload.data.sessionId, signal });
+                const state = await handlers.readSession({ ...payload.data, signal });
                 return PluginUiReadSessionResultV1Schema.parse(state) as JsonValue;
             }
             case 'readMachineDisplayName': {
@@ -1834,6 +1836,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
             case 'watchContext':
+            case 'watchPresence':
             case 'watchEntityDragDrop':
             case 'watchResource':
             case 'watchComposer':
@@ -1899,6 +1902,21 @@ async function createPluginUiTestkitInternal<TSurface>(
                     composerHostResources.set(message.subscriptionId, resource);
                     break;
                 }
+                case 'watchPresence': {
+                    if (!handlers.watchPresence) throw fixtureError('unsupported_method', 'watchPresence is not installed.');
+                    const request = PluginUiWatchPresenceRequestV1Schema.parse({
+                        ...requireRecord(message.payload, 'watchPresence payload'),
+                        subscriptionId: message.subscriptionId,
+                    });
+                    const release = readComposerHostResourceRelease(await handlers.watchPresence({ request, signal: controller.signal, publish: state => {
+                        if (!controller.signal.aborted && active) emit({ wireVersion: 1, kind: 'subscription', identity, subscriptionId: message.subscriptionId, event: PluginUiPresenceSnapshotV1Schema.parse(state) });
+                    } }));
+                    const resource: ComposerHostResource = { method: 'watchPresence', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) { await retireComposerHostResource(resource, 'aborted'); return; }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    establishment = { subscriptionId: request.subscriptionId };
+                    break;
+                }
                 case 'watchContext':
                     contextSubscriptions.add(message.subscriptionId);
                     break;
@@ -1956,7 +1974,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                     }
                     const payload = PluginUiWatchSessionRequestV1Schema.safeParse(message.payload);
                     if (!payload.success) throw fixtureError('invalid_payload', 'watchSession payload is invalid.');
-                    await handlers.watchSession({ sessionId: payload.data.sessionId, signal: controller.signal });
+                    await handlers.watchSession({ ...payload.data, signal: controller.signal });
                     if (controller.signal.aborted) return;
                     sessionSubscriptions.set(message.subscriptionId, payload.data.sessionId);
                     break;

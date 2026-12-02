@@ -541,7 +541,7 @@ describe('hosted-web UI client bootstrap', () => {
         const { guestPort, hostPort } = installDocumentChannel(harness.realm);
         expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
         expect(harness.posted[0]?.message).toEqual({
-            version: 1, identity: opaqueIdentity, sequence: 1, kind: 'ready', payload: { ready: true },
+            version: 1, identity: opaqueIdentity, sequence: 1, kind: 'ready', payload: { ready: true, mountedRenderV1: true },
         });
         const readiness = awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
         hostPort.postMessage({

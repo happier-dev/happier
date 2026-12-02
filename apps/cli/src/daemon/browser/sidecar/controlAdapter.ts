@@ -105,7 +105,7 @@ export type BrowserSidecarContextCaptureSurface = Readonly<{
     /** Private actual-launch fact for the exact live owned view, never caller metadata. */
     resolveNativeObservation?(view: Readonly<{ browserSessionId: string; viewId: string }>): 'not_observable' | undefined;
     transport: Pick<BrowserSidecarCdpEventCapableTransport, 'dispatchPageCommand' | 'closed'>
-        & Partial<Pick<BrowserSidecarCdpControlTransport, 'dispatchBrowserCommand'>>;
+        & Partial<Pick<BrowserSidecarCdpControlTransport, 'dispatchBrowserCommand' | 'openPage'>>;
     resolvePageHandle(
         view: Readonly<{ browserSessionId: string; viewId: string }>,
     ): BrowserSidecarCdpPageHandle | null;
@@ -137,6 +137,8 @@ export type BrowserSidecarControlAdapterFactoryResult =
         stopSession?: (browserSessionId: string) => Promise<void>;
         dispose?: () => void | Promise<void>;
         contextCapture?: BrowserSidecarContextCaptureSurface;
+        renderFiniteBatch?: (frames: readonly import('./finiteRender').FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope) =>
+            Promise<import('./finiteRender').FiniteRenderResult>;
         readProcessRoots?: () => readonly HappierProcessRootSource[];
         readResourceTargets?: () => readonly BrowserSidecarResourceTarget[];
         /** Actual child liveness, independent of whether native start identity was readable. */
@@ -671,6 +673,14 @@ export function createBrowserSidecarCdpControlAdapter(
             : cdpFailure(command, completion);
     }
 
+    async function closeUnboundPage(targetId: string): Promise<void> {
+        try {
+            await input.transport.dispatchBrowserCommand({ method: 'Target.closeTarget', params: { targetId } });
+        } catch {
+            // A lost transport cannot acknowledge cleanup. Keep the original open result.
+        }
+    }
+
     async function openView(
         command: Readonly<{ commandId: string; browserSessionId: string; viewId: string; target: SidecarViewTarget; platform: BrowserPlatformV1; focus?: boolean }>,
         url: string,
@@ -683,16 +693,17 @@ export function createBrowserSidecarCdpControlAdapter(
         const currentUrl = BrowserHttpUrlV1Schema.safeParse(url);
         const observationFailure = openObservationFailure(command, 'known');
         if (observationFailure) return observationFailure;
+        let replacedTargetId: string | undefined;
         try {
             const page = await input.transport.openPage({
                 ...scope,
                 url,
                 focus: command.focus ?? true,
             });
-            const lateFailure = disposed ? cdpFailure(command) : openObservationFailure(command, 'unknown');
+            const lateFailure = disposed ? cdpFailure(command) : openObservationFailure(command, 'unknown')
+                ?? (scope.signal?.aborted ? cdpFailure(command) : undefined);
             if (lateFailure) {
-                try { await input.transport.dispatchBrowserCommand({ method: 'Target.closeTarget', params: { targetId: page.targetId } }); }
-                catch { /* The existing confidential binding remains retained on transport loss. */ }
+                await closeUnboundPage(page.targetId);
                 return lateFailure;
             }
             const previous = boundViews.get(browserViewKey(command));
@@ -709,6 +720,7 @@ export function createBrowserSidecarCdpControlAdapter(
                 targetId: page.targetId,
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
             });
+            if (previous?.targetId !== page.targetId) replacedTargetId = previous?.targetId;
             listenToCdp();
             emitLifecycle({
                 type: 'bound',
@@ -720,14 +732,14 @@ export function createBrowserSidecarCdpControlAdapter(
                 try {
                     await input.transport.dispatchBrowserCommand({ ...scope, method: 'Target.setDiscoverTargets', params: { discover: true } });
                     await observePage(bound, scope);
+                    scope.signal?.throwIfAborted();
                 } catch {
                     if (boundViews.get(browserViewKey(command)) === bound) {
                         boundViews.delete(browserViewKey(command));
                         emitLifecycle({ type: 'unbound', browserSessionId: command.browserSessionId, viewId: command.viewId });
                         releaseCdpListener();
                     }
-                    try { await input.transport.dispatchBrowserCommand({ method: 'Target.closeTarget', params: { targetId: page.targetId } }); }
-                    catch { /* Disconnected transport cannot acknowledge cleanup; the open still fails. */ }
+                    await closeUnboundPage(page.targetId);
                     return cdpFailure(command);
                 }
             }
@@ -738,6 +750,9 @@ export function createBrowserSidecarCdpControlAdapter(
             return { ...dispatched(command), events: [opened, stateEvent(openedView)] };
         } catch {
             return cdpFailure(command);
+        } finally {
+            // Retire the old native target even if setup for the replacement failed.
+            if (replacedTargetId) await closeUnboundPage(replacedTargetId);
         }
     }
 

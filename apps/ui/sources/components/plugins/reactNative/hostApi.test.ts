@@ -8,10 +8,12 @@ import {
     PLUGIN_UI_HOST_METHODS_V1,
     PluginUiActionControlRequestV1Schema,
     PluginUiResourceSubscriptionRequestV1Schema,
+    PluginUiWatchPresenceRequestV1Schema,
     type PluginUiActionControlEventV1,
     type ComposerContentHandleV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
+    type PluginUiPresenceSnapshotV1,
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { isPluginError, PluginError, type PluginReference } from '@happier-dev/plugin-sdk';
@@ -539,6 +541,40 @@ describe('canonical React Native plugin Host API adapter', () => {
         })).toBe(true);
         expect(observed).toHaveBeenCalledWith(expect.objectContaining({ text: 'changed', revision: 4 }));
         subscription.dispose();
+    });
+
+    it('delivers Artifact presence withdrawal through the mounted subscription and releases it on dispose', async () => {
+        const release = vi.fn();
+        let publish: ((snapshot: PluginUiPresenceSnapshotV1) => void) | undefined;
+        const owner = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: {
+            // Substitute only the Home socket watch.
+            watchPresence: (request, options) => {
+                if (!options?.presenceSubscription) throw new Error('Expected the mounted subscription');
+                publish = options.presenceSubscription.publish;
+                options.presenceSubscription.retain(release);
+                return { subscriptionId: PluginUiWatchPresenceRequestV1Schema.parse(request.payload).subscriptionId };
+            },
+        } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
+            requestSurface: surface,
+            handleRequest: owner.handleRequest,
+            installedMethods: owner.installedMethods,
+        });
+        try {
+            const location = { kind: 'artifact' as const, artifactId: 'design-a' };
+            const observed = vi.fn();
+            const subscription = await adapter.api.watchPresence(location, observed);
+            const withdrawal: PluginUiPresenceSnapshotV1 = { v: 1, artifactId: location.artifactId, state: 'withdrawn', observedAt: 1, viewers: [] };
+            publish?.(withdrawal);
+            expect(observed).toHaveBeenCalledWith(withdrawal);
+            subscription.dispose();
+            await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+            publish?.(null);
+            expect(observed).toHaveBeenCalledTimes(1);
+        } finally {
+            adapter.dispose();
+        }
     });
 
     it.each([

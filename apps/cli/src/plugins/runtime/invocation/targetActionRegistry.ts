@@ -21,7 +21,7 @@ import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/age
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { consumeApprovedEnvironmentApprovalScopeV1,
     type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { withMachineLocalDatabaseAgentLevelV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -59,7 +59,6 @@ import { createHostReviewedChildPortV1, readHostReviewedParentV1 } from '@happie
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionReadSetFailureV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import {
-    type ActionHandler,
     type PluginActionHandlerInvocation,
 } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -151,7 +150,7 @@ export type TargetActionInvocationRegistration = Readonly<{
     definition: TargetActionDefinition;
     inputParser?: PluginActionInputParser;
     resultParser?: PluginActionInputParser;
-    handler: ActionHandler<JsonValue, JsonValue | void>;
+    handler(input: JsonValue, context: PluginInvocationContext, admitted?: ActionExecutorContext): JsonValue | void | Promise<JsonValue | void>;
     observeRead?: PluginActionReadObserver;
 }>;
 
@@ -998,7 +997,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         return null;
                     }
                     return await runTracedExternalActionInnerStage('contributed.handler', () =>
-                        registration.handler(input, context), { invocationId: correlationId });
+                        registration.handler(input, context, admittedContext), { invocationId: correlationId });
                 } finally {
                     signal.removeEventListener(
                         'abort',

@@ -22,6 +22,14 @@ export const THEME_PROFILE_ARTIFACT_KIND_V1 = 'theme_profile.v1';
 export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
 export { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 export const REVIEW_ARTIFACT_KIND_V1 = 'review.v1';
+export const DESIGN_WORK_ARTIFACT_KIND_V1 = 'design_work.v1';
+export const DESIGN_SYSTEM_ARTIFACT_KIND_V1 = 'design_system.v1';
+export const DESIGN_PREVIEW_ARTIFACT_KIND_V1 = 'design_preview.v1';
+export const DESIGN_ARTIFACT_KINDS_V1 = [DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1] as const;
+
+export function isDesignArtifactKindV1(kind: unknown): kind is typeof DESIGN_ARTIFACT_KINDS_V1[number] {
+  return DESIGN_ARTIFACT_KINDS_V1.some(designKind => kind === designKind);
+}
 
 export type ArtifactContentDeliveryPolicyV1 = Readonly<{
   legacySocketPublication: boolean;
@@ -32,7 +40,7 @@ export type ArtifactContentDeliveryPolicyV1 = Readonly<{
 export function getArtifactContentDeliveryPolicyV1(kind: unknown): ArtifactContentDeliveryPolicyV1 {
   const privateTheme = kind === THEME_PROFILE_ARTIFACT_KIND_V1 || kind === REVIEW_ARTIFACT_KIND_V1;
   return { legacySocketPublication: !privateTheme,
-    bodyPreviewAllowed: !privateTheme && !isApprovalArtifactKindV1(kind) };
+    bodyPreviewAllowed: !privateTheme && !isApprovalArtifactKindV1(kind) && !isDesignArtifactKindV1(kind) };
 }
 
 /** Storage selection derives identities from the existing content/sharing owners. */

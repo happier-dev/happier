@@ -43,7 +43,6 @@ import type {
   PluginUiNewSessionSeedAttachmentV1,
   PluginUiJsonObjectV1,
   PluginUiNewSessionSeedV1,
-  PluginUiSessionPlacementCandidateV1,
 } from './hostApiRequests.js';
 import type { SessionServerStartSpawnDraftV1 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 
@@ -51,8 +50,11 @@ it('selects a saved Session placement without requiring an Agent recipe or admit
   const candidate = { projectKey: { id: 'project-a' }, serverId: 'server-a', machineId: 'machine-a',
     rootPath: '/workspace', reachable: true, worktrees: [] };
   expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
-    hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, candidates: [candidate],
+    hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, projectQuery: { kind: 'saved' },
   }).success).toBe(true);
+  expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
+    hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, candidates: [candidate],
+  }).success).toBe(false);
   expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'sessionPlacement', candidate }).success).toBe(true);
   expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'sessionPlacement', candidate: { directory: '/guessed' } }).success).toBe(false);
 });
@@ -655,19 +657,19 @@ describe('plugin UI open and Action components', () => {
             hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
             sessionId: 'session-1',
             serverId: 'server-1',
-            draft: { engineIds: ['  reviewer  '], instructions: '  Review this change  ' },
+            draft: { reviewers: [{ kind: 'engine', engineId: '  reviewer  ' }], instructions: '  Review this change  ' },
         };
         expect(PluginUiSelectActionInputRequestV1Schema.parse(request)).toEqual({
             ...request,
-            draft: { engineIds: ['reviewer'], instructions: 'Review this change' },
+            draft: { reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: 'Review this change' },
         });
         for (const invalid of [
             { ...request, sessionId: undefined },
             { ...request, sessionId: '' },
             { ...request, serverId: '' },
             { ...request, draft: undefined },
-            { ...request, draft: { engineIds: [], instructions: 'Review' } },
-            { ...request, draft: { engineIds: ['reviewer'], instructions: '  ' } },
+            { ...request, draft: { reviewers: [], instructions: 'Review' } },
+            { ...request, draft: { reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: '  ' } },
             { ...request, draft: { ...request.draft, outputs: ['walkthrough'] } },
             { ...request, hostAction: { action: 'review.start', projection: 'serverStartDraft' } },
             { ...request, operation: admittedOperation },
@@ -748,30 +750,12 @@ describe('plugin UI open and Action components', () => {
             placement: { kind: 'exactTarget', machineId: 'machine-1', directory: '/workspace' },
         }).success).toBe(false);
 
-        // An ambiguous repository join stays a reader choice. The seed carries
-        // the incumbent server-start candidate grammar verbatim, rather than
-        // collapsing it into an arbitrary directory or inventing a second
-        // candidate shape for the New Session route.
-        const candidateSeed = {
-            candidates: [{
-                projectKey: { id: 'project-api' },
-                serverId: 'server-1',
-                machineId: 'machine-1',
-                rootPath: '/worktrees/api',
-                label: 'API',
-                reachable: true,
-                worktrees: [{
-                    path: '/worktrees/api',
-                    branch: 'main',
-                    isMain: true,
-                    isCurrent: true,
-                }],
-            }],
-        } as const;
-        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse(candidateSeed).success).toBe(true);
         expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({
-            candidates: [],
-        }).success).toBe(false);
+            projectQuery: { kind: 'repository', repository: {
+                kind: 'github', deployment: 'https://github.com', repository: 'acme/api',
+            } },
+        }).success).toBe(true);
+        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({ candidates: [] }).success).toBe(false);
 
         // Attachments are the author-shaped half of the incumbent
         // `attachment.add` request. The mounted New Session composer, rather
@@ -789,15 +773,13 @@ describe('plugin UI open and Action components', () => {
         }).success).toBe(true);
 
         // A seed is caller-authored: the canonical producers hand the host
-        // their own readonly delivery plans (frozen attachment drafts) and
-        // placement answers without giving up array ownership. The contract
+        // their own readonly delivery plans (frozen attachment drafts)
+        // without giving up array ownership. The contract
         // must admit those readonly arrays directly — forcing a defensive
         // copy at every plugin would be a workaround for a contract that
         // never needed mutability, and the host consumes the seed read-only.
         expectTypeOf<readonly PluginUiNewSessionSeedAttachmentV1[]>()
             .toMatchTypeOf<PluginUiNewSessionSeedV1['attachments']>();
-        expectTypeOf<readonly PluginUiSessionPlacementCandidateV1[]>()
-            .toMatchTypeOf<PluginUiNewSessionSeedV1['candidates']>();
         // The same holds at the wire boundary: a frozen caller array parses.
         expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({
             attachments: Object.freeze([

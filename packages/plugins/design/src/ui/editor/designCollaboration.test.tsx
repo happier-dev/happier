@@ -1,0 +1,244 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
+import { DesignCanvasEditor, type DesignCanvasEditorProps } from './DesignCanvasEditor.js';
+import { designPresenceViewers, designProposedFrame, type DesignCommentThread, type DesignProposalReviewItem } from './designCollaboration.js';
+
+beforeAll(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+const containers: HTMLElement[] = [];
+afterEach(() => {
+    for (const container of containers.splice(0)) container.remove();
+});
+
+const account = (accountId: string, name: string) => ({ accountId, name, firstName: null, lastName: null, username: null, avatarUrl: null });
+
+async function mount(props: Partial<DesignCanvasEditorProps>) {
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => {
+        root.render(<DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} />);
+    });
+    const button = (name: string) => [...container.querySelectorAll('button')].find((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').includes(name));
+    return { container, button, unmount: () => act(async () => root.unmount()) };
+}
+
+describe('Design collaboration', () => {
+    it('shows the pushed room without the viewer, and nobody once access is withdrawn', () => {
+        const snapshot = { state: 'active' as const, viewers: [{ account: account('me', 'Lee Brun'), typing: false }, { account: account('mt', 'Mika Tanaka'), typing: true }] };
+        expect(designPresenceViewers(snapshot, 'me').map((viewer) => [viewer.name, viewer.initials, viewer.typing])).toEqual([['Mika Tanaka', 'MT', true]]);
+        expect(designPresenceViewers({ ...snapshot, state: 'withdrawn' }, 'me')).toEqual([]);
+        expect(designPresenceViewers(null, 'me')).toEqual([]);
+    });
+
+    it('pins a thread on its layer; the pin opens the thread, replies and Ask agent go out with the thread parent', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const thread: DesignCommentThread = {
+            id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: { messageId: 'm1' },
+            messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false, relation: 'Friend' }, text: 'Can this carry more contrast?', at: '10:14' }],
+        };
+        const onComment = vi.fn();
+        const onAskAgent = vi.fn();
+        const editor = await mount({ work, comments: [thread], onComment, onAskAgent, presence: designPresenceViewers({ state: 'active', viewers: [{ account: account('mt', 'Mika Tanaka'), typing: false }] }, null), initialSelection: null });
+        expect(editor.container.querySelector('.dce-band .dce-pres')?.getAttribute('aria-label')).toBe('Here now: Mika Tanaka');
+        const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+        expect(pin.getAttribute('aria-label')).toBe('Comment by Jules Ortega on Pricing › Start a Team');
+        await act(async () => pin.click());
+        const popover = editor.container.querySelector('.dce-thread')!;
+        expect(popover.textContent).toContain('Can this carry more contrast?');
+        const input = popover.querySelector('input')!;
+        await act(async () => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+            setter.call(input, 'Agreed, raise it.');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => editor.button('Send')!.click());
+        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Agreed, raise it.', { messageId: 'm1' });
+        await act(async () => editor.button('Ask agent')!.click());
+        expect(onAskAgent).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, '', { messageId: 'm1' });
+        await act(async () => editor.button('Comments')!.click());
+        expect(editor.container.querySelector('.dce-cms')?.textContent).toContain('Jules Ortega');
+        await editor.unmount();
+    });
+
+    it('reviews a proposal side by side; only an editor can decide, and a stale proposal cannot be accepted', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: { messageId: 'p1' }, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: "From Jules's comment",
+            baseRevision: 14, currentRevision: 14, operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#FFFFFF' } }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast 2.1 → 4.8 : 1' }],
+        };
+        expect(designProposedFrame(work, proposal)?.frames['pricing-page']?.layerTree.nodes[cta]).toMatchObject({ styles: { background: '#FFFFFF' } });
+        const onDecideProposal = vi.fn();
+        const editor = await mount({ work, proposals: [proposal], canEdit: true, onDecideProposal, initialSelection: null });
+        await act(async () => editor.button('proposed a change')!.click());
+        expect(editor.container.querySelectorAll('.dce-propfig')).toHaveLength(2);
+        expect(editor.container.querySelector('.dce-propchanges')?.textContent).toContain('Contrast 2.1 → 4.8 : 1');
+        await act(async () => editor.button('Slider')!.click());
+        expect(editor.container.querySelector('[role=slider]')).not.toBeNull();
+        await act(async () => editor.button('Accept')!.click());
+        expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'accept');
+        await editor.unmount();
+
+        const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: 15 }], canEdit: true, onDecideProposal, initialSelection: null });
+        await act(async () => stale.button('proposed a change')!.click());
+        expect(stale.button('Accept')).toBeUndefined();
+        expect(stale.button("Ask Ari's agent to update it")).toBeDefined();
+        await stale.unmount();
+
+        const viewer = await mount({ work, proposals: [proposal], canEdit: false, onDecideProposal, initialSelection: null });
+        await act(async () => viewer.button('proposed a change')!.click());
+        expect(viewer.button('Accept')).toBeUndefined();
+        expect(viewer.button('Reject')).toBeUndefined();
+        await viewer.unmount();
+    });
+
+    it('a frozen public preview shows its revision and no live room or pins, and Share is offered only when the host can open it', async () => {
+        const work = createPricingWork();
+        const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Hero'), where: 'Pricing › Hero', resolved: false, parent: null,
+            messages: [{ id: 'm1', author: { name: 'Mika Tanaka', initials: 'MT', color: '#E0567C', agent: false }, text: 'x', at: '10:16' }] };
+        const editor = await mount({ work, frozenPreview: { revision: 12 }, comments: [thread], presence: designPresenceViewers({ state: 'active', viewers: [{ account: account('mt', 'Mika Tanaka'), typing: false }] }, null), initialSelection: null });
+        expect(editor.container.querySelector('.dce-frozen')?.textContent).toBe('Public preview · revision 12');
+        expect(editor.container.querySelector('.dce-band .dce-pres')).toBeNull();
+        expect(editor.container.querySelector('.dce-pin')).toBeNull();
+        expect(editor.button('Share')).toBeUndefined();
+        // Comments belong to the live Work: a frozen preview offers no Comments tab at all.
+        expect([...editor.container.querySelectorAll('[role=tab]')].map((tab) => tab.textContent)).not.toContainEqual(expect.stringContaining('Comments'));
+        await editor.unmount();
+    });
+
+    it('releases the proposal comparison drag when switching away from the slider', async () => {
+        const work = createPricingWork();
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: null, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision: 14, currentRevision: 14, operations: [], changes: [],
+        };
+        const editor = await mount({ work, proposals: [proposal] });
+        const add = vi.spyOn(window, 'addEventListener');
+        const remove = vi.spyOn(window, 'removeEventListener');
+        try {
+            await act(async () => editor.button('proposed a change')!.click());
+            await act(async () => editor.button('Slider')!.click());
+            const slider = editor.container.querySelector<HTMLElement>('.dce-propframe.slider')!;
+            vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 480));
+            await act(async () => slider.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, clientX: 65 }), { pointerId: 7 })));
+            expect(editor.container.querySelector('[role=slider]')?.getAttribute('aria-valuenow')).toBe('65');
+            const move = add.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+            expect(move).toBeDefined();
+            await act(async () => editor.button('Side by side')!.click());
+            expect(remove).toHaveBeenCalledWith('pointermove', move);
+        } finally {
+            await editor.unmount();
+            add.mockRestore();
+            remove.mockRestore();
+        }
+    });
+
+    it('a frozen preview is outside the live room and read-only: no agent at work, no Session, no edit tools or slots', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const editor = await mount({
+            work, frozenPreview: { revision: 12 }, initialSelection: { frameId: 'pricing-page', layerId: cta },
+            agent: { frameId: 'pricing-page', layerId: cta, name: 'Claude', activity: 'Editing the headline' },
+            linkedSession: { title: 'Pricing page copy', activity: 'Editing the headline' },
+            onCreateFrame: vi.fn(), onAddViewport: vi.fn(), onCreatePage: vi.fn(),
+        });
+        expect(editor.container.querySelector('.dce-frl .ed')).toBeNull();
+        expect(editor.container.querySelector('.dce-sess')).toBeNull();
+        expect(editor.container.querySelector('.dce-hand')?.getAttribute('style') ?? '').not.toContain('display: flex');
+        expect(editor.container.querySelector('.dce-addvp')).toBeNull();
+        expect(editor.button('New page')).toBeUndefined();
+        expect([...editor.container.querySelectorAll('.dce-tools .tb')].map((tool) => tool.getAttribute('aria-label'))).toEqual(['Select', 'Hand']);
+        const fields = [...editor.container.querySelectorAll<HTMLInputElement>('.dce-ins .dce-f input')];
+        expect(fields.length).toBeGreaterThan(0);
+        expect(fields.every((field) => field.readOnly)).toBe(true);
+        expect(editor.button('Make token')).toBeUndefined();
+        await editor.unmount();
+    });
+
+    it('a thread can be resolved from its head', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: null,
+            messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false }, text: 'More contrast?', at: '10:14' }] };
+        const onResolveThread = vi.fn();
+        const editor = await mount({ work, comments: [thread], onResolveThread, initialSelection: null });
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        await act(async () => editor.button('Resolve')!.click());
+        expect(onResolveThread).toHaveBeenCalledWith('t1');
+        expect(editor.container.querySelector('.dce-thread')).toBeNull();
+        await editor.unmount();
+    });
+
+    it('on a phone the thread opens in the bottom sheet', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: null,
+            messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false }, text: 'More contrast?', at: '10:14' }] };
+        const editor = await mount({ work, chrome: 'touch', comments: [thread], initialSelection: null });
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const sheet = editor.container.querySelector('.dce-sheet[aria-label="Comment thread"]');
+        expect(sheet?.textContent).toContain('More contrast?');
+        expect(editor.container.querySelector('.dce-tpill')).toBeNull();
+        await editor.unmount();
+    });
+
+    it('numbers each proposed change on the After frame, matching the change list', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const headline = layerIdByName(work, 'pricing-page', 'Headline');
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: null, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision: 14, currentRevision: 14,
+            operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }, { op: 'set_styles', nodeId: headline, styles: { 'font-size': '64px' } }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }, { nodeId: headline, label: 'Headline', detail: 'One line' }],
+        };
+        const editor = await mount({ work, proposals: [proposal], initialSelection: null });
+        await act(async () => editor.button('proposed a change')!.click());
+        const [before, after] = [...editor.container.querySelectorAll('.dce-propfig')];
+        expect(before!.querySelectorAll('.dpc-mark')).toHaveLength(0);
+        expect([...after!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent)).toEqual(['1', '2']);
+        await editor.unmount();
+    });
+
+    it('keeps each change number on the visible After side while the slider covers its ring', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: null, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision: 14, currentRevision: 14,
+            operations: [{ op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
+        };
+        // Layout boundary: a 200 px frame box whose changed layer starts 20 px in.
+        const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this.classList.contains('dpc-preview') || this.classList.contains('slider')) return new DOMRect(0, 0, 200, 480);
+            if (this.hasAttribute('data-sc-layer')) return new DOMRect(20, 40, 100, 30);
+            return new DOMRect(0, 0, 0, 0);
+        });
+        const editor = await mount({ work, proposals: [proposal], initialSelection: null });
+        try {
+            await act(async () => editor.button('proposed a change')!.click());
+            await act(async () => editor.button('Slider')!.click());
+            const slider = editor.container.querySelector<HTMLElement>('.dce-propframe.slider')!;
+            await act(async () => slider.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, clientX: 100 }), { pointerId: 3 })));
+            // The split sits at 100 px across a ring drawn from 17 to 123 px: its 18 px number, centred on the ring's
+            // corner, moves 83 + 9 px right so all of it sits on the uncovered side.
+            const badge = slider.querySelector<HTMLElement>('.after .dpc-mark b')!;
+            expect(badge.textContent).toBe('1');
+            expect(badge.style.transform).toBe('translateX(92px)');
+            await act(async () => editor.button('Side by side')!.click());
+            expect(editor.container.querySelector<HTMLElement>('.dpc-mark b')!.style.transform).toBe('');
+        } finally {
+            await editor.unmount();
+            rect.mockRestore();
+        }
+    });
+});

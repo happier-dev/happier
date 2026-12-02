@@ -211,6 +211,8 @@ export function isPluginActionApprovalRequestCreated(
 /** Invocation routing and availability preferences; these never grant permission or resolve a selector. */
 export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
+  /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
+  artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
   /** Read available sources now rather than awaiting an optional Machine connection.
    * Inherited by nested Actions. Omission retains ordinary connection settlement.
    * This is a latency hint, never authority or an execution target. */

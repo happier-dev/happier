@@ -4,6 +4,7 @@ import {
     PluginHostedWebAccountDataBridgeOperationV1Schema as canonicalOperationSchema,
     PluginHostedWebAccountDataBridgeResponseV1Schema as canonicalResponseSchema,
 } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
 import * as hostedWeb from './hostedWeb';
 import * as publicUi from './index.js';

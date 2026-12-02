@@ -88,9 +88,18 @@ const PageReferenceSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(sch
   origin: z.optional(z.string().check(z.trim(), z.minLength(1))),
 })));
 
+export const BrowserScreenshotDesignStylesV1Schema = lazyZodSchema(() => z.strictObject({
+  foreground: z.optional(z.string()), background: z.optional(z.string()),
+  'font-family': z.optional(z.string()), 'font-size': z.optional(z.string()), 'font-weight': z.optional(z.string()),
+  'line-height': z.optional(z.string()), 'spacing-page': z.optional(z.string()),
+  'radius-button': z.optional(z.string()), 'color-button': z.optional(z.string()),
+}));
+export type BrowserScreenshotDesignStylesV1 = z.infer<typeof BrowserScreenshotDesignStylesV1Schema>;
+
 const ScreenshotSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(BrowserContextItemBaseV1Schema, {
   kind: z.literal('browserScreenshot'),
   media: BrowserScreenshotMediaReferenceV1Schema,
+  designStyles: z.optional(BrowserScreenshotDesignStylesV1Schema),
   /** Captured CSS viewport, including scrollbars; pixels / width supplies the image scale. */
   viewport: z.optional(z.strictObject({
     width: z.number().check(z.positive()),

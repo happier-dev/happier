@@ -121,6 +121,7 @@ export async function requestOpenResource(resource: PluginUiOpenResourceIntentV1
 
 /** Preserve the actual destination for Actions; an external recovery did not open a workspace tab. */
 export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceIntentV1, context?: OpenResourceContext): Promise<OpenResourceOutcome> {
+  if (resource.kind === 'artifact' && 'presentation' in resource) return { status: 'unavailable' };
   if (resource.kind === 'artifact' || resource.kind === 'automation') {
     const { router } = await import('expo-router');
     router.push((resource.kind === 'artifact' ? artifactResourceRoute(resource, context?.serverId)

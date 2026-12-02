@@ -14,6 +14,7 @@ import type {
 import { PluginError, isPluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { AccountKvTransaction } from '@happier-dev/plugin-sdk/storage';
+import type { HostedWebArtifactBinary } from './hostedWebArtifactBinary';
 
 type ActiveHostedWebAccountData = {
     readonly queryId: string;
@@ -30,6 +31,7 @@ type ActiveHostedWebAccountKvTransaction = Readonly<{
 }>;
 
 export type HostedWebAccountDataBridge = Readonly<{
+    artifactBinaryAvailable?: true;
     handle(
         operation: PluginHostedWebAccountDataBridgeOperationV1,
         options?: Readonly<{ signal?: AbortSignal }>,
@@ -56,6 +58,7 @@ function isAccountUnavailable(error: unknown): boolean {
  */
 export function createHostedWebAccountDataBridge(input: Readonly<{
     dataClient: PluginUiDataClient;
+    artifactBinary?: ReturnType<HostedWebArtifactBinary['mount']>;
     publish(change: PluginHostedWebAccountDataBridgeChangeV1): void;
 }>): HostedWebAccountDataBridge {
     let nextQueryId = 0;
@@ -234,6 +237,21 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
         const args = operation.arguments;
         const signalOptions = signal === undefined ? undefined : { signal };
         try {
+            if (operation.operation === 'artifact.blob.read' || operation.operation === 'artifact.blob.stage'
+                || operation.operation === 'artifact.blob.release') {
+                if (!input.artifactBinary) throw new PluginError({
+                    code: 'artifact_blob_stage_unavailable', message: 'Artifact transfer is unavailable on this surface.',
+                });
+                try {
+                    return dataResponse(await input.artifactBinary.handle(operation, signal));
+                } catch (error) {
+                    if (isPluginError(error)) throw error;
+                    throw new PluginError({
+                        code: readErrorCode(error) ?? 'content_unavailable',
+                        message: 'The Artifact package could not be transferred.',
+                    });
+                }
+            }
             let value: JsonValue = null;
             if (operation.operation === 'accountKv.transaction.begin') {
                 const transactionId = createTransactionId();
@@ -437,6 +455,7 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
     };
 
     return Object.freeze({
+        ...(input.artifactBinary ? { artifactBinaryAvailable: true as const } : {}),
         async handle(operation, options) {
             const parsed = PluginHostedWebAccountDataBridgeOperationV1Schema.parse(operation);
             if (disposed) {
@@ -457,6 +476,7 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
         dispose() {
             if (disposed) return;
             disposed = true;
+            input.artifactBinary?.dispose();
             for (const watch of dataWatches.values()) watch.dispose();
             dataWatches.clear();
             for (const queryId of [...activeQueries.keys()]) close(queryId);

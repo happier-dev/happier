@@ -1,3 +1,4 @@
+import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import {
     PluginError,
     isPluginError,
@@ -869,6 +870,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             authority: 'account_automation',
             ...(pressedSend ? { presentUserSessionSend: pressedSend } : {}),
             actionCaller,
+            ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
+                ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
             ...(executionSurface === 'agent'
                 && (actionId === 'session.needs_you.raise' || actionId === 'session.user_action.answer')
                 ? { readSessionActionRpcOrigin } : {}),

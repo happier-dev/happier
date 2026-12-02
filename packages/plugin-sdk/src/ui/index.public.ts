@@ -148,6 +148,8 @@ export type { PluginHostedWebAccountDataBridgeOperationV1 } from './hostedWeb.js
 export { PluginHostedWebAccountDataBridgeOperationV1Schema } from './hostedWeb.js';
 export type { PluginHostedWebAccountDataBridgeResponseV1 } from './hostedWeb.js';
 export { PluginHostedWebAccountDataBridgeResponseV1Schema } from './hostedWeb.js';
+export { createHostedWebArtifactBinaryClient, readHostedWebArtifactBinaryClient } from './hostedWeb.js';
+export type { HostedWebArtifactBinaryClient, PluginHostedWebArtifactBinaryOperationV1 } from './hostedWeb.js';
 export type { PluginSurfaceTarget } from './hostApi.js';
 export type { PluginUiTargetedContributionsV1 } from './hostApi.js';
 export type { PluginUiChannel } from '../ui.js';
@@ -281,3 +283,7 @@ export type { UiTranslationBundle } from '../ui.js';
 export type { UiView } from '../ui.js';
 export { defineHostedWebBridgeMessage } from './hostedWeb.js';
 export type { PluginUiWatchEntityDragDropRequestV1, PluginUiEntityDragDropStateV1 } from './hostApi.js';
+
+export { PluginSettingsAdministrationActionOutputV1Schema } from '../ui.js';
+export { PluginAgentSettingsLaunchInputV1Schema } from '../ui.js';
+export type { PluginAgentSettingsLaunchInputV1 } from '../ui.js';

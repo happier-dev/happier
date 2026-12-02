@@ -134,6 +134,7 @@ import { RPC_REGISTERED_METHODS_SOCKET_DATA_KEY, readSocketRegisteredRpcMethods 
 import { getMachineSocketRoom } from "../../socketRooms";
 import { isWorkflowDraftClientRpcMethod } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, isMountedWorkReadClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isMountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { readSocketRoomSnapshot } from '../socketRoomDiscovery';
 import { readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
 import { resolveSessionBrowserRpcCapabilityV1, type SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -153,6 +154,7 @@ function isMachineVisibleClientRpcMethod(method: string): boolean {
         || isUiBrowserAutomationDispatchMethod(method)
         || isWorkflowDraftClientRpcMethod(method)
         || isMountedWorkReadClientRpcMethod(method)
+        || isMountedRenderMethodV1(method)
         || isSessionUiActionClientRpcMethod(method)
         || isVoiceRunActionClientRpcMethod(method)
         || isCurrentUiContextClientRpcMethod(method);

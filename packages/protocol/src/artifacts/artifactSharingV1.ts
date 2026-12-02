@@ -2,9 +2,9 @@ import type { ArtifactCallerAccessV1 } from './artifactAccessV1.js';
 import type { ArtifactAccessGrantsListResponseV1 } from './artifactAccessV1.js';
 import type { ArtifactPublicAudienceV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
-  WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, THEME_PROFILE_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1,
-  type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
+  WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, THEME_PROFILE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1,
+  DESIGN_ARTIFACT_KINDS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
@@ -274,13 +274,17 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   { ...privatePolicy, kind: THEME_PROFILE_ARTIFACT_KIND_V1, ownerDeleteAllowed: true, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: REVIEW_ARTIFACT_KIND_V1, adapter: reviewArtifactSharingAdapterV1,
     addressedReadAllowed: true, ownerDeleteAllowed: true, peopleSharingAllowed: true, useKind: 'review', requiresTextBody: true },
+  ...DESIGN_ARTIFACT_KINDS_V1.map(kind => ({
+    ...documentPolicy, kind, publicLinkAllowed: kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    peopleSharingAllowed: kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1, useKind: 'open' as const, requiresTextBody: false,
+  })),
   { ...privatePolicy, kind: HOME_HUB_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: false },
   { ...privatePolicy, kind: WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: USAGE_NOTICE_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   // Deployments stay unlisted and have no public links; Source Move shares their
   // existing content through the ordinary authenticated grant writer.
-  ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1]
+  ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
 ];
 
@@ -334,7 +338,7 @@ export function artifactKindIsTextDocumentV1(kind: unknown): boolean {
 /** Collaboration edits ordinary prose only; structured content retains its existing kind-owned writer. */
 export function artifactSupportsProseCollaborationV1(resource: ArtifactSharingResourceV1): boolean {
   const policy = kindPolicies.find(policy => policy.kind === resource.header.kind);
-  return (policy?.browserListed ?? true) && (policy?.useKind ?? 'open') === 'open'
+  return !isDesignArtifactKindV1(resource.header.kind) && (policy?.browserListed ?? true) && (policy?.useKind ?? 'open') === 'open'
     && !isArtifactHtmlHeaderV1(resource.header) && typeof resource.body === 'string';
 }
 

@@ -99,9 +99,13 @@ export type {
 export type UiView = PluginUiViewV2Input;
 export {
     defineHostedWebBridgeMessage,
+    createHostedWebArtifactBinaryClient,
+    readHostedWebArtifactBinaryClient,
 } from './ui/hostedWeb.js';
 export type {
     PluginHostedWebBridgeEnvelopeV1 as HostedWebBridgeEnvelopeV1,
+    HostedWebArtifactBinaryClient,
+    PluginHostedWebArtifactBinaryOperationV1,
 } from './ui/hostedWeb.js';
 export {
     definePluginDeclarativeDocumentV1,
@@ -111,3 +115,7 @@ export type {
     PluginDeclarativeDocumentContentTypeV1,
     PluginDeclarativeDocumentV1,
 } from './ui/declarativeDocument.js';
+
+export { PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
+export { PluginAgentSettingsLaunchInputV1Schema } from '@happier-dev/protocol/plugins/ui';
+export type { PluginAgentSettingsLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';

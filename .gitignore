@@ -77,6 +77,7 @@ __pycache__/
 # Platform-specific siblings are retired and intentionally not ignored.
 /apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js
 /apps/ui/sources/sync/domains/plugins/availability/declarations/
+/apps/ui/sources/sync/domains/plugins/availability/hosted-ui-files/
 
 # Interrupted package copies, probes, and runner snapshots
 **/.tmp.*/

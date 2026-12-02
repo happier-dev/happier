@@ -1,0 +1,687 @@
+/**
+ * Mounts the Design canvas editor for one opened Work inside the plugin's hosted page, over the `design.*` Actions.
+ *
+ * One edit per gesture: the editor applies it locally with the scene reducer so the canvas never waits,
+ * then sends the same batch to `layers/edit` with the revisions it was made against. A committed, un-rebased write
+ * keeps the local state; a rebased write or any refusal reopens the Work once (the head is the owner's), and the
+ * refusal's message is shown as it was given.
+ */
+import { createRoot, type Root } from 'react-dom/client';
+
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
+  DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/protocol/discussions/actions';
+
+import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
+
+import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
+import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
+import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
+import type { decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import {
+  DesignWorkV1Schema,
+  editDesignWorkLayers,
+  type DesignLayerEditV1,
+  type DesignWorkV1,
+} from '../artifacts/designWorkV1.js';
+import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { DEFAULT_DESIGN_RENDER_MODE } from '../render/resolveDesignRenderScene.js';
+import {
+  DesignCanvasEditor,
+  type DesignEditorChrome,
+} from './editor/DesignCanvasEditor.js';
+import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
+import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
+import { DesignMixDraftObserver } from './editor/designEditorParts.js';
+import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
+
+type ExecuteAction = (
+  actionId: string,
+  input: JsonValue,
+  options: { signal: AbortSignal },
+) => Promise<unknown>;
+
+export type DesignEditorMountInput = Readonly<{
+  element: HTMLElement;
+  executeAction: ExecuteAction;
+  signal: AbortSignal;
+  serverId: string;
+  /** The `work/read` result: artifact id, revision, header and the decoded Work. */
+  opened: Readonly<{
+    artifactId: string;
+    revision: ArtifactRevisionV1;
+    title: string;
+    work: DesignWorkV1;
+    media?: ReturnType<typeof decodeDesignPackageV1>;
+    breakpointProjection?: DesignBreakpointProjection;
+    canEdit?: boolean;
+  }>;
+  reopen?(): Promise<DesignEditorMountInput['opened']>;
+  persistPackage?(work: DesignWorkV1): Promise<ArtifactRevisionV1>;
+  chrome: DesignEditorChrome;
+  mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
+  onStatus: (message: string) => void;
+  openShare?(artifactId: string): Promise<void>;
+  openWorkShare?(): Promise<void>;
+  /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
+  watchPresence?: (
+    location: Readonly<{ kind: 'artifact'; artifactId: string }>,
+    listener: (snapshot: DesignPresenceSnapshot) => void,
+    options: { signal: AbortSignal },
+  ) => Promise<{ dispose(): void } | Disposable>;
+  watchDiscussion?(
+    discussionId: string,
+    onInvalidated: () => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
+  /** The viewer's own Account (left out of the room stack). */
+  selfAccountId?: string | null;
+  /** The Session a Details pane belongs to: where Ask agent sends a thread. */
+  sessionId?: string | null;
+  /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
+  canEdit?: boolean;
+  appearance?: 'light' | 'dark';
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onBack'>;
+  applyMix?(work: DesignWorkV1, pinned: Parameters<typeof designMixApplyInput>[1], parts: readonly DesignMixPart[], prompt: string): Promise<void>;
+  onProposalThread?(thread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | null): void;
+  onMixDraft?(parts: readonly DesignMixPart[], prompt: string): void;
+  figmaImport?: Readonly<{
+    projectKey?: string;
+    projectSourceId?: string;
+    onImported(artifactId: string, diagnostics: readonly unknown[]): void | Promise<void>;
+  }>;
+  readOnly?: boolean;
+  /**
+   * A frozen public preview (`design_preview.v1`): drawn read-only and outside the live room, so the mount never joins
+   * presence and never reads the Work's discussions. The page decides it once, from the opened Artifact's kind.
+   */
+  frozenPreview?: boolean;
+}>;
+
+/** The chrome a hosted page picks from its width and target: phones get the touch canvas, Sessions the Details pane. */
+export function designEditorChrome(
+  width: number,
+  target: 'project' | 'session' | 'app',
+): DesignEditorChrome {
+  if (width < 600) return 'touch';
+  return target === 'session' ? 'details' : 'studio';
+}
+
+export function mountDesignEditor(input: DesignEditorMountInput): () => void {
+  const ref = { serverId: input.serverId, artifactId: input.opened.artifactId };
+  const options = { signal: input.signal };
+  let committed: DesignWorkV1 | undefined = input.opened.work;
+  let work = input.opened.work;
+  let revision = input.opened.revision;
+  let media = input.opened.media;
+  let breakpointProjection = input.opened.breakpointProjection;
+  let canEdit = input.opened.canEdit ?? input.canEdit ?? false;
+  let displayBasis: DesignWorkV1 | undefined;
+  let displayWork = work;
+  const imageUrls = new Map<string, string>();
+  const releaseImages = () => {
+    for (const url of imageUrls.values()) URL.revokeObjectURL(url);
+    imageUrls.clear();
+  };
+  const resolveAsset = (id: string) => {
+    const asset = media?.assets.get(id);
+    if (!asset?.mime.startsWith('image/')) return null;
+    const existing = imageUrls.get(id);
+    if (existing) return existing;
+    const url = URL.createObjectURL(new Blob([asset.bytes.slice().buffer], { type: asset.mime }));
+    imageUrls.set(id, url);
+    return url;
+  };
+  const readFonts = () => media?.fontFaces.flatMap(face => {
+    const asset = media?.assets.get(face.assetId);
+    return asset ? [{ ...face, bytes: asset.bytes }] : [];
+  });
+  let fonts = readFonts();
+  let root: Root | null = createRoot(input.element);
+  let pending = Promise.resolve();
+  let writes = 0;
+  const presence = createDesignPresenceStore();
+  const observationLifetime = new AbortController();
+  const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
+  type Discussion = {
+    first: DiscussionOpenedMessageV1;
+    messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
+    throughSeq?: number;
+    projection: ReturnType<typeof projectDesignDiscussionRead>;
+  };
+  const discussions = new Map<string, Discussion>();
+  let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
+  let cursor: string | null = null;
+  let loadingPage = false;
+  const emptyProjection = { comments: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['comments']>,
+    proposals: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['proposals']> };
+  let projected: typeof emptyProjection | undefined = emptyProjection;
+  let projectedWork = work;
+  let projectedBodyVersion = revision.bodyVersion;
+  const discussionDemand = { openThread };
+  const pagedDiscussionDemand = { openThread, loadMore: loadMoreDiscussions };
+
+  function projectDiscussion(discussion: Discussion) {
+    const messages = [...discussion.messages.values()].sort((left, right) => left.row.seq - right.row.seq);
+    discussion.projection = projectDesignDiscussionRead(discussion.first, messages, ref, work, revision);
+    projected = undefined;
+  }
+
+  function addDiscussion(first: DiscussionOpenedMessageV1) {
+    if (discussions.has(first.discussionId)) return;
+    const message = projectDesignDiscussionMessage(first);
+    const discussion: Discussion = { first, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
+    discussions.set(first.discussionId, discussion);
+    projected = undefined;
+  }
+
+  async function loadDiscussions() {
+    if (loadingPage || !root || input.signal.aborted) return;
+    loadingPage = true;
+    try {
+      const page = DiscussionListResultV1Schema.parse(await input.executeAction(DESIGN_ACTION_IDS.commentsList, {
+        ref, ...(cursor === null ? {} : { cursor }),
+      }, { signal: observationSignal }));
+      if (!root || input.signal.aborted || page.serverId !== ref.serverId) return;
+      for (const thread of page.discussions) {
+        const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
+        if (canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage) {
+          addDiscussion(thread.firstMessage);
+        }
+      }
+      cursor = page.nextCursor;
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Design discussions could not be read.');
+    } finally {
+      loadingPage = false;
+      if (root && !input.signal.aborted) render();
+    }
+  }
+
+  function openThread(discussionId: string) {
+    const opened = discussions.get(discussionId);
+    if (!opened) return;
+    const discussion = opened;
+    selectedThread = discussion.first.messageRef;
+    input.onProposalThread?.(selectedThread);
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([observationSignal, lifetime.signal]);
+    const active = () => root && !signal.aborted && discussions.get(discussionId) === discussion;
+    let dispose: (() => void | Promise<void>) | undefined;
+    let reading = false;
+    let invalidated = false;
+
+    async function refresh() {
+      if (!active()) return;
+      if (reading) { invalidated = true; return; }
+      reading = true;
+      let afterSeq = discussion.throughSeq;
+      if (afterSeq !== undefined) {
+        // A decision updates the proposal in place. The host watch does not identify changed rows.
+        for (const { row } of discussion.messages.values()) {
+          if (row.docEditProposalDispositionV1?.state === 'open') afterSeq = Math.min(afterSeq, row.seq - 1);
+        }
+      }
+      let selection: DiscussionReadInputV1 = { discussionId, ...(afterSeq === undefined ? {} : { afterSeq }) };
+      let throughSeq: number | undefined;
+      const messages: DiscussionOpenedMessageV1[] = [];
+      try {
+        for (;;) {
+          const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', selection, { signal }));
+          if (!active() || page.serverId !== ref.serverId || page.discussionId !== discussionId) return;
+          throughSeq ??= page.messageSeq;
+          messages.push(...page.messages);
+          const oldest = page.messages[0]?.seq;
+          const newest = page.messages.at(-1)?.seq;
+          if (afterSeq === undefined && page.hasMoreOlder && oldest !== undefined) {
+            selection = { discussionId, beforeSeq: oldest, throughSeq };
+          } else if (afterSeq !== undefined && newest !== undefined && newest < throughSeq) {
+            selection = { discussionId, afterSeq: newest, throughSeq };
+          } else break;
+        }
+        for (const message of messages) {
+          const present = discussion.messages.get(message.id)?.row;
+          // A lookup started before a local decision can return its earlier open state.
+          if (present?.docEditProposalDispositionV1 && present.docEditProposalDispositionV1.state !== 'open'
+              && message.docEditProposalDispositionV1?.state === 'open') continue;
+          discussion.messages.set(message.id, projectDesignDiscussionMessage(message));
+        }
+        discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
+        if (messages.length) { projectDiscussion(discussion); render(); }
+      } catch (error) {
+        if (active()) input.onStatus(error instanceof Error ? error.message : 'This discussion could not be opened.');
+      } finally {
+        reading = false;
+        if (invalidated) { invalidated = false; void refresh(); }
+      }
+    }
+
+    const finish = (subscription: { dispose(): void | Promise<void> }) => {
+      void Promise.resolve().then(() => subscription.dispose()).catch(error => {
+        if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'This discussion observation could not be closed.');
+      });
+    };
+    if (input.watchDiscussion) {
+      void input.watchDiscussion(discussionId, () => { void refresh(); }, { signal }).then(subscription => {
+        if (active()) dispose = () => finish(subscription);
+        else finish(subscription);
+      }).catch(error => {
+        if (active()) input.onStatus(error instanceof Error ? error.message : 'This discussion could not be watched.');
+      }).then(refresh);
+    } else {
+      void refresh();
+    }
+    return () => { lifetime.abort(); void dispose?.(); };
+  }
+  function loadMoreDiscussions() { if (cursor) void loadDiscussions(); }
+  function resolveThread(discussionId: string) {
+    void input.executeAction('discussion.archive', { discussionId }, options).then(() => {
+      if (!root || input.signal.aborted) return;
+      discussions.delete(discussionId);
+      if (selectedThread?.discussion.discussionId === discussionId) {
+        selectedThread = undefined;
+        input.onProposalThread?.(null);
+      }
+      projected = undefined;
+      render();
+    }).catch(error => input.onStatus(error instanceof Error ? error.message : 'The discussion could not be resolved.'));
+  }
+
+  let disposePresence: (() => void) | null = null;
+  if (input.watchPresence && !input.frozenPreview) {
+    void input.watchPresence({ kind: 'artifact', artifactId: ref.artifactId }, (snapshot) => {
+      if (root && !input.signal.aborted) presence.set(designPresenceViewers(snapshot, input.selfAccountId ?? null));
+    }, { signal: observationSignal }).then((subscription) => {
+      const dispose = () => ('dispose' in subscription ? subscription.dispose() : (subscription as Disposable)[Symbol.dispose]());
+      if (!root) dispose();
+      else disposePresence = dispose;
+    }, (error: unknown) => {
+      if (root && !observationSignal.aborted) input.onStatus(error instanceof Error ? error.message : 'Who is here could not be shown.');
+    });
+  }
+
+  /** A layer of a frame, pinned to the exact revision it was seen at (`CanvasNodeRefV1`). */
+  function nodeRef(target: Readonly<{ frameId: string; nodeId: string }>) {
+    const frame = work.frames[target.frameId];
+    return {
+      v: 1, ref, baseRevision: revision, frameId: target.frameId, frameRevision: frame?.frameRevision ?? 1, nodeId: target.nodeId,
+      ...(frame?.viewportId ? { viewportId: frame.viewportId } : {}), ...(frame?.modeId ? { modeId: frame.modeId } : {}),
+    };
+  }
+  function applyPostedMessage(result: unknown) {
+    const post = DiscussionPostResultV1Schema.parse(result);
+    if (post.serverId !== ref.serverId) return;
+    const discussion = discussions.get(post.message.discussionId);
+    if (!discussion) return;
+    discussion.messages.set(post.message.id, projectDesignDiscussionMessage(post.message));
+    // Only extend a covered window when the acknowledgement is the next sequence.
+    if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
+    projectDiscussion(discussion);
+  }
+  function comment(actionId: string, target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown, extra: Record<string, JsonValue>) {
+    const content = { v: 1, parts: [{ t: 'text', text }] };
+    void input.executeAction(actionId, {
+      target: nodeRef(target), localId: globalThis.crypto.randomUUID(), content, ...(parent ? { parentMessageRef: parent as JsonValue } : {}), ...extra,
+    } as unknown as JsonValue, options).then(result => {
+      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+      if (parent) applyPostedMessage(result);
+      else {
+        const created = DiscussionCreateResultV1Schema.parse(result);
+        if (created.serverId === ref.serverId) addDiscussion(created.firstMessage);
+      }
+      input.onStatus('');
+      render();
+    }).catch((error: unknown) => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment was not posted.');
+    });
+  }
+  function mix(parts: readonly DesignMixPart[], prompt: string) {
+    const pinned = { ref, revision };
+    if (input.applyMix) {
+      void input.applyMix(work, pinned, parts, prompt).catch(error => input.onStatus(error instanceof Error ? error.message : 'The Design mix could not be applied.'));
+      return;
+    }
+    const applied = designMixApplyInput(work, pinned, parts, prompt, {
+      ...(selectedThread ? { proposal: { parentMessageRef: selectedThread, localId: globalThis.crypto.randomUUID() } } : {}),
+    });
+    if (!applied) {
+      input.onStatus('Pick parts from at least two variants to mix them.');
+      return;
+    }
+    enqueue(async () => {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.mixApply, applied as unknown as JsonValue, options);
+      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+      if (isRecord(result) && result.kind === 'proposed') {
+        applyPostedMessage(result.result);
+        input.onStatus('The mix was proposed in the Design discussion.');
+      } else await reopen();
+    });
+  }
+
+  function decideProposal(proposalRef: unknown, decision: 'accept' | 'decline') {
+    const action = CanvasEditDecisionInputV1Schema.parse(decision === 'accept' ? { decision, proposalRef, expectedRevision: revision } : { decision, proposalRef });
+    async function applyDecision() {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.proposalsDecide, action, options);
+      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+      const { proposalRef, docEditProposalDispositionV1 } = DocEditDecisionResultV1Schema.parse(result);
+      const discussion = discussions.get(proposalRef.discussion.discussionId);
+      const message = discussion?.messages.get(proposalRef.messageId);
+      if (!discussion || !message) return docEditProposalDispositionV1;
+      discussion.messages.set(message.row.id, { ...message, row: { ...message.row, docEditProposalDispositionV1 } });
+      projectDiscussion(discussion);
+      return docEditProposalDispositionV1;
+    }
+    if (decision === 'accept') enqueue(async () => {
+      const disposition = await applyDecision();
+      if (disposition?.state === 'accepted') await reopen();
+    });
+    else void applyDecision().then(disposition => { if (disposition) render(); }).catch(error => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The proposal could not be decided.');
+    });
+  }
+
+  async function publishPreview() {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision: revision }, options);
+    if (isPluginActionApprovalRequestCreated(result)) return;
+    if (!isRecord(result) || !isRecord(result.ref) || result.ref.serverId !== ref.serverId || typeof result.ref.artifactId !== 'string'
+      || result.ref.artifactId === ref.artifactId) throw new Error('The frozen Design preview could not be published.');
+    if (root && !input.signal.aborted) await input.openShare?.(result.ref.artifactId);
+  }
+
+  let shareChooser: HTMLDialogElement | undefined;
+  function share() {
+    const report = (operation: () => Promise<void>) => {
+      void operation().catch(error => {
+        if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Sharing could not be opened.');
+      });
+    };
+    if (!input.openWorkShare || !input.openShare) {
+      report(input.openWorkShare ?? publishPreview);
+      return;
+    }
+    if (shareChooser?.open) return;
+    const chooser = document.createElement('dialog');
+    shareChooser = chooser;
+    chooser.setAttribute('aria-label', 'Share Design');
+    function choice(label: string, operation?: () => Promise<void>) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.onclick = () => {
+        chooser.close();
+        if (operation) report(operation);
+      };
+      chooser.append(button);
+    }
+    choice('Share Work', input.openWorkShare);
+    choice('Publish frozen preview', publishPreview);
+    choice('Cancel');
+    chooser.addEventListener('close', () => { chooser.remove(); shareChooser = undefined; }, { once: true });
+    input.element.append(chooser);
+    chooser.showModal();
+  }
+
+  async function createPage(snapshot: DesignWorkV1) {
+    const pageId = globalThis.crypto.randomUUID();
+    const result = await input.executeAction(DESIGN_ACTION_IDS.pages, {
+      ref, expectedRevision: revision, roots: [...snapshot.roots, pageId],
+      nodes: { ...snapshot.nodes, [pageId]: { kind: 'screen', title: `Page ${snapshot.roots.length + 1}`, children: [] } },
+    }, options);
+    revision = readRevision(result);
+    return pageId;
+  }
+
+  function createFrame(pageId: string | null) {
+    enqueue(async snapshot => {
+      const parentId = pageId ?? await createPage(snapshot);
+      const frameId = globalThis.crypto.randomUUID();
+      await input.executeAction(DESIGN_ACTION_IDS.frame, {
+        ref, expectedRevision: revision, frame: { frameId, layerTree: { roots: [], nodes: {} }, stylesheet: '', styles: {} },
+        title: `Frame ${Object.keys(snapshot.frames).length + 1}`, parentId,
+      }, options);
+      await reopen();
+    });
+  }
+
+  function addViewport() {
+    enqueue(async snapshot => {
+      // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
+      const viewports = designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] });
+      await input.executeAction(DESIGN_ACTION_IDS.viewports, { ref, expectedRevision: revision, viewports }, options);
+      await reopen();
+    });
+  }
+
+  function present(placements: readonly DesignFramePlacement[], modeId: string | null) {
+    if (!input.mountedRender || !root || input.signal.aborted || writes > 0 || !committed) return;
+    const snapshot = committed;
+    input.mountedRender.publish(snapshot, placements.flatMap(({ frameId, viewport }) => {
+      const frame = snapshot.frames[frameId];
+      return frame ? [{ ref, revision, frameId, frameRevision: frame.frameRevision, viewportId: viewport.id,
+        modeId: modeId ?? DEFAULT_DESIGN_RENDER_MODE }] : [];
+    }), media && fonts ? { resolveAsset, fonts, assets: media.assets, fontFaces: media.fontFaces } : undefined, breakpointProjection);
+  }
+
+  async function importFigma(file: File) {
+    const placement = input.figmaImport;
+    if (!placement) return;
+    try {
+      input.onStatus('Importing Figma…');
+      const source: JsonValue = file.name.toLowerCase().endsWith('.fig')
+        ? { kind: 'fig-file', base64: encodeBase64(new Uint8Array(await file.arrayBuffer())) }
+        : { kind: 'figma-rest-json', text: await file.text() };
+      input.signal.throwIfAborted();
+      const { projectKey, projectSourceId } = placement;
+      const result = await input.executeAction(DESIGN_ACTION_IDS.importFigma, { source,
+        ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}),
+      }, options);
+      input.signal.throwIfAborted();
+      if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics)) {
+        throw new Error('The imported Design work could not be opened.');
+      }
+      await placement.onImported(result.artifactId, result.diagnostics);
+    } catch (error) {
+      if (!input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The Figma file could not be imported.');
+    }
+  }
+
+  const readCode: Parameters<typeof DesignCanvasEditor>[0]['readCode'] = async (frameId, format, modeId, viewportId, nodeId) => {
+    const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
+    const result = await input.executeAction(
+      frameFormat ? DESIGN_ACTION_IDS.exportCode : DESIGN_ACTION_IDS.exportTokens,
+      {
+        ref, format, ...(input.readOnly ? { revision } : {}),
+        ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}) } : {}),
+      },
+      options,
+    );
+    if (!isRecord(result) || typeof result.code !== 'string') throw new Error('The export could not be generated.');
+    return result.code;
+  };
+
+  function render() {
+    if (displayBasis !== work) {
+      displayBasis = work;
+      displayWork = designWorkWithEffectiveViewports(work, breakpointProjection);
+    }
+    if (!projected) {
+      const projection = Array.from(discussions.values(), discussion => discussion.projection);
+      projected = { comments: projection.flatMap(item => item.thread ? [item.thread] : []), proposals: projection.flatMap(item => item.proposals) };
+    }
+    const body = (
+      <DesignDiscussionDemand.Provider value={cursor && !loadingPage ? pagedDiscussionDemand : discussionDemand}>
+        <DesignMixDraftObserver.Provider value={input.onMixDraft ?? null}>
+          <DesignCanvasEditor
+            work={displayWork}
+            {...input.editorOptions}
+            {...(input.appearance ? { appearance: input.appearance } : {})}
+            title={input.opened.title}
+            chrome={input.chrome}
+            preferences={safeLocalStorage()}
+            resolveAsset={resolveAsset}
+            fonts={fonts}
+            {...(input.mountedRender ? { onPresentedFrames: present } : {})}
+            onEdit={(frameId, operations) => edit(frameId, operations)}
+            readCode={readCode}
+            {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
+            exportRevision={revision.bodyVersion}
+            {...(input.frozenPreview ? { frozenPreview: { revision: revision.bodyVersion } } : {})}
+            comments={projected.comments}
+            proposals={projected.proposals}
+            {...(input.openShare || input.openWorkShare ? { onShare: share } : {})}
+            canEdit={canEdit && !input.readOnly}
+            {...(canEdit && !input.readOnly ? {
+              onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
+                decideProposal(proposal.ref, decision),
+              onCreatePage: () => enqueue(async snapshot => { await createPage(snapshot); await reopen(); }),
+              onCreateFrame: createFrame,
+              onAddViewport: addViewport,
+              onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async () => {
+                await input.executeAction(DESIGN_ACTION_IDS.setTokens, { ref, expectedRevision: revision, modeId, tokens: { ...tokens } }, options);
+                await reopen();
+              }),
+            } : {})}
+            onResolveThread={resolveThread}
+            onComment={(target, text, parent) => comment(DESIGN_ACTION_IDS.commentsReply, target, text, parent, {})}
+            {...(input.sessionId ? { onAskAgent: (target: { frameId: string; nodeId: string }, text: string, parent: unknown) => {
+              if (parent) comment(DESIGN_ACTION_IDS.commentsAskAgent, target, text || 'Please look at this.', parent, { sessionId: input.sessionId! });
+            } } : {})}
+            onMix={mix}
+          />
+        </DesignMixDraftObserver.Provider>
+      </DesignDiscussionDemand.Provider>
+    );
+    root?.render(<DesignPresenceSource.Provider value={presence}>{body}</DesignPresenceSource.Provider>);
+  }
+
+  function readRevision(result: unknown) {
+    return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
+  }
+
+  async function reopen(error?: unknown) {
+    committed = undefined;
+    if (!root || input.signal.aborted) return;
+    if (error)
+      input.onStatus(
+        error instanceof Error ? error.message : 'The edit was not saved.',
+      );
+    if (input.reopen) {
+      const opened = await input.reopen();
+      if (!root || input.signal.aborted) return;
+      committed = opened.work;
+      revision = opened.revision;
+      media = opened.media;
+      breakpointProjection = opened.breakpointProjection;
+      displayBasis = undefined;
+      canEdit = opened.canEdit ?? canEdit;
+      releaseImages();
+      fonts = readFonts();
+      return;
+    }
+    const result = await input.executeAction(
+      DESIGN_ACTION_IDS.read,
+      { ref },
+      options,
+    );
+    if (!isRecord(result)) return;
+    const snapshot = DesignWorkV1Schema.parse(result.work);
+    revision = readRevision(result);
+    committed = snapshot;
+  }
+
+  function enqueue(write: (snapshot: DesignWorkV1) => Promise<void>) {
+    input.mountedRender?.retire();
+    writes++;
+    pending = pending.then(async () => {
+      if (!root || input.signal.aborted) return;
+      if (!committed) await reopen();
+      if (committed) await write(committed);
+    }).catch(reopen).catch(error => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The work could not be reopened.');
+    }).finally(() => {
+      writes--;
+      if (writes === 0 && committed) {
+        work = committed;
+        if (projectedWork !== work || projectedBodyVersion !== revision.bodyVersion) {
+          projectedWork = work;
+          projectedBodyVersion = revision.bodyVersion;
+          for (const discussion of discussions.values()) projectDiscussion(discussion);
+        }
+        render();
+      }
+    });
+  }
+
+  function edit(frameId: string, operations: DesignLayerEditV1[]) {
+    const frame = work.frames[frameId];
+    if (!frame || input.readOnly || !canEdit) return;
+    const draftBasis = work;
+    const draftVersion = revision.bodyVersion + 1;
+    let local: DesignWorkV1;
+    try {
+      local = editDesignWorkLayers(draftBasis, frameId, operations, draftVersion).work;
+    } catch (error) {
+      input.onStatus(error instanceof Error ? error.message : 'The edit is invalid.');
+      return;
+    }
+    enqueue(async snapshot => {
+      const current = snapshot.frames[frameId];
+      if (!current) return reopen();
+      if (media && input.persistPackage) {
+        if (current.frameRevision !== frame.frameRevision) return reopen();
+        const next = editDesignWorkLayers(snapshot, frameId, operations, revision.bodyVersion + 1).work;
+        revision = await input.persistPackage(next);
+        committed = next;
+        if (root && !input.signal.aborted) input.onStatus('');
+        return;
+      }
+      const result = await input.executeAction(
+        DESIGN_ACTION_IDS.edit,
+        {
+          ref,
+          expectedRevision: revision,
+          frameId,
+          expectedFrameRevision: frame.frameRevision,
+          mutationId: globalThis.crypto.randomUUID(),
+          operations: operations as unknown as JsonValue,
+        },
+        options,
+      );
+      if (!isRecord(result) || result.rebased !== false || typeof result.frameRevision !== 'number') return reopen();
+      const nextRevision = readRevision(result);
+      committed = snapshot === draftBasis && nextRevision.bodyVersion === draftVersion
+        ? local
+        : editDesignWorkLayers(snapshot, frameId, operations, nextRevision.bodyVersion).work;
+      revision = nextRevision;
+      if (root && !input.signal.aborted) input.onStatus('');
+    });
+    work = local;
+    render();
+  }
+
+  render();
+  if (!input.frozenPreview) void loadDiscussions();
+  return () => {
+    observationLifetime.abort();
+    disposePresence?.();
+    disposePresence = null;
+    input.mountedRender?.retire();
+    root?.unmount();
+    root = null;
+    shareChooser?.remove();
+    releaseImages();
+  };
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}

@@ -15,6 +15,7 @@ import { createSidecarCdpBrowserContextSource } from "@/daemon/browser/context/c
 import { createBrowserContextDiagnosticsSummarySource, type BrowserContextDiagnosticsSummarySource } from "@/daemon/browser/context/diagnostics/summary";
 import { createSidecarCdpDiagnosticsRuntime } from "@/daemon/browser/sidecar/diagnostics/runtime";
 import { createTransferPathAllowanceRegistry } from "@/transfers/targets/createTransferPathAllowanceRegistry";
+import { createSessionImageMediaWriter } from "@/session/media/createSessionImageMediaWriter";
 import { createBrowserAutomationDaemonService, type BrowserAutomationDaemonService } from "@/daemon/browser/automation/service";
 import { createBrowserAutomationRuntimeProvisioner } from "@/daemon/browser/sidecar/provisioning";
 import type { ProvisionBrowserAutomationRuntime } from "@/daemon/browser/actions/runtimeActionExecutor";
@@ -33,7 +34,8 @@ import { registerBrowserLiveCapture } from "@/daemon/browser/capture/registratio
 import { createDesktopBrowserRecordingNativeViewCaptureTransport, type DesktopBrowserRecordingFrameCaptureInvoke } from "@/daemon/browser/recording/adapters/nativeViewTransport";
 import { createReverseDesktopBrowserRecordingNativeViewCaptureInvoke } from "@/daemon/browser/recording/adapters/reverseCaptureInvoke";
 import { createDesktopReverseBrowserRecordingCaptureUiCall } from "@/daemon/browser/recording/reverseChannel/desktopReverseCaptureUiCall";
-import { createBrowserAutomationReverseDispatcher } from "@/daemon/browser/automation/reverseDispatch";
+import { createBrowserAutomationReverseDispatcher, createMountedRenderReverseDispatcher } from "@/daemon/browser/automation/reverseDispatch";
+import { createDaemonDesignRenderRoute, type DaemonDesignRenderRoute } from "@/daemon/browser/sidecar/designRenderRoute";
 import type { BrowserUiAutomationRouteOwner } from "@/daemon/runtimeActionExecutor";
 import type { BrowserRecordingRoutes } from "@/daemon/browser/recording/routes";
 import type { BrowserProfileStore } from "@/daemon/browser/profiles/store";
@@ -68,6 +70,7 @@ export function createBrowserRoutePublication({
   params: Readonly<{
 readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
 machineId: string;
+serverId?: string;
 credentials: StoredCredentials;
 serverBaseUrl: string;
 currentMachineHost?: string | null;
@@ -125,6 +128,7 @@ setBrowserDiagnosticsActionRoutesProvider?: (
 setBrowserRecordingRoutesProvider?: (
       provider: (() => BrowserRecordingRoutes | null) | null,
     ) => void;
+setDesignRenderRouteProvider?: (provider: (() => DaemonDesignRenderRoute | null) | null) => void;
 setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRuntime['attachToComposer'] | undefined) => void;
 }>;
   resolveServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
@@ -204,6 +208,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   let disposeBrowserSidecarControlAdapter: (() => void | Promise<void>) | null =
     null;
   let stopBrowserSidecarSession: ((browserSessionId: string) => Promise<void>) | undefined;
+  let renderFiniteBatch: Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>['renderFiniteBatch'];
   let browserProfilePasskeys: ReturnType<typeof createBrowserProfilePasskeyAuthenticator> | null = null;
   let browserSidecarDiagnosticsRuntime: ReturnType<typeof createSidecarCdpDiagnosticsRuntime> | null = null;
   let browserControlRoutes: BrowserDaemonControlRoutes | null = null;
@@ -352,6 +357,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           disposeBrowserSidecarControlAdapter =
             browserSidecarControlAdapterResult.dispose ?? null;
           stopBrowserSidecarSession = browserSidecarControlAdapterResult.stopSession;
+          renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
           if (browserControlBroker.hasExecutableAdapters()) {
             if (browserSidecarControlAdapterResult.contextCapture) {
               browserProfilePasskeys = createBrowserProfilePasskeyAuthenticator({
@@ -782,7 +788,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     purgeForSessionDeleted: purgeBrowserStorageForSessionDeleted,
     purgeForLogout: purgeBrowserStorageForLogout,
   });
-  const publishBrowserAutomationRuntimeProvisioner = (): void => {
   // Install-on-first-automation-attempt (user ruling, 2026-08-23). Startup deliberately does NOT
   // fetch the ~150MB managed Chromium; the provisioner is
   // published so the FIRST `browser.automation.*` dispatch that finds no route can start the
@@ -799,9 +804,35 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         );
       },
     });
-  runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
-    () => browserAutomationRuntimeProvisioner.provision,
-  );
+  const designRenderRoute = createDaemonDesignRenderRoute({
+    credentials: params.credentials, serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverBaseUrl,
+    readSessionAccountId,
+    sessionImages: createSessionImageMediaWriter({ workingDirectory: configuration.happyHomeDir, storage: 'daemon',
+      pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+    reverse: createMountedRenderReverseDispatcher({ getMachineClient: params.getApiMachineForSessions }),
+    async render(frames, signal) {
+      const unavailable = { ok: false, errorCode: 'design_renderer_unavailable' } as const;
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      await browserDaemonFeatureGate.refresh();
+      if (!browserDaemonFeatureGate.isEnabled('browser.sidecar')) return unavailable;
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      if (!renderFiniteBatch) {
+        const outcome = await browserAutomationRuntimeProvisioner.provision();
+        if (outcome === 'failed') return { ok: false, errorCode: 'browser_runtime_provisioning_failed' };
+      }
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      return renderFiniteBatch?.(frames, { signal: AbortSignal.any([signal, shutdownSignal]) }) ?? unavailable;
+    },
+  });
+  const publishBrowserAutomationRuntimeProvisioner = (): void => {
+    runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
+      () => browserAutomationRuntimeProvisioner.provision,
+    );
+    runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(() =>
+      controlRuntimeResourcesDisposed || shutdownSignal.aborted ? null : designRenderRoute);
   };
   const retire = (): void => { controlRuntimeResourcesDisposed = true; };
   const dispose = async (): Promise<void> => {
@@ -825,6 +856,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       null,
     );
     runtimeActionRouteProviderTarget.setBrowserUiAutomationProvider?.(null);
+    runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(null);
     if (browserDiagnosticsActionRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDiagnosticsActionRoutesProvider?.(
         null,

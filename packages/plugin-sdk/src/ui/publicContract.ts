@@ -1,4 +1,6 @@
 import type { PluginUiResourceSubscriptionEventV1 as ProtocolPluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginHostedWebBridgeMessageKindV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedWeb';
+import type { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import type { ResourceContent } from '@happier-dev/cli-common/plugins/ui';
 import type { InboxItemAttentionTypeV1 as DtoInboxItemAttentionTypeV1, PluginUiToneV1 as DtoPluginUiToneV1, PluginUiAttachmentToneV1 as DtoPluginUiAttachmentToneV1, PluginUiIconTokenV1 as DtoPluginUiIconTokenV1 } from '../actions/dtos/actionDeclarativeNodeDto.generated.js';
 export type { PluginUiPageNavigationV1, PluginUiPageNavigationItemV1, PluginUiPageNavigationProjectionV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -362,7 +364,7 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
         | { kind: 'exactTarget'; serverId: string; machineId: string; directory?: string }
         | { kind: 'currentTarget'; directory: string };
     directoryIntent?: SessionServerStartSpawnDraftV1['directory'];
-    candidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    projectQuery?: ProtocolPluginUiOpenNewSessionRequestV1['projectQuery'];
     attachments?: readonly {
         attachmentLocalId: string;
         value: ComposerAttachmentAuthorValueV1;
@@ -528,7 +530,7 @@ export type PluginHostedWebBridgeEnvelopeV1 = {
     version: 1;
     identity: PluginUiHostApiWireIdentityV1;
     sequence: number;
-    kind: 'ready' | 'error' | 'heightChanged' | 'hostApi' | 'openExternal' | 'accountData';
+    kind: Exclude<PluginHostedWebBridgeMessageKindV1, typeof PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1>;
     payload: PluginUiJsonValueV1;
 };
 
@@ -552,7 +554,7 @@ export type PluginHostedWebContributionV1 = {
         routeMode: 'hostOrigin' | 'pathFallback';
     };
     bridge: {
-        allowedMessages: Array<'ready' | 'error' | 'heightChanged' | 'hostApi' | 'accountData'>;
+        allowedMessages: Array<Exclude<PluginHostedWebBridgeEnvelopeV1['kind'], 'openExternal'>>;
     };
     display: {
         titleKey: string;
@@ -631,6 +633,7 @@ export type PluginUiRendererV2 =
         kind: 'hostedWeb';
         source: { kind: 'artifact'; artifact: string };
         requiredHostMethods?: PluginUiHostMethodV1[];
+        mountedRender?: true;
     }
     | {
         id: string;

@@ -215,6 +215,10 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
           showEmptyState={readWebStoreExtensionId(state.query) === null} />
         : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={null}
           showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
+    case 'designSystem':
+      if (state.lists.designSystem) return frame(<RegistryDirectory kind="designSystem" list={{ ...state.lists.designSystem,
+        items: state.lists.designSystem.items.filter(item => visible.has(item)) }} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      break;
     case 'starter':
       if (state.lists.starter) return frame(<RegistryDirectory kind="starter" addLabel={t('capabilities.store.startProject')} list={{ ...state.lists.starter, curation: [...props.curation, ...state.lists.starter.curation],
           sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.starter.sourceFailures],
@@ -792,7 +796,7 @@ export function useSourceTitle(): (sourceId: string) => string {
 
 function RegistryDirectory(
   props: Readonly<{
-    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill';
+    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill' | 'designSystem';
     /** The row + verb when it is not Add (Starters: Start a project). */
     addLabel?: string;
     list: RegistryList;
@@ -810,7 +814,7 @@ function RegistryDirectory(
   const { sources, sourceTitle } = useSourceCatalog();
   const curated = React.useMemo(() => ({ items: props.list.items, curation: props.list.curation, sources,
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
-  const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded, add);
+  const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded, props.kind === 'designSystem' ? undefined : add);
   const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing ? props.onSeeSource : undefined);
   const groupAction = React.useCallback((groupKey: string): CollectionGroupAction | null => {
     const category = !props.query.trim() ? groups.find(group => group.key === groupKey)?.category : undefined;

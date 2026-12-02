@@ -283,8 +283,10 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
 
     async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
+        if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
+        // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
         const createTargetResult = await sendCommand({
-            ...scope,
+            deadlineMs: scope.deadlineMs,
             method: 'Target.createTarget',
             params: { url: pageInput.url, ...(!pageInput.focus ? { background: true } : {}) },
         });
@@ -293,25 +295,34 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             throw privateError('cdp_malformed_response');
         }
 
-        const attachResult = await sendCommand({
-            ...scope,
-            method: 'Target.attachToTarget',
-            params: { targetId, flatten: true },
-        });
-        const sessionId = readStringField(attachResult, 'sessionId');
-        if (!sessionId) {
-            throw privateError('cdp_malformed_response');
-        }
-
-        if (pageInput.focus) {
-            await sendCommand({
+        try {
+            const attachResult = await sendCommand({
                 ...scope,
-                method: 'Target.activateTarget',
-                params: { targetId },
+                method: 'Target.attachToTarget',
+                params: { targetId, flatten: true },
             });
-        }
+            const sessionId = readStringField(attachResult, 'sessionId');
+            if (!sessionId) {
+                throw privateError('cdp_malformed_response');
+            }
 
-        return { targetId, sessionId };
+            if (pageInput.focus) {
+                await sendCommand({
+                    ...scope,
+                    method: 'Target.activateTarget',
+                    params: { targetId },
+                });
+            }
+            if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('unknown');
+            return { targetId, sessionId };
+        } catch (error) {
+            try {
+                await sendCommand({ method: 'Target.closeTarget', params: { targetId } });
+            } catch {
+                // Preserve the open failure if the transport also fails to close the target.
+            }
+            throw error;
+        }
     }
 
     return {

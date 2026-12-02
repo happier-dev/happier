@@ -40,6 +40,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         requiredReadOnly?: true;
         readObservation?: DispatchPluginSurfaceActionInput['readObservation'];
         sessionAddress?: ActionExecutionOptions['sessionAddress'];
+        artifactBinaryTransfer?: ActionExecutionOptions['artifactBinaryTransfer'];
         machineAvailability?: ActionExecutionOptions['machineAvailability'];
         isCurrent(): boolean;
     }>): Promise<JsonValue>;
@@ -76,6 +77,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             ...(sourceRetirement ? [sourceCancellation.signal] : [])]);
         try { return await input.execute(action, value, { signal: cancellation.signal, isCurrent,
             machineAvailability: options?.machineAvailability,
+            ...(options?.artifactBinaryTransfer ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
             ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }) }); }
         finally { sourceRetirement?.dispose(); cancellation.dispose(); }
     }) as PluginAccountActionContext['services']['actions']['execute'];

@@ -640,6 +640,7 @@ function addableFormats(kind: RegistryKindV1): readonly RegistryFormatV1[] {
       'mcp-registry',
       'acp-registry',
       'happier-catalog',
+      'design-md',
     ] as const
   ).filter((format) => REGISTRY_FORMAT_KINDS_V1[format].includes(kind));
 }
@@ -730,7 +731,7 @@ function RegistryAddForm(
     const timer = setTimeout(() => {
       setDetection({ state: 'checking', url });
       mutations
-        .detect({ url })
+        .detect({ url, ...(props.kind === 'designSystem' ? { kind: props.kind } : {}) })
         .then((result) => {
           if (!current) return;
           setDetection({ state: 'done', url, detected: result.detected });

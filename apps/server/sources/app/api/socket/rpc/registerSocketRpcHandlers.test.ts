@@ -28,6 +28,7 @@ import { Server, type Socket } from "socket.io";
 import { watchSessionScopedMachineAccess } from "../sessionScopedBinding";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { mountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { createSha256SecretDigest } from "@/app/auth/secretDigest";
 import { auth } from "@/app/auth/auth";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -1438,7 +1439,12 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD])('routes %s through the existing authenticated Machine owner', async rpcMethod => {
+    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, mountedRenderMethodV1({
+        requesterAccountId: 'user-1', target: {
+            ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 },
+            frameId: 'frame', frameRevision: 3, viewportId: 'phone', modeId: 'light',
+        },
+    })])('routes %s through the existing authenticated Machine owner', async rpcMethod => {
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installed-machine-1' });
         const method = `machine-1:${rpcMethod}`;
         const effects: string[] = [];

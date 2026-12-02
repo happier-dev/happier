@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { attachSessionHumanPresenceSocket, registerDiscussionHumanPresence, registerSessionPendingMessageEdit, reportDiscussionTypingEdit, reportSessionTypingEdit, stopDiscussionTyping, stopSessionTyping, type SessionHumanPresenceSocketTransport } from './sessionHumanPresenceRuntime';
+import { attachSessionHumanPresenceSocket, registerDiscussionHumanPresence, registerSessionPendingMessageEdit, reportDiscussionTypingEdit, reportSessionTypingEdit, stopDiscussionTyping, stopSessionTyping, watchArtifactHumanPresence, type SessionHumanPresenceSocketTransport } from './sessionHumanPresenceRuntime';
 import { SessionHumanPresenceVisibleReplaceV1Schema, SessionHumanPresenceTypingSetV1Schema } from '@happier-dev/protocol/sessions';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
@@ -51,6 +51,9 @@ function transport() {
                 ...('locations' in (payload as object)
                     ? { admittedLocations: (payload as { locations: unknown[] }).locations }
                     : {}),
+                ...('artifactLocations' in (payload as object)
+                    ? { admittedArtifactLocations: (payload as { artifactLocations: unknown[] }).artifactLocations }
+                    : {}),
                 ...('pendingMessageEdits' in (payload as object)
                     ? { admittedPendingMessageEdits: (payload as { pendingMessageEdits: unknown[] }).pendingMessageEdits }
                     : {}),
@@ -90,6 +93,45 @@ beforeAll(() => {
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); Object.defineProperty(AppState, 'currentState', {value:'active', configurable:true}); hostChanged?.(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 describe('human presence runtime', () => {
+    it('shares one Artifact declaration without idle traffic and retires withdrawn watches', async () => {
+        const home = (await scopeHomes(['artifact-watch'])).get('artifact-watch')!;
+        const { socket, sent } = transport();
+        cleanup.push(attachSessionHumanPresenceSocket({ serverId: home.serverId, accountId: 'self', transport: socket }));
+        await settle();
+        const listener = vi.fn();
+        const location = { kind: 'artifact' as const, artifactId: 'work' };
+        const release = watchArtifactHumanPresence(location, home.getLifetime(), listener);
+        const releaseSecond = watchArtifactHumanPresence(location, home.getLifetime(), vi.fn());
+        cleanup.push(release, releaseSecond);
+        await settle();
+        expect(sent.slice(1).map(([, payload]) => payload)).toEqual([{ v: 1, sessionIds: [], artifactLocations: [location] }]);
+        const snapshot = { v: 1, state: 'active', artifactId: 'work', observedAt: 1, viewers: [] };
+        socket.snapshot({ ...snapshot, artifactId: 'other' });
+        socket.snapshot(snapshot);
+        expect(listener.mock.calls).toEqual([[null], [snapshot]]);
+        vi.useFakeTimers();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(sent).toHaveLength(2);
+        const withdrawal = { ...snapshot, state: 'withdrawn', observedAt: 2 };
+        socket.snapshot(withdrawal);
+        socket.change(false);
+        socket.change(true);
+        await settle();
+        expect(listener).toHaveBeenLastCalledWith(withdrawal);
+        expect(sent.at(-1)?.[1]).toEqual({ v: 1, sessionIds: [] });
+        const reopened = vi.fn();
+        const releaseReopened = watchArtifactHumanPresence(location, home.getLifetime(), reopened);
+        cleanup.push(releaseReopened);
+        await settle();
+        expect(sent.at(-1)?.[1]).toEqual({ v: 1, sessionIds: [], artifactLocations: [location] });
+        release();
+        releaseSecond();
+        socket.snapshot(snapshot);
+        expect(reopened).toHaveBeenLastCalledWith(snapshot);
+        releaseReopened();
+        await settle();
+        expect(sent.at(-1)?.[1]).toEqual({ v: 1, sessionIds: [] });
+    });
     it('keeps an admitted edit on the socket lifetime while hidden, redeclares on reconnect and releases without renewal', async () => {
         const home = (await scopeHomes(['pending-edit'])).get('pending-edit')!;
         const target = { serverId: home.serverId, sessionId: 's' };

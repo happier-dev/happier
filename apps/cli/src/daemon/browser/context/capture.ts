@@ -61,7 +61,7 @@ export type BrowserContextSourcePageResult =
   | BrowserContextSourceFailure;
 
 export type BrowserContextSourceScreenshotResult =
-  | Readonly<{ ok: true; profileId?: string; media: BrowserScreenshotMediaReferenceV1; viewport?: Readonly<{ width: number; height: number }> }>
+  | Readonly<{ ok: true; profileId?: string; media: BrowserScreenshotMediaReferenceV1; viewport?: Readonly<{ width: number; height: number }>; designStyles?: BrowserScreenshotDesignStylesV1 }>
   | BrowserContextSourceFailure;
 
 export type BrowserContextSourceSummaryResult =
@@ -108,7 +108,7 @@ export type BrowserContextSource = Readonly<{
     Readonly<{ ok: true; privacyState: BrowserContextPrivacyState | null }> | BrowserContextSourceFailure
   >;
   capturePage(target: BrowserContextSourceTargetRef): Promise<BrowserContextSourcePageResult>;
-  captureScreenshot(target: BrowserContextSourceTargetRef): Promise<BrowserContextSourceScreenshotResult>;
+  captureScreenshot(target: BrowserContextSourceTargetRef & Readonly<{ includeDesignStyles?: boolean }>): Promise<BrowserContextSourceScreenshotResult>;
   captureSummary(
     target: BrowserContextSourceTargetRef & Readonly<{ kind: SidecarSummaryContextKind }>,
   ): Promise<BrowserContextSourceSummaryResult>;
@@ -149,7 +149,7 @@ export type BrowserContextSnapshotCaptureResult =
 
 export type BrowserContextCaptureService = Readonly<{
   capturePage(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
-  captureScreenshot(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
+  captureScreenshot(request: BrowserContextCaptureRequest & Readonly<{ includeDesignStyles?: boolean }>): Promise<BrowserContextCaptureResult>;
   captureSummary(request: BrowserContextSummaryCaptureRequest): Promise<BrowserContextCaptureResult>;
   captureSelectedElement(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
   /** BA-2: combined rich agent snapshot (AX tree + interactive elements + text + console + screenshot). */
@@ -340,7 +340,8 @@ export function createBrowserContextCaptureService(input: Readonly<{
           lifecycleState: denial.lifecycleState, disabledReason: denial.disabledReason,
         }) };
       }
-      const capture = await input.source.captureScreenshot(targetRef(request));
+      const capture = await input.source.captureScreenshot({ ...targetRef(request),
+        ...(request.includeDesignStyles ? { includeDesignStyles: true } : {}) });
       if (!capture.ok) {
         return unavailableSummary(request, 'browserDomSnapshotSummary', capture);
       }
@@ -356,6 +357,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
         capturedAtMs: now(),
         navigationGeneration: request.navigationGeneration,
         media: capture.media,
+        ...(capture.designStyles ? { designStyles: capture.designStyles } : {}),
         ...(capture.viewport ? { viewport: capture.viewport } : {}),
       });
       return { status: 'captured', item, ...(capture.profileId ? { profileId: capture.profileId } : {}) };
@@ -471,3 +473,4 @@ export function createBrowserContextCaptureService(input: Readonly<{
     captureSnapshot: request => observe(request, () => service.captureSnapshot(request)),
   };
 }
+import type { BrowserScreenshotDesignStylesV1 } from '@happier-dev/protocol/browser/context/v1';

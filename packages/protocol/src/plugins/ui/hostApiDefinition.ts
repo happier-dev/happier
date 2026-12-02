@@ -13,10 +13,10 @@ import { z } from '../../zodRuntimePolicy.js';
  * Semantic API generations are independent of wire epoch 1 and package SemVer.
  * Installed 1.0 SDKs have a closed method enum and require an exact 1.0 reply.
  */
-export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0'] as const);
+export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0'] as const);
 /** The pre-negotiation bootstrap carries no methods and retains its base shape. */
 export const PLUGIN_UI_HOST_API_BASE_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[0];
-export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[3];
+export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[4];
 
 /** The default compatibility request is derived from the one semantic version. */
 export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VERSION_V1}` as const;
@@ -78,6 +78,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   readStoredImage: '1.0.0',
   watchSession: '1.0.0',
   watchLiveStream: '1.0.0',
+  watchPresence: '1.4.0',
   respondToSessionPermission: '1.0.0',
   readEntityDragItem: '1.0.0',
   updateEntityDragDrop: '1.0.0',
@@ -174,6 +175,7 @@ export const PLUGIN_UI_HOST_SUBSCRIPTION_METHODS_V1 = Object.freeze([
   'acquireComposerInputLock',
   'watchSession',
   'watchLiveStream',
+  'watchPresence',
 ] as const satisfies readonly PluginUiHostMethodV1[]);
 export const PluginUiHostSubscriptionMethodV1Schema = lazyZodSchema(() => z.enum(
   PLUGIN_UI_HOST_SUBSCRIPTION_METHODS_V1,

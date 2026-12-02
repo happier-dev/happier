@@ -30,9 +30,13 @@ export {
   PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
   PluginUiHostApiWireEnvelopeV1Schema,
   PluginUiHostApiWireIdentityV1Schema,
+  PluginUiPresenceLocationV1Schema,
+  PluginUiPresenceSnapshotV1Schema,
   pluginUiHostApiWireIdentitiesEqual,
   type PluginUiHostApiWireEnvelopeV1,
   type PluginUiHostApiWireIdentityV1,
+  type PluginUiPresenceLocationV1,
+  type PluginUiPresenceSnapshotV1,
 } from './hostApiWire.js';
 /**
  * The browser-safe client validates arbitrary host-wire values with the same

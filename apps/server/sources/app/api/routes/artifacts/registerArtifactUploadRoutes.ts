@@ -12,7 +12,11 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { createArtifactHttpMutation, readArtifactPrivateStorageHttpRefusal, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
 import { log } from '@/utils/logging/log';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
+import { decideArtifactEditProposalHttp } from './artifactEditProposalRoutes';
 import type { Fastify } from '../../types';
 
 type ArtifactUploadHttpResult = Readonly<{ statusCode: number; body: unknown }>;
@@ -69,6 +73,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
             reply.raw.once('close', onResponseClose);
             reply.raw.once('finish', () => reply.raw.off('close', onResponseClose));
             try {
+                const authentication = readSessionAccessAuthenticationFromRequest(request);
                 if (!(request.body instanceof Readable)) throw new UploadRefusal({ statusCode: 415, body: { error: 'artifact_upload_media_type_required' } });
                 let index = 0;
                 const writeBytes = async (bytes: Uint8Array) => {
@@ -84,6 +89,14 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                     metadataMaxBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
                     decodeMetadata: decodeArtifactUploadMetadataV1,
                     onMetadata: async metadata => {
+                        if (metadata.kind === 'canvas-proposal-accept') {
+                            if (!await isServerFeatureEnabledForHome('sessions.conversations', { request })) {
+                                throw new UploadRefusal({ statusCode: 404, body: { error: 'discussions_unavailable' } });
+                            }
+                            if (!isPresentUserAuthTokenKind(request.authTokenKind)) {
+                                throw new UploadRefusal({ statusCode: 403, body: { error: PRESENT_USER_REQUIRED_ERROR } });
+                            }
+                        }
                         await admitDestination(request.userId, metadata);
                         assertPrivateStorageAvailable();
                         const destination = metadata;
@@ -101,19 +114,26 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                         stageId = stage.uploadId;
                                         if (canceled) { await cancelStage(); throw new Error('Artifact upload canceled'); }
                                         result = { statusCode: 200, body: stage };
+                                    } else if (destination.kind === 'canvas-proposal-accept') {
+                                        result = await decideArtifactEditProposalHttp({ actorAccountId: request.userId,
+                                            authentication, kind: 'canvas', decision: 'accept', proposalRef: destination.proposalRef,
+                                            expectedRevision: destination.expectedRevision, preparation: destination.preparation,
+                                            blob: { blobId: destination.blobId, content } });
                                     } else {
                                         const blob = { blobId: destination.blobId, content };
                                         result = destination.kind === 'create'
                                             ? await createArtifactHttpMutation(request.userId, { id: destination.artifactId,
                                                 kind: destination.artifactKind,
                                                 header: destination.header, body: destination.body, dataEncryptionKey: destination.dataEncryptionKey, blob,
-                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey })
+                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey },
+                                                authentication, undefined, request.authTokenKind)
                                             : await updateArtifactHttpMutation(request.userId, destination.artifactId, {
                                                 updateOperationId: destination.updateOperationId,
                                                 kind: destination.artifactKind,
                                                 header: destination.header, expectedHeaderVersion: destination.expectedHeaderVersion,
                                                 body: destination.body, expectedBodyVersion: destination.expectedBodyVersion, blob,
-                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey });
+                                                provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey },
+                                                authentication, undefined, request.authTokenKind);
                                     }
                                     return { success: true, path: destination.artifactId, sizeBytes, result };
                                 } finally { await rm(tempPath, { force: true }); }

@@ -98,6 +98,7 @@ import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { resolveNegotiatedPluginSurfaceHostApiMethods } from '@/components/plugins/hostApi/negotiatedMethods';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
 import { MountedPluginActionControls } from './MountedPluginActionControls';
+import type { HostedMountedRenderScope } from './mountedRenderReceiver';
 import { useUiSurfaceOwnerLifetime } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { PluginHostedWebPane } from '@/components/plugins/hostedWeb/PluginHostedWebPane';
 import { PluginHostedWebArtifactAdoptionPane, PluginHostedWebBrowserArtifactFramePane } from '@/components/plugins/hostedWeb/ArtifactTransactionPanes';
@@ -282,7 +283,8 @@ import { renderPluginSessionPart } from './PluginSessionPartHost';
 import { createDeclarativeWidgetAreaRender, type DeclarativeWidgetAreaRender } from './declarativeWidgetArea';
 import { usePluginDestinationRowRenderer } from '@/components/appShell/workspace/usePluginDestinationRowRenderer';
 import { useIsBeneathPluginSurfaceNestingBoundary } from './pluginSurfaceNesting';
-import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { derivePluginUiEphemeralSharedScopeIdentity, usePluginUiEphemeralSharedScopeBinding } from './pluginUiEphemeralSharedScope';
 import {
@@ -291,6 +293,7 @@ import {
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { createPluginUiDataClient } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
+import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import type { ScopedPluginSettingsDaemonTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -1869,6 +1872,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     onIntrinsicHeightChange?: (height: number) => void;
     /** Route-owned recovery for generic destination unavailability; targeted mounts keep their caller fallback. */
     unavailableAction?: SurfaceStateAction;
+    webRecoveryAction?: SurfaceStateAction;
     /**
      * EU-5b: the plugin-local location for a full-page (`app.page`) mount — the
      * remainder of the host-generated route after the page root. Absent at every
@@ -2615,16 +2619,22 @@ function PluginSurfaceHostMount(props: Readonly<(
     // client as the declarative and React Native consumers. Its framed
     // lifecycle owns request/cancel/currentness; Data remains the only owner
     // of queries, cursors, snapshots, and Account retirement.
+    const hostedArtifactBinary = React.useMemo(() => accountLifetime && renderer.kind === 'hostedWeb'
+        ? createHostedWebArtifactBinary({
+            accountLifetime,
+            pluginId: mountedPluginId,
+        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.mountInstanceKey, renderer.kind]);
     const createMountedHostedWebAccountDataBridge = React.useMemo(
         () => mountedPluginUiDataClient
             ? ({ publish }: Readonly<{ publish: Parameters<typeof createHostedWebAccountDataBridge>[0]['publish'] }>) => (
                 createHostedWebAccountDataBridge({
                     dataClient: mountedPluginUiDataClient,
+                    artifactBinary: hostedArtifactBinary?.mount(),
                     publish,
                 })
             )
             : undefined,
-        [mountedPluginUiDataClient],
+        [mountedPluginUiDataClient, hostedArtifactBinary],
     );
     // A renderer whose current release admits Account Data remains usable
     // through a daemon outage: Collection reads/CAS and Account KV keep their
@@ -3164,6 +3174,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         serverId,
         hasCustomExecutor: Boolean(controllerBindingWithConnectedAccounts.executeHostAction),
         scopeActionOwner: controllerBindingWithConnectedAccounts.scopeActionOwner,
+        hostedArtifactBinary,
     });
     const effectiveControllerBinding = React.useMemo<BoundPluginSurfaceBinding | undefined>(() => {
         if (!baseCreateMountedHostApiHandlers && !currentUiContextMountPublisher && !accountLifetime && !enclosingDestinationNavigation) {
@@ -3212,6 +3223,52 @@ function PluginSurfaceHostMount(props: Readonly<(
         facts: controllerFacts,
         ...(effectiveControllerBinding ? { binding: effectiveControllerBinding } : {}),
     });
+    const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
+        if (!machineId || !accountLifetime?.isCurrent()) return;
+        // The incumbent reverse RPC socket belongs to the applied Home. A
+        // routed surface on another Home cannot advertise a receive method on it.
+        const socketLifetime = captureActiveServerAccountScopeLifetime();
+        if (!socketLifetime || !areServerAccountScopesEqual(socketLifetime.scope, accountLifetime.scope)) return;
+        const isCurrent = () => accountLifetime.isCurrent() && socketLifetime.isCurrent() && controller.isCurrent();
+        return {
+            machineId,
+            serverId: accountLifetime.scope.serverId,
+            accountId: accountLifetime.scope.accountId,
+            onRetire(cancel) {
+                const account = accountLifetime.onRetire(cancel);
+                const socket = socketLifetime === accountLifetime ? undefined : socketLifetime.onRetire(cancel);
+                return { dispose() { account.dispose(); socket?.dispose(); } };
+            },
+            watchArtifactAccess(artifactId, listener) {
+                let disposed = false;
+                let stop: (() => void) | undefined;
+                void import('@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime').then(({ watchArtifactHumanPresence }) => {
+                    if (disposed || !isCurrent()) return;
+                    stop = watchArtifactHumanPresence({ kind: 'artifact', artifactId }, accountLifetime,
+                        snapshot => listener(snapshot?.state === 'active'));
+                });
+                return () => {
+                    disposed = true;
+                    stop?.();
+                };
+            },
+            register(method, handle) {
+                let disposed = false;
+                let unregister: (() => void) | undefined;
+                void import('@/sync/api/session/apiSocket').then(({ apiSocket }) => {
+                    if (disposed || !isCurrent()) return;
+                    unregister = apiSocket.registerMachineScopedRpcHandler(
+                        machineId, method, (raw, context) => handle(raw, context?.signal),
+                        { settleInFlight: true },
+                    );
+                });
+                return () => {
+                    disposed = true;
+                    unregister?.();
+                };
+            },
+        };
+    }, [accountLifetime, controller, machineId]);
     // Dispatch and public readmission consume one controller-owned admission
     // fact, including fresh execution-origin validation, not only its retained
     // presentation inputs. Unrelated loading cannot hold an admitted target.
@@ -3826,7 +3883,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
             || (contribution?.artifactSelectionOwner === 'daemonProjection'
                 && props.contextualExecutionTarget?.installationId !== undefined);
-        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || selectedSurfaceBinding?.container !== 'appPage') {
+        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || (selectedSurfaceBinding?.kind !== 'destination' || selectedSurfaceBinding.container !== 'appPage')) {
             return { contribution, exactSelectionMissing: false };
         }
         const exactContribution = resolveQualifiedPluginPageArtifact({
@@ -3947,6 +4004,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const paneProps: React.ComponentProps<typeof PluginHostedWebPane> = {
             contributionId,
             unavailableAction: props.unavailableAction,
+            ...(hostedArtifactAdmission && props.webRecoveryAction ? { webRecoveryAction: props.webRecoveryAction } : {}),
             surfaceContext: controller.surfaceContext,
             ...(inlineDocument
                 ? {
@@ -3984,6 +4042,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             isCurrent: controller.isCurrent,
             mountLifetime: controller,
             accountLifetime,
+            prepareMountedRenderScope,
             subscribeResourceInvalidations: controller.subscribeResourceInvalidations,
             policyContext,
             ...(createMountedHostedWebAccountDataBridge === undefined
@@ -4426,6 +4485,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     onIntrinsicHeightChange?: (height: number) => void;
     /** Recovery owned by the enclosing destination route. */
     unavailableAction?: SurfaceStateAction;
+    webRecoveryAction?: SurfaceStateAction;
     /** EU-5b: the plugin-local location, for a full-page (`app.page`) mount. */
     subPath?: PluginUiSubPathV1;
     projectionInteractionEnabled?: boolean;
@@ -4466,6 +4526,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
                 ? { onIntrinsicHeightChange: props.onIntrinsicHeightChange }
                 : {})}
             unavailableAction={props.unavailableAction}
+            {...(props.webRecoveryAction ? { webRecoveryAction: props.webRecoveryAction } : {})}
             subPath={props.subPath}
             projectionInteractionEnabled={props.projectionInteractionEnabled}
             isHostCurrent={props.isHostCurrent}

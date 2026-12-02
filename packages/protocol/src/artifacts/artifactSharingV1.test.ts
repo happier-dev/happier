@@ -1,5 +1,5 @@
-import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '../workflows/builtins/repositoryReview.js';
 import { describe, expect, it } from 'vitest';
+import { DESIGN_ARTIFACT_KINDS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 import { prepareArtifactHeaderForBodyV1, prepareArtifactHeaderForRevisionV1 } from './artifactHeaderRestorationV1.js';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildWorkBoardArtifactHeaderV1 } from '../boards/workBoardArtifactV1.js';
@@ -7,9 +7,11 @@ import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
 import { MemoryDocBodyV1Schema } from '../prompts/library/memoryDocV1.js';
+import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '../workflows/builtins/repositoryReview.js';
 import { ArtifactDocumentV1Schema, projectArtifactHeaderV1 } from './artifactActionsV1.js';
 import { ArtifactHtmlBundleV1Schema, ARTIFACT_HTML_BUNDLE_MIME_V1 } from './artifactHtmlV1.js';
 import { withArtifactExcerptV1 } from './artifactExcerptV1.js';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 
@@ -19,6 +21,8 @@ import {
   getArtifactUseTargetV1,
   getArtifactKindPolicyV1,
   artifactKindRequiresTextBodyV1,
+  artifactKindIsTextDocumentV1,
+  artifactSupportsProseCollaborationV1,
   readArtifactSharedAudienceV1,
   readArtifactAudienceFactsV1,
   readArtifactPublicNetworkPolicyV1,
@@ -32,6 +36,15 @@ const artifact = {
   },
 };
 describe('Document sharing kind owner', () => {
+  it.each(DESIGN_ARTIFACT_KINDS_V1)('applies the publication policy for %s and excludes prose editing', kind => {
+    const resource = { artifactId: 'design', header: { kind }, body: '{}' };
+    expect(getArtifactUseTargetV1(resource)).toMatchObject({
+      browserListed: true, publicLinkAllowed: kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    });
+    expect(artifactKindIsTextDocumentV1(kind)).toBe(false);
+    expect(artifactSupportsProseCollaborationV1(resource)).toBe(false);
+    expect(withArtifactExcerptV1(resource.header, resource.body)).toEqual(resource.header);
+  });
   it('keeps private theme documents out of browsing, sharing, legacy delivery, and body excerpts', () => {
     const header = { kind: 'theme_profile.v1', title: 'Private theme', excerpt: 'stale private content' };
     expect(getArtifactKindPolicyV1(header.kind)).toMatchObject({
@@ -52,7 +65,7 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1({ artifactId: 'malformed', header: { ...header, version: 'broken' } }).kind).toBe('open');
   });
   it('keeps deployment content unlisted and private to authenticated grants needed by Source Move', () => {
-    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1]) {
+    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
       expect(getArtifactUseTargetV1({ artifactId: 'deployment-content', header: { kind }, body: '{}' }))
         .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: true });
     }

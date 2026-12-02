@@ -73,6 +73,34 @@ it('browses native theme summaries with one request per source and query and no 
     await screen.unmount();
 });
 
+it('browses pinned Design System listings through Registry Host', async () => {
+    const serverUrl = 'https://store-design-system.test';
+    const sourceId = 'design-systems';
+    const commit = 'a'.repeat(40);
+    const sourceUrl = 'https://github.com/example/designs/tree/main/systems';
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
+            id: sourceId, title: 'Design systems', url: sourceUrl,
+            kinds: ['designSystem'], format: 'design-md', enabled: true, addedAt: 1,
+        }] },
+    }, 'updated', { handleExternalRequest: async request => {
+        const url = new URL(request);
+        const path = url.pathname + url.search;
+        if (path === '/repos/example/designs/commits/main') return Response.json({ sha: commit });
+        if (path === `/repos/example/designs/git/trees/${commit}?recursive=1`) return Response.json({ sha: commit, tree: [
+            { path: 'systems/alpha', type: 'tree', mode: '040000', sha: commit },
+            { path: 'systems/alpha/DESIGN.md', type: 'blob', mode: '100644', sha: commit },
+        ] });
+        return null;
+    } });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    let current!: StoreSearchState;
+    const screen = await renderScreen(<StoreSearch kind="designSystem" demand={{ presented: true }} sourceIds={[sourceId]}
+        fields={fields}>{state => { current = state; return null; }}</StoreSearch>);
+    await waitForHomeGovernance(() => expect(current.rows).toMatchObject([{ kind: 'designSystem', sourceId, itemId: 'alpha', version: commit }]));
+    await screen.unmount();
+});
+
 it('filters Apps by declared database category without matching database words in unrelated apps', async () => {
     const serverUrl = 'https://store-database-category.test';
     const sourceId = 'database-catalog';

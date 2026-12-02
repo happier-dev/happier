@@ -1,3 +1,4 @@
+import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { fingerprintPluginAccountActionConfirmation, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -1872,6 +1873,8 @@ async function executeClientContributedAction(
                         const hostActionChild = typeof action === 'string' && PluginInvocableActionIdSchema.safeParse(action).success;
                         const hostAction = nestedClientHostAction(nestedHostAction, hostActionChild,
                             options.sessionAddress === undefined ? undefined : accountLifetime.scope.accountId);
+                        const artifactBinaryTransfer = isArtifactLocalBinaryTransferActionIdV1(action)
+                            ? options.artifactBinaryTransfer : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),
                             actionAccountLifetime: accountLifetime,
@@ -1882,7 +1885,8 @@ async function executeClientContributedAction(
                             ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction }),
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer
+                                ? { ...hostAction, context: { ...hostAction.context, artifactBinaryTransfer } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),
                             ...(input.isMachineAvailable ? { isMachineAvailable: input.isMachineAvailable } : {}),
                             // The Account Action is this invocation's caller.
@@ -2033,7 +2037,17 @@ async function executeClientContributedAction(
                             accountScope: accountLifetime!.scope,
                             ...(input.hostAction?.context?.sessionTargetsV1 ? { sessionTargetsV1: input.hostAction.context.sessionTargetsV1 } : {}),
                             ...(clientCapability ? { ui: clientCapability.ui } : {}),
-                            services: accountCapability.services,
+                            services: ownUiPress ? {
+                                ...accountCapability.services,
+                                decideCanvasEditProposal: async (request, prepare) => {
+                                    const scope = accountLifetime!.scope;
+                                    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                                    try {
+                                        const { decideUiCanvasProposal } = await import('@/sync/ops/actions/canvasProposalDecision');
+                                        return await decideUiCanvasProposal(account, { ...hostContext, serverId: account.serverId, signal }, request, prepare);
+                                    } finally { account.dispose(); }
+                                },
+                            } : accountCapability.services,
                         }) : null;
                     if (input.readObservation) {
                         const observer = readPluginActionReadObserver(current.registration.registration.value);

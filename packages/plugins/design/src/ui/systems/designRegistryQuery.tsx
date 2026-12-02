@@ -1,0 +1,156 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries/registryItemsV1';
+import type { RegistryListPageV1 } from '@happier-dev/protocol/registries/registryListV1';
+import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import { DesignIcon } from '../editor/designIcons.js';
+import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+
+export type DesignRegistryItem = Readonly<Pick<RegistryItemSummaryV1, 'sourceId' | 'itemId' | 'title' | 'description' | 'version'> & { pick?: boolean }>;
+type SourceLabel = Readonly<{ sourceId: string; title: string; total: number }>;
+export type DesignRegistrySeed = Readonly<{ sources: readonly SourceLabel[]; items: readonly DesignRegistryItem[] }>;
+
+type Page = Pick<RegistryListPageV1, 'sourceId' | 'total' | 'nextCursor'> & {
+    items: readonly DesignRegistryItem[];
+    issue?: Exclude<RegistryListPageV1['status'], { state: 'ok' }>;
+};
+type Result = { state: 'loading' } | { state: 'failed'; message: string }
+    | { state: 'ready'; pages: readonly Page[]; loadingMore?: boolean; pageError?: string };
+
+function projectPage({ sourceId, total, status, nextCursor, items }: RegistryListPageV1): Page {
+    return {
+        sourceId, total, nextCursor, issue: status.state === 'ok' ? undefined : status,
+        items: items.map(({ itemId, title, description, version, flags }) => ({ sourceId, itemId, title, description, version, pick: flags?.pick === true })),
+    };
+}
+
+const readError = (error: unknown) => error instanceof Error && error.message ? error.message : 'Design systems could not be listed.';
+
+async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, page?: { sourceId: string; cursor: string }) {
+    const response = await execute(REGISTRY_ITEMS_LIST_ACTION_ID_V1, {
+        kind: 'designSystem', ...(query ? { query } : {}), ...(page ? { sourceIds: [page.sourceId], cursor: page.cursor } : {}),
+    }, { signal }) as { pages: RegistryListPageV1[] };
+    return response.pages.map(projectPage);
+}
+
+/** An opened surface owns one label read and a cancellable sequence of explicitly requested result pages. */
+export function useDesignRegistryQuery({ executeAction, signal, enabled = true, sourceFilter = null, initial }: {
+    executeAction: ExecuteDesignAction; signal: AbortSignal; enabled?: boolean; sourceFilter?: string | null; initial?: DesignRegistrySeed;
+}) {
+    const [request, setRequest] = useState<{ query: string } | null>(() => initial ? null : { query: '' });
+    const [titles, setTitles] = useState(() => new Map(initial?.sources.map(({ sourceId, title }) => [sourceId, title])));
+    const [result, setResult] = useState<Result>(() => initial ? {
+        state: 'ready', pages: initial.sources.map(({ sourceId, total }) => ({
+            sourceId, total, nextCursor: null, items: initial.items.filter(item => item.sourceId === sourceId),
+        })),
+    } : { state: 'loading' });
+    const searchCycle = useRef<{ controller: AbortController; signal: AbortSignal }>(null);
+
+    const shouldRead = enabled && request !== null;
+    useEffect(() => {
+        if (!shouldRead || signal.aborted) return;
+        const controller = new AbortController();
+        const active = AbortSignal.any([signal, controller.signal]);
+        void executeAction('registries.sources.list', { kind: 'designSystem' }, { signal: active }).then(response => {
+            if (active.aborted) return;
+            const { sources } = response as { sources: RegistrySourceDescriptorV1[] };
+            setTitles(new Map(sources.map(({ id, title }) => [id, title])));
+        }, () => { /* Item pages are independently readable and carry their source IDs. */ });
+        return () => controller.abort();
+    }, [executeAction, signal, shouldRead]);
+
+    useEffect(() => {
+        if (!enabled || request === null || signal.aborted) return;
+        const controller = new AbortController();
+        const active = AbortSignal.any([signal, controller.signal]);
+        searchCycle.current = { controller, signal: active };
+        void listPages(executeAction, active, request.query).then(pages => {
+            if (!active.aborted) setResult({ state: 'ready', pages });
+        }, error => {
+            if (!active.aborted) setResult({ state: 'failed', message: readError(error) });
+        });
+        return () => controller.abort();
+    }, [enabled, executeAction, signal, request]);
+
+    const sourceTitle = (sourceId: string) => titles.get(sourceId) ?? sourceId;
+    const pages = result.state === 'ready' ? result.pages : [];
+    const visiblePages = sourceFilter === null ? pages : pages.filter(page => page.sourceId === sourceFilter);
+    const continuations = visiblePages.flatMap(({ sourceId, nextCursor }) => nextCursor === null ? [] : [{ sourceId, cursor: nextCursor }]);
+    const sourceErrors = visiblePages.flatMap(page => page.issue ? [{ sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId) }] : []);
+
+    async function loadMore() {
+        const active = searchCycle.current?.signal;
+        if (!active || active.aborted || !request || result.state !== 'ready' || result.loadingMore || !continuations.length) return;
+        setResult({ ...result, loadingMore: true, pageError: undefined });
+        const reads = await Promise.allSettled(continuations.map(page => listPages(executeAction, active, request.query, page)));
+        if (active.aborted) return;
+        const bySource = new Map(continuations.map(({ sourceId }, index) => [sourceId, reads[index]]));
+        const failure = reads.find(read => read.status === 'rejected');
+        setResult({
+            state: 'ready', pageError: failure && readError(failure.reason),
+            pages: result.pages.map(previous => {
+                const read = bySource.get(previous.sourceId);
+                if (read?.status !== 'fulfilled') return previous;
+                const next = read.value.find(page => page.sourceId === previous.sourceId);
+                if (!next) return { ...previous, nextCursor: null };
+                if (next.issue) return { ...previous, issue: next.issue };
+                return { ...next, total: next.total ?? previous.total, items: [...previous.items, ...next.items] };
+            }),
+        });
+    }
+
+    return {
+        items: visiblePages.flatMap(page => page.items),
+        sources: pages.map(page => ({ sourceId: page.sourceId, title: sourceTitle(page.sourceId), total: page.total ?? page.items.length })),
+        sourceTitle,
+        sourceErrors,
+        query: request?.query ?? '',
+        state: result.state,
+        error: result.state === 'failed' ? result.message : result.state === 'ready' ? result.pageError : undefined,
+        hasMore: continuations.length > 0,
+        loadingMore: result.state === 'ready' && result.loadingMore === true,
+        loadMore,
+        includeSource({ id, title }: Pick<RegistrySourceDescriptorV1, 'id' | 'title'>) {
+            setTitles(current => new Map(current).set(id, title));
+            searchCycle.current?.controller.abort();
+            setResult({ state: 'loading' });
+            setRequest({ query: '' });
+        },
+        search(query: string) {
+            // Searching as people type: the same words ask nothing again, unless the last answer failed.
+            if (query.trim() === request?.query && result.state !== 'failed') return;
+            searchCycle.current?.controller.abort();
+            setResult({ state: 'loading' });
+            setRequest({ query: query.trim() });
+        },
+    };
+}
+
+/** One search row that filters as it is typed (Enter searches again after a failure); `trailing` ends the row. */
+export function DesignRegistrySearch({ className, fieldClassName, onSearch, trailing }: {
+    className: string; fieldClassName: string; onSearch(query: string): void; trailing?: ReactNode;
+}) {
+    return (
+        <form className={className} onSubmit={event => {
+            event.preventDefault();
+            const query = new FormData(event.currentTarget).get('query');
+            if (typeof query === 'string') onSearch(query);
+        }}>
+            <label className={fieldClassName}><DesignIcon name="search" /><input name="query" aria-label="Search design systems" placeholder="Search design systems"
+                onChange={event => onSearch(event.target.value)} /></label>
+            {trailing}
+        </form>
+    );
+}
+
+export function DesignRegistryQueryFeedback({ registry }: { registry: ReturnType<typeof useDesignRegistryQuery> }) {
+    return <>
+        {registry.state === 'loading' ? <p className="dss-dim" role="status">Loading design systems…</p> : null}
+        {registry.error ? <p className="dss-err" role="alert">{registry.error}</p> : null}
+        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{title} could not be read ({code}).</p>)}
+        {registry.hasMore ? <button type="button" className="dce-btn secondary" disabled={registry.loadingMore} onClick={() => void registry.loadMore()}>
+            {registry.loadingMore ? 'Loading…' : 'Load more'}
+        </button> : null}
+    </>;
+}

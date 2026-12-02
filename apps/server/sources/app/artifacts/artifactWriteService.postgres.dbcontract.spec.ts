@@ -28,6 +28,9 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { createDeploymentCandidateArtifactMutationGuard } from '@/app/deployments/deploymentPreparationAuthorization';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { restoreArtifactBodyRevision } from './artifactRevisionService';
 
 const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
 
@@ -88,6 +91,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         connected = true;
     });
     afterAll(async () => { if (connected) await db.$disconnect(); });
+
+    it('keeps a Design Work classified and refuses raw history restore', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = randomUUID();
+        const header = bytes({ title: 'Layout', kind: DESIGN_WORK_ARTIFACT_KIND_V1 });
+        const input = { actorUserId: owner.id, artifactId };
+        expect(await createArtifact({ ...input, header, body: bytes({ body: 'initial scene' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
+        expect(await updateArtifact({ ...input, header: { bytes: bytes({ title: 'Layout', kind: 'note' }), expectedVersion: 1 } }))
+            .toMatchObject({ ok: false, error: 'invalid-params' });
+        expect(await updateArtifact({ ...input, body: { bytes: bytes({ body: 'edited scene' }), expectedVersion: 1 } }))
+            .toMatchObject({ ok: true });
+        expect(await restoreArtifactBodyRevision({ ...input, header, bodyVersion: 1,
+            expectedRevision: { headerVersion: 1, bodyVersion: 2 } })).toMatchObject({ ok: false, error: 'invalid-params' });
+        expect(await readArtifactForCaller({ actorAccountId: owner.id, artifactId }))
+            .toMatchObject({ ok: true, artifact: { bodyVersion: 2, kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 } });
+    });
 
     it.each(['create', 'refresh'] as const)('admits pending Environment Team readers before candidate %s with recovery disabled', async operation => {
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
@@ -622,10 +642,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         }
     });
 
-    it("replays an overlapping create of the same Artifact without another write or cursor", async () => {
+    it.each(['document', 'review'] as const)("replays an overlapping %s create of the same Artifact without another write or cursor", async kind => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const input = { actorUserId: account.id, artifactId: randomUUID(), header: bytes({ kind: "document" }),
-            body: bytes({ value: "content" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) };
+        const artifactId = randomUUID();
+        const input = { actorUserId: account.id, artifactId,
+            header: bytes(kind === 'review' ? { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Concurrent Review' } : { kind: 'document' }),
+            body: bytes({ value: "content" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            ...(kind === 'review' ? { reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'repository' as const,
+                sourceKind: 'direct' as const, state: 'running' as const, currentRoundOrdinal: 1, startedAt: 10, finishedAt: null } } : {}),
+        };
         let firstReady!: () => void;
         const ready = new Promise<void>(resolve => { firstReady = resolve; });
         let secondReady!: () => void;
@@ -667,6 +692,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             if (!created.ok || !replay.ok) throw new Error("Expected an idempotent create replay");
             expect(replay.artifact).toEqual(created.artifact);
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq).toBe(1);
+            if (kind === 'review') expect(await db.reviewMetadata.findUnique({ where: { artifactId } }))
+                .toMatchObject({ currentRoundOrdinal: 1, state: 'running', startedAt: new Date(10) });
         } finally { releaseFirst(); releaseSecond(); db.$transaction = transaction; }
     });
 

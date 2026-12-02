@@ -52,11 +52,13 @@ export interface ResourceGrantStorageAdapter {
 }
 
 /** Common relation projection; resource identity and persisted mode remain adapter-owned. */
-export function resourceGrantRelationsSelect(actorAccountId?: string) {
-    const accountFilter = actorAccountId === undefined ? {} : { accountId: actorAccountId };
+export function resourceGrantRelationsSelect(actorAccountId?: string | readonly string[]) {
+    const accountFilter = actorAccountId === undefined ? {} : {
+        accountId: typeof actorAccountId === 'string' ? actorAccountId : { in: [...actorAccountId] },
+    };
     return { grants: {
         ...(actorAccountId === undefined ? {} : { where: { OR: [
-            { accountId: actorAccountId }, { teamId: { not: null } }, { teamGroupId: { not: null } },
+            accountFilter, { teamId: { not: null } }, { teamGroupId: { not: null } },
         ] } }),
         select: { id: true, principalKind: true, accountId: true, teamId: true, teamGroupId: true, accessLevel: true,
             account: { select: { status: true } },

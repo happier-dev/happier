@@ -34,6 +34,7 @@ export function storeKindWord(kind: StoreDiscoverKind): string {
         case 'provider': return t('capabilities.store.kindWord.provider');
         case 'plugin': return t('capabilities.store.kindWord.plugin');
         case 'software': return t('capabilities.store.kinds.software.title');
+        case 'designSystem': return t('capabilities.store.kinds.designSystem.title');
         case 'starter': return t('capabilities.store.kindWord.starter');
     }
 }

@@ -489,6 +489,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                   "nativeHonorsMinimum": true
                 },
                 "manual": true
+              },
+              "sessionFork": {
+                "conversation": "unsupported",
+                "fromMessage": "unsupported"
               }
             },
             "tools": {
@@ -511,7 +515,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "manual": true
       },
       "sessionFork": {
-        "conversation": "unsupported",
+        "conversation": "supported",
         "fromMessage": "unsupported"
       },
       "sessionListing": "supported",

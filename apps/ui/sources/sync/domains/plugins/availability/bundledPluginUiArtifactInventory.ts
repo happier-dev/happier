@@ -5,7 +5,7 @@ import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plu
 import type { PluginDeclaredUiEntriesV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
-import type { PluginProjectedActionReviewPresentation } from '../ui/actionPresentation';
+import type { PluginProjectedActionReviewPresentation } from '../ui/actionPresentationContract';
 import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 
 /** Declaration facts for cold presentation; never an occurrence or execution grant. */

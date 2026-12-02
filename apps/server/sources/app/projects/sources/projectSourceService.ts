@@ -8,7 +8,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import {
     ProjectSourceGrantV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesReadInputV1Schema,
-    ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema, ProjectSourcesListInputV1Schema,
+    ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema, ProjectSourcesListInputV1Schema, ProjectDesignBreakpointsV1Schema,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
     type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1,
@@ -27,7 +27,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx } from '@/app/deployments/deploymentPreviewRetirement';
 import {
     resolveTeamActorContextsInTx, qualifyTeamOperationAuthenticationsInTx,
@@ -46,6 +46,10 @@ import { projectSourceListFiltersSql, resolveProjectSourceQueryScopeInTx } from 
 import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
+// Sources with no breakpoint override use the original attachment array representation.
+const storedAttachmentSettings = z.strictObject({
+    v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: ProjectDesignBreakpointsV1Schema,
+});
 type Authentication = Partial<TeamOperationAuthenticationContext>;
 export type ProjectSourceRow = NonNullable<Awaited<ReturnType<Tx['projectSource']['findUnique']>>>;
 type SourceRow = ProjectSourceRow;
@@ -56,13 +60,15 @@ const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ 
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
 export function sourceFromRow(row: SourceRow) {
+    const stored = Array.isArray(row.attachments) ? null : storedAttachmentSettings.safeParse(row.attachments);
     return ProjectSourceV1StoredSchema.safeParse({
         id: row.id, revision: row.revision, name: row.name,
         ...(row.repository === null ? {} : { repository: row.repository }),
         ...(row.defaultRef === null ? {} : { defaultRef: row.defaultRef }),
         ...(row.subdir === null ? {} : { subdir: row.subdir }),
         audience: row.audience, owner: row.owner ?? { kind: 'account', accountId: row.createdByAccountId },
-        createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), attachments: row.attachments,
+        createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
+        ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints } : { attachments: row.attachments }),
     });
 }
 
@@ -394,9 +400,11 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
     const ref = attachment.purpose === 'context' ? attachment.entry.ref : attachment.ref;
     // Qualified foreign refs are admitted by the canonical Account-side Artifact reader, like opaque E2EE kind semantics.
     // This transaction grants no document rights, and a local same-id Artifact is never a substitute for another Home.
-    if (ref.serverId !== undefined && ref.serverId !== sourceServerId) return attachment.purpose === 'setup'
+    if (ref.serverId !== undefined && ref.serverId !== sourceServerId) return attachment.purpose === 'setup' || attachment.purpose === 'design_system'
         ? { ok: false, error: 'artifact_unavailable' } : null;
-    const opened = await readArtifactHeaderForCallerInTx(tx, { actorAccountId, artifactId: ref.artifactId });
+    if (attachment.purpose === 'design_system') await acquireArtifactPublicationLocksInTx(tx, ref.artifactId, [actorAccountId]);
+    const opened = await readArtifactHeaderForCallerInTx(tx, { actorAccountId, artifactId: ref.artifactId,
+        ...(attachment.purpose === 'design_system' ? { bodyVersion: attachment.revision.bodyVersion } : {}) });
     if (!opened.ok) return { ok: false, error: 'artifact_unavailable' };
     // Read custody cannot widen another person's executable content through a Source.
     if (attachment.purpose === 'setup' && !mayPublishProjectSourceSetupArtifact(actorAccountId, opened.artifact.ownerAccountId))
@@ -416,9 +424,12 @@ async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: str
         if (failure) return { ok: false as const, failure };
         const existing = attachments.find(attachment => exactRef(attachment, intent.attachment, serverId));
         if (existing?.purpose === 'context' && !isDeepStrictEqual(existing, intent.attachment)) return { ok: false as const, failure: invalid() };
-        if (intent.attachment.purpose === 'onboarding_task') {
-            return { ok: true as const, attachments: existing ? attachments
-                : [...attachments.filter(item => item.purpose !== 'onboarding_task'), intent.attachment] };
+        if (intent.attachment.purpose === 'onboarding_task' || intent.attachment.purpose === 'design_system') {
+            const selected = intent.attachment;
+            const sameSelection = existing && (selected.purpose === 'onboarding_task'
+                || (existing.purpose === 'design_system' && isDeepStrictEqual(existing.revision, selected.revision)));
+            return { ok: true as const, attachments: sameSelection ? attachments
+                : [...attachments.filter(item => item.purpose !== selected.purpose), selected] };
         }
         if (intent.attachment.purpose === 'setup') {
             if (existing?.purpose === 'setup' && isDeepStrictEqual(existing.contentRevision, intent.attachment.contentRevision)) {
@@ -560,6 +571,10 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (patch.repository !== undefined) { delete next.repository; if (patch.repository !== null) next.repository = patch.repository; }
     if (patch.defaultRef !== undefined) { delete next.defaultRef; if (patch.defaultRef !== null) next.defaultRef = patch.defaultRef; }
     if (patch.subdir !== undefined) { delete next.subdir; if (patch.subdir !== null) next.subdir = patch.subdir; }
+    if (patch.designBreakpoints !== undefined) {
+        delete next.designBreakpoints;
+        if (patch.designBreakpoints !== null) next.designBreakpoints = patch.designBreakpoints;
+    }
     if (patch.attachment) {
         const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, patch.attachment);
         if (!applied.ok) return applied.failure;
@@ -586,7 +601,8 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
-        subdir: next.subdir ?? null, audience: json(next.audience), attachments: json(next.attachments ?? []),
+        subdir: next.subdir ?? null, audience: json(next.audience),
+        attachments: json(next.designBreakpoints ? { v: 1, items: next.attachments ?? [], designBreakpoints: next.designBreakpoints } : next.attachments ?? []),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });
     if (result.count !== 1) {

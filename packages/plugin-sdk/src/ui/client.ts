@@ -1,4 +1,5 @@
 /** @moduleRealm browser */
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
 import {
     awaitHostedWebPluginUiHostApiClientBootstrapFromCurrentRealm,
@@ -112,6 +113,11 @@ export const createPluginUiRenderContext = async (
             enumerable: false,
             writable: false,
             value: bootstrap.composerRef,
+        });
+    }
+    if (Object.hasOwn(bootstrap, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY)) {
+        Object.defineProperty(context, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY, {
+            value: Reflect.get(bootstrap, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY),
         });
     }
     return Object.freeze(context);

@@ -1,4 +1,6 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RenderStyleObservationResultV1Schema, RenderStyleObservationV1Schema, type RenderStyleObservationV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
 
 import type { BrowserContextCaptureScope, BrowserContextSource, BrowserContextSourceSelectedElementResult, BrowserContextSourceTargetRef } from '../capture';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
@@ -77,6 +79,39 @@ function evaluateValue(result: unknown): unknown {
     const r = record(result);
     const evalResult = record(r?.result);
     return evalResult ? evalResult.value : undefined;
+}
+
+export async function captureCdpViewportPng(
+    transport: BrowserContextCdpTransport,
+    handle: BrowserContextCdpPageHandle,
+    scope?: BrowserContextCaptureScope,
+): Promise<string | undefined> {
+    const captured = await transport.dispatchPageCommand({
+        ...handle, ...scope, method: 'Page.captureScreenshot',
+        params: { format: 'png', captureBeyondViewport: false },
+    });
+    return stringField(captured, 'data');
+}
+
+/** Fixed projection for an inert Design document. Input is data, never a selector or source. */
+export async function observeCdpDesignStyles(
+    transport: BrowserContextCdpTransport,
+    handle: BrowserContextCdpPageHandle,
+    request: RenderStyleObservationV1,
+    scope?: BrowserContextCaptureScope,
+) {
+    const operation = RenderStyleObservationV1Schema.parse(request);
+    const response = await transport.dispatchPageCommand({
+        ...handle, ...scope, method: 'Runtime.evaluate', params: {
+            expression: `(() => {
+                const root = document.querySelector('[data-sc-finite-host]')?.shadowRoot ?? document;
+                return (${collectFixedRenderStyles.toString()})(document, root, root.querySelector('[data-sc-frame]'),
+                    ${JSON.stringify(operation)}, location.pathname);
+            })()`,
+            returnByValue: true,
+        },
+    });
+    return RenderStyleObservationResultV1Schema.parse(evaluateValue(response));
 }
 
 function readSettled<T>(result: PromiseSettledResult<T>): T {
@@ -231,18 +266,29 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
 
             let pngBase64: string | undefined;
             let viewport: Readonly<{ width: number; height: number }> | undefined;
+            let designStyles: BrowserScreenshotDesignStylesV1 | undefined;
             try {
-                const captured = await dispatch(handle, 'Page.captureScreenshot', {
-                    format: 'png',
-                    captureBeyondViewport: false,
-                });
-                pngBase64 = stringField(captured, 'data');
+                pngBase64 = await captureCdpViewportPng(input.transport, handle);
                 // inner dimensions include scrollbars; CDP clientWidth/clientHeight exclude them.
                 const dimensions = record(evaluateValue(await evaluate(handle,
                     '({ width: window.innerWidth, height: window.innerHeight })')));
                 if (typeof dimensions?.width === 'number' && Number.isFinite(dimensions.width) && dimensions.width > 0
                     && typeof dimensions.height === 'number' && Number.isFinite(dimensions.height) && dimensions.height > 0) {
                     viewport = { width: dimensions.width, height: dimensions.height };
+                }
+                if (view.includeDesignStyles) {
+                    const styles = BrowserScreenshotDesignStylesV1Schema.safeParse(evaluateValue(await evaluate(handle, `(() => {
+                        const body = document.body && getComputedStyle(document.body);
+                        const button = document.querySelector('button, [role="button"]');
+                        const action = button && getComputedStyle(button);
+                        return {
+                            foreground: body?.color, background: body?.backgroundColor,
+                            'font-family': body?.fontFamily, 'font-size': body?.fontSize, 'font-weight': body?.fontWeight,
+                            'line-height': body?.lineHeight, 'spacing-page': body?.paddingTop,
+                            'radius-button': action?.borderTopLeftRadius, 'color-button': action?.backgroundColor,
+                        };
+                    })()`, view).catch(() => undefined)));
+                    if (styles.success) designStyles = styles.data;
                 }
             } catch {
                 return CAPTURE_FAILED;
@@ -263,7 +309,8 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     ...(written.disabledReason ? { disabledReason: written.disabledReason } : {}),
                 };
             }
-            return { ok: true, ...(handle.profileId ? { profileId: handle.profileId } : {}), media: written.media, ...(viewport ? { viewport } : {}) };
+            return { ok: true, ...(handle.profileId ? { profileId: handle.profileId } : {}), media: written.media,
+                ...(viewport ? { viewport } : {}), ...(designStyles ? { designStyles } : {}) };
         },
 
         async captureSummary(view) {
@@ -454,3 +501,4 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
         captureSnapshot: view => observe(view, () => source.captureSnapshot!(view)),
     };
 }
+import { BrowserScreenshotDesignStylesV1Schema, type BrowserScreenshotDesignStylesV1 } from '@happier-dev/protocol/browser/context/v1';

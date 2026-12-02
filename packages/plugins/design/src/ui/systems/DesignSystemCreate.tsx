@@ -1,0 +1,541 @@
+/**
+ * New design system: one calm body. A drop & paste zone that also holds what is attached, five source cards whose
+ * drawer adds one reference, one optional note, then Extract. Running swaps the body for one checklist row per
+ * reference (`sources/extract`, one call each) and the synthesis row (`system/blend`, once). A refused read opens its
+ * row in place with the owner's message as given; nothing is saved here.
+ */
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
+import type { QualifiedProjectKeyV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { DesignIcon } from '../editor/designIcons.js';
+import { SourceMark, SOURCE_GLYPH } from './ProjectDesignTab.js';
+import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem } from './designRegistryQuery.js';
+import {
+    checklistRows, routeDesignDrop, websiteReference, readWebsiteUrl,
+    type DesignDrop, type DesignReadState, type DesignReference, type DesignSourceKind,
+} from './designSystemsModel.js';
+
+export type ExecuteDesignAction = (actionId: string, input: JsonValue, options: {
+    signal: AbortSignal; sessionAddress?: ActionSessionAddressV1;
+}) => Promise<unknown>;
+type DesignCheckout = Readonly<{ projectKey: string; workspace: WorkspaceAddressV1 }>;
+type SourceSession = Readonly<{ address: ActionSessionAddressV1; title: string }>;
+
+export type DesignBlendResult = Readonly<{
+    choices: Partial<Record<DesignAspectV1, string>>;
+    system: DesignSystemV1;
+    designMarkdown: string;
+}>;
+
+export type DesignBlendOutcome = Readonly<{
+    result: DesignBlendResult;
+    evidence: readonly DesignEvidenceV1[];
+    references: readonly DesignReference[];
+    /** reference id → evidence id */
+    evidenceOf: Readonly<Record<string, string>>;
+}>;
+
+export function readBlendResult(value: unknown): DesignBlendResult {
+    const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+    const plan = record.plan && typeof record.plan === 'object' ? record.plan as Record<string, unknown> : {};
+    const system = DesignSystemV1Schema.safeParse(record.system);
+    if (!system.success) throw new Error('The proposed design system could not be read.');
+    const choices = plan.choices && typeof plan.choices === 'object' ? plan.choices as Partial<Record<DesignAspectV1, string>> : {};
+    return { choices, system: system.data, designMarkdown: typeof record.designMarkdown === 'string' ? record.designMarkdown : system.data.designMarkdown };
+}
+
+export function errorMessage(error: unknown, fallback: string) {
+    return error instanceof Error && error.message ? error.message : fallback;
+}
+
+const SOURCE_CARDS: readonly Readonly<{ kind: DesignSourceKind; title: string; short: string; line: string; see?: boolean }>[] = [
+    { kind: 'repo', title: 'Repo', short: 'Repo', line: 'This Project’s files' },
+    { kind: 'website', title: 'Website', short: 'Website', line: 'Any site or page' },
+    { kind: 'window', title: 'App on this Machine', short: 'App', line: 'One window, see only', see: true },
+    { kind: 'screenshot', title: 'Screenshots', short: 'Images', line: 'PNG or JPEG images' },
+    { kind: 'registry', title: 'Registry', short: 'Registry', line: 'Curated systems' },
+];
+
+function readScreenshotFile(file: File): Promise<{ name: string; imageDataUrl?: string }> {
+    if (!SESSION_MEDIA_IMAGE_MIME_TYPES_V1.some(mime => mime === file.type)) return Promise.resolve({ name: file.name });
+    return new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: file.name, ...(typeof reader.result === 'string' ? { imageDataUrl: reader.result } : {}) });
+        reader.onerror = reader.onabort = () => resolve({ name: file.name });
+        reader.readAsDataURL(file);
+    });
+}
+
+function Thumb({ reference }: { reference: DesignReference }) {
+    const colours = reference.colours ?? [];
+    return (
+        <span className="dss-tn" aria-hidden="true">
+            {reference.previewUrl ? <img src={reference.previewUrl} alt="" />
+                : reference.kind === 'website' ? <div className="tn-web"><span className="nv"><i /><span className="sp" /></span><b /><b className="s" /><span className="pn" /></div>
+                : reference.kind === 'window' && colours.length ? <div className="tn-win" style={{ background: colours[0] }}><span className="tb"><i /><i /><i /></span>
+                    <span className="bd"><span className="sd" style={{ background: colours[1] }}><b style={{ background: colours[2] }} /><b /><b /></span><span className="mn">{[70, 54, 62].map((width, index) => <b key={index} style={{ width: `${width}%` }} />)}</span></span></div>
+                : reference.kind === 'screenshot' && colours.length ? <div className="tn-fan">{[0, 1, 2].map(index => <span key={index} className="p" style={{ background: colours[index % 2 === 0 ? 0 : 1] }}><b style={{ background: colours[index % 2 === 0 ? 1 : 0] }} /><u style={{ background: colours[3] ?? colours[1] }} /></span>)}</div>
+                : reference.kind === 'registry' && colours.length ? <div className="tn-cov"><span className="aa">Aa</span><span className="sws">{colours.slice(0, 4).map(colour => <i key={colour} style={{ background: colour }} />)}</span><u style={{ background: colours[0] }} /></div>
+                    : <div className="tn-src"><i className="hd" />{[64, 48, 56].map((width, index) => <span key={index} className="ln"><i style={colours[index] ? { background: colours[index] } : undefined} /><b style={{ width: `${width}%` }} /></span>)}</div>}
+            <span className="bdg"><SourceMark kind={reference.kind} /></span>
+        </span>
+    );
+}
+
+type WindowTarget = Readonly<{ displayId: string; pid: number; windowId: number | string; title: string }>;
+
+/** A registry listing pinned to its commit: the summary's version when it is one, otherwise the item's own ref. */
+export async function pinnedRegistryInput(execute: ExecuteDesignAction, item: DesignRegistryItem, signal: AbortSignal) {
+    let version = item.version && /^[a-f0-9]{40}$/iu.test(item.version) ? item.version : undefined;
+    if (!version) {
+        const read = await execute('registries.items.read', { kind: 'designSystem', sourceId: item.sourceId, itemId: item.itemId }, { signal }) as { item?: { payload?: { ref?: { commit?: string } } } };
+        version = read.item?.payload?.ref?.commit;
+        if (!version) throw new Error('This listing has no pinned version yet.');
+    }
+    return { kind: 'registry', sourceId: item.sourceId, itemId: item.itemId, version } as const;
+}
+
+export type DesignSystemCreateProps = Readonly<{
+    executeAction: ExecuteDesignAction;
+    signal: AbortSignal;
+    projectName?: string;
+    project?: QualifiedProjectKeyV1;
+    checkout?: DesignCheckout;
+    machineId?: string;
+    phone: boolean;
+    initialReferences?: readonly DesignReference[];
+    onClose(): void;
+    onBlended(outcome: DesignBlendOutcome): void;
+}>;
+
+export function repoReference(projectName: string, checkout?: DesignCheckout): DesignReference {
+    return { id: `repo-${projectName}`, kind: 'repo', name: projectName, detail: 'Repo · DESIGN.md, tokens.css, Tailwind config',
+        input: { kind: 'repo', ...(checkout ? { checkout } : {}) } };
+}
+
+function Drawer({ kind, props, onAdd, onFiles }: {
+    kind: DesignSourceKind; props: DesignSystemCreateProps;
+    onAdd(references: readonly DesignReference[]): void; onFiles(files: readonly File[]): void;
+}) {
+    const { executeAction, signal, phone } = props;
+    const [url, setUrl] = useState('');
+    const [message, setMessage] = useState<string>();
+    const [windows, setWindows] = useState<readonly WindowTarget[] | null>(null);
+    const registry = useDesignRegistryQuery({ executeAction, signal, enabled: kind === 'registry' });
+    const [picked, setPicked] = useState<string>();
+    const files = useRef<HTMLInputElement>(null);
+    const index = SOURCE_CARDS.findIndex(card => card.kind === kind);
+
+    useEffect(() => {
+        setMessage(undefined);
+        if (kind === 'window') {
+            if (!props.machineId) { setMessage('Use Design from a Project on a Machine to pick one of its windows.'); return; }
+            void executeAction('computer.targets.list', { machineId: props.machineId }, { signal }).then((result) => {
+                const targets = (result as { targets?: { target: { kind: string; displayId: string; pid?: number; windowId?: number | string }; title?: string; appName?: string }[] }).targets ?? [];
+                setWindows(targets.flatMap(entry => entry.target.kind === 'window' && entry.target.pid && entry.target.windowId !== undefined
+                    ? [{ displayId: entry.target.displayId, pid: entry.target.pid, windowId: entry.target.windowId, title: entry.appName ?? entry.title ?? 'Window' }] : []));
+            }, error => setMessage(errorMessage(error, 'The open windows could not be listed.')));
+        }
+    }, [kind, executeAction, signal, props.machineId]);
+
+    const addWebsite = () => {
+        const parsed = readWebsiteUrl(url);
+        if (!parsed) { setMessage('Enter a website address, like example.studio.'); return; }
+        onAdd([websiteReference(parsed)]);
+        setUrl('');
+    };
+    const addRegistry = async (item: DesignRegistryItem) => {
+        try {
+            const input = await pinnedRegistryInput(executeAction, item, signal);
+            onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: `Registry · ${registry.sourceTitle(item.sourceId)}`, input }]);
+        } catch (error) { setMessage(errorMessage(error, 'This listing could not be added.')); }
+    };
+    const add = () => {
+        if (kind === 'website') return addWebsite();
+        if (kind === 'repo') {
+            if (props.project && !props.checkout) { setMessage('Open a checkout for this Project to read its Design files.'); return; }
+            return onAdd([repoReference(props.projectName ?? 'This Project', props.checkout)]);
+        }
+        if (kind === 'window') {
+            const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
+            if (!window || !props.machineId) { setMessage('Pick one window to read.'); return; }
+            return onAdd([{ id: `window-${picked}`, kind: 'window', name: window.title, detail: 'App · one window · see only',
+                input: { kind: 'window', machineId: props.machineId, displayId: window.displayId, pid: window.pid, windowId: window.windowId } }]);
+        }
+        if (kind === 'registry') {
+            const item = registry.items.find(entry => `${entry.sourceId}:${entry.itemId}` === picked);
+            if (!item) { setMessage('Pick one design system to add.'); return; }
+            return void addRegistry(item);
+        }
+        files.current?.click();
+    };
+    const footnote = kind === 'website' ? 'Read in the Managed Browser: one capture of the page and its measured styles.'
+        : kind === 'repo' ? 'Reads DESIGN.md, tokens.css and the Tailwind config from this Project’s checkout.'
+            : kind === 'window' ? 'Happier sees the one window you pick. It never clicks or types in it.'
+                : kind === 'screenshot' ? 'Drop or paste images anywhere in this dialog too.' : 'Each listing is read at its pinned version.';
+    return (
+        <div className="dss-drw" style={{ '--nx': `${(index + 0.5) * 20}%` } as React.CSSProperties}>
+            {kind === 'website' ? (
+                <div className="rw">
+                    <label className="dss-fld"><DesignIcon name="globe" /><input aria-label="Website address" placeholder="https://" value={url} autoFocus
+                        onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addWebsite(); } }} />
+                        {phone ? null : <span className="dss-k">↵</span>}</label>
+                    {phone ? null : <button type="button" className="dce-btn secondary add" onClick={addWebsite}><DesignIcon name="plus" />Add</button>}
+                </div>
+            ) : null}
+            {kind === 'window' && windows ? (
+                <div className="dss-opt" role="group" aria-label="Open windows">
+                    {windows.length ? windows.map(window => {
+                        const key = `${window.pid}:${window.windowId}`;
+                        return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="desktop" /><span>{window.title}</span></button>;
+                    }) : <button type="button" disabled><span>No windows are open on this Machine.</span></button>}
+                </div>
+            ) : null}
+            {kind === 'registry' ? (
+                <>
+                    <DesignRegistrySearch className="rw" fieldClassName="dss-fld" onSearch={query => {
+                        setPicked(undefined);
+                        setMessage(undefined);
+                        registry.search(query);
+                    }} />
+                    {registry.items.length ? (
+                        <div className="dss-opt" role="group" aria-label="Design systems">
+                            {registry.items.map(item => {
+                                const key = `${item.sourceId}:${item.itemId}`;
+                                return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="swatch" /><span>{item.title}</span><em>{registry.sourceTitle(item.sourceId)}</em></button>;
+                            })}
+                        </div>
+                    ) : null}
+                    {registry.state === 'ready' && !registry.items.length && !registry.sourceErrors.length
+                        ? <p className="dss-dim">No design systems match.</p> : null}
+                    <DesignRegistryQueryFeedback registry={registry} />
+                </>
+            ) : null}
+            <input ref={files} type="file" accept={SESSION_MEDIA_IMAGE_MIME_TYPES_V1.join(',')} multiple hidden onChange={event => {
+                onFiles([...(event.target.files ?? [])]);
+                event.target.value = '';
+            }} />
+            <p className="ft"><DesignIcon name={SOURCE_GLYPH[kind]} /><span>{footnote}</span></p>
+            {message ? <p className="dss-err" role="alert">{message}</p> : null}
+            {kind !== 'website' || phone ? (
+                <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add}>
+                    <DesignIcon name="plus" />{kind === 'screenshot' ? 'Choose files' : 'Add'}
+                </button>
+            ) : null}
+        </div>
+    );
+}
+
+type SourceRun = {
+    controller: AbortController;
+    signal: AbortSignal;
+    references: readonly DesignReference[];
+    reads: Readonly<Record<string, DesignReadState>>;
+    sessionAddress?: ActionSessionAddressV1;
+    order: number;
+    synthesis: 'waiting' | 'running' | 'done' | 'blocked';
+};
+
+export function DesignSystemCreate(props: DesignSystemCreateProps) {
+    const { executeAction, signal, phone } = props;
+    const [references, setReferences] = useState<readonly DesignReference[]>(props.initialReferences ?? []);
+    const [open, setOpen] = useState<DesignSourceKind | null>(props.initialReferences?.length ? null : 'website');
+    const [over, setOver] = useState(false);
+    const [refused, setRefused] = useState<string>();
+    const [phase, setPhase] = useState<'compose' | 'run'>('compose');
+    const [reads, setReads] = useState<Readonly<Record<string, DesignReadState>>>({});
+    const [synthesis, setSynthesis] = useState<'waiting' | 'running' | 'done' | 'blocked'>('waiting');
+    const [blendError, setBlendError] = useState<string>();
+    const run = useRef<SourceRun | null>(null);
+    const [sourceSessions, setSourceSessions] = useState<readonly SourceSession[]>();
+    const [sessionError, setSessionError] = useState<string>();
+    const [selectedSessionId, setSelectedSessionId] = useState('');
+    const needsSession = !!props.project && references.some(reference => reference.kind === 'website' || reference.kind === 'window');
+    const chosenSession = (sourceSessions?.length === 1 ? sourceSessions[0]
+        : sourceSessions?.find(session => session.address.sessionId === selectedSessionId))?.address;
+
+    useEffect(() => {
+        if (!needsSession || !props.project || sourceSessions) return;
+        const project = props.project;
+        const controller = new AbortController();
+        const active = AbortSignal.any([signal, controller.signal]);
+        void (async () => {
+            try {
+                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', { project }, { signal: active }));
+                if (active.aborted) return;
+                setSessionError(undefined);
+                setSourceSessions('view' in result ? [] : result.sessions.flatMap(row =>
+                    'serverId' in row && row.serverId === project.serverId
+                        ? [{ address: { serverId: project.serverId, sessionId: row.id }, title: row.title ?? row.id }] : []));
+            } catch (error) {
+                if (!active.aborted) setSessionError(errorMessage(error, 'Could not list Sessions in this Project.'));
+            }
+        })();
+        return () => controller.abort();
+    }, [executeAction, needsSession, props.project, signal, sourceSessions]);
+
+    useEffect(() => () => run.current?.controller.abort(), []);
+
+    const add = useCallback((added: readonly DesignReference[]) => {
+        if (!added.length) return;
+        setReferences(current => [...current, ...added.filter(item => !current.some(existing => existing.id === item.id))]);
+        setOpen(null);
+    }, []);
+    const accept = (drop: DesignDrop) => {
+        const routed = routeDesignDrop(drop);
+        setRefused(routed.refused);
+        add(routed.added);
+    };
+    const acceptFiles = (files: readonly File[]) => {
+        void Promise.all(files.map(readScreenshotFile)).then(images => {
+            if (!signal.aborted) accept({ files: images });
+        });
+    };
+    const onDrop = (event: DragEvent) => {
+        event.preventDefault();
+        setOver(false);
+        const files = [...event.dataTransfer.files];
+        if (files.length) acceptFiles(files);
+        else accept({ text: event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain') });
+    };
+    const onPaste = (event: ClipboardEvent) => {
+        if (event.target instanceof HTMLInputElement) return;
+        const files = [...event.clipboardData.files];
+        const text = event.clipboardData.getData('text/plain');
+        if (!files.length && !text) return;
+        event.preventDefault();
+        if (files.length) acceptFiles(files);
+        else accept({ text });
+    };
+
+    function publishSynthesis(active: SourceRun, next: SourceRun['synthesis']) {
+        active.synthesis = next;
+        setSynthesis(next);
+    }
+
+    async function blend(active: SourceRun) {
+        if (active.signal.aborted || active.synthesis === 'running' || active.synthesis === 'done') return;
+        const read = active.references.flatMap(reference => {
+            const item = active.reads[reference.id];
+            return item?.status === 'done' ? [{ reference, evidence: item.evidence }] : [];
+        });
+        if (!read.length) { publishSynthesis(active, 'blocked'); return; }
+        publishSynthesis(active, 'running');
+        setBlendError(undefined);
+        try {
+            const items = read.map(item => item.evidence);
+            const response = await executeAction(DESIGN_ACTION_IDS.blend, { evidence: items as unknown as JsonValue }, { signal: active.signal });
+            if (active.signal.aborted) return;
+            const result = readBlendResult(response);
+            publishSynthesis(active, 'done');
+            props.onBlended({ result, evidence: items, references: read.map(item => item.reference),
+                evidenceOf: Object.fromEntries(read.map(item => [item.reference.id, item.evidence.id])) });
+        } catch (error) {
+            if (active.signal.aborted) return;
+            publishSynthesis(active, 'blocked');
+            setBlendError(errorMessage(error, 'The design system could not be synthesized.'));
+        }
+    }
+
+    function finishReads(active: SourceRun) {
+        if (active.signal.aborted || active.synthesis === 'running' || active.synthesis === 'done') return;
+        const states = active.references.map(reference => active.reads[reference.id]?.status);
+        if (states.some(state => state === undefined || state === 'pending' || state === 'running')) return;
+        if (states.includes('failed')) publishSynthesis(active, 'blocked');
+        else void blend(active);
+    }
+
+    async function readOne(reference: DesignReference, active: SourceRun) {
+        const status = active.reads[reference.id]?.status;
+        if (active.signal.aborted || (status !== undefined && status !== 'failed')) return;
+        const publish = (next: DesignReadState) => {
+            active.reads = { ...active.reads, [reference.id]: next };
+            setReads(active.reads);
+        };
+        if (!reference.input) {
+            publish({ status: 'failed', message: reference.missing ?? 'This reference cannot be read here.' });
+            finishReads(active);
+            return;
+        }
+        publish({ status: 'running' });
+        try {
+            const address = reference.kind === 'website' || reference.kind === 'window' ? active.sessionAddress : undefined;
+            const input = address ? { ...reference.input, sessionId: address.sessionId } : reference.input;
+            const result = await executeAction(DESIGN_ACTION_IDS.extract, input as JsonValue, {
+                signal: active.signal, ...(address ? { sessionAddress: address } : {}),
+            }) as { evidence?: unknown };
+            if (active.signal.aborted) return;
+            const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);
+            if (!parsed.success) throw new Error('The source returned evidence this version cannot read.');
+            publish({ status: 'done', evidence: parsed.data, order: ++active.order });
+        } catch (error) {
+            if (active.signal.aborted) return;
+            publish({ status: 'failed', message: errorMessage(error, 'This reference could not be read.') });
+        }
+        finishReads(active);
+    }
+
+    const start = () => {
+        if (signal.aborted || (needsSession && !chosenSession)) return;
+        run.current?.controller.abort();
+        const controller = new AbortController();
+        const active: SourceRun = { controller, signal: AbortSignal.any([signal, controller.signal]), references, reads: {}, order: 0, synthesis: 'waiting',
+            ...(chosenSession ? { sessionAddress: chosenSession } : {}) };
+        run.current = active;
+        setReads(active.reads);
+        setBlendError(undefined);
+        publishSynthesis(active, 'waiting');
+        setPhase('run');
+        for (const reference of references) void readOne(reference, active);
+    };
+    const continueWithout = (id: string) => {
+        const active = run.current;
+        if (!active || active.signal.aborted) return;
+        active.references = active.references.filter(reference => reference.id !== id);
+        setReferences(active.references);
+        finishReads(active);
+    };
+    const retry = (id: string) => {
+        const active = run.current;
+        const reference = active?.references.find(item => item.id === id);
+        if (active && reference) void readOne(reference, active);
+    };
+    const stop = () => {
+        run.current?.controller.abort();
+        run.current = null;
+        setPhase('compose');
+        setReads({});
+        setSynthesis('waiting');
+        setBlendError(undefined);
+    };
+
+    const rows = checklistRows({ references, reads, synthesis });
+    const blocked = rows.find(row => row.state === 'warn');
+    const sheet = phone ? ' sheet' : '';
+    const label = references.length > 1 ? 'Extract & blend' : 'Extract';
+
+    if (phase === 'run') {
+        return (
+            <>
+                <div className="dss-scrim" />
+                <div className={`dss-modal run${sheet}${phone ? ' dss-sheetb' : ''}`} role="dialog" aria-label="Extracting your design system">
+                    {phone ? <div className="dss-grab" /> : null}
+                    <div className="dss-mh">
+                        <div className="x">
+                            <h2>Extracting your design system</h2>
+                            <p>{blocked ? <><span className="amb"><DesignIcon name="warn" /></span>One reference needs you</>
+                                : `${references.length} ${references.length === 1 ? 'reference' : 'references'}`}</p>
+                        </div>
+                        <button type="button" className="dce-ib" aria-label="Stop and close" onClick={() => { stop(); props.onClose(); }}><DesignIcon name="x" /></button>
+                    </div>
+                    <div className="dss-cks" role="list">
+                        {rows.map(row => (
+                            <div key={row.id} role="listitem" className={`dss-ck ${row.state}`}>
+                                <span className="st">{row.state === 'done' ? <DesignIcon name="check" /> : row.state === 'run' ? <span className="dce-spin" /> : row.state === 'warn' ? <DesignIcon name="warn" /> : <i />}</span>
+                                {row.kind ? <SourceMark kind={row.kind} /> : <i className="dss-sq" aria-hidden="true"><DesignIcon name="sparkle" size={10} /></i>}
+                                <span className="x">
+                                    <span className="l"><b>{row.title}</b>{row.meta && row.state !== 'warn' ? <em>{row.meta}</em> : null}</span>
+                                    {row.state === 'warn' ? (
+                                        <div className="dss-ckx">
+                                            <p role="alert">{row.message}</p>
+                                            <div className="dss-acts">
+                                                <button type="button" className="dce-btn primary" onClick={() => continueWithout(row.id)}>Continue without it</button>
+                                                {references.find(item => item.id === row.id)?.input ? <button type="button" className="dce-btn secondary" onClick={() => retry(row.id)}><DesignIcon name="refresh" />Try again</button> : null}
+                                            </div>
+                                        </div>
+                                    ) : null}
+                                    {row.id === 'synthesis' && blendError ? <div className="dss-ckx"><p role="alert">{blendError}</p>
+                                        <div className="dss-acts"><button type="button" className="dce-btn secondary" onClick={() => run.current && void blend(run.current)}><DesignIcon name="refresh" />Try again</button></div></div> : null}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="dss-mf calm">
+                        <span className="dim"><DesignIcon name="lock" /><span>{phone ? 'Nothing is saved until you save.' : 'Nothing is saved until you choose Save in the preview.'}</span></span>
+                        {phone ? null : <span className="sp" />}
+                        <button type="button" className="dce-btn ghost" onClick={stop}>Stop</button>
+                    </div>
+                </div>
+            </>
+        );
+    }
+
+    return (
+        <>
+            <div className="dss-scrim" />
+            <div className={`dss-modal${sheet}${phone ? ' large dss-sheetb' : ''}`} role="dialog" aria-label="New design system" onPaste={onPaste}>
+                {phone ? <div className="dss-grab" /> : null}
+                <div className="dss-mh">
+                    <div className="x">
+                        <h2>New design system</h2>
+                        <p>{references.length
+                            ? phone ? `${references.length} references · each is read on its own` : `${references.length} ${references.length === 1 ? 'reference' : 'references'}. Each is read on its own, then one source is proposed per aspect; you can swap any of them in the preview.`
+                            : phone ? 'Bring what you love; try it before saving.' : 'Bring what you love. Each reference is read, then you try the result on your own screens before anything is saved.'}</p>
+                    </div>
+                    <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button>
+                </div>
+                <div className="dss-cb">
+                    <div className={`dss-dz${references.length ? ' has' : ''}${over ? ' over' : ''}`} aria-label="Drop or paste references"
+                        onDragOver={event => { event.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
+                        {references.length ? (
+                            <>
+                                <div className="dss-atts">
+                                    {references.map(reference => (
+                                        <div key={reference.id} className="dss-att">
+                                            <Thumb reference={reference} />
+                                            <span className="x"><b>{reference.name}</b><span>{phone ? reference.detail.split(' · ')[0] : reference.detail}</span></span>
+                                            {phone ? null : reference.colours?.length ? <span className="dss-read">{reference.colours.map(colour => <i key={colour} style={{ background: colour }} />)}</span>
+                                                : <span className="dss-read q">on Extract</span>}
+                                            <button type="button" className="dce-ib" aria-label={`Remove ${reference.name}`} onClick={() => setReferences(current => current.filter(item => item.id !== reference.id))}><DesignIcon name="x" /></button>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="dss-more2"><DesignIcon name="drop" /><span>{phone ? 'Add more' : 'Drop or paste to add more · '}{phone ? null : <button type="button" onClick={() => setOpen('screenshot')}>Choose files</button>}</span></div>
+                            </>
+                        ) : (
+                            <>
+                                <span className="ic"><DesignIcon name="drop" /></span>
+                                <b>{phone ? 'Add screenshots or a link' : 'Drop screenshots, or paste a URL'}</b>
+                                <span className="s">or pick a source below{phone ? null : <> · <button type="button" onClick={() => setOpen('screenshot')}>Choose files</button> · <span className="dss-k">⌘V</span></>}</span>
+                                {phone ? <span className="ways"><button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="image" />Photos</button>
+                                    <button type="button" className="w" onClick={() => setOpen('screenshot')}><DesignIcon name="file" />Files</button>
+                                    <button type="button" className="w" onClick={() => setOpen('website')}><DesignIcon name="clip" />Paste</button></span> : null}
+                            </>
+                        )}
+                    </div>
+                    {refused ? <p className="dss-err" role="alert">{refused}</p> : null}
+                    <div className="dss-srch">{references.length ? 'Add from a source' : 'Sources'}</div>
+                    <div className="dss-scs">
+                        {SOURCE_CARDS.map(card => (
+                            <button key={card.kind} type="button" className="dss-sc" aria-expanded={open === card.kind} aria-label={card.title} onClick={() => setOpen(open === card.kind ? null : card.kind)}>
+                                <span className="g"><DesignIcon name={SOURCE_GLYPH[card.kind]} />{card.see ? <em><DesignIcon name="eye" /></em> : null}</span>
+                                <span className="x"><b>{phone ? card.short : card.title}</b><span>{card.kind === 'repo' && props.projectName ? `Found in ${props.projectName}` : card.line}</span></span>
+                            </button>
+                        ))}
+                    </div>
+                    {open ? <Drawer key={open} kind={open} props={props} onAdd={add} onFiles={acceptFiles} /> : null}
+                    {needsSession ? (
+                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">Finding Project Sessions…</p>
+                            : sourceSessions.length === 0 ? <p role="status">Open a Session in this Project to read the website or window.</p>
+                            : <label>Source Session <select aria-label="Source Session" value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
+                                {!chosenSession ? <option value="">Choose a Session</option> : null}
+                                {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
+                            </select></label>
+                    ) : null}
+                </div>
+                <div className="dss-mf">
+                    {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>Cancel</button></>}
+                    <button type="button" className={`dce-btn primary${phone ? ' wide' : ''}`} disabled={!references.length || (needsSession && !chosenSession)} onClick={start}><DesignIcon name="wand" />{label}</button>
+                    {phone ? <span className="dim"><DesignIcon name="lock" /><span>Nothing is saved until you save</span></span> : null}
+                </div>
+            </div>
+        </>
+    );
+}

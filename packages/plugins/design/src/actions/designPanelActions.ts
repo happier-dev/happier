@@ -1,0 +1,59 @@
+import { z } from 'zod/v4';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+
+import { designId } from '../artifacts/designMarkup.js';
+import { designPanelPublication, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
+import { defineDesignAccountAction } from './designActions.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+
+const pinnedArtifact = {
+    ref: z.strictObject({ serverId: designId, artifactId: designId }),
+    revision: ArtifactRevisionV1Schema,
+};
+const engineSelection = z.union([z.string(), z.looseObject({})]);
+const input = z.strictObject({
+    runId: WorkflowDirectRunAdmissionIdV1Schema,
+    sessionId: designId,
+    brief: z.string().trim().min(1),
+    target: z.strictObject({ ...pinnedArtifact, frames: z.array(z.strictObject({
+        frameId: designId, frameRevision: z.number().int().positive(),
+    })).min(1) }),
+    system: z.strictObject(pinnedArtifact).optional(),
+    evidence: z.array(z.strictObject(pinnedArtifact)).optional(),
+    engines: z.array(engineSelection).min(1),
+    judgeEngine: engineSelection.optional(),
+});
+
+function selectEngine(engine: z.infer<typeof engineSelection>) {
+    const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+    if (!parsed.success) throw new PluginError({ code: 'invalid_input', message: 'Select a model available for Workflow execution.' });
+    return parsed.data;
+}
+
+export const designPanelStartAction = {
+    ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, 'Start a Design panel', input, true,
+        async ({ runId, brief, target, system, evidence, engines, judgeEngine }, context) => {
+            const targets = context.sessionTargetsV1?.targets;
+            const session = targets?.length === 1 ? targets[0] : undefined;
+            if (!session || [target, ...(system ? [system] : []), ...(evidence ?? [])]
+                .some(artifact => artifact.ref.serverId !== session.serverId)) {
+                throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
+            }
+            return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+                runId,
+                source: { kind: 'catalog', workflow: formatWorkflowDefinitionRefV1({
+                    kind: 'plugin', contribution: { pluginId: context.plugin.id, localId: DESIGN_PANEL_WORKFLOW.id },
+                }), pluginVersion: context.plugin.version },
+                inputs: { brief, target, system: system ?? null, evidence: evidence ?? [], engines: engines.map(selectEngine),
+                    judgeSelection: judgeEngine === undefined ? [] : [selectEngine(judgeEngine)],
+                    publication: designPanelPublication(runId, session) },
+                executionTarget: { kind: 'session' },
+            }, { sessionAddress: session, signal: context.signal });
+        }),
+    sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
+};

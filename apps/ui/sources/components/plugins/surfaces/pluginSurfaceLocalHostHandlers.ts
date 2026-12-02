@@ -1,4 +1,5 @@
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginDeviceState } from './pluginDeviceState';
@@ -14,6 +15,8 @@ import {
 
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
+import { artifactResourceRoute } from '@/utils/url/resourceRoute';
+import { t } from '@/text';
 import {
     getClipboardStringSafe,
     writeClipboardStringFromUi,
@@ -21,6 +24,7 @@ import {
 
 import {
     createPluginSurfaceHostApiError,
+    readPluginSurfaceHostApiErrorPayload,
     type PluginSurfaceHostApiHandlers,
     type PluginSurfaceHostApiMethodHandler,
     type PluginSurfaceHostApiRequestOptions,
@@ -86,8 +90,32 @@ export function createPluginSurfaceLocalHostHandlers(
             if (!parsed.success) return invalidPayload('plugin_surface_resource_payload_invalid');
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
+            const resource = parsed.data;
+            if (resource.kind === 'artifact' && 'presentation' in resource) {
+                const scope = input.deviceScope;
+                if (!scope || !input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
+                const { artifactId, projectSourceId } = resource;
+                const result = await input.executeAction({ ...request, method: 'executeAction',
+                    payload: { action: 'artifact.get', input: { artifactId, ...(projectSourceId ? { projectSourceId } : {}) } } }, options);
+                if (readPluginSurfaceHostApiErrorPayload(result)) return result;
+                const artifact = ArtifactDocumentV1Schema.safeParse(
+                    result && typeof result === 'object' && 'artifact' in result ? result.artifact : undefined);
+                if (!artifact.success || artifact.data.artifactId !== artifactId || artifact.data.availability?.kind === 'locked') {
+                    return unavailable('plugin_surface_resource_open_unavailable');
+                }
+                const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                const { kind, title } = artifact.data.header;
+                showDocumentShareSheet({
+                    artifactId, scope, kind: typeof kind === 'string' ? kind : null,
+                    name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
+                    linkPath: artifactResourceRoute(resource, scope.serverId),
+                });
+                return null;
+            }
             let failure: PluginUiJsonValueV1 = unavailable('plugin_surface_resource_open_unavailable');
-            const opened = await requestOpenResource(parsed.data, {
+            const opened = await requestOpenResource(resource, {
                 ...input.resourceContext,
                 serverId: input.deviceScope?.serverId,
                 openExternal: async url => {

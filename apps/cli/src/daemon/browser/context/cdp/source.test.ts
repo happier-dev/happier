@@ -433,6 +433,29 @@ describe('cdp browser context source', () => {
     });
 
     describe('captureScreenshot', () => {
+        it('adds a bounded computed-style observation only for an admitted Design capture', async () => {
+            const { transport, calls } = fakeTransport((method, params) => {
+                if (method === 'Page.captureScreenshot') return { data: 'QkFTRTY0UE5H' };
+                if (method === 'Runtime.evaluate' && String(params?.expression).includes('getComputedStyle')) {
+                    return { result: { type: 'object', value: { foreground: 'rgb(20, 30, 40)', 'font-family': 'serif' } } };
+                }
+                return {};
+            });
+            const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+                source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            });
+            const request = { ...VIEW, requesterAccountId: 'owner', contextId: 'design' };
+            const ordinary = await service.captureScreenshot(request);
+            expect(ordinary).toMatchObject({ status: 'captured' });
+            expect(ordinary).not.toHaveProperty('item.designStyles');
+            await expect(service.captureScreenshot({ ...request, requesterAccountId: 'another-account', includeDesignStyles: true }))
+                .resolves.toEqual({ status: 'denied' });
+            expect(calls.filter(call => JSON.stringify(call).includes('getComputedStyle'))).toHaveLength(0);
+            await expect(service.captureScreenshot({ ...request, includeDesignStyles: true })).resolves.toMatchObject({
+                status: 'captured', item: { designStyles: { foreground: 'rgb(20, 30, 40)' } },
+            });
+        });
         it('publishes the captured CSS viewport with raster pixels through the screenshot owner', async () => {
             const { transport } = fakeTransport((method, params) => {
                 if (method === 'Page.captureScreenshot') return { data: 'QkFTRTY0UE5H' };

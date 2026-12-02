@@ -1,4 +1,5 @@
 import { BrowserContextAttachmentV1Schema, BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import type { BrowserScreenshotDesignStylesV1 } from '@happier-dev/protocol/browser/context/v1';
 import type { BrowserContextAttachmentV1, BrowserContextItemV1, BrowserContextKindV1, BrowserContextLifecycleStateV1, BrowserScreenshotMediaReferenceV1, BrowserTargetDisplayV1, BrowserViewTargetKindV1 } from '@happier-dev/protocol';
 
 import {
@@ -15,6 +16,7 @@ type SidecarContextBaseInput = Readonly<{
 
 export type SidecarScreenshotContextInput = SidecarContextBaseInput & Readonly<{
     media: BrowserScreenshotMediaReferenceV1;
+    designStyles?: BrowserScreenshotDesignStylesV1;
     viewport?: Readonly<{ width: number; height: number }>;
 }>;
 
@@ -31,6 +33,7 @@ export function buildSidecarScreenshotContextItem(input: SidecarScreenshotContex
         lifecycleState: 'available',
         redactionLevel: 'metadataOnly',
         media: input.media,
+        ...(input.designStyles ? { designStyles: input.designStyles } : {}),
         ...(input.viewport ? { viewport: input.viewport } : {}),
     });
 }

@@ -191,6 +191,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             ...(request.query.anchorKinds === undefined ? {} : { anchorKinds: request.query.anchorKinds }),
             ...(request.query.anchorSessionId === undefined ? {} : { anchorSessionId: request.query.anchorSessionId }),
             ...(request.query.anchorDocArtifactId === undefined ? {} : { anchorDocArtifactId: request.query.anchorDocArtifactId }),
+            ...(request.query.anchorCanvasArtifactId === undefined ? {} : { anchorCanvasArtifactId: request.query.anchorCanvasArtifactId }),
             ...(request.query.anchorTask === undefined ? {} : { anchorTask: request.query.anchorTask }),
             ...(request.query.creationLocalId === undefined ? {} : { creationLocalId: request.query.creationLocalId }),
             ...(request.query.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: request.query.sharedWithTeamId }),

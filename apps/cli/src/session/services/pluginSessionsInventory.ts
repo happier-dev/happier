@@ -40,7 +40,14 @@ import { projectPluginSessionPlacement } from './pluginSessionDestination';
 import { readSessionProjectedTurnStatus } from '@/session/query/detectSessionTurnInFlight';
 import { observePluginSessionInventory, pluginSessionRuntimeAvailability as runtimeAvailability,
   type ObservedPluginSession } from './pluginSessionsInventoryObservation';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCurrentMessageActionReferenceRowV1, resolveServerMessageActionReferenceV1 } from '@/api/session/messageActionReference';
+import { configuration } from '@/configuration';
+import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
+import { normalizeSessionMediaMimeType, sniffSessionMediaMimeType } from '@/session/media/mime';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { messageAttachmentToStructuredImageInput, sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { SessionImageReadReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 export type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
 
 const CURSOR_PREFIX = 'plugin_sessions_v1_';
@@ -108,6 +115,7 @@ export type PluginSessionsInventoryParams = Readonly<{
   signal: AbortSignal;
   readCredentials?: () => Promise<StoredCredentials | null>;
   currentSessionId: string | null;
+  allowCurrentSessionImageRead?: boolean;
   /** Required final authority; an omitted binding must never become ambient Session access. */
   sessionScopes: readonly PluginSessionAccessScope[];
   isCurrent: () => boolean;
@@ -607,6 +615,40 @@ export function createPluginSessionsInventory(
       },
     });
     const guardedMedia: SessionHandle['media'] = Object.freeze({
+      ...(params.allowCurrentSessionImageRead && sessionId === params.currentSessionId ? {
+        async readImagePixels(
+          media: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[0],
+          options?: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[1],
+        ) {
+          const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
+          const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
+          if (!parsed.success) throw invalid();
+          const selected = parsed.data;
+          if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
+          const signal = options?.signal;
+          const { credentials, raw, accountMode } = await readAuthorizedSession(sessionId, 'read', signal);
+          if (raw.encryptionMode !== accountMode) throw invalid();
+          const metadata = tryDecryptSessionPresentationMetadataView({ credentials, rawSession: raw, accountEncryptionMode: accountMode });
+          if (typeof metadata?.path !== 'string') throw invalid();
+          const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
+            const reference = selected.message;
+            const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
+            if (admitted.status !== 'available') throw invalid();
+            const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
+              reference, durableMessage: admitted.message, signal });
+            return row?.observedRevision === reference.observedRevision
+              ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
+          }) : sessionMediaToStructuredImageInput(selected);
+          if (!image) throw invalid();
+          const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
+            maxBytes: configuration.filesUploadMaxFileBytes });
+          if (verified.status !== 'verified') throw invalid();
+          const pixels = await decodeSessionMediaImagePixels(verified.bytes);
+          assertNotAborted(options?.signal);
+          assertGenerationCurrent();
+          return pixels;
+        },
+      } : {}),
       ...(media?.publishToolResultMedia ? {
         async publishToolResultMedia(
           ...args: Parameters<NonNullable<SessionHandle['media']['publishToolResultMedia']>>
@@ -1037,8 +1079,23 @@ export function createPluginSessionsInventory(
   const current = currentService
     ? Object.freeze({ ...currentService.handle, ...currentService.currentCapability })
     : null;
+  const decodeImagePixels: NonNullable<SessionsService['decodeImagePixels']> = async (image, options) => {
+    assertNotAborted(options?.signal);
+    assertGenerationCurrent();
+    const invalid = () => pluginError('plugin_session_media_unavailable', 'The upload is not a supported image or exceeds the upload limit');
+    const length = readCanonicalPaddedBase64DecodedLength(image.base64);
+    if (!length || length > configuration.filesUploadMaxFileBytes) throw invalid();
+    const mimeType = normalizeSessionMediaMimeType(image.mimeType);
+    const bytes = Buffer.from(image.base64, 'base64');
+    if (!mimeType || sniffSessionMediaMimeType(bytes) !== mimeType) throw invalid();
+    const pixels = await decodeSessionMediaImagePixels(bytes).catch(() => { throw invalid(); });
+    assertNotAborted(options?.signal);
+    assertGenerationCurrent();
+    return pixels;
+  };
   const sessions = Object.freeze({
     current,
+    decodeImagePixels,
     list,
     get,
     watch,

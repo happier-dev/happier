@@ -608,7 +608,13 @@ export type SessionMediaPublishToolResultRequest = Readonly<{
     sidechainId?: string;
     createdAtMs?: number;
 }>;
+export type SessionImagePixels = Readonly<{ width: number; height: number; rgba: Uint8Array }>;
 export interface SessionMediaService {
+    /** Read a verified capture or uploaded message image from the current Session as a small RGBA preview. */
+    readImagePixels?(
+        media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
+        options?: PluginCancellationOptions,
+    ): Promise<SessionImagePixels>;
     /** Optional host capability for persisting inline tool-result media in the Session workspace. */
     publishToolResultMedia?(
         request: SessionMediaPublishToolResultRequest,
@@ -708,6 +714,11 @@ export type SessionPage = Readonly<{
 }>;
 export interface SessionsService {
     readonly current: CurrentSessionHandle | null;
+    /** Decode an image supplied by the caller without opening a Session or a file. */
+    decodeImagePixels?(
+        image: Readonly<{ mimeType: string; base64: string }>,
+        options?: PluginCancellationOptions,
+    ): Promise<SessionImagePixels>;
     list(query?: SessionListQuery, options?: PluginCancellationOptions): Promise<SessionPage>;
     get(id: string, options?: { signal?: AbortSignal }): Promise<SessionHandle | null>;
     watch(query: SessionWatchQuery, listener: (event: SessionWatchEvent) => void): Disposable;

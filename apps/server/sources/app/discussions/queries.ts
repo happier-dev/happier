@@ -2,7 +2,7 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, Discussio
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionSummaryV1, DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
-import { validateDiscussionDocContentSource, type DiscussionDocSource } from './docPassages';
+import { discussionArtifactSource, validateDiscussionDocContentSource, type DiscussionArtifactSource } from './docPassages';
 import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, resolveDiscussionQuoteSourcesInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -34,6 +34,8 @@ function pageSize(limit?: number): number {
         ? DISCUSSION_DEFAULT_PAGE_SIZE_V1 : Math.min(limit, DISCUSSION_MAX_PAGE_SIZE_V1);
 }
 
+type ArtifactAnchorSelection = Readonly<{ kind: 'doc' | 'canvas'; artifactId: string }>;
+
 /** Mutation and read responses project the same live grant, key and private cursor facts. */
 export async function projectDiscussionForViewerInTx(tx: Tx, input: Readonly<{
     context: DiscussionContext; viewerAccountId: string; authentication: SessionAccessAuthentication; discussion: DiscussionRow;
@@ -51,7 +53,7 @@ export async function projectDiscussionForViewerInTx(tx: Tx, input: Readonly<{
 export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     viewerAccountId: string; authentication: SessionAccessAuthentication;
     discussions: readonly DiscussionRow[]; contexts: ReadonlyMap<string, DiscussionContext>;
-    anchorDocArtifactId?: string;
+    artifactAnchor?: ArtifactAnchorSelection;
     docSourceAdmissions?: DiscussionDocSourceAdmissions;
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
     recipientKeyPreparationRequiredByDiscussionId?: ReadonlyMap<string, boolean>;
@@ -79,7 +81,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         knownMessages.set(row.discussionId, known);
     }
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
-        includeFirstMessage: input.anchorDocArtifactId !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors });
+        includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors });
     for (const discussion of input.discussions) {
         const context = input.contexts.get(discussion.id), current = facts.get(discussion.id);
         if (!context || !current) return discussionFailure('discussion_invalid_content');
@@ -87,15 +89,15 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         if (failure) return discussionFailure(failure);
         const latest = admitDiscussionStoredMessage(current.latestMessage, context.storageMode, messageAdmissions);
         if (!latest.ok) return latest;
-        if (input.anchorDocArtifactId !== undefined) {
+        if (input.artifactAnchor) {
             const root = current.firstMessage;
             if (!root || root.discussionId !== discussion.id || root.seq !== 1) return discussionFailure('discussion_invalid_content');
             const admittedRoot = admitDiscussionStoredMessage(root, context.storageMode, messageAdmissions);
             if (!admittedRoot.ok) return admittedRoot;
-            const target = admittedRoot.value.replyTargetV1;
-            if (target?.kind !== 'doc_passage'
-                || target.doc.ref.artifactId !== input.anchorDocArtifactId
-                || !validateDiscussionDocContentSource({ content: admittedRoot.value.content, source: target.doc, root: true })) {
+            const source = discussionArtifactSource(admittedRoot.value.replyTargetV1);
+            if (!source || (source.kind ?? 'doc') !== input.artifactAnchor.kind
+                || source.ref.artifactId !== input.artifactAnchor.artifactId
+                || !validateDiscussionDocContentSource({ content: admittedRoot.value.content, source, root: true })) {
                 return discussionFailure('discussion_invalid_content');
             }
             if (!context.keyReadiness) firstMessages.set(discussion.id, null);
@@ -147,14 +149,14 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         const current = facts.get(discussion.id)!;
         const summary = projectDiscussionSummaryV1({ context, discussion, viewerAccountId: input.viewerAccountId,
             facts: { ...current, latestMessage: messageAdmissions.get(current.latestMessage.id)! },
-            includeLatestMessageContent: input.anchorDocArtifactId === undefined && !unavailableLatestContent.has(discussion.id),
+            includeLatestMessageContent: input.artifactAnchor === undefined && !unavailableLatestContent.has(discussion.id),
             latestMessageAccountActor: actors.messages[i]?.accountActor ?? null,
             latestMessageRequesterAccountActor: actors.messages[i]?.requesterAccountActor ?? null,
             participantAccounts: [...(participantActorsByDiscussion.get(discussion.id)?.values() ?? [])],
             recipientKeyPreparationRequired: input.recipientKeyPreparationRequiredByDiscussionId?.get(discussion.id),
             capabilities: projectDiscussionCapabilitiesV1({ access: context.access, keyReadiness: context.keyReadiness,
                 discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id) }) });
-        return input.anchorDocArtifactId === undefined ? summary : { ...summary, firstMessage: firstMessages.get(discussion.id)! };
+        return input.artifactAnchor === undefined ? summary : { ...summary, firstMessage: firstMessages.get(discussion.id)! };
     }));
 }
 
@@ -172,7 +174,7 @@ type ReadableDiscussionMessageGroup = Readonly<{
     discussion?: Pick<DiscussionRow, 'anchorV1'>;
 }>;
 type ReadableDiscussionMessages = Readonly<{
-    messages: DiscussionMessageV1[]; docSources: ReadonlyMap<string, DiscussionDocSource | null>;
+    messages: DiscussionMessageV1[]; docSources: ReadonlyMap<string, DiscussionArtifactSource | null>;
 }>;
 
 /** Exact and paged reads share admission; pages may withhold independently unavailable Doc rows. */
@@ -191,7 +193,7 @@ export async function projectReadableMessageGroupsInTx(tx: Tx, input: Reader & R
     messageActors?: ReadonlyMap<string, DiscussionMessageActors>;
 }>): Promise<DiscussionResult<ReadonlyMap<string, ReadableDiscussionMessages>>> {
     const destination = contentDestination(input.authentication);
-    const sourcesByDiscussion = new Map<string, ReadonlyMap<string, DiscussionDocSource | null>>();
+    const sourcesByDiscussion = new Map<string, ReadonlyMap<string, DiscussionArtifactSource | null>>();
     const groups: Array<{ discussionId: string; rows: AdmittedDiscussionMessageRow[]; discussion?: Pick<DiscussionRow, 'anchorV1'> }> = [];
     const messageAdmissions = input.messageAdmissions ?? new Map<string, AdmittedDiscussionMessageRow>();
     for (const group of input.groups) {
@@ -490,8 +492,11 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
         const anchorTask = input.anchorTask;
         return inReadSnapshot(tx => listExactTaskDiscussionInTx(tx, { ...input, anchorTask }));
     }
-    if (input.anchorDocArtifactId !== undefined && !DiscussionListQueryV1Schema.safeParse({
-        anchorDocArtifactId: input.anchorDocArtifactId, state: input.state,
+    const artifactAnchor: ArtifactAnchorSelection | undefined = input.anchorDocArtifactId !== undefined
+        ? { kind: 'doc', artifactId: input.anchorDocArtifactId }
+        : input.anchorCanvasArtifactId === undefined ? undefined : { kind: 'canvas', artifactId: input.anchorCanvasArtifactId };
+    if (artifactAnchor && !DiscussionListQueryV1Schema.safeParse({
+        anchorDocArtifactId: input.anchorDocArtifactId, anchorCanvasArtifactId: input.anchorCanvasArtifactId, state: input.state,
     }).success) return discussionFailure('discussion_invalid_content');
     const cursor = input.cursor === undefined ? null : decodeDiscussionListCursorV1(input.cursor);
     if (input.cursor !== undefined && !cursor) return discussionFailure('discussion_invalid_content');
@@ -505,13 +510,13 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
             const docSourceAdmissions: DiscussionDocSourceAdmissions = new Map();
             const discussions: DiscussionSummaryV1[] = [];
             const anchorKind = discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['kind']);
-            const exactSelector = input.anchorDocArtifactId !== undefined || input.anchorSessionId !== undefined
+            const exactSelector = artifactAnchor !== undefined || input.anchorSessionId !== undefined
                 || input.creationLocalId !== undefined || input.sharedWithTeamId !== undefined;
             const kindPredicate = input.anchorKinds !== undefined
                 ? sql.sql`AND ${anchorKind} IN (${sql.join(input.anchorKinds)})`
                 : exactSelector ? sql.empty
                     : sql.sql`AND COALESCE(${anchorKind}, '') NOT IN (${sql.join([...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1])})`;
-            const usesJsonWindow = input.anchorDocArtifactId !== undefined || input.anchorKinds !== undefined || !exactSelector;
+            const usesJsonWindow = artifactAnchor !== undefined || input.anchorKinds !== undefined || !exactSelector;
             let frontier = initialCursor;
             // Access may disappear between candidate discovery and read. Continue
             // keyset traversal rather than making a denied row hide later results.
@@ -529,8 +534,8 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                             : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true)}
                         AND d.${name('archivedAt')} ${state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
                         ${kindPredicate}
-                        ${input.anchorDocArtifactId === undefined ? sql.empty : sql.sql`AND ${anchorKind} = 'doc'
-                            AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['doc', 'ref', 'artifactId'])} = ${input.anchorDocArtifactId}`}
+                        ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}
+                            AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, [artifactAnchor.kind, 'ref', 'artifactId'])} = ${artifactAnchor.artifactId}`}
                         ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
                         ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}
                         ${frontier ? sql.sql`AND (d.${name('lastMessageAt')} < ${position} OR (d.${name('lastMessageAt')} = ${position} AND d.${name('id')} < ${frontier.id}))` : sql.empty}
@@ -562,10 +567,13 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     admitted = scopedIds.flatMap(entry => {
                         const row = contexts.get(entry.id)?.discussionRow;
                         if (!row) return [];
-                        if (input.anchorDocArtifactId === undefined) return [row];
+                        if (!artifactAnchor) return [row];
                         const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
-                        return row.archivedAt === null && anchor.success && anchor.data.kind === 'doc'
-                            && anchor.data.doc.ref.artifactId === input.anchorDocArtifactId ? [row] : [];
+                        if (row.archivedAt !== null || !anchor.success) return [];
+                        const value = anchor.data;
+                        if (value.kind !== artifactAnchor.kind) return [];
+                        const candidate = value.kind === 'doc' ? value.doc : value.canvas;
+                        return candidate.ref.artifactId === artifactAnchor.artifactId ? [row] : [];
                     });
                     windowLength = scopedIds.length;
                     const lastEntry = scopedIds[scopedIds.length - 1]!;
@@ -596,13 +604,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
                         authentication: input.authentication, includeActorAudience: true,
                         ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
-                    admitted = rows.filter(row => {
-                        if (!contexts.has(row.id)) return false;
-                        if (input.anchorDocArtifactId === undefined) return true;
-                        const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
-                        return row.archivedAt === null && anchor.success && anchor.data.kind === 'doc'
-                            && anchor.data.doc.ref.artifactId === input.anchorDocArtifactId;
-                    });
+                    admitted = rows.filter(row => contexts.has(row.id));
                     windowLength = rows.length;
                     const lastRow = rows[rows.length - 1]!;
                     windowLast = { id: lastRow.id, at: lastRow.lastMessageAt.getTime() };
@@ -613,8 +615,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 const selected = admitted.slice(0, take - discussions.length);
                 if (selected.length > 0) {
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
-                        viewerAccountId: input.actorAccountId, authentication: input.authentication,
-                        ...(input.anchorDocArtifactId === undefined ? {} : { anchorDocArtifactId: input.anchorDocArtifactId }) });
+                        viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor });
                     if (!projected.ok) return projected;
                     discussions.push(...projected.value.map(row => scope?.ok
                         ? { ...row, sharedWithTeamScope: scope.shareScopes.get(row.id) } : row));
@@ -628,7 +629,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
         };
         const page = await readPage(input.state, pageSize(input.limit), cursor);
         if (!page.ok || !input.includeArchivedExistence || cursor || input.state === 'archived'
-            || input.anchorDocArtifactId !== undefined || input.creationLocalId !== undefined) return page;
+            || artifactAnchor !== undefined || input.creationLocalId !== undefined) return page;
         const archived = await readPage('archived', 1, null, true);
         return archived.ok ? discussionSuccess({ ...page.value, hasArchived: archived.value.hasArchived === true }) : archived;
     });

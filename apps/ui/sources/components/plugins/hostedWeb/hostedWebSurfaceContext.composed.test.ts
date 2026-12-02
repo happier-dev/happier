@@ -1,6 +1,4 @@
 import type {
-    PluginHostedWebBridgeEnvelopeV1,
-    PluginHostedWebBridgeHostMessageEnvelopeV1,
     PluginUiHostApiRequestEnvelopeV1,
     PluginUiJsonValueV1,
     PluginUiSurfaceContextV1,
@@ -10,12 +8,17 @@ import type {
     PluginUiHostMethodV1,
     PluginUiResourceSubscriptionEventV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import { describe, expect, it, vi } from 'vitest';
+import { createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import { HostedMountedRenderHostMessageV1Schema, mountedRenderMethodV1,
+    type MountedRenderGuestTransport, type MountedRenderRequestV1, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { PluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createContext, runInContext } from 'node:vm';
 
 import { createPluginHostedWebHostApiBridgeHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
+import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createPluginSurfaceContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolvePluginUiTranslationBundle } from '@/sync/domains/plugins/ui/i18n';
@@ -122,86 +125,111 @@ function createHostSurface(input: Readonly<{
     });
 }
 
-/**
- * Connect the public client to the real bridge handler: the client's wire
- * envelopes are carried inside the production hosted-web bridge envelope and its
- * replies are delivered back verbatim.
- */
-async function connectClient(input: Readonly<{
+function connectClient(input: Readonly<{
     surface: SurfaceContext;
     handleRequest?: (request: PluginUiHostApiRequestEnvelopeV1) => PluginUiJsonValueV1 | Promise<PluginUiJsonValueV1>;
-    /** EU-8: the host->frame push sink the real frame supplies. */
     withPushChannel?: boolean;
-    /** The mount's factual installed set; defaults to the canonical test set. */
     methods?: readonly PluginUiHostMethodV1[];
 }>) {
-    const pushed: PluginHostedWebBridgeHostMessageEnvelopeV1[] = [];
-    const sent: unknown[] = [];
-    let sequence = 0;
-    let deliver: ((message: unknown) => void) | undefined;
-    const handler = createPluginHostedWebHostApiBridgeHandler({
-        surface: requestSurface,
-        requestIdPrefix: 'hosted-web',
-        identity,
-        ...(input.handleRequest ? { handleRequest: input.handleRequest } : {}),
-        canonicalHostApi: {
-            identity,
-            surface: input.surface as unknown as PluginUiJsonValueV1,
-            methods: [...(input.methods ?? PLUGIN_UI_HOST_METHODS_V1)],
-        },
-        ...(input.withPushChannel
-            ? {
-                postToFrame: (envelope: PluginHostedWebBridgeHostMessageEnvelopeV1) => {
-                    pushed.push(envelope);
-                    deliver?.(envelope.payload);
-                },
-            }
-            : {}),
-    });
-    // The public client is reachable only after the guest's one strict ready
-    // admission. This composed harness used to inject a transport directly and
-    // therefore skipped the host lifecycle that production now requires.
-    await handler({
-        version: 1,
-        identity,
-        sequence: ++sequence,
-        kind: 'ready',
-        payload: { ready: true },
-    });
-    // Bootstrap is deliberately sent before the guest transport installs its
-    // listener. The tests below concern the later canonical wire, so do not
-    // mistake that lifecycle packet for a resource/context subscription push.
-    pushed.length = 0;
-    // The guest realm installs this bootstrap; the seam key is owned by
-    // `packages/plugin-sdk/src/ui/clientBootstrap.ts` and is host-private, so the
-    // test writes it exactly as the SDK's own realm installer does.
-    Reflect.set(globalThis, '__HAPPIER_PLUGIN_UI_HOST_API_CLIENT_V1__', {
-        identity,
-        transport: {
-            send(message: unknown) {
-                sent.push(message);
-                sequence += 1;
-                const envelope: PluginHostedWebBridgeEnvelopeV1 = {
-                    version: 1,
-                    identity,
-                    sequence,
-                    kind: 'hostApi',
-                    payload: message as PluginUiJsonValueV1,
-                };
-                void handler(envelope).then((response) => {
-                    if (response.kind === 'result') deliver?.(response.payload);
-                });
-            },
-            subscribe(listener: (message: unknown) => void) {
-                deliver = listener;
-                return { dispose: () => { deliver = undefined; } };
-            },
-        },
-    });
-    return { client: await createPluginUiHostApiClient(), handler, pushed, sent };
+    return connectHostedWebActionClient({ ...input, requestSurface, identity, methods: input.methods ?? PLUGIN_UI_HOST_METHODS_V1 });
 }
 
 describe('hosted-web surface context over the real bridge and public client (§3.2, §3.3)', () => {
+    it('opens a Project page and dispatches its qualified Action over the installed bridge', async () => {
+        const projectKey = 'pricing-project';
+        const action = { pluginId: requestSurface.pluginId, localId: 'work/list' };
+        const { targetedContributions: _unmounted, ...surface } = createHostSurface({
+            themeProfileIndex: 0, locale: 'en', target: { kind: 'project', projectKey },
+        });
+        const { client, handler } = await connectHostedWebActionClient({
+            requestSurface: { pluginId: requestSurface.pluginId, contributionId: requestSurface.contributionId,
+                surfaceId: 'project-preview', placement: 'projectSurface', platform: 'web', channel: 'internal',
+                resourceScope: [], diagnostics: [] },
+            surface: { ...surface, mount: { kind: 'destination', container: 'appPage',
+                destination: { pluginId: requestSurface.pluginId, localId: 'project-preview' } } },
+            identity, methods: ['context', 'executeAction'],
+            handleRequest(request) { return request.payload ?? null; },
+        });
+        onTestFinished(() => handler.dispose());
+        await expect(client.context()).resolves.toMatchObject({ target: { kind: 'project', projectKey } });
+        await expect(client.executeAction(action, { projectKey })).resolves.toEqual({ action, input: { projectKey } });
+    });
+
+    it('negotiates exact render readiness through an installed guest and retires it with the bridge', async () => {
+        const listeners = new Set<(event: { data: unknown }) => void>();
+        const dispatch = (data: unknown) => { for (const listener of listeners) listener({ data }); };
+        const surface = createHostSurface({ themeProfileIndex: 0, locale: 'en' });
+        const activeAccount = new AbortController();
+        let publishAccess: ((active: boolean) => void) | undefined;
+        const handlers = new Map<string, (raw: unknown, signal?: AbortSignal) => Promise<MountedRenderResponseV1>>();
+        const handler = createPluginHostedWebHostApiBridgeHandler({
+            surface: requestSurface, requestIdPrefix: 'installed-guest', identity,
+            bootstrap: { frameOrigin: 'null' },
+            canonicalHostApi: { identity, authorPlugin: { id: 'acme.preview', version: '1.0.0' },
+                surface: surface as unknown as PluginUiJsonValueV1, methods: [...PLUGIN_UI_HOST_METHODS_V1] },
+            mountedRender: { machineId: 'machine', accountId: 'requester', serverId: 'home',
+                onRetire(cancel) {
+                    if (activeAccount.signal.aborted) cancel();
+                    else activeAccount.signal.addEventListener('abort', cancel, { once: true });
+                    return { dispose: () => activeAccount.signal.removeEventListener('abort', cancel) };
+                },
+                watchArtifactAccess(artifactId, listener) {
+                    expect(artifactId).toBe('work');
+                    publishAccess = listener;
+                    return () => { publishAccess = undefined; };
+                },
+                register(method, invoke) {
+                    handlers.set(method, invoke);
+                    return () => { handlers.delete(method); };
+                },
+            },
+            postToFrame: dispatch,
+        });
+        vi.stubGlobal('window', {
+            addEventListener: (_type: string, listener: (event: { data: unknown }) => void) => listeners.add(listener),
+            removeEventListener: (_type: string, listener: (event: { data: unknown }) => void) => listeners.delete(listener),
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+            ReactNativeWebView: { postMessage: (raw: string) => {
+                const envelope = PluginHostedWebBridgeEnvelopeV1Schema.parse(JSON.parse(raw));
+                void handler(envelope).then(dispatch);
+            } },
+        });
+        onTestFinished(() => { handler.dispose(); vi.unstubAllGlobals(); });
+        const context = await createPluginUiRenderContext();
+        const transport: MountedRenderGuestTransport = Reflect.get(context, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY);
+        const request: MountedRenderRequestV1 = { v: 1, requesterAccountId: 'requester', target: {
+            ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 },
+            frameId: 'hero', frameRevision: 3, viewportId: 'phone', modeId: 'light',
+        }, operation: { kind: 'styles', nodeIds: ['hero'], properties: ['color'] } };
+        const result = { v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
+            viewport: { width: 390, height: 844 }, engine: 'webkit', observation: { kind: 'styles', observation: {
+                nodes: [{ nodeId: 'hero', bounds: { x: 0, y: 0, width: 390, height: 40 }, properties: { color: 'rgb(0, 0, 0)' } }],
+                missingNodeIds: [], unsupportedProperties: [], unavailableFonts: [],
+            } } } satisfies MountedRenderResponseV1;
+        let received: MountedRenderRequestV1 | undefined;
+        transport.subscribe(raw => {
+            const message = HostedMountedRenderHostMessageV1Schema.parse(raw);
+            if (message.kind !== 'capture') return;
+            received = message.request;
+            transport.send({ kind: 'result', requestId: message.requestId, response: result });
+        });
+        expect(handlers.size).toBe(0);
+        transport.send({ kind: 'ready', targets: [request.target] });
+        expect(handlers.size).toBe(0);
+        expect(publishAccess).toBeDefined();
+        publishAccess?.(true);
+        const execute = handlers.get(mountedRenderMethodV1(request));
+        expect(execute).toBeDefined();
+        await expect(execute!(request, new AbortController().signal)).resolves.toEqual(result);
+        expect(received).toEqual(request);
+        publishAccess?.(false);
+        expect(handlers.size).toBe(0);
+        handler.dispose();
+        expect(publishAccess).toBeUndefined();
+        expect(context.signal.aborted).toBe(true);
+        expect(handlers.size).toBe(0);
+    });
+
     it('loads the generated guest with the current host theme, including named hues', async () => {
         const surface = createHostSurface({ themeProfileIndex: 0, locale: 'en' });
         const styles = new Map<string, string>();

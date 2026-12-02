@@ -3,10 +3,13 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { DiscussionAddressV1Schema } from '@happier-dev/protocol/discussions/content';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
+    ArtifactHumanPresenceSnapshotV1Schema,
     SessionHumanPresenceVisibleReplaceResultV1Schema,
     SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT as VISIBLE_EVENT,
     SESSION_HUMAN_PRESENCE_TYPING_SET_EVENT as TYPING_EVENT,
     type SessionHumanPresencePendingMessageEditV1,
+    type ArtifactHumanPresenceLocationV1,
+    type ArtifactHumanPresenceSnapshotV1,
 } from '@happier-dev/protocol/sessions';
 import { getVisibleSessionSurfaces, subscribeSessionSurfaceVisibility } from '../sessionSurfaceVisibility';
 import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -29,6 +32,22 @@ type Attachment = {
     stop(target?: SessionHumanPresenceTarget): void;
 };
 const homes = new Map<string, Attachment>();
+type ArtifactPresenceListener = (snapshot: ArtifactHumanPresenceSnapshotV1 | null) => void;
+type ArtifactPresenceWatch = {
+    location: ArtifactHumanPresenceLocationV1;
+    listeners: Set<ArtifactPresenceListener>;
+    latest: ArtifactHumanPresenceSnapshotV1 | null;
+};
+const artifactWatchesByHome = new Map<string, Map<string, ArtifactPresenceWatch>>();
+const accountHomeKey = (serverId: string, accountId: string) => JSON.stringify([serverId, accountId]);
+
+function deliverArtifactPresence(watch: ArtifactPresenceWatch, snapshot: ArtifactHumanPresenceSnapshotV1 | null): void {
+    if (watch.latest === null && snapshot === null) return;
+    watch.latest = snapshot;
+    for (const listener of watch.listeners) {
+        try { listener(snapshot); } catch { /* An observer cannot interrupt Socket.IO delivery to other mounted observers. */ }
+    }
+}
 // The existing registration owner covers both rendered Discussions and admitted
 // pending edits. It retains desired declarations across socket replacement.
 const registeredLocations = new Map<string, {
@@ -48,6 +67,36 @@ function currentDiscussionAttachment(target: DiscussionHumanPresenceTarget, life
     if (!lifetime.isCurrent() || resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId) !== serverId) return;
     const home = homes.get(serverId);
     return home?.accountId === lifetime.scope.accountId ? home : undefined;
+}
+
+/** Retain an Artifact room only while at least one current, visible mount needs it. */
+export function watchArtifactHumanPresence(location: ArtifactHumanPresenceLocationV1,
+    lifetime: ServerAccountScopeLifetime, listener: ArtifactPresenceListener): () => void {
+    if (!lifetime.isCurrent()) return () => {};
+    const serverId = resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId);
+    const { accountId } = lifetime.scope;
+    const key = accountHomeKey(serverId, accountId);
+    const watches = artifactWatchesByHome.get(key) ?? new Map<string, ArtifactPresenceWatch>();
+    artifactWatchesByHome.set(key, watches);
+    const watch = watches.get(location.artifactId) ?? { location, listeners: new Set<ArtifactPresenceListener>(), latest: null };
+    watches.set(location.artifactId, watch);
+    const deliver: ArtifactPresenceListener = snapshot => { if (lifetime.isCurrent()) listener(snapshot); };
+    watch.listeners.add(deliver);
+    let retirement: Readonly<{ dispose(): void }> | undefined;
+    const dispose = () => {
+        if (!watch.listeners.delete(deliver)) return;
+        retirement?.dispose();
+        if (watch.listeners.size > 0 || watches.get(location.artifactId) !== watch) return;
+        watches.delete(location.artifactId);
+        if (watches.size === 0) artifactWatchesByHome.delete(key);
+        const home = homes.get(serverId);
+        if (home?.accountId === accountId) home.publish();
+    };
+    retirement = lifetime.onRetire(dispose);
+    try { deliver(watch.latest); } catch (error) { dispose(); throw error; }
+    const home = homes.get(serverId);
+    if (home?.accountId === accountId) home.publish();
+    return dispose;
 }
 
 /** Registers one visible discussion through the existing per-Home replace-set owner. */
@@ -137,6 +186,11 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
 }>): () => void {
     const { accountId, transport } = input;
     const serverId = resolveServerProfileScopeIdForIdentifier(input.serverId);
+    const watchKey = accountHomeKey(serverId, accountId);
+    const readArtifactWatches = () => artifactWatchesByHome.get(watchKey);
+    const clearArtifactSnapshots = () => {
+        for (const watch of readArtifactWatches()?.values() ?? []) deliverArtifactPresence(watch, null);
+    };
     homes.get(serverId)?.dispose(true);
     let handle = sessionHumanPresenceStore.attachHome(serverId, accountId);
     let connected = false;
@@ -158,6 +212,8 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     let unacknowledgedDeclarationMayBeApplied = false;
     let admitted = new Set<string>();
     let admittedLocations = new Set<string>();
+    let admittedArtifacts = new Set<string>();
+    let artifactPresenceUnsupported = false;
     let typing: {target: SessionHumanPresenceTarget; renewedAt: number; timer: ReturnType<typeof setTimeout>} | null = null;
     const currentLocations = (): DiscussionHumanPresenceTarget[] => readHostActivelyViewed()
         ? [...registeredLocations.values()].filter((entry) => entry.accountId === accountId && entry.target.serverId === serverId
@@ -183,6 +239,12 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     const publish = () => {
         const ids = currentIds();
         const locations = currentLocations().map(({ discussionId }) => ({ discussionId }));
+        const watches = readArtifactWatches();
+        const watchLocations = watches && !artifactPresenceUnsupported && readHostActivelyViewed()
+            ? [...watches.values()].map(watch => watch.location)
+                .sort((left, right) => left.artifactId.localeCompare(right.artifactId))
+            : [];
+        if (watchLocations.length === 0) clearArtifactSnapshots();
         const edits = [...registeredLocations.values()].filter(entry => entry.accountId === accountId
             && entry.target.serverId === serverId && entry.pendingEdit !== undefined);
         const pendingMessageEdits = edits.map(entry => ({ sessionId: entry.target.sessionId!, holdId: entry.pendingEdit!.holdId }))
@@ -198,14 +260,14 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         if (disposed || !connected) { settleEdits([]); return; }
         if (pending) return;
         const includePendingEdits = pendingMessageEdits.length > 0;
-        const nextSignature = JSON.stringify([ids, locations, includePendingEdits ? pendingMessageEdits : null]);
+        const nextSignature = JSON.stringify([ids, locations, includePendingEdits ? pendingMessageEdits : null, watchLocations]);
         if (signature === nextSignature) return;
         if (support === 'unavailable') {
             settleEdits([]);
             // A timed-out/malformed acknowledgement does not reveal whether the Home
             // committed the declaration. Do not probe again, but clear that possible
             // declaration once when this host stops presenting every Session.
-            if (ids.length === 0 && locations.length === 0 && unacknowledgedDeclarationMayBeApplied) {
+            if (ids.length === 0 && locations.length === 0 && watchLocations.length === 0 && unacknowledgedDeclarationMayBeApplied) {
                 transport.send(VISIBLE_EVENT, { v: 1, sessionIds: [] });
                 unacknowledgedDeclarationMayBeApplied = false;
                 signature = nextSignature;
@@ -222,6 +284,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             sessionIds: ids,
             ...(locations.length > 0 ? { locations } : {}),
             ...(includePendingEdits ? { pendingMessageEdits } : {}),
+            ...(watchLocations.length > 0 ? { artifactLocations: watchLocations } : {}),
         };
         void transport.sendWithAck(VISIBLE_EVENT, payload).then((raw) => {
             if (disposed || issuedGeneration !== generation) return;
@@ -232,15 +295,27 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
                 // proof about the Home. Stop probing this generation.
                 stop();
                 support = 'unavailable';
+                admittedArtifacts.clear();
+                clearArtifactSnapshots();
                 handle.setStatus('unavailable');
                 return;
             }
             unacknowledgedDeclarationMayBeApplied = false;
             if (!parsed.data.ok) {
+                if (watchLocations.length > 0 && parsed.data.errorCode === 'INVALID_REQUEST') {
+                    // Older Homes reject the optional Artifact field. One ordinary
+                    // declaration preserves their Session/Discussion presence.
+                    artifactPresenceUnsupported = true;
+                    admittedArtifacts.clear();
+                    clearArtifactSnapshots();
+                    return;
+                }
                 settleEdits([]);
                 stop();
                 admitted.clear();
                 admittedLocations.clear();
+                admittedArtifacts.clear();
+                clearArtifactSnapshots();
                 if (parsed.data.errorCode === 'UNSUPPORTED_VERSION') {
                     support = 'unavailable';
                     handle.setStatus('unsupported');
@@ -260,6 +335,11 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             admittedLocations = new Set((parsed.data.admittedLocations ?? [])
                 .map((location) => location.discussionId)
                 .filter((key): key is string => typeof key === 'string' && desiredKeys.has(key)));
+            admittedArtifacts = new Set(parsed.data.admittedArtifactLocations?.map(location => location.artifactId) ?? []);
+            for (const location of watchLocations) {
+                const watch = readArtifactWatches()?.get(location.artifactId);
+                if (watch?.latest?.state === 'active' && !admittedArtifacts.has(location.artifactId)) deliverArtifactPresence(watch, null);
+            }
             handle.confirmDeclaration(
                 [...admitted],
                 locations.filter((location) => admittedLocations.has(location.discussionId)),
@@ -271,6 +351,8 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             if (disposed || issuedGeneration !== generation) return;
             stop();
             support = 'unavailable';
+            admittedArtifacts.clear();
+            clearArtifactSnapshots();
             settleEdits([]);
             handle.setStatus('unavailable');
         }).finally(() => {
@@ -324,6 +406,9 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         signature = null;
         admitted.clear();
         admittedLocations.clear();
+        admittedArtifacts.clear();
+        artifactPresenceUnsupported = false;
+        clearArtifactSnapshots();
         unacknowledgedDeclarationMayBeApplied = false;
         if (!connected) {
             // A retired transport cannot acknowledge a new acquire. Admitted
@@ -342,7 +427,25 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     const offStatus = transport.subscribeStatus(changeStatus);
     const offFocus = subscribeToRuntimeActiveChange(publishFocus, { includeWindowFocus: true });
     const offSnapshot = transport.subscribeSnapshot((raw) => {
-        if (!disposed && connected && support === 'supported') handle.receiveSnapshot(raw);
+        if (disposed || !connected || support !== 'supported') return;
+        if (typeof raw === 'object' && raw !== null && 'artifactId' in raw) {
+            if (!readHostActivelyViewed() || typeof raw.artifactId !== 'string' || !admittedArtifacts.has(raw.artifactId)) return;
+            const watches = readArtifactWatches();
+            const watch = watches?.get(raw.artifactId);
+            if (!watches || !watch) return;
+            const parsed = ArtifactHumanPresenceSnapshotV1Schema.safeParse(raw);
+            if (!parsed.success) return;
+            if (parsed.data.state === 'withdrawn') {
+                admittedArtifacts.delete(parsed.data.artifactId);
+                watches.delete(parsed.data.artifactId);
+                if (watches.size === 0) artifactWatchesByHome.delete(watchKey);
+                // Only an explicit new subscription can re-enter a withdrawn room.
+                signature = null;
+            }
+            deliverArtifactPresence(watch, parsed.data);
+            return;
+        }
+        handle.receiveSnapshot(raw);
     });
     changeStatus();
     function dispose(preserveObservation = false) {
@@ -354,6 +457,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             unacknowledgedDeclarationMayBeApplied = false;
         }
         disposed = true;
+        clearArtifactSnapshots();
         generation++;
         offStatus(); offSnapshot(); offFocus();
         if (!preserveObservation) handle.dispose();

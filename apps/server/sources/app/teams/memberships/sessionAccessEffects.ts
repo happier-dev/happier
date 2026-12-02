@@ -3,7 +3,7 @@ import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx
 import { acquireAccountChangePublicationLocksInTx, markSessionAccountsChanged } from "@/app/changes/markAccountChanged";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readTeamChangePublicationAudienceInTx } from "../teamChanges";
-import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
+import { notifyHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceAccessChanges";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
@@ -122,7 +122,7 @@ export async function applyTeamSessionAuthenticationContextEffectsInTx(
     const recipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds });
     await markSessionAccountsChanged(tx, recipients);
     for (const sessionId of sessionIds) {
-        afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId }));
+        afterTx(tx, () => notifyHumanPresenceAccessChanged({ sessionId }));
     }
 }
 
@@ -181,5 +181,23 @@ export async function withTeamSessionAccessEffectsInTx<T>(
     const result = await mutate(impacts);
     await applySessionAccessMembershipImpactsInTx(tx, { impacts: owned });
     await applyMachineAccessImpactsInTx(tx, { impacts: machineImpacts.values() });
+    if (uniqueAccountIds.length > 0) {
+        const artifactIds = new Set<string>();
+        if (change.kind !== 'teamGroupMembership') {
+            const grants = await tx.artifactGrant.findMany({ where: { teamId: change.teamId }, select: { artifactId: true } });
+            for (const grant of grants) artifactIds.add(grant.artifactId);
+        }
+        if (change.kind !== 'teamRole') {
+            const groupIds = change.kind === 'teamGroupMembership' ? change.teamGroupIds
+                : (await tx.teamGroup.findMany({ where: { teamId: change.teamId }, select: { id: true } })).map(group => group.id);
+            for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1 })) {
+                const grants = await tx.artifactGrant.findMany({ where: { teamGroupId: { in: [...ids] } }, select: { artifactId: true } });
+                for (const grant of grants) artifactIds.add(grant.artifactId);
+            }
+        }
+        afterTx(tx, () => {
+            for (const artifactId of artifactIds) notifyHumanPresenceAccessChanged({ artifactId });
+        });
+    }
     return result;
 }

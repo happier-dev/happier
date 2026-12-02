@@ -107,6 +107,95 @@ function responseFor(message: SentMessage, result: unknown): Readonly<{ id: numb
     return { id: message.id, result };
 }
 
+function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: number) => void) {
+    const nativePages = new Set<string>();
+    let pageNumber = 0;
+    // Chromium's JSON-RPC is the boundary. Track target lifetime separately from the adapter's binding.
+    const chromium = createFakeJsonClient(message => {
+        switch (message.method) {
+            case 'Target.createTarget': {
+                const targetId = `page-${++pageNumber}`;
+                nativePages.add(targetId);
+                interrupt?.(message.method, pageNumber);
+                return { targetId };
+            }
+            case 'Target.attachToTarget':
+                interrupt?.(message.method, pageNumber);
+                return { sessionId: `session-${pageNumber}` };
+            case 'Target.setDiscoverTargets':
+                interrupt?.(message.method, pageNumber);
+                return {};
+            case 'Target.closeTarget': {
+                const targetId = (message.params as { targetId: string }).targetId;
+                return { success: nativePages.delete(targetId) };
+            }
+            case 'Page.getFrameTree':
+                return { frameTree: { frame: { id: 'main-frame', url: 'https://website.example.test/' } } };
+            case 'Runtime.evaluate':
+                return { result: { value: 'complete' } };
+            default:
+                return {};
+        }
+    });
+    const transport = createBrowserSidecarCdpTransport({ client: chromium.client });
+    const view = { browserSessionId: 'session', viewId: 'website-source' };
+    const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport });
+    const open = { ...view, kind: 'openView' as const, commandId: 'website-open', platform: 'web' as const, focus: false,
+        target: { kind: 'externalUrl' as const, targetId: view.viewId, url: 'https://website.example.test/' } };
+    return { nativePages, view, open, adapter, dispose() { adapter.dispose(); transport.dispose(); } };
+}
+
+describe('Browser sidecar Website view native page cleanup', () => {
+    it('retires the replaced page on extraction retry and leaves only the stopped, ready view until close', async () => {
+        const { nativePages, view, open, adapter, dispose } = createWebsiteViewFixture();
+        try {
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            expect(await adapter.dispatchCommand({ ...open, commandId: 'website-retry' }))
+                .toMatchObject({ status: 'dispatched', events: expect.arrayContaining([
+                    expect.objectContaining({ kind: 'navigationStateChanged', loadingState: 'ready' }),
+                ]) });
+            expect([...nativePages]).toEqual(['page-2']);
+
+            expect(await adapter.dispatchCommand({ ...view, kind: 'stop', commandId: 'website-stop' }))
+                .toMatchObject({ status: 'dispatched' });
+            expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-2' });
+            expect([...nativePages]).toEqual(['page-2']);
+
+            expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
+                .toMatchObject({ status: 'dispatched' });
+            expect(nativePages.size).toBe(0);
+        } finally {
+            dispose();
+        }
+    });
+
+    it.each(['Target.createTarget', 'Target.attachToTarget', 'Target.setDiscoverTargets'])(
+        'leaves no abandoned page when replacement is cancelled during %s', async method => {
+            const controller = new AbortController();
+            const { nativePages, view, open, adapter, dispose } = createWebsiteViewFixture((pending, pageNumber) => {
+                if (pending === method && pageNumber === 2) controller.abort();
+            });
+            try {
+                expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+                expect(await adapter.dispatchCommand({ ...open, commandId: 'website-cancelled' }, { signal: controller.signal }))
+                    .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'adapter_unavailable' } });
+                if (method === 'Target.setDiscoverTargets') {
+                    expect(adapter.resolvePageHandle(view)).toBeNull();
+                    expect(nativePages.size).toBe(0);
+                } else {
+                    expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
+                    expect([...nativePages]).toEqual(['page-1']);
+                    expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
+                        .toMatchObject({ status: 'dispatched' });
+                    expect(nativePages.size).toBe(0);
+                }
+            } finally {
+                dispose();
+            }
+        },
+    );
+});
+
 function startCdpPipeServer(onMessage: (message: Record<string, unknown>) => unknown | string) {
     const readable = new PassThrough();
     const writable = new PassThrough();

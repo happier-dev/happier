@@ -26,6 +26,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol';
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
 import { resolveToolRowPresentation, normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 
 describe("stored-content public share owner (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -37,6 +38,44 @@ describe("stored-content public share owner (real SQLite)", () => {
         } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('publishes a frozen Design preview and refuses live DesignWork and preview rewrites', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        async function create(kind: string) {
+            const artifactId = crypto.randomUUID();
+            expect(await createArtifact({ artifactId, actorUserId: owner.id,
+                header: bytes({ kind, title: 'Design' }), body: bytes({ body: 'Original snapshot' }),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            })).toMatchObject({ ok: true });
+            return artifactId;
+        }
+        const live = await create('design_work.v1');
+        const preview = await create('design_preview.v1');
+        const unindexedPreview = await create('design_preview.v1');
+        await db.artifact.update({ where: { id: unindexedPreview }, data: { kind: null } });
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
+            const publish = (id: string, lookupId: string) => app.inject({ method: 'POST', url: '/v1/public-shares',
+                headers: { 'x-test-user-id': owner.id },
+                payload: { subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1' } });
+            const lookupId = crypto.randomUUID();
+            const share = await publish(preview, lookupId);
+            expect(share.statusCode, share.body).toBe(200);
+            expect(await updateArtifact({ artifactId: preview, actorUserId: owner.id,
+                body: { bytes: bytes({ body: 'Unreviewed replacement' }), expectedVersion: 1 },
+            })).toEqual({ ok: false, error: 'artifact_access_forbidden' });
+            const denied = await publish(live, crypto.randomUUID());
+            expect(denied.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+            const deniedUnindexed = await publish(unindexedPreview, crypto.randomUUID());
+            expect(deniedUnindexed.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+            const read = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content?consent=true`,
+                headers: { host: new URL(share.json().viewerOrigin).host } });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ content: { kind: 'artifact', body: encodePlainArtifactStoredContent({ body: 'Original snapshot' }) } });
+            expect(await db.artifact.findUnique({ where: { id: preview }, select: { bodyVersion: true } }))
+                .toEqual({ bodyVersion: 1 });
+        });
+    });
 
     describe('main-origin delivery with live Home configuration', () => {
         let previousDomain: string | undefined;

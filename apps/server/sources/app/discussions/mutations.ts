@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionDetailsResponseV1, type DiscussionPostRequestV1, type DiscussionPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -17,7 +17,7 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { admitDiscussionDocSourceInTx, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, validateDiscussionDocContentSource } from './docPassages';
+import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, inviteDiscussionParticipantInTx } from './accessService';
 import { markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
@@ -71,7 +71,7 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
     }
     const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
     if (!content.success) return { error: 'discussion_invalid_content' };
-    const docEditProposal = isDiscussionDocEditProposalContentV1(content.data);
+    const docEditProposal = isDiscussionArtifactEditProposalContentV1(content.data);
     if (request.docEditProposal && !docEditProposal) return { error: 'discussion_invalid_content' };
     const mentions = readDiscussionMentionedParticipantIdsV1(content.data);
     if (!isDeepStrictEqual(mentions.mentionedSessionIds, sessionIds)) return { error: 'discussion_invalid_mention' };
@@ -175,8 +175,8 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
         ...(request.firstMessage.mentionedSessionIds ?? []),
         ...(request.participants ?? []).flatMap(participant => participant.kind === 'session' ? [participant.sessionId] : []),
     ].filter((id): id is string => typeof id === 'string');
-    const sourceAudienceAccountIds = await readDiscussionDocSourceAuthorityAccountIdsInTx(tx,
-        request.firstMessage.replyTarget?.kind === 'doc_passage' ? request.firstMessage.replyTarget.doc : null);
+    const source = discussionArtifactSource(request.firstMessage.replyTarget);
+    const sourceAudienceAccountIds = await readDiscussionDocSourceAuthorityAccountIdsInTx(tx, source);
     const task = request.anchor?.kind === 'task' && isInternalTaskReferenceV1(request.anchor.entry)
         ? await resolveTaskAnchorInTx(tx, { ...input, ref: request.anchor.entry, includeAudience: true, includeKey: true }) : undefined;
     const admissionAccountIds = [input.actorAccountId,
@@ -185,7 +185,7 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
         ...sourceAudienceAccountIds];
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionIds, admissionAccountIds);
     return { admissionAudience, admissionSessionIds, admissionAccountIds, sourceAudienceAccountIds, task,
-        artifactId: request.firstMessage.replyTarget?.kind === 'doc_passage' ? request.firstMessage.replyTarget.doc.ref.artifactId : null };
+        artifactId: source?.ref.artifactId ?? null };
 }
 
 async function fenceDiscussionCreationAdmissionInTx(tx: Tx,
@@ -283,7 +283,7 @@ export async function createDiscussionInTx(
     let ownerAccountId = input.actorAccountId;
     let task: TaskAnchorContext | undefined;
     if (anchor?.kind === 'task') {
-        if (request.firstMessage.replyTarget?.kind === 'doc_passage') return discussionFailure('discussion_invalid_reply_target');
+        if (discussionArtifactSource(request.firstMessage.replyTarget)) return discussionFailure('discussion_invalid_reply_target');
         if (isInternalTaskReferenceV1(anchor.entry)) {
             if (request.participants?.some(participant => participant.kind === 'account')) return discussionFailure('discussion_task_share_required');
             const taskInput = { actorAccountId: input.actorAccountId, authentication: creatorAuthentication, ref: anchor.entry };
@@ -342,7 +342,12 @@ export async function createDiscussionInTx(
     })).get(task.row.id) : undefined;
     if (intent.mentionedAccountIds.some(id => task ? mentionAdmission?.get(id)?.ok !== true : !readers.has(id))) return discussionFailure(task
         ? 'discussion_task_share_required' : 'discussion_invalid_mention');
-    const source = intent.replyTarget?.kind === 'doc_passage' ? intent.replyTarget.doc : null;
+    const source = discussionArtifactSource(intent.replyTarget);
+    if (anchor?.kind === 'canvas' && (source?.kind !== 'canvas' || anchor.canvas.ref.artifactId !== source.ref.artifactId
+        || anchor.canvas.revision.headerVersion !== source.revision.headerVersion
+        || anchor.canvas.revision.bodyVersion !== source.revision.bodyVersion)) {
+        return discussionFailure('discussion_invalid_reply_target');
+    }
     if (!validateDiscussionDocContentSource({ content: intent.content, source, root: source !== null })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
@@ -658,7 +663,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const existing = await readMessageByLocalIdInTx(tx, discussion.id, intent.localId);
     const source = await resolveDiscussionDocTargetInTx(tx, { discussionId: discussion.id, replyTarget: intent.replyTarget });
     if (!source.ok) return source;
-    if (!validateDiscussionDocContentSource({ content: intent.content, source: source.value, root: intent.replyTarget?.kind === 'doc_passage' })) {
+    if (!validateDiscussionDocContentSource({ content: intent.content, source: source.value, root: !!discussionArtifactSource(intent.replyTarget) })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
     const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source: source.value,

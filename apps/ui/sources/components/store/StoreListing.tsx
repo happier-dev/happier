@@ -378,6 +378,7 @@ function ListingContent(
   switch (state.kind) {
     case 'theme': return <StoreThemeListing {...state.view} />;
     case 'starter':
+    case 'designSystem':
     case 'browserExtension':
       if (state.item) return <CapabilityListingDetail config={state.config} item={state.item}
         onClose={props.onClose} pushed={props.pushed} />;

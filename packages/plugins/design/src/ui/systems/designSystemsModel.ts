@@ -1,0 +1,311 @@
+/**
+ * The Lab 4 surfaces' view model: what a dropped or pasted item becomes, how the 3-level breakpoint chain reads on
+ * the Project's Design tab, what each checklist row says while references are read, and the Blend plan
+ * `system/blend` returns after reading. Pure: every decision here comes from an owner's result (`projectDesignBreakpoints`,
+ * `sources/extract`, `system/blend`); the hosted page only executes the owners' Actions.
+ */
+import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/protocol/account/settings/themeColor';
+
+import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import { DESIGN_ASPECTS, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+
+/* ───────── references: what is attached before anything is read ───────── */
+
+export type DesignSourceKind = DesignEvidenceV1['source'];
+/** The `sources/extract` input for one reference (the owner's discriminated union, as JSON). */
+export type DesignExtractInput = Readonly<Record<string, string | number | Readonly<Record<string, unknown>>>> & { kind: DesignSourceKind };
+
+export type DesignReference = Readonly<{
+    id: string;
+    kind: DesignSourceKind;
+    name: string;
+    detail: string;
+    /** Absent when the hosted page cannot form the owner's input; `missing` then says what is needed. */
+    input?: DesignExtractInput;
+    missing?: string;
+    /** Colours already read (sampled when the reference landed), in reading order. */
+    colours?: readonly string[];
+    /** A local picture of the reference. */
+    previewUrl?: string;
+}>;
+
+let referenceSequence = 0;
+function referenceId(kind: DesignSourceKind) {
+    referenceSequence += 1;
+    return `${kind}-${Date.now().toString(36)}-${referenceSequence}`;
+}
+
+/** A pasted string that names a website: a full http(s) URL, or a bare host such as `example.studio/pricing`. */
+export function readWebsiteUrl(text: string): URL | null {
+    const value = text.trim();
+    if (!value || /\s/u.test(value)) return null;
+    const candidate = /^[a-z][a-z0-9+.-]*:/iu.test(value) ? value : /^[a-z0-9-]+(\.[a-z0-9-]+)+(?:[/?#].*)?$/iu.test(value) ? `https://${value}` : null;
+    if (!candidate) return null;
+    try {
+        const url = new URL(candidate);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url : null;
+    } catch { return null; }
+}
+
+export function websiteReference(url: URL, pages: readonly string[] = ['Home']): DesignReference {
+    const id = referenceId('website');
+    return {
+        id, kind: 'website', name: url.host, detail: `${pages.join(', ')} · Managed Browser`,
+        input: { kind: 'website', url: url.href, viewId: `design-view-${id}` },
+    };
+}
+
+export type DesignDrop = Readonly<{ text?: string; files?: readonly Readonly<{ name: string; imageDataUrl?: string }>[] }>;
+export type DesignDropRouting = Readonly<{ added: readonly DesignReference[]; refused?: string }>;
+
+/**
+ * Route one drop or paste to its source: a link reads as a Website, images as Screenshots. Anything else is refused
+ * with the reason, never silently dropped.
+ */
+export function routeDesignDrop(drop: DesignDrop): DesignDropRouting {
+    const added: DesignReference[] = [];
+    for (const { name, imageDataUrl } of drop.files ?? []) {
+        if (imageDataUrl) added.push({
+            id: referenceId('screenshot'), kind: 'screenshot',
+            name, detail: 'Images · 1 image', previewUrl: imageDataUrl,
+            input: { kind: 'screenshot', imageDataUrl },
+        });
+    }
+    const text = drop.text?.trim();
+    if (text) {
+        const url = readWebsiteUrl(text);
+        if (url) added.push(websiteReference(url));
+        else if (!added.length) return { added, refused: 'Paste a website address, or drop screenshots.' };
+    }
+    if (drop.files?.some(file => !file.imageDataUrl)) {
+        return { added, refused: 'Some files could not be read as screenshots. Choose a PNG, JPEG, WebP or GIF image.' };
+    }
+    return { added };
+}
+
+/* ───────── default breakpoints: work → Project → Account → Happier ───────── */
+
+export type DesignBreakpointLevel = 'work' | 'project' | 'account' | 'default';
+export type DesignBreakpointChip = Readonly<{ width: number; label: string; personal: boolean }>;
+export type DesignBreakpointView = Readonly<{ level: DesignBreakpointLevel; chips: readonly DesignBreakpointChip[] }>;
+
+export function breakpointLabel(width: number) {
+    return width >= 1024 ? 'Desktop' : width >= 600 ? 'Tablet' : 'Phone';
+}
+
+/** The widths a viewer sees, read through the one breakpoint owner, plus their personal widths when they asked. */
+export function resolveBreakpointView(input: Readonly<{
+    work?: readonly number[]; project?: readonly number[]; account?: readonly number[]; alwaysIncludePersonal?: boolean;
+}>): DesignBreakpointView {
+    const { breakpoints, personalBreakpoints } = projectDesignBreakpoints(input);
+    const level: DesignBreakpointLevel = input.work ? 'work' : input.project ? 'project' : input.account ? 'account' : 'default';
+    return {
+        level,
+        chips: [...breakpoints.map(width => ({ width, label: breakpointLabel(width), personal: false })),
+            ...personalBreakpoints.filter(width => !breakpoints.includes(width))
+                .map(width => ({ width, label: breakpointLabel(width), personal: true }))],
+    };
+}
+
+export const BREAKPOINT_LEVEL_NOTE: Readonly<Record<DesignBreakpointLevel, string>> = {
+    work: 'Set on this work.',
+    project: 'Set for this Project; everyone here uses them.',
+    account: 'From your Design settings, until this Project sets its own.',
+    default: `Happier's default, ${DEFAULT_DESIGN_BREAKPOINTS.join(' and ')}, until this Project sets its own.`,
+};
+
+/* ───────── the run: one calm checklist row per reference, then the synthesis ───────── */
+
+export type DesignReadState =
+    | Readonly<{ status: 'pending' }>
+    | Readonly<{ status: 'running' }>
+    | Readonly<{ status: 'done'; evidence: DesignEvidenceV1; order: number }>
+    | Readonly<{ status: 'failed'; message: string }>;
+
+export type DesignChecklistRow = Readonly<{
+    id: string; state: 'done' | 'run' | 'todo' | 'warn'; kind?: DesignSourceKind; title: string; meta: string; message?: string;
+}>;
+
+export const DESIGN_SYNTHESIS_ID = 'synthesis';
+
+function modeTokens(modes: readonly DesignTokenModeV1[]) {
+    return new Set(modes.flatMap(mode => Object.keys(mode.tokens)));
+}
+
+/** What a finished read found, in the reader's words: tokens for declared sources, colours for observed ones. */
+export function evidenceSummary(evidence: DesignEvidenceV1): string {
+    const tokens = new Set<string>();
+    for (const aspect of Object.values(evidence.aspects)) for (const name of modeTokens(aspect?.modes ?? [])) tokens.add(name);
+    const sampled = [...tokens].filter(name => name.startsWith('--sc-sampled-color-')).length;
+    const parts = sampled ? [`${sampled} ${sampled === 1 ? 'colour' : 'colours'}`] : [`${tokens.size} ${tokens.size === 1 ? 'token' : 'tokens'}`];
+    if (evidence.source === 'window') parts.unshift('window seen');
+    return parts.join(' · ');
+}
+
+export function checklistRows(input: Readonly<{
+    references: readonly DesignReference[];
+    reads: Readonly<Record<string, DesignReadState>>;
+    synthesis: 'waiting' | 'running' | 'done' | 'blocked';
+}>): DesignChecklistRow[] {
+    const done = input.references.flatMap(reference => {
+        const read = input.reads[reference.id];
+        return read?.status === 'done' ? [{ reference, order: read.order, evidence: read.evidence }] : [];
+    }).sort((a, b) => a.order - b.order);
+    const rows: DesignChecklistRow[] = done.map(({ reference, evidence }) => ({
+        id: reference.id, state: 'done', kind: reference.kind, title: reference.name, meta: evidenceSummary(evidence),
+    }));
+    for (const reference of input.references) {
+        const read = input.reads[reference.id] ?? { status: 'pending' };
+        if (read.status === 'done') continue;
+        if (read.status === 'failed') {
+            rows.push({ id: reference.id, state: 'warn', kind: reference.kind, title: `${reference.name} needs you`, meta: read.message, message: read.message });
+        } else {
+            rows.push({ id: reference.id, state: read.status === 'running' ? 'run' : 'todo', kind: reference.kind,
+                title: read.status === 'running' ? `Reading ${reference.name}` : reference.name, meta: reference.detail });
+        }
+    }
+    rows.push({
+        id: DESIGN_SYNTHESIS_ID, state: input.synthesis === 'done' ? 'done' : input.synthesis === 'running' ? 'run' : 'todo',
+        title: 'Synthesizing DESIGN.md & live preview', meta: input.synthesis === 'blocked' ? 'waits for your choice' : '',
+    });
+    return rows;
+}
+
+/* ───────── the Blend plan, proposed after reading: one source per aspect, swappable ───────── */
+
+export const DESIGN_ASPECT_LABEL: Readonly<Record<DesignAspectV1, string>> = {
+    voice: 'Voice', colors: 'Colour', typography: 'Type', spacing: 'Density', shape: 'Shape', components: 'Components',
+};
+
+/** One source's answer for an aspect: `value` leads (a token's name for colours), `detail` follows it (the hex). */
+export type DesignBlendOffer = Readonly<{ evidenceId: string; name: string; kind: DesignSourceKind; swatch?: string; value: string; detail?: string; contrast?: string }>;
+export type DesignBlendPlanRow = Readonly<{ aspect: DesignAspectV1; label: string; chosen: DesignBlendOffer; offers: readonly DesignBlendOffer[] }>;
+
+const tokenEntry = (modes: readonly DesignTokenModeV1[], ...keys: string[]): readonly [string, string] | undefined => {
+    const mode = modes.find(item => item.kind === 'light') ?? modes[0];
+    for (const key of keys) {
+        const value = mode?.tokens[key];
+        if (value) return [key, value];
+    }
+    return Object.entries(mode?.tokens ?? {}).find(([key]) => keys.some(prefix => key.startsWith(prefix)));
+};
+const tokenValue = (modes: readonly DesignTokenModeV1[], ...keys: string[]) => tokenEntry(modes, ...keys)?.[1];
+/** `--sc-sampled-color-3` → `Sampled color 3`: a token read as a name. */
+const tokenName = (token: string) => token.replace(/^--sc-/u, '').replace(/-/gu, ' ').replace(/^./u, letter => letter.toUpperCase());
+
+export function contrastLabel(foreground: string, background: string): string | undefined {
+    const fg = parseThemeColorValue(foreground);
+    const bg = parseThemeColorValue(background);
+    if (!fg || !bg || bg.alpha !== 1) return undefined;
+    const ratio = themeContrastRatio(compositeThemeColor(fg, bg.rgb), bg.rgb);
+    const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : ratio >= 3 ? 'AA large' : 'Fails';
+    return `${ratio.toFixed(1)} : 1 · ${grade}`;
+}
+
+function offerFor(aspect: DesignAspectV1, evidence: DesignEvidenceV1, names: ReadonlyMap<string, DesignReference>): DesignBlendOffer {
+    const data = evidence.aspects[aspect]!;
+    const reference = names.get(evidence.id);
+    const base = { evidenceId: evidence.id, name: reference?.name ?? evidence.locator, kind: evidence.source };
+    const modes = data.modes;
+    if (aspect === 'colors') {
+        const entry = tokenEntry(modes, '--sc-primary', '--sc-accent', '--sc-color-primary', '--sc-sampled-color-');
+        const swatch = entry?.[1];
+        const background = tokenValue(modes, '--sc-background', '--sc-surface', '--sc-color-background');
+        const contrast = swatch && background ? contrastLabel(swatch, background) : undefined;
+        return { ...base, ...(entry ? { swatch: entry[1], value: tokenName(entry[0]), detail: entry[1].toUpperCase() } : { value: 'Colours' }),
+            ...(contrast ? { contrast } : {}) };
+    }
+    if (aspect === 'typography') {
+        const family = tokenValue(modes, '--sc-font-body', '--sc-font-family-sans', '--sc-font-family', '--sc-font-');
+        return { ...base, value: family?.split(',')[0]?.replace(/["']/gu, '').trim() || 'Type scale' };
+    }
+    if (aspect === 'spacing') return { ...base, value: tokenValue(modes, '--sc-spacing', '--sc-spacing-') ?? 'Spacing scale' };
+    if (aspect === 'shape') {
+        const radius = tokenValue(modes, '--sc-radius', '--sc-radius-md', '--sc-radius-');
+        return { ...base, value: radius ? `${radius} corners` : 'Corners and borders' };
+    }
+    const prose = data.markdown?.replace(/^#+\s*/gmu, '').split('\n').find(line => line.trim())?.trim();
+    return { ...base, value: prose ? (prose.length > 40 ? `${prose.slice(0, 39)}…` : prose) : aspect === 'voice' ? 'Voice and rules' : 'Components' };
+}
+
+/** One row per aspect the blend chose, in the owner's aspect order, with every reference that offered it. */
+export function blendPlanRows(input: Readonly<{
+    choices: Partial<Record<DesignAspectV1, string>>;
+    evidence: readonly DesignEvidenceV1[];
+    references: readonly DesignReference[];
+    evidenceOf: Readonly<Record<string, string>>;
+}>): DesignBlendPlanRow[] {
+    const names = new Map<string, DesignReference>();
+    for (const reference of input.references) {
+        const evidenceId = input.evidenceOf[reference.id];
+        if (evidenceId) names.set(evidenceId, reference);
+    }
+    return DESIGN_ASPECTS.flatMap(aspect => {
+        const chosenId = input.choices[aspect];
+        const offering = input.evidence.filter(item => item.aspects[aspect]);
+        const chosen = offering.find(item => item.id === chosenId);
+        if (!chosen) return [];
+        return [{ aspect, label: DESIGN_ASPECT_LABEL[aspect], chosen: offerFor(aspect, chosen, names),
+            offers: offering.map(item => offerFor(aspect, item, names)) }];
+    });
+}
+
+/** A swap replaces one aspect's source; it never mixes two answers. */
+export function swapBlendChoice(choices: Partial<Record<DesignAspectV1, string>>, aspect: DesignAspectV1, evidenceId: string) {
+    return { ...choices, [aspect]: evidenceId };
+}
+
+/* ───────── a design system's tokens as the specimen palette ───────── */
+
+export type SpecimenPalette = Readonly<Record<'bg' | 'panel' | 'raised' | 'ink' | 'ink2' | 'ink3' | 'line' | 'acc' | 'accInk' | 'ok' | 'warn' | 'bad' | 'radius' | 'face', string>>;
+
+/**
+ * The specimen paints only with the system's tokens: each role reads the first token the system declares for it,
+ * and a role it does not declare is derived from the ones it does (never from Happier's own roles).
+ */
+export function specimenPalette(modes: readonly DesignTokenModeV1[], modeKind: 'light' | 'dark'): SpecimenPalette {
+    const mode = modes.find(item => item.kind === modeKind) ?? modes.find(item => item.kind === 'light') ?? modes[0];
+    const tokens = mode?.tokens ?? {};
+    const read = (...keys: string[]) => keys.map(key => tokens[key]).find(value => value !== undefined);
+    const sampled = Object.keys(tokens).filter(key => key.startsWith('--sc-sampled-color-')).sort().map(key => tokens[key]!);
+    const bg = read('--sc-background', '--sc-surface', '--sc-color-background', '--sc-color-canvas') ?? sampled[0] ?? (modeKind === 'dark' ? '#141414' : '#FFFFFF');
+    const ink = read('--sc-foreground', '--sc-text', '--sc-color-foreground', '--sc-color-ink') ?? sampled[1] ?? (modeKind === 'dark' ? '#F2F2F2' : '#1C1C1C');
+    const acc = read('--sc-primary', '--sc-accent', '--sc-color-primary', '--sc-color-accent') ?? sampled[2] ?? ink;
+    const mix = (color: string, amount: number) => `color-mix(in srgb, ${color} ${amount}%, ${bg})`;
+    return {
+        bg, ink, acc,
+        panel: read('--sc-sidebar', '--sc-muted', '--sc-panel', '--sc-color-panel') ?? mix(ink, 4),
+        raised: read('--sc-card', '--sc-raised', '--sc-color-card') ?? bg,
+        ink2: read('--sc-muted-foreground', '--sc-text-secondary', '--sc-color-muted') ?? mix(ink, 62),
+        ink3: read('--sc-subtle-foreground', '--sc-text-tertiary') ?? mix(ink, 40),
+        line: read('--sc-border', '--sc-line', '--sc-color-border') ?? mix(ink, 12),
+        accInk: read('--sc-primary-foreground', '--sc-on-primary', '--sc-color-on-primary') ?? bg,
+        ok: read('--sc-success', '--sc-color-success') ?? mix(acc, 70),
+        warn: read('--sc-warning', '--sc-color-warning') ?? mix(acc, 70),
+        bad: read('--sc-destructive', '--sc-danger', '--sc-color-danger') ?? mix(acc, 70),
+        radius: read('--sc-radius', '--sc-radius-md', '--sc-radius-lg') ?? '6px',
+        face: read('--sc-font-body', '--sc-font-family-sans', '--sc-font-family') ?? 'inherit',
+    };
+}
+
+/** Ink that reads on a specimen step: near-black on light steps, white on dark ones (measured, not guessed). */
+export function readableInk(colour: string): string {
+    const parsed = parseThemeColorValue(colour);
+    if (!parsed) return 'inherit';
+    return themeRelativeLuminance(parsed.rgb) > 0.35 ? '#111111' : '#FFFFFF';
+}
+
+/** The DESIGN.md sections (`## …`) as the Soul body reads them. */
+export function designMarkdownSections(markdown: string): { title: string; lines: string[] }[] {
+    const sections: { title: string; lines: string[] }[] = [];
+    for (const raw of markdown.split('\n')) {
+        const line = raw.trim();
+        const heading = /^#{1,3}\s+(.+)$/u.exec(line);
+        if (heading) sections.push({ title: heading[1]!, lines: [] });
+        else if (line) {
+            if (!sections.length) sections.push({ title: 'Rules', lines: [] });
+            sections.at(-1)!.lines.push(line.replace(/^[-*]\s+/u, ''));
+        }
+    }
+    return sections;
+}

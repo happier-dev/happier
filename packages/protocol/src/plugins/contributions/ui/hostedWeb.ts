@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '../../data/hostedWebAccountDataBridgeKindV1.js';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '../../ui/mountedRenderBridgeKindV1.js';
 import { PluginUiFallbackRefV1Schema } from './actions.js';
 import { PluginUiCompatibilityV1Schema } from './compatibility.js';
 import { PluginHostedWebSecurityPolicyV1Schema } from './hostedWebSecurity.js';
@@ -46,6 +47,7 @@ export type PluginHostedWebBridgeLifecycleKindV1 =
  */
 export const PLUGIN_HOSTED_WEB_BRIDGE_OPERATION_KINDS_V1 = Object.freeze([
   PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
+  PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1,
 ] as const);
 export type PluginHostedWebBridgeOperationKindV1 =
   (typeof PLUGIN_HOSTED_WEB_BRIDGE_OPERATION_KINDS_V1)[number];

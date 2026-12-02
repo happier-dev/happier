@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_0b407b549a3822d0, ActionDtoShape_27b2f7d3619e116c, ActionDtoShape_2fc6475cae02a67b, ActionDtoShape_3c5e8f3735bf6e52, ActionDtoShape_3cb81a16e86d58a5, ActionDtoShape_5228407ad52f3d2a, ActionDtoShape_57e2be8e9f18bb9f, ActionDtoShape_704d4b90b8d35bae, ActionDtoShape_763a74aa0ffb3850, ActionDtoShape_901c8b63664846f2, ActionDtoShape_b0ff97e09b112702, ActionDtoShape_e0f1aade99028fea, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_ee5b235d47107938, ActionDtoShape_efd0bc42bd921845 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0b407b549a3822d0, ActionDtoShape_27b2f7d3619e116c, ActionDtoShape_2fc6475cae02a67b, ActionDtoShape_3c5e8f3735bf6e52, ActionDtoShape_3cb81a16e86d58a5, ActionDtoShape_5228407ad52f3d2a, ActionDtoShape_57e2be8e9f18bb9f, ActionDtoShape_704d4b90b8d35bae, ActionDtoShape_901c8b63664846f2, ActionDtoShape_b0ff97e09b112702, ActionDtoShape_e0f1aade99028fea, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_ee5b235d47107938, ActionDtoShape_efd0bc42bd921845 } from './pluginActionDtoShapes.generated.js';
 
 export type ComposerIngressActionInputById = {
     readonly "composer.transaction.apply": {
@@ -39,7 +39,11 @@ export type ComposerIngressActionInputById = {
     };
     readonly "repository.upload.pick": {
         scope: ActionDtoShape_e1f335a6ed747447;
-        workspace: ActionDtoShape_763a74aa0ffb3850;
+        workspace: {
+            serverId: string;
+            machineId: string;
+            rootPath: string;
+        };
         destinationDir: string;
         kind: 'files' | 'folder';
     } & {

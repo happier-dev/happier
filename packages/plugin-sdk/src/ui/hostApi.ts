@@ -1,5 +1,7 @@
 import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
+export type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { EntityDragItemV1 } from '../entityDragDrop.js';
 export type {
     PluginUiDownloadFileRequestV1,
@@ -869,6 +871,12 @@ export interface PluginUiHostApi {
     watchLiveStream(
         reference: PluginLiveStreamReferenceV1,
         listener: (event: ResourceSubscriptionEvent) => void,
+        options?: PluginCancellationOptions,
+    ): Promise<Disposable>;
+    /** Observe server-authorized presence for an Artifact on the mounted Home. */
+    watchPresence(
+        location: PluginUiPresenceLocationV1,
+        listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
         options?: PluginCancellationOptions,
     ): Promise<Disposable>;
     /**

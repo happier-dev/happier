@@ -1,0 +1,397 @@
+import { io as createClient, type Socket as ClientSocket } from "socket.io-client";
+import { createHash } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as privacyKit from "privacy-kit";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT } from "@happier-dev/protocol/sessions";
+import { DiscussionCreateRequestV1Schema } from "@happier-dev/protocol/discussions/api";
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
+import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { startRedisAdapterRecoveryCluster } from "@/testkit/redisAdapterRecoveryCluster";
+import { createSessionHumanPresenceService } from "@/app/session/humanPresence/sessionHumanPresenceService";
+import { registerSessionHumanPresenceSocketHandlers, releaseSessionHumanPresenceHoldAfterFinalCurrentness } from "@/app/session/humanPresence/registerSessionHumanPresenceSocketHandlers";
+import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from "./artifactAccessService";
+import { createArtifact, updateArtifact } from "./artifactWriteService";
+import { decideArtifactEditProposal } from './artifactEditProposalService';
+import { readArtifactBlob } from './artifactBlobService';
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { setTeamMembershipStatusInTx } from "@/app/teams/memberships/membershipService";
+import { setTeamMemberRoleForActorInTx } from "@/app/teams/memberships/memberAdministration";
+import { applyTeamGroupContributionInTx } from "@/app/teams/groups/groupContributions";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { initEncrypt } from "@/modules/encrypt";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
+import { createDiscussion, postDiscussionMessage } from "@/app/discussions/mutations";
+import { listDiscussions } from "@/app/discussions/queries";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { createAttachmentApp } from '@/app/api/routes/discussions/discussionAttachments.testkit';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
+import { restoreArtifactBodyRevision } from './artifactRevisionService';
+import { registerArtifactUploadRoutes } from '@/app/api/routes/artifacts/registerArtifactUploadRoutes';
+import { registerArtifactEditProposalRoutes } from '@/app/api/routes/artifacts/artifactEditProposalRoutes';
+
+const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+
+describe("Design collaboration", () => {
+    let harness: Pick<LightSqliteHarness, 'close'>;
+    beforeAll(async () => {
+        const postgresUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+        if (postgresUrl) {
+            if (postgresUrl !== process.env.DATABASE_URL || process.env.HAPPIER_DB_PROVIDER !== 'postgres') {
+                throw new Error('Use an isolated PostgreSQL test database');
+            }
+            initDbPostgres();
+            harness = { close: shutdownDbClient };
+            await db.$connect();
+            const { auth } = await import("@/app/auth/auth");
+            await auth.init();
+            await initEncrypt();
+            initFilesLocalFromEnv();
+            await loadFiles();
+            return;
+        }
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-design-collaboration-", initAuth: true, initEncrypt: true, initFiles: true });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it("withdraws a connected Artifact viewer after direct, Team, Group and role access ends", async () => {
+        const [owner, member] = await Promise.all([
+            db.account.create({ data: { encryptionMode: "plain" } }),
+            db.account.create({ data: { encryptionMode: "plain" } }),
+        ]);
+        const artifactId = crypto.randomUUID();
+        expect(await createArtifact({
+            artifactId, actorUserId: owner.id, header: bytes({ kind: "design_work.v1", title: "Design" }),
+            body: bytes({ body: "{}" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await makeShareEligibleForTest(owner.id, member.id);
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            artifactId, actorAccountId: owner.id, principal: { kind: "account", accountId: member.id }, accessLevel: "view",
+        }))).toMatchObject({ ok: true });
+        const previewId = crypto.randomUUID();
+        expect(await createArtifact({
+            artifactId: previewId, actorUserId: owner.id, header: bytes({ kind: "design_preview.v1", title: "Preview" }),
+            body: bytes({ body: "{}" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        const team = await db.team.create({ data: { name: 'Design viewers' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Design reviewers') } });
+        const groupContribution = { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id,
+            contribution: { kind: 'native' as const }, historyAccess: 'all_existing' as const };
+
+        const cluster = await startRedisAdapterRecoveryCluster();
+        const services = cluster.nodes.map(node => createSessionHumanPresenceService({ io: node.io, clusterAccessChangePublicationEnabled: true }));
+        const clients: ClientSocket[] = [];
+        async function connect(index: number, accountId: string): Promise<ClientSocket> {
+            const node = cluster.nodes[index];
+            // Socket authentication is the transport boundary for this fixture.
+            node.io.on("connection", socket => {
+                socket.data.userId = accountId;
+                socket.data.clientType = "user-scoped";
+                socket.data.authAuthority = "present_user";
+                registerSessionHumanPresenceSocketHandlers({ presence: services[index], socket, accountId });
+                releaseSessionHumanPresenceHoldAfterFinalCurrentness(socket);
+            });
+            const client = createClient(`http://127.0.0.1:${node.port}`, {
+                path: "/v1/updates", transports: ["websocket"], autoConnect: false, reconnection: false,
+            });
+            clients.push(client);
+            await new Promise<void>((resolve, reject) => {
+                client.once("connect", resolve);
+                client.once("connect_error", reject);
+                client.connect();
+            });
+            return client;
+        }
+        try {
+            const ownerSocket = await connect(0, owner.id);
+            const memberSocket = await connect(1, member.id);
+            const location = { kind: "artifact", artifactId };
+            const declaration = { v: 1, sessionIds: [], artifactLocations: [location, { kind: "artifact", artifactId: previewId }] };
+            type Snapshot = { artifactId: string; viewers: Array<{ account: { accountId: string } }>; state?: string };
+            const ownerSnapshots: Snapshot[] = [];
+            const snapshots: Snapshot[] = [];
+            ownerSocket.on(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, value => ownerSnapshots.push(value));
+            memberSocket.on(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, value => snapshots.push(value));
+            const dbRequests: Array<{ action: string; model?: string; caller?: string }> = [];
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (request.action === 'executeRaw' && typeof request.args === 'object' && request.args !== null
+                    && 'query' in request.args && typeof request.args.query === 'string'
+                    && /^SET (?:TRANSACTION READ ONLY|LOCAL statement_timeout = \d+)$/.test(request.args.query)) return;
+                dbRequests.push({ action: request.action, model: request.model,
+                    caller: new Error().stack?.split("\n").find(line => line.includes("humanPresence")) });
+            } });
+            const fetches = cluster.nodes.map(node => vi.spyOn(node.io.sockets.adapter, "fetchSockets"));
+            try {
+                for (const socket of [ownerSocket, memberSocket]) {
+                    expect(await socket.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration))
+                        .toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+                }
+                // Each node projects independently. Start the idle sample once both have projected the join.
+                const expectedViewers = [member.id, owner.id].sort();
+                await expect.poll(() => [ownerSnapshots, snapshots].map(history =>
+                    history.at(-1)?.viewers.map(viewer => viewer.account.accountId).sort()))
+                    .toEqual([expectedViewers, expectedViewers]);
+                expect(dbRequests.filter(({ action }) => /^(create|update|delete|upsert|executeRaw)/.test(action))).toEqual([]);
+                fetches.forEach(fetch => fetch.mockClear());
+                dbRequests.length = 0;
+                await new Promise(resolve => setTimeout(resolve, 300));
+                expect(fetches.reduce((count, fetch) => count + fetch.mock.calls.length, 0)).toBe(0);
+                expect(dbRequests).toEqual([]);
+            } finally {
+                stopObserving();
+                fetches.forEach(fetch => fetch.mockRestore());
+            }
+            expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, {
+                artifactId, actorAccountId: owner.id, principal: { kind: "account", accountId: member.id },
+            }))).toMatchObject({ ok: true, value: { changed: true } });
+            await expect.poll(() => snapshots.at(-1)).toMatchObject({ artifactId, state: "withdrawn", viewers: [] });
+            expect(await memberSocket.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration))
+                .toMatchObject({ ok: true, admittedArtifactLocations: [] });
+
+            await db.artifactGrant.create({ data: {
+                artifactId, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            expect(await memberSocket.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration))
+                .toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+            await expect.poll(() => snapshots.at(-1)?.state).toBe('active');
+            const changeMemberRole = (role: 'guest' | 'member') => inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+                teamId: team.id, actorAccountId: owner.id, membershipId: membership.id, role,
+            }));
+            expect(await changeMemberRole('guest')).toMatchObject({ ok: true });
+            await expect.poll(() => snapshots.at(-1)).toMatchObject({ artifactId, state: 'withdrawn', viewers: [] });
+            expect(await changeMemberRole('member')).toMatchObject({ ok: true });
+            expect(await memberSocket.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration))
+                .toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+            await expect.poll(() => snapshots.at(-1)?.state).toBe('active');
+            await inTx(tx => setTeamMembershipStatusInTx(tx, {
+                teamId: team.id, membershipId: membership.id, accountId: member.id, status: 'suspended',
+            }));
+            await expect.poll(() => snapshots.at(-1)).toMatchObject({ artifactId, state: 'withdrawn', viewers: [] });
+
+            await inTx(tx => removeArtifactAccessGrantInTx(tx, {
+                artifactId, actorAccountId: owner.id, principal: { kind: 'team', teamId: team.id },
+            }));
+            await inTx(tx => setTeamMembershipStatusInTx(tx, {
+                teamId: team.id, membershipId: membership.id, accountId: member.id, status: 'active',
+            }));
+            await inTx(tx => applyTeamGroupContributionInTx(tx, { ...groupContribution, desired: 'present' }));
+            await db.artifactGrant.create({ data: {
+                artifactId, principalKind: 'group', teamGroupId: group.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            expect(await memberSocket.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration))
+                .toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+            await expect.poll(() => snapshots.at(-1)?.state).toBe('active');
+            await inTx(tx => applyTeamGroupContributionInTx(tx, { ...groupContribution, desired: 'absent' }));
+            await expect.poll(() => snapshots.at(-1)).toMatchObject({ artifactId, state: 'withdrawn', viewers: [] });
+        } finally {
+            clients.forEach(client => client.close());
+            services.forEach(service => service.close());
+            await cluster.close();
+        }
+    }, 60_000);
+
+    async function createTeamDesignWork() {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Design Team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const artifactId = crypto.randomUUID();
+        expect(await createArtifact({
+            artifactId, actorUserId: owner.id, header: bytes({ kind: "design_work.v1", title: "Design" }),
+            body: bytes({ body: "{}" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: "team", teamId: team.id, accessLevel: "edit", createdByAccountId: owner.id,
+        } });
+        return { artifactId, actorUserId: owner.id };
+    }
+
+    it("refuses a raw automation write to Team DesignWork while admitting a person", async () => {
+        const work = await createTeamDesignWork();
+        const person = createPresentUserSessionAccessAuthentication();
+        const write = {
+            ...work, writerAuthTokenKind: "account",
+            body: { expectedVersion: 1, bytes: bytes({ body: "replacement" }) },
+        };
+        expect(await updateArtifact({ ...write, authentication: { ...person, authority: "account_automation" } }))
+            .toEqual({ ok: false, error: "artifact_access_forbidden" });
+        expect(await updateArtifact({ ...write, authentication: person })).toMatchObject({
+            ok: true, didWrite: true, body: { version: 2 },
+        });
+    });
+
+    it("keeps a Design Preview immutable through direct update and revision restore", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const artifactId = crypto.randomUUID();
+        const header = bytes({ kind: "design_preview.v1", title: "Preview" });
+        const created = await createArtifact({
+            artifactId, actorUserId: owner.id, header, body: bytes({ body: "published preview" }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        });
+        expect(created).toMatchObject({ ok: true });
+
+        // A retained revision lets restore reach the write owner on an immutable Artifact.
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+        await db.artifactRevision.create({ data: { artifactId, bodyVersion: 1, body: stored.body } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const input = { artifactId, actorUserId: owner.id, authentication };
+        expect(await updateArtifact({ ...input, body: { expectedVersion: 1, bytes: bytes({ body: "replacement" }) } }))
+            .toEqual({ ok: false, error: "artifact_access_forbidden" });
+        expect(await restoreArtifactBodyRevision({ ...input, bodyVersion: 1, header,
+            expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+        })).toEqual({ ok: false, error: "artifact_access_forbidden" });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const refused = await app.inject({ method: "POST", url: `/v1/artifacts/${artifactId}/revisions/1/restore`,
+                headers: { "x-test-user-id": owner.id },
+                payload: { header: privacyKit.encodeBase64(header), expectedHeaderVersion: 1, expectedBodyVersion: 1 },
+            });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: "artifact_access_forbidden" });
+        });
+        expect(await db.artifact.findUnique({ where: { id: artifactId } }))
+            .toMatchObject({ headerVersion: 1, bodyVersion: 1, body: stored.body });
+    });
+
+    it("admits a present person's Team DesignWork socket update and refuses automation", async () => {
+        const work = await createTeamDesignWork();
+        const payload = { artifactId: work.artifactId,
+            body: { data: encodePlainArtifactStoredContent({ body: "socket edit" }), expectedVersion: 1 } };
+        async function send(authAuthority: "present_user" | "account_automation") {
+            const socket = createAuthenticatedFakeSocket({
+                data: { userId: work.actorUserId, clientType: "user-scoped", authTokenKind: "account", authAuthority },
+            });
+            artifactUpdateHandler(work.actorUserId, socket as unknown as Parameters<typeof artifactUpdateHandler>[1]);
+            const ack = vi.fn();
+            await getSocketHandler(socket, "artifact-update")(payload, ack);
+            return ack.mock.lastCall?.[0];
+        }
+
+        expect(await send("account_automation")).toEqual({ result: "error", error: "artifact_access_forbidden" });
+        expect(await send("present_user")).toEqual({ result: "success", body: { version: 2, data: payload.body.data } });
+        expect(await db.artifact.findUnique({ where: { id: work.artifactId } })).toMatchObject({ bodyVersion: 2 });
+    });
+
+    it('commits the exact visual proposal disposition and replacement Blob as one edit', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const blobWithBody = (text: string) => {
+            const raw = Buffer.from(text);
+            const blobId = crypto.randomUUID();
+            const body = encodePlainArtifactStoredContent({ body: {
+                blobId, sizeBytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex'), mime: 'application/vnd.happier.design-package.v1',
+            } });
+            return { body, blob: { blobId, content: { t: 'plain' as const, v: raw.toString('base64') } } };
+        };
+        const initial = blobWithBody('Initial package');
+        expect(await createArtifact({ artifactId, actorUserId: owner.id, dataEncryptionKey,
+            header: bytes({ kind: 'design_work.v1', title: 'Design proposal' }), body: privacyKit.decodeBase64(initial.body), blob: initial.blob,
+        })).toMatchObject({ ok: true });
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'test-home', artifactId };
+        const canvas = { ref, revision };
+        const target = { v: 1, ref, baseRevision: revision, frameId: 'frame', frameRevision: 1, nodeId: 'label' };
+        const actor = { actorAccountId: owner.id, authentication: createPresentUserSessionAccessAuthentication() };
+        const discussion = await createDiscussion({ ...actor, request: DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Edit the label' } },
+            anchor: { kind: 'canvas', canvas }, firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
+                replyTarget: { kind: 'canvas_node', canvas }, content: { t: 'plain', v: {
+                    kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Change the label' }] },
+                } } },
+        }) });
+        if (!discussion.ok) throw new Error(discussion.error);
+        const discussionId = discussion.value.discussion.id;
+        const proposal = await postDiscussionMessage({ ...actor, discussionId, request: {
+            localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: discussion.value.firstMessage.id },
+            content: { t: 'plain', v: { kind: 'canvas_edit_proposal', proposal: {
+                v: 1, target, operations: [{ op: 'set_text', nodeId: 'label', text: 'Updated label' }],
+            } } },
+        } });
+        expect(proposal).toMatchObject({ ok: true, value: { message: { docEditProposalDispositionV1: { state: 'open' } } } });
+        if (!proposal.ok) throw new Error(proposal.error);
+        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: ref.serverId, discussionId }, messageId: proposal.value.message.id };
+        const replacement = blobWithBody('Updated package');
+        const accept = { ...actor, proposalRef, kind: 'canvas' as const, decision: 'accept' as const, expectedRevision: revision,
+            preparation: { canvas, body: replacement.body }, blob: replacement.blob };
+        expect(await decideArtifactEditProposal({ ...accept, authentication: { ...actor.authentication, authority: 'account_automation' } }))
+            .toMatchObject({ ok: false, error: 'doc_edit_proposal_present_person_required' });
+        expect(await decideArtifactEditProposal({ ...accept, blob: { ...replacement.blob,
+            content: { t: 'plain' as const, v: Buffer.from('Wrong bytes').toString('base64') } } })).toMatchObject({ ok: false });
+        expect(await db.artifact.findUnique({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 1, currentBlobId: initial.blob.blobId });
+        expect(await db.discussionMessage.findUnique({ where: { id: proposalRef.messageId } }))
+            .toMatchObject({ docEditProposalDispositionV1: { state: 'open' } });
+        expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        registerArtifactEditProposalRoutes(app);
+        registerArtifactUploadRoutes(app);
+        try {
+            const data = Buffer.from(replacement.blob.content.v, 'base64');
+            const metadata = { kind: 'canvas-proposal-accept', artifactId, proposalRef, blobId: replacement.blob.blobId,
+                t: 'plain', sizeBytes: data.length, expectedRevision: revision, preparation: accept.preparation };
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), data]),
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ proposalRef, docEditProposalDispositionV1: {
+                state: 'accepted', acceptedRevision: { bodyVersion: 2 },
+            } });
+            const opposite = await app.inject({ method: 'POST', url: CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, payload: { proposalRef } });
+            expect(opposite.statusCode, opposite.body).toBe(200);
+            expect(opposite.json()).toEqual(response.json());
+        } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+        expect(await db.artifact.findUnique({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 2, currentBlobId: replacement.blob.blobId });
+        expect(await readArtifactBlob({ actorAccountId: owner.id, artifactId, blobId: replacement.blob.blobId }))
+            .toMatchObject({ ok: true, value: replacement.blob });
+        expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(2);
+    });
+
+    it("commits an authored canvas pin on its DesignWork source and refuses a mismatched pin", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const artifactId = crypto.randomUUID();
+        const created = await createArtifact({
+            artifactId, actorUserId: owner.id, header: bytes({ kind: "design_work.v1", title: "Design" }),
+            body: bytes({ body: "{}" }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        });
+        if (!created.ok) throw new Error(created.error);
+        const ref = { serverId: "test-home", artifactId };
+        const revision = { headerVersion: created.artifact.headerVersion, bodyVersion: created.artifact.bodyVersion };
+        const canvas = { ref, revision };
+        const target = { v: 1, ref, baseRevision: revision, frameId: "frame", frameRevision: 1, nodeId: "button" };
+        const request = (node: typeof target) => DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: crypto.randomUUID(),
+            titleContent: { t: "plain", v: { v: 1, title: "Button comment" } },
+            anchor: { kind: "canvas", canvas },
+            firstMessage: {
+                localId: crypto.randomUUID(),
+                content: { t: "plain", v: { kind: "canvas_node_comment", node, content: { v: 1, parts: [{ t: "text", text: "Make the button wider" }] } } },
+                mentionedAccountIds: [],
+                replyTarget: { kind: "canvas_node", canvas },
+            },
+        });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        expect(await createDiscussion({ authentication, actorAccountId: owner.id, request: request({
+            ...target, ref: { ...ref, artifactId: crypto.randomUUID() },
+        }) })).toMatchObject({ ok: false });
+        const discussion = await createDiscussion({ authentication, actorAccountId: owner.id, request: request(target) });
+        expect(discussion).toMatchObject({ ok: true, value: { discussion: { anchor: { kind: "canvas", canvas } } } });
+        if (!discussion.ok) throw new Error(discussion.error);
+        const selected = await listDiscussions({ authentication, actorAccountId: owner.id, anchorCanvasArtifactId: artifactId });
+        expect(selected).toMatchObject({ ok: true, value: { discussions: [{
+            id: discussion.value.discussion.id, firstMessage: { content: { t: "plain", v: { node: target } } },
+        }] } });
+        const unrelated = await listDiscussions({ authentication, actorAccountId: owner.id, anchorCanvasArtifactId: crypto.randomUUID() });
+        expect(unrelated).toMatchObject({ ok: true, value: { discussions: [] } });
+    });
+});

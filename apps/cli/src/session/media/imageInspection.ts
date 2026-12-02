@@ -3,6 +3,16 @@ export type SessionMediaImageDimensions = Readonly<{
   height: number;
 }>;
 
+/** The same bounded preview serves attachment reads and inline images. */
+export async function decodeSessionMediaImagePixels(bytes: Buffer) {
+  const sharp = (await import('sharp')).default;
+  const { data, info } = await sharp(bytes, { failOn: 'error' }).resize(64, 64, {
+    fit: 'inside', withoutEnlargement: true, kernel: 'nearest',
+  }).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { width: info.width, height: info.height,
+    rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
+}
+
 function readPositiveImageDimension(value: number | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   const normalized = Math.trunc(value);

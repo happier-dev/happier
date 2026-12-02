@@ -34,6 +34,7 @@ export type StoreTranslation = Readonly<{
     plugin: KindCopy;
     software: Pick<KindCopy, 'title'>;
     starter: KindCopy;
+    designSystem: KindCopy;
   }>;
   kindWord: Readonly<{
     app: string;
@@ -149,6 +150,7 @@ const en: StoreTranslation = {
   suggestionsTitle: "Suggested for this project",
   becauseRepository: ({ repository }) => `Uses ${repository}`,
   kinds: {
+    designSystem: { title: "Design systems", description: "Browse design systems from your registries.", search: "Search design systems" },
     app: storeAppTranslations.en,
     browserExtension: storeBrowserExtensionTranslations.en,
     mcpServer: {
@@ -294,6 +296,7 @@ const ca: StoreTranslation = {
   suggestionsTitle: "Suggeriments per a aquest projecte",
   becauseRepository: ({ repository }) => `Fa servir ${repository}`,
   kinds: {
+    designSystem: { title: "Sistemes de disseny", description: "Explora els sistemes de disseny dels teus registres.", search: "Cerca sistemes de disseny" },
     app: storeAppTranslations.ca,
     browserExtension: storeBrowserExtensionTranslations.ca,
     software: { title: 'Programari' },
@@ -437,6 +440,7 @@ const de: StoreTranslation = {
   suggestionsTitle: "Für dieses Projekt empfohlen",
   becauseRepository: ({ repository }) => `Verwendet ${repository}`,
   kinds: {
+    designSystem: { title: "Designsysteme", description: "Durchsuche Designsysteme aus deinen Registrys.", search: "Designsysteme suchen" },
     app: storeAppTranslations.de,
     browserExtension: storeBrowserExtensionTranslations.de,
     software: { title: 'Software' },
@@ -579,6 +583,7 @@ const es: StoreTranslation = {
   suggestionsTitle: "Sugerencias para este proyecto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
+    designSystem: { title: "Sistemas de diseño", description: "Explora sistemas de diseño de tus registros.", search: "Buscar sistemas de diseño" },
     app: storeAppTranslations.es,
     browserExtension: storeBrowserExtensionTranslations.es,
     software: { title: 'Software' },
@@ -721,6 +726,7 @@ const fr: StoreTranslation = {
   suggestionsTitle: "Suggestions pour ce projet",
   becauseRepository: ({ repository }) => `Utilise ${repository}`,
   kinds: {
+    designSystem: { title: "Systèmes de design", description: "Parcourez les systèmes de design de vos registres.", search: "Rechercher des systèmes de design" },
     app: storeAppTranslations.fr,
     browserExtension: storeBrowserExtensionTranslations.fr,
     software: { title: 'Logiciels' },
@@ -864,6 +870,7 @@ const it: StoreTranslation = {
   suggestionsTitle: "Suggerimenti per questo progetto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
+    designSystem: { title: "Sistemi di design", description: "Sfoglia i sistemi di design dei tuoi registri.", search: "Cerca sistemi di design" },
     app: storeAppTranslations.it,
     browserExtension: storeBrowserExtensionTranslations.it,
     software: { title: 'Software' },
@@ -1006,6 +1013,7 @@ const ja: StoreTranslation = {
   suggestionsTitle: "このプロジェクトへのおすすめ",
   becauseRepository: ({ repository }) => `使用中 ${repository}`,
   kinds: {
+    designSystem: { title: "デザインシステム", description: "レジストリのデザインシステムを閲覧できます。", search: "デザインシステムを検索" },
     app: storeAppTranslations.ja,
     browserExtension: storeBrowserExtensionTranslations.ja,
     software: { title: 'ソフトウェア' },
@@ -1147,6 +1155,7 @@ const pl: StoreTranslation = {
   suggestionsTitle: "Propozycje dla tego projektu",
   becauseRepository: ({ repository }) => `Korzysta z ${repository}`,
   kinds: {
+    designSystem: { title: "Systemy projektowe", description: "Przeglądaj systemy projektowe ze swoich rejestrów.", search: "Szukaj systemów projektowych" },
     app: storeAppTranslations.pl,
     browserExtension: storeBrowserExtensionTranslations.pl,
     software: { title: 'Oprogramowanie' },
@@ -1289,6 +1298,7 @@ const pt: StoreTranslation = {
   suggestionsTitle: "Sugestões para este projeto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
+    designSystem: { title: "Sistemas de design", description: "Explore sistemas de design dos seus registros.", search: "Buscar sistemas de design" },
     app: storeAppTranslations.pt,
     browserExtension: storeBrowserExtensionTranslations.pt,
     software: { title: 'Software' },
@@ -1432,6 +1442,7 @@ const ru: StoreTranslation = {
   suggestionsTitle: "Рекомендации для этого проекта",
   becauseRepository: ({ repository }) => `Использует ${repository}`,
   kinds: {
+    designSystem: { title: "Дизайн-системы", description: "Просматривайте дизайн-системы из реестров.", search: "Поиск дизайн-систем" },
     app: storeAppTranslations.ru,
     browserExtension: storeBrowserExtensionTranslations.ru,
     software: { title: 'Программы' },
@@ -1574,6 +1585,7 @@ const zhHans: StoreTranslation = {
   suggestionsTitle: "为此项目推荐",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
+    designSystem: { title: "设计系统", description: "浏览注册表中的设计系统。", search: "搜索设计系统" },
     app: storeAppTranslations.zhHans,
     browserExtension: storeBrowserExtensionTranslations.zhHans,
     software: { title: '软件' },
@@ -1714,6 +1726,7 @@ const zhHant: StoreTranslation = {
   suggestionsTitle: "為此專案推薦",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
+    designSystem: { title: "設計系統", description: "瀏覽登錄中的設計系統。", search: "搜尋設計系統" },
     app: storeAppTranslations.zhHant,
     browserExtension: storeBrowserExtensionTranslations.zhHant,
     software: { title: '軟體' },

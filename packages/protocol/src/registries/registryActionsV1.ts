@@ -20,7 +20,7 @@ export type RegistryActionIdV1=typeof REGISTRY_ACTION_IDS_V1[number];
 const id=()=>z.string().check(z.minLength(1));
 export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.sources.list':lazyZodSchema(()=>z.strictObject({kind:z.optional(RegistryKindV1Schema)})),
-  'registries.sources.detect':lazyZodSchema(()=>z.strictObject({url:id()})),
+  'registries.sources.detect':lazyZodSchema(()=>z.strictObject({url:id(),kind:z.optional(z.literal('designSystem'))})),
   'registries.sources.create':lazyZodSchema(()=>z.strictObject({url:id(),title:z.optional(id()),kinds:z.optional(z.array(RegistryKindV1Schema).check(z.minLength(1))),
     token:z.optional(RegistryTokenBindingV1Schema),npmRegistryProfileId:z.optional(id())})),
   'registries.sources.update':lazyZodSchema(()=>z.strictObject({sourceId:id(),title:z.optional(id()),enabled:z.optional(z.boolean())})),

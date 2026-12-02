@@ -999,6 +999,13 @@ export type ActionExecutorContext = Readonly<{
   projectSetupSetRootInput?: import('../../projects/projectSetupSetV1.js').ProjectSetupSetInputV1;
   /** A host child projecting protected content reads without publishing or preparing recipient keys. */
   artifactReadOnly?: true;
+  /** One local Action effect. Function-only custody stays outside RPC, durable approval, and Action input. */
+  artifactBinaryTransfer?: Readonly<{
+    opened?: (artifactId: string, bytes: Uint8Array) => void;
+    retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
+    consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
+      uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string }> | undefined;
+  }>;
   /** Host-captured authenticated Workflow operand; never accepted from public Action context. */
   workflowPreparation?: import('../externalActionApi.js').ExternalActionWorkflowPreparationV1;
   /** Process-local Machine signer; capture signs only the canonical stored approval input. */

@@ -1,7 +1,7 @@
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { getArtifactKindPolicyV1, isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -83,16 +83,29 @@ export function createCliArtifactActions(params: Readonly<{
             consumeSecret: params.consumeArtifactSignedInLinkSecret, onOpened: params.onArtifactSignedInLinkOpened });
         case 'artifact.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          if ('uploadPath' in input) {
-            return await params.store.create({ artifactId: input.artifactId, header: input.header,
-              ...await readUpload(args.context, input, signal), savedBy, ...(signal ? { signal } : {}),
-              ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
+          let content: ArtifactWriteContent;
+          if ('uploadHandle' in input) {
+            const binary = args.context.artifactBinaryTransfer?.consume?.(input);
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            content = { binary };
+          } else {
+            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
-          return await params.store.create({ ...input, savedBy, ...(signal ? { signal } : {}),
+          return await params.store.create({ artifactId: input.artifactId, header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const opened = args.context.artifactBinaryTransfer?.opened;
+          if (opened) {
+            const result = await params.store.readRevisionContent(input.artifactId, {
+              signal, projectSourceId: input.projectSourceId,
+              ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
+            });
+            const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
+            if (artifact && result?.bytes && isAddressedArtifactReadAllowedV1(artifact)) opened(artifact.artifactId, result.bytes);
+            return { artifact };
+          }
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,
             projectSourceId: input.projectSourceId,
             ...(setupDecision || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
@@ -133,9 +146,17 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          const content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          let content: ArtifactWriteContent;
+          if ('uploadHandle' in input) {
+            const binary = args.context.artifactBinaryTransfer?.consume?.(input);
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            content = { binary };
+          } else {
+            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          }
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
+            authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context),
             ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }
@@ -174,9 +195,12 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.revisions.list': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const retained = args.context.artifactBinaryTransfer?.retained;
           return input.projection === 'headers'
             ? await params.store.listRevisionHeaders(input.artifactId, signal)
-            : await params.store.revisions.list(input, signal);
+            : await params.store.revisions.list(input, signal, retained ? {
+              retained, ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
+            } : undefined);
         }
         case 'artifact.revisions.restore': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);

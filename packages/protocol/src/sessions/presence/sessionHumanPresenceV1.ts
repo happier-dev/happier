@@ -19,6 +19,16 @@ export const SessionHumanPresenceLocationV1Schema = z.strictObject({
 });
 export type SessionHumanPresenceLocationV1 = z.infer<typeof SessionHumanPresenceLocationV1Schema>;
 
+const artifactId = z.string().check(z.trim(), z.minLength(1));
+export const ArtifactHumanPresenceLocationV1Schema = z.strictObject({
+  kind: z.literal('artifact'), artifactId,
+});
+export type ArtifactHumanPresenceLocationV1 = z.infer<typeof ArtifactHumanPresenceLocationV1Schema>;
+
+const artifactLocations = z.pipe(z.array(ArtifactHumanPresenceLocationV1Schema), z.transform(locations =>
+  [...new Map(locations.map(location => [location.artifactId, location])).values()]
+    .sort((left, right) => left.artifactId.localeCompare(right.artifactId))));
+
 const discussionLocations = z.pipe(z.array(SessionHumanPresenceLocationV1Schema), z.transform(locations => {
   const byKey = new Map(locations.map(location => [location.discussionId, location]));
   return [...byKey.values()].sort((left, right) => left.discussionId.localeCompare(right.discussionId));
@@ -40,6 +50,7 @@ export const SessionHumanPresenceVisibleReplaceV1Schema = z.strictObject({
   // An older strict server rejects this routing field instead of silently
   // treating discussion visibility as Session visibility.
   locations: z.optional(discussionLocations),
+  artifactLocations: z.optional(artifactLocations),
   // Complete desired edit set, independent of visibility. Edits never outlive
   // the socket; only the server's admitted subset becomes live.
   pendingMessageEdits: z.optional(pendingMessageEdits),
@@ -52,6 +63,7 @@ export const SessionHumanPresenceVisibleReplaceResultV1Schema = z.discriminatedU
     ok: z.literal(true),
     admittedSessionIds: sessionIds,
     admittedLocations: z.optional(discussionLocations),
+    admittedArtifactLocations: z.optional(artifactLocations),
     admittedPendingMessageEdits: z.optional(pendingMessageEdits),
   }),
   z.strictObject({
@@ -84,6 +96,10 @@ const snapshotFields = {
   observedAt: z.number().check(z.int(), z.nonnegative()),
   viewers: z.array(SessionHumanPresenceViewerV1Schema),
 };
+export const ArtifactHumanPresenceSnapshotV1Schema = z.strictObject({
+  ...snapshotFields, artifactId, state: z.enum(['active', 'withdrawn']),
+});
+export type ArtifactHumanPresenceSnapshotV1 = z.infer<typeof ArtifactHumanPresenceSnapshotV1Schema>;
 export const SessionHumanPresenceSnapshotV1Schema = z.union([
   z.strictObject({
     ...snapshotFields, sessionId: asProtocolZod(SessionIdSchema),

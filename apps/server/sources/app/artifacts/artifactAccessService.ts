@@ -6,7 +6,8 @@ import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/en
 import { listOwedResourceRecipientsV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { type ArtifactAccessErrorCodeV1, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetStorageInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactAccessGrantsListResponseV1, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactOwedRecipientCensusPageV1, type ArtifactCallerAccessV1, type ArtifactRecipientKeyEnvelopeCommitInputV1, type ArtifactRecipientKeyEnvelopeCommitResponseV1, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -32,7 +33,8 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, getArtifactGrantInspectionPolicyV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -111,6 +113,36 @@ export async function resolveArtifactAccessInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string;
 }>): Promise<ArtifactAccess | null> {
     return resolveResourceGrantAccessInTx(tx, artifactGrantStorageAdapter, { resourceId: input.artifactId, actorAccountId: input.actorAccountId });
+}
+
+/** Presence admits only connected viewers through the ordinary Artifact grant owner. */
+export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
+    artifactId: string; accountIds: readonly string[];
+}>): Promise<ReadonlySet<string>> {
+    const admitted = new Set<string>();
+    for (const accountIds of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 4, fixedBindings: 1 })) {
+        const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
+            select: { ...artifactAccessFactsSelect(accountIds), keyEnvelopes: {
+                where: { recipientAccountId: { in: [...accountIds] } },
+                select: { recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+                    recipient: { select: RECIPIENT_READINESS_SELECT } },
+            } } });
+        if (!row || decodeArtifactKindV1(row.kind).kindHint === DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
+        const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
+        const grants = artifactGrantFacts(facts!);
+        if (!grants.encryptionMode) continue;
+        const audience = new Set(resolveResourceGrantAudienceFromFacts(grants));
+        const recipientEnvelopes = new Map(row.keyEnvelopes.map(envelope => [envelope.recipientAccountId, envelope]));
+        for (const accountId of accountIds) {
+            if (!audience.has(accountId)) continue;
+            if (grants.encryptionMode !== 'plain' && accountId !== row.accountId) {
+                const envelope = recipientEnvelopes.get(accountId);
+                if (!envelope || !projectRecipientEnvelope(envelope.recipient, envelope)) continue;
+            }
+            admitted.add(accountId);
+        }
+    }
+    return admitted;
 }
 
 /** Read details can project timestamps and requested content from the row that admitted the caller. */
@@ -404,12 +436,18 @@ async function recipientEnvelopesInTx(tx: Tx, artifactId: string, actorAccountId
 
 /** Header lists and exact reads share access, mode and the caller's envelope projection. */
 export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string; projectSourceId?: string;
+    actorAccountId: string; artifactId: string; projectSourceId?: string; bodyVersion?: number;
 }>): Promise<ArtifactHeaderReadResult> {
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
-        select: artifactReadAdmissionSelect(input.actorAccountId) });
-    return row ? projectArtifactAdmittedHeader((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!, input.actorAccountId)
-        : { ok: false, error: "artifact_not_found" };
+        select: { ...artifactReadAdmissionSelect(input.actorAccountId), bodyVersion: true } });
+    if (!row) return { ok: false, error: "artifact_not_found" };
+    const header = projectArtifactAdmittedHeader((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!, input.actorAccountId);
+    if (!header.ok || input.bodyVersion === undefined || row.bodyVersion === input.bodyVersion) return header;
+    const revision = await tx.artifactRevision.findUnique({
+        where: { artifactId_bodyVersion: { artifactId: row.id, bodyVersion: input.bodyVersion } },
+        select: { bodyVersion: true },
+    });
+    return revision ? header : { ok: false, error: "artifact_content_unavailable", ownerAccountId: row.accountId };
 }
 
 /** Open only server at-rest Plain content; E2EE stays opaque with the caller's envelope. */
@@ -1388,6 +1426,7 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
     const audience = await resolveArtifactAudienceInTx(tx, input.artifactId);
     await tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: input.artifactId, recipientAccountId: { notIn: audience } } });
     if (deleted.count > 0) {
+        afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: input.artifactId }));
         const recipients = await markAccountsChanged(tx, { accountIds: previousAudience, kind: "artifact", entityId: input.artifactId });
         await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients,
             admittedAccountIds: audience, previousAccountIds: previousAudience });

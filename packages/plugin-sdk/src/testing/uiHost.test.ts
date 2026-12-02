@@ -52,6 +52,39 @@ const initialSurface = createSurfaceContextFixture();
 const firstDigest = `sha256:${'1'.repeat(64)}`;
 const secondDigest = `sha256:${'2'.repeat(64)}`;
 
+it('round-trips Artifact presence through the negotiated hosted client and retires the watch', async () => {
+    const release = vi.fn();
+    const location = { kind: 'artifact' as const, artifactId: 'design-a' };
+    const withdrawal = { v: 1 as const, artifactId: location.artifactId, state: 'withdrawn' as const, observedAt: 1, viewers: [] };
+    let update: (() => void) | undefined;
+    const fixture = await createPluginUiTestkit({
+        identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter,
+        handlers: {
+            watchPresence: ({ request, publish }) => {
+                expect(request.location).toEqual(location);
+                update = () => publish(withdrawal);
+                return { dispose: release };
+            },
+        },
+    });
+    try {
+        const observed = vi.fn();
+        const subscription = await fixture.context.hostApi.watchPresence(location, observed);
+        update?.();
+        expect(observed).toHaveBeenCalledWith(withdrawal);
+        subscription.dispose();
+        expect(release).toHaveBeenCalledTimes(1);
+        update?.();
+        expect(observed).toHaveBeenCalledTimes(1);
+    } finally {
+        await fixture.retire('presence-test-complete');
+    }
+});
+
 it('round-trips device drafts through the negotiated fixture transport and refuses absent support', async () => {
     const values = new Map<string, import('../identity.js').JsonValue>();
     const options = { identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
@@ -63,7 +96,7 @@ it('round-trips device drafts through the negotiated fixture transport and refus
         return { status: 'ready', value: values.get(request.key) ?? null };
     } } });
     try {
-        expect(fixture.context.hostApi.version().apiVersion).toBe('1.3.0');
+        expect(fixture.context.hostApi.version().apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
         expect(fixture.context.hostApi.version().methods).toContain('deviceState');
         const value = { sql: 'select $1', history: [{ sql: 'select 1' }] };
         await expect(fixture.context.hostApi.deviceState({ operation: 'read', key: 'draft' })).resolves.toEqual({ status: 'ready', value: null });

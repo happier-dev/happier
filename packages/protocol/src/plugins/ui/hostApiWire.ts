@@ -17,6 +17,18 @@ import {
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { PluginUiSelectActionInputTargetedSubmittedV1Schema, pluginUiSelectedActionInputMatchesOperation } from './selectedActionInput.js';
 import { PluginUiTargetedContributionOperationV1Schema } from './targetedContributions.js';
+import { ArtifactHumanPresenceLocationV1Schema, ArtifactHumanPresenceSnapshotV1Schema } from '../../sessions/presence/sessionHumanPresenceV1.js';
+
+/** Location is relative to the mounted Home. Null clears a disconnected or hidden projection. */
+export const PluginUiPresenceLocationV1Schema = ArtifactHumanPresenceLocationV1Schema;
+export const PluginUiPresenceSnapshotV1Schema = z.nullable(ArtifactHumanPresenceSnapshotV1Schema);
+export const PluginUiWatchPresenceRequestV1Schema = z.strictObject({
+  location: PluginUiPresenceLocationV1Schema,
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+});
+export type PluginUiPresenceLocationV1 = z.infer<typeof PluginUiPresenceLocationV1Schema>;
+export type PluginUiPresenceSnapshotV1 = z.infer<typeof PluginUiPresenceSnapshotV1Schema>;
+export type PluginUiWatchPresenceRequestV1 = z.infer<typeof PluginUiWatchPresenceRequestV1Schema>;
 
 export const PLUGIN_UI_HOST_API_WIRE_VERSION_V1 = 1 as const;
 

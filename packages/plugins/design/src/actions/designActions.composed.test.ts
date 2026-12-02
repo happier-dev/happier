@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest';
+import { DesignFrameV1Schema, DesignWorkV1Schema, editLayers, restoreDesignWork } from '../artifacts/designWorkV1.js';
+import { resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { generateDesignCode } from '../artifacts/designCode.js';
+import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { prepareCanvasEditCandidate } from './designProposalActions.js';
+
+describe('inline Design scene', () => {
+    it('applies the exact committed proposal to a replacement Blob and preserves the original on decline', async () => {
+        const nodes = { desktop: { kind: 'frame', title: 'Desktop', children: [] }, mobile: { kind: 'frame', title: 'Mobile', children: [] } };
+        const frame = (frameId: string) => ({ frameId, frameRevision: 3, styles: {}, stylesheet: '',
+            layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Original' } } } });
+        const work = { v: 1, kind: 'design_work.v1', roots: ['desktop', 'mobile'], nodes,
+            frames: { desktop: frame('desktop'), mobile: frame('mobile') }, viewports: [], themeModes: [], assets: [] };
+        const stored = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [] });
+        const revision = { headerVersion: 1, bodyVersion: 3 };
+        const artifact = { header: { kind: work.kind }, body: { mime: DESIGN_PACKAGE_MIME_V1 }, revision };
+        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'review' };
+        const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: 'canvas' }, baseRevision: revision, frameId: 'desktop', frameRevision: 3, nodeId: 'label' }, operations: [
+            { op: 'set_text', nodeId: 'label', text: 'Reviewed heading' }, { op: 'set_frame_styles', styles: { width: '320px' } },
+        ] } as const;
+        const decidedBy = { accountId: 'reviewer', atMs: 42 };
+        let current = stored;
+        const ports: Parameters<typeof executeCanvasEditDecisionV1>[2] = {
+            readDiscussion: async () => ({ v: 1, serverId: 'home', discussionId: 'thread', messages: [{ id: 'review', messageRef: proposalRef,
+                discussionId: 'thread', localId: null, seq: 1, authorAccountId: 'origin', accountActor: null, producerV1: null, mentionedAccountIds: [],
+                content: { kind: 'canvas_edit_proposal', proposal }, docEditProposalDispositionV1: { state: 'open' }, createdAt: 1 }],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false }),
+            decline: async ({ proposalRef }) => ({ proposalRef, docEditProposalDispositionV1: { state: 'declined', decidedBy } }),
+            accept: async (_request, admitted) => {
+                if (!admitted) throw new Error('Expected the committed proposal to be open');
+                const replacement = prepareCanvasEditCandidate(admitted, artifact, current);
+                if (typeof replacement === 'string') throw new Error('Expected a replacement Blob');
+                current = replacement.bytes;
+                return { proposalRef, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { ...revision, bodyVersion: 4 }, decidedBy } };
+            },
+        };
+        const person = { surface: 'ui', authority: 'present_user', serverId: 'home' } as const;
+        const accept = { decision: 'accept', proposalRef, expectedRevision: revision } as const;
+        expect(await executeCanvasEditDecisionV1(accept, { ...person, authority: 'account_automation' }, ports))
+            .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
+        expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef: { ...proposalRef, messageId: 'other-review' } }, person, ports))
+            .toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
+        expect(current).toEqual(stored);
+        expect(await executeCanvasEditDecisionV1(accept, person, ports))
+            .toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+        expect(JSON.parse(decodeDesignPackageV1(current).snapshot)).toEqual({ ...work, frames: { ...work.frames, desktop: {
+            ...work.frames.desktop, frameRevision: 4, styles: { width: '320px' },
+            layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Reviewed heading' } } },
+        } } });
+    });
+
+    it('edits an imported frame atomically and restores its content at a new revision', () => {
+        const tree = importDesignHtml('<div class="card"><p>Hello</p></div>');
+        const text = Object.entries(tree.nodes).find(([, node]) => node.kind === 'text')?.[0];
+        if (!text) throw new Error('Expected the imported text layer');
+        const base = DesignWorkV1Schema.parse({
+            v: 1, kind: 'design_work.v1', roots: ['screen'],
+            nodes: { screen: { kind: 'screen', title: 'Screen', children: ['desktop'] },
+                desktop: { kind: 'frame', title: 'Desktop', children: [] } },
+            frames: { desktop: { frameId: 'desktop', frameRevision: 1, layerTree: tree, stylesheet: '.card { display: flex }', styles: {} } },
+            viewports: [], themeModes: [], assets: [],
+        });
+        expect(() => editLayers(base.frames.desktop!, [
+            { op: 'set_text', nodeId: text, text: 'Broken' },
+            { op: 'move', nodeId: text, parentId: text },
+        ], 2)).toThrow();
+        expect(base.frames.desktop!.layerTree.nodes[text]).toMatchObject({ text: 'Hello' });
+        const edited = editLayers(base.frames.desktop!, [{ op: 'set_text', nodeId: text, text: 'Saved' }], 2);
+        expect(generateDesignCode(edited.frame, 'react-tailwind')).toContain('className={"card flex"}');
+        expect(generateDesignCode(edited.frame, 'react-tailwind')).toContain('Saved');
+        const undone = editLayers(edited.frame, edited.inverse, 3).frame;
+        expect(undone.layerTree.nodes[text]).toMatchObject({ text: 'Hello' });
+        const restored = restoreDesignWork({ ...base, frames: { desktop: edited.frame } }, base, 3);
+        expect(restored.frames.desktop).toMatchObject({ frameRevision: 3, layerTree: tree });
+    });
+
+    it('keeps linked viewport rules and drops executable or external markup and CSS', () => {
+        const tree = importDesignHtml('<img src="https://example.test/a" onerror="run()" style="background: url(https://example.test/b); width: 48px"><script>run()</script>');
+        expect(Object.values(tree.nodes)).toEqual([
+            { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: {}, styles: { width: '48px' } },
+        ]);
+        const frame = DesignFrameV1Schema.parse({
+            frameId: 'viewport', frameRevision: 1, layerTree: tree, styles: {},
+            stylesheet: '@import "https://example.test/a"; @container (width < 400px) { img { width: 24px; --external: red } }',
+        });
+        expect(frame.stylesheet).toContain('@container (width < 400px)');
+        expect(frame.stylesheet).not.toMatch(/https:|--external/u);
+        expect(generateDesignCode(frame, 'react-inline')).toContain('"width":"48px"');
+        expect(DesignFrameV1Schema.safeParse({ ...frame, stylesheet: 'img {' }).success).toBe(false);
+    });
+
+    it('resolves Work, Project and Account breakpoints in order', () => {
+        expect(resolveDesignBreakpoints([800], [900], [1000])).toEqual([800]);
+        expect(resolveDesignBreakpoints(undefined, [900], [1000])).toEqual([900]);
+        expect(resolveDesignBreakpoints(undefined, undefined, [1000])).toEqual([1000]);
+        expect(resolveDesignBreakpoints()).toEqual([1440, 390]);
+    });
+});
+
+export function testDesignActionsOnFreshHome(fixture: {
+    start(): Promise<{
+        serverId: string;
+        projectKey: string;
+        call(action: string, input: import('@happier-dev/plugin-sdk').JsonValue): Promise<unknown>;
+        createProject(breakpoints: number[]): Promise<string>;
+        checkGuide(): Promise<void>;
+    }>;
+}) {
+    it('saves disjoint edits independently, rejects a frame collision and restores the private snapshot', async () => {
+        const { DESIGN_ACTION_IDS: ids } = await import('./designActionIds.js');
+        const { serverId, projectKey, call, createProject, checkGuide } = await fixture.start();
+        const work = DesignWorkV1Schema.parse({
+            v: 1, kind: 'design_work.v1', roots: ['screen'],
+            nodes: {
+                screen: { kind: 'screen', title: 'Screen', children: ['variant'] },
+                variant: { kind: 'variant', title: 'Variant', children: ['state'] },
+                state: { kind: 'state', title: 'State', children: ['desktop', 'mobile'] },
+                desktop: { kind: 'frame', title: 'Desktop', children: [] },
+                mobile: { kind: 'frame', title: 'Mobile', children: [] },
+            },
+            frames: Object.fromEntries(['desktop', 'mobile'].map(id => [id, {
+                frameId: id, frameRevision: 1, stylesheet: '.card { display: flex }', styles: {},
+                layerTree: { roots: ['card'], nodes: {
+                    card: { kind: 'element', namespace: 'html', tag: 'div', children: ['copy'], attributes: { class: 'card' }, styles: {} },
+                    copy: { kind: 'text', text: 'Original' },
+                } },
+            }])),
+            viewports: [], themeModes: [], assets: [],
+        });
+        expect(await call(ids.list, { projectKey })).toMatchObject({ items: [] });
+        const initial = await call(ids.create, { title: 'Pricing', projectKey, work }) as {
+            artifactId: string; revision: { headerVersion: number; bodyVersion: number };
+        };
+        expect(initial).toMatchObject({ artifactId: expect.any(String), revision: { bodyVersion: 1 } });
+        const ref = { serverId, artifactId: initial.artifactId };
+        expect(await call(ids.read, { ref })).toMatchObject({ breakpoints: [1440, 390] });
+        expect(await call(ids.updateSettings, { breakpoints: [1072, 448] })).toMatchObject({ preferences: { breakpoints: [1072, 448] } });
+        expect(await call(ids.read, { ref })).toMatchObject({ breakpoints: [1072, 448] });
+        const projectSourceId = await createProject([1024, 420]);
+        const projectWork = await call(ids.create, { title: 'Project work', projectKey, projectSourceId, work: { ...work, breakpoints: [960, 400] } }) as typeof initial;
+        const projectRef = { serverId, artifactId: projectWork.artifactId };
+        expect(await call(ids.read, { ref: projectRef })).toMatchObject({ breakpoints: [960, 400] });
+        await call(ids.update, { ref: projectRef, expectedRevision: projectWork.revision, breakpoints: null });
+        expect(await call(ids.read, { ref: projectRef })).toMatchObject({ breakpoints: [1024, 420] });
+        const edit = (frameId: string, text: string) => call(ids.edit, {
+            ref, expectedRevision: initial.revision, frameId, expectedFrameRevision: 1,
+            mutationId: `${frameId}-${text}`, operations: [{ op: 'set_text', nodeId: 'copy', text }],
+        });
+        await expect(edit('desktop', 'Desktop updated')).resolves.toMatchObject({ frameRevision: 2, rebased: false, verdict: 'committed' });
+        const mobile = await edit('mobile', 'Mobile updated') as typeof initial;
+        expect(mobile).toMatchObject({ frameRevision: 3, rebased: true, verdict: 'committed' });
+        await expect(edit('desktop', 'Collision')).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(await call(ids.code, { ref, frameId: 'desktop', format: 'react-tailwind' })).toMatchObject({
+            code: expect.stringMatching(/className=\{"card flex"\}.*Desktop updated/su),
+        });
+        await call(ids.restore, { ref, expectedRevision: mobile.revision, bodyVersion: 1 });
+        expect(await call(ids.layers, { ref, frameId: 'desktop' })).toMatchObject({
+            revision: { bodyVersion: 4 }, frame: { frameRevision: 4, layerTree: { nodes: { copy: { text: 'Original' } } } },
+        });
+        await checkGuide();
+    });
+}

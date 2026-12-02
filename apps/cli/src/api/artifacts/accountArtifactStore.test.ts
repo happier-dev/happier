@@ -45,8 +45,11 @@ import { createRoleSourceReaderV1, prepareAccountRoleArtifactDeletionV1 } from '
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema,
   ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Schema,
+  DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -1296,6 +1299,56 @@ describe('createAccountArtifactStore', () => {
     ]);
     mockPost.mockResolvedValueOnce({ status: 403, data: { error: 'doc_edit_proposal_access_denied' } });
     await expect(execute({ actionId: 'doc.edit.decline', input: { proposalRef }, context })).resolves.toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_access_denied' });
+  });
+
+  it('seals a Canvas replacement with the reviewer’s Artifact key and declines without reading it', async () => {
+    const machineKey = new Uint8Array(randomBytes(32));
+    const credentials = { token: 'token', encryption: { type: 'dataKey' as const, machineKey,
+      publicKey: x25519.getPublicKey(machineKey) } };
+    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    if (resource.mode !== 'e2ee') throw new Error('Expected the encrypted key fixture');
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
+    const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'proposal' };
+    const expectedRevision = { headerVersion: 2, bodyVersion: 3 };
+    const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: 'canvas' },
+      baseRevision: expectedRevision, frameId: 'desktop', frameRevision: 3, nodeId: 'copy' },
+      operations: [{ op: 'set_text', nodeId: 'copy', text: 'Approved text' }] } as const;
+    const decidedBy = { accountId: 'reviewer', atMs: 1 };
+    const discussion = vi.fn(async () => ({ v: 1, serverId: 'home', discussionId: 'thread', hasMoreOlder: false,
+      messageSeq: 1, incomplete: false, messages: [{
+        id: 'proposal', discussionId: 'thread', messageRef: proposalRef, localId: 'draft', seq: 1, authorAccountId: 'agent-owner',
+        content: { kind: 'canvas_edit_proposal', proposal }, accountActor: { v: 1, accountId: 'agent-owner', profile: null },
+        producerV1: null, mentionedAccountIds: [], createdAt: 1, docEditProposalDispositionV1: { state: 'open' },
+      }] }));
+    mockGet.mockResolvedValue({ status: 200, data: { id: 'canvas', ownerAccountId: 'reviewer', access: 'owner',
+      encryptionMode: 'e2ee', publicAudience: 'none', dataEncryptionKey: resource.dataEncryptionKey,
+      ...expectedRevision, seq: 1, createdAt: 1, updatedAt: 1, header: seal({ kind: 'design_work.v1' }), body: seal({ body: 'original' }) } });
+    mockPost.mockResolvedValueOnce({ status: 200, data: { proposalRef, docEditProposalDispositionV1: {
+      state: 'accepted', acceptedRevision: { ...expectedRevision, bodyVersion: 4 }, decidedBy } } });
+    const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } } as const;
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
+    const prepare = vi.fn(() => 'reviewed replacement');
+    await expect(store.decideCanvasEditProposal({ decision: 'accept', proposalRef, expectedRevision }, context, discussion, prepare))
+      .resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+    expect(prepare).toHaveBeenCalledWith(proposal, { header: { kind: 'design_work.v1' }, body: 'original', revision: expectedRevision }, undefined);
+    const [url, packet] = mockPost.mock.calls[0]!;
+    expect(new URL(url).pathname).toBe(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept);
+    const wire = CanvasEditAcceptTransportInputV1Schema.parse(packet);
+    expect(decryptWithDataKey(decodeBase64(wire.preparation!.body), resource.dataKey)).toEqual({ body: 'reviewed replacement' });
+    expect(JSON.stringify(packet)).not.toContain('reviewed replacement');
+    mockGet.mockClear();
+    const declineRef = { ...proposalRef, messageId: 'other-proposal' };
+    mockPost.mockResolvedValueOnce({ status: 200, data: {
+      proposalRef: declineRef, docEditProposalDispositionV1: { state: 'declined', decidedBy },
+    } });
+    await expect(store.decideCanvasEditProposal({ decision: 'decline', proposalRef: declineRef }, context, discussion, prepare))
+      .resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
+    expect(new URL(mockPost.mock.calls[1]![0]).pathname).toBe(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline);
+    await expect(store.decideCanvasEditProposal({ decision: 'decline', proposalRef: declineRef },
+      { ...context, authority: 'account_automation' }, discussion, prepare))
+      .resolves.toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockGet).not.toHaveBeenCalled();
   });
 
   it('refuses an unsupported source-bearing binary shape before upload', async () => {
@@ -3062,7 +3115,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
     const input = { artifactId: stored.id, bodyVersion: 2, expectedRevision: { headerVersion: 3, bodyVersion: 4 } };
     const context = { surface: 'cli' as const, authority: 'present_user' as const, bypassApprovals: true,
-      runtimeAccountId: 'requester', actionCaller: { kind: 'session' as const, sessionId: 'requester-session' } };
+      runtimeAccountId: 'requester', actionCaller: { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } };
     for (const outcome of ['success', 'missing', 'invalid-body', 'invalid-provenance', 'wrong-version', 'expected-conflict', 'cas-conflict'] as const) {
       mockGet.mockReset();
       mockPost.mockReset();
@@ -3134,6 +3187,50 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       { expectedHeaderVersion: 3, expectedBodyVersion: 4,
         kind: 'v1:other:',
         header: encodePlainArtifactStoredContent({ title: 'Shared', ...(typeof priorBody === 'string' ? { excerpt: priorBody } : {}) }) }, expect.any(Object));
+  });
+
+  it.each(['plain', 'e2ee'] as const)('transfers exactly the selected %s retained Blob through the CLI Artifact Action', async mode => {
+    const secret = randomBytes(32);
+    const publicKey = x25519.getPublicKey(secret);
+    const dataKey = randomBytes(32);
+    const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes }));
+    const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
+      : encodeBase64(encryptWithDataKey(value, dataKey));
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null
+      : { type: 'dataKey', publicKey, machineKey: secret } }, getAccountEncryptionMode: async () => mode });
+    const blobId = '11111111-1111-4111-8111-111111111111';
+    const bytes = Uint8Array.of(81, 200, 3);
+    const reference = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex') };
+    const content = await sealResourceBinaryContent({ mode, dataKey: mode === 'plain' ? null : dataKey }, bytes);
+    const stored = { id: 'shared', ownerAccountId: 'publisher', access: 'view', encryptionMode: mode,
+      header: encode({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Private Design' }), body: encode({ body: 'head' }),
+      headerVersion: 3, bodyVersion: 4, dataEncryptionKey, seq: 4, createdAt: 1, updatedAt: 2 };
+    const revisions = { revisions: [{ bodyVersion: 3, body: encode({ body: 'intervening' }), createdAt: 2, sizeBytes: 27 },
+      { bodyVersion: 2, body: encode({ body: reference }), createdAt: 1, sizeBytes: 45 }], retentionCount: 2 };
+    const requests: string[] = [];
+    mockGet.mockImplementation(async (url: string, config: { headers: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      expect(config.headers.Authorization).toBe('Bearer token');
+      if (path === '/v1/artifacts/shared') return { status: 200, data: stored };
+      if (path === `/v1/artifacts/shared/blobs/${blobId}`) return { status: 200, data: { blobId, content } };
+      if (path === '/v1/artifacts/shared/revisions' || path === '/v1/artifacts/shared/revisions/2')
+        return { status: 200, data: artifactRevisionHttpData(path, revisions) };
+      throw new Error(`Unexpected Artifact request: ${path}`);
+    });
+    const execute = createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
+    const opened = vi.fn();
+    await expect(execute({ actionId: 'artifact.revisions.list', input: { artifactId: 'shared' }, context: { surface: 'cli',
+      artifactBinaryTransfer: { retained: { bodyVersion: 2, opened } } } }))
+      .resolves.toMatchObject({ revisions: [{ bodyVersion: 3 }, { bodyVersion: 2, body: reference }] });
+    expect(opened.mock.calls).toEqual([['shared', bytes]]);
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions', `/v1/artifacts/shared/blobs/${blobId}`]);
+    await expect(store.readRevisionContent('shared', { headerVersion: 3, bodyVersion: 2 })).resolves.toMatchObject({
+      artifact: { revision: { headerVersion: 3, bodyVersion: 2 } }, bytes,
+    });
+    expect(requests).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/2', `/v1/artifacts/shared/blobs/${blobId}`]);
   });
 
   it.each(['plain', 'e2ee'] as const)('restores retained %s body custody without inferring new caller attribution', async mode => {

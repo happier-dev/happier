@@ -11,7 +11,7 @@ import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './
 import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
 import { decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
-import { admitArtifactEditProposalDecisionDocInTx } from '@/app/artifacts/artifactEditProposalService';
+import { admitArtifactEditProposalDecisionInTx } from '@/app/artifacts/artifactEditProposalService';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { prismaRuntime as sql, getDbProviderFromEnv } from '@/storage/prisma';
 import { discussionSqlName as name, discussionSqlTimestamp } from './readSql';
@@ -144,7 +144,7 @@ export async function readDiscussionAttention(input: Readonly<{
                 if (disposition?.state === 'open' && source) {
                     let admitted = decisions.get(source.ref.artifactId);
                     if (!admitted) {
-                        admitted = admitArtifactEditProposalDecisionDocInTx(tx, { ...input, discussionId: discussion.id }, source).then(result => result.ok);
+                        admitted = admitArtifactEditProposalDecisionInTx(tx, { ...input, discussionId: discussion.id }, source).then(result => result.ok);
                         decisions.set(source.ref.artifactId, admitted);
                     }
                     decision = await admitted;

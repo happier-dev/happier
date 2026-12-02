@@ -93,6 +93,12 @@ export function sessionMediaToStructuredImageInput(media: SessionImageMediaRefer
     };
 }
 
+export function messageAttachmentToStructuredImageInput(content: unknown, attachmentId: string) {
+    const meta = content && typeof content === 'object' && 'meta' in content ? content.meta : null;
+    const attachment = readSessionAttachmentEnvelopeRecordsV1(meta).find(record => record.id === attachmentId);
+    return attachment && { ...attachment, kind: 'localImage', provenance: { kind: 'sessionAttachmentUpload' } };
+}
+
 export function browserMediaToStructuredImageInput(media: BrowserScreenshotMediaReferenceV1) {
     if (!media.file) throw new BrowserMediaUnavailableError();
     const image = sessionMediaToStructuredImageInput(media);

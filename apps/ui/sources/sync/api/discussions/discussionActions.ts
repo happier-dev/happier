@@ -21,7 +21,10 @@ import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/prot
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
-import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { resolveSessionCollaborationAvailability, type SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionPostResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -393,7 +396,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             const messageRead = actionId === 'discussion.read' ? DiscussionReadInputV1Schema.parse(input) : undefined;
             const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
             const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined
-                && listRead.anchorDocArtifactId === undefined && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
+                && listRead.anchorDocArtifactId === undefined && listRead.anchorCanvasArtifactId === undefined
+                && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
                     archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
@@ -439,7 +443,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const value = DiscussionCreateResponseV1Schema.parse(payload);
                 if (value.firstMessage.discussionId !== value.discussion.id) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
-                if (!value.discussion.taskKey && (args.firstMessage.replyTarget?.kind === 'doc_passage'
+                if (!value.discussion.taskKey && (args.firstMessage.replyTarget?.kind === 'doc_passage' || args.firstMessage.replyTarget?.kind === 'canvas_node'
                     || args.participants?.some(participant => participant.kind === 'account'))) {
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, value.discussion, signal);
@@ -472,6 +476,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
         }
     };
     return execute;
+}
+
+export async function readHomeCollaborationAvailability(serverId: string): Promise<SessionCollaborationAvailability> {
+    const snapshot = await getServerFeaturesSnapshot({ serverId });
+    return resolveSessionCollaborationAvailability(resolveRuntimeFeatureDecisionFromSnapshot({
+        featureId: 'sharing.session', settings: storage.getState().settings, snapshot,
+        scope: { scopeKind: 'spawn', serverId },
+    })?.state === 'enabled');
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,

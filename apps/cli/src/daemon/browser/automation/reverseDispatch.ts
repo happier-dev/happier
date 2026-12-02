@@ -3,12 +3,71 @@ import { BrowserAutomationActionKindV1Schema, isBrowserAutomationMutatingActionK
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { clientActionAmbiguous, withoutClientActionInput } from '@happier-dev/protocol/actions/clientDispatchV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ReverseCaptureMachineRpcClient } from '../recording/reverseChannel/desktopReverseCaptureUiCall';
 import { browserCommandDispatchFailure } from '../control/types';
 import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import {
+  MountedRenderResponseV1Schema,
+  mountedRenderMethodV1,
+  type MountedRenderRequestV1,
+  type MountedRenderResponseV1,
+} from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 
 const unavailable = { ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_ui_automation_unavailable' } as const;
+
+type MountedRenderDispatchResult = MountedRenderResponseV1
+  | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>;
+
+export function createMountedRenderReverseDispatcher(input: Readonly<{
+  getMachineClient: () => ReverseCaptureMachineRpcClient | null | undefined;
+}>) {
+  return async ({ request, principalAccountId, clientId, signal }: Readonly<{
+    request: MountedRenderRequestV1;
+    /** From the admitted Action's requester context. */
+    principalAccountId: string | undefined;
+    clientId?: string;
+    signal?: AbortSignal;
+  }>): Promise<MountedRenderDispatchResult> => {
+    if (principalAccountId !== request.requesterAccountId) {
+      return { v: 1, status: 'refused', reason: 'requester_mismatch' };
+    }
+    const transportFailure = (errorCode: string): MountedRenderDispatchResult => ({
+      v: 1, status: 'transport_failure', errorCode,
+    });
+    const noMount = { v: 1, status: 'unavailable', reason: 'mount_unavailable' } as const;
+    if (signal?.aborted) return transportFailure('cancelled');
+    const client = input.getMachineClient();
+    if (!client) return clientId ? transportFailure(RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) : noMount;
+    const method = mountedRenderMethodV1(request);
+    try {
+      const response = await client.callConnectedClientRpc(method, request, {
+        answeringClient: { requireSingle: true, ...(clientId ? { clientId } : {}) }, principalAccountId, signal, timeoutMs: null,
+      });
+      if (signal?.aborted) return transportFailure('cancelled');
+      if (!response.ok) {
+        if (response.errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS) {
+          const { errorCode, error, details } = clientActionAmbiguous(response.answeringClients);
+          return { v: 1, status: 'transport_failure', errorCode, error, details };
+        }
+        if (response.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
+          || response.errorCode === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE || response.errorCode === 'machine_socket_unavailable') {
+          return clientId ? transportFailure(RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) : noMount;
+        }
+        return transportFailure(response.errorCode ?? 'outcome_unknown');
+      }
+      if (isRpcMethodNotFoundResult(response.result)) return clientId ? transportFailure(RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) : noMount;
+      const parsed = MountedRenderResponseV1Schema.safeParse(response.result);
+      if (!parsed.success) return transportFailure('invalid_render_response');
+      if (parsed.data.status === 'rendered' && (mountedRenderMethodV1(parsed.data) !== method
+        || parsed.data.observation.kind !== request.operation.kind)) return transportFailure('invalid_render_response');
+      return parsed.data;
+    } catch {
+      return transportFailure(signal?.aborted ? 'cancelled' : 'outcome_unknown');
+    }
+  };
+}
 
 export function createBrowserAutomationReverseDispatcher(input: Readonly<{
   getMachineClient: () => ReverseCaptureMachineRpcClient | null | undefined;

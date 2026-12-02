@@ -9,11 +9,11 @@ import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactCl
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 
-export function artifactAccessFactsSelect(actorAccountId?: string) {
+export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
     return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
 }
 
-function artifactAudienceFactsSelect(actorAccountId?: string) {
+function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]) {
     return { id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId) } as const;
 }
 

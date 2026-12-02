@@ -1,4 +1,5 @@
-import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, PluginUiPresenceLocationV1Schema,
+    PluginUiPresenceSnapshotV1Schema, type PluginUiHostSubscriptionMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -163,10 +164,7 @@ type EstablishedSubscription = Readonly<{
     establishment: JsonValue | undefined;
     dispose: () => void;
 }>;
-type SubscriptionHostMethod = Extract<
-    CanonicalHostMethod,
-    'actionControl' | 'watchContext' | 'watchResource' | 'watchComposer' | 'acquireComposerInputLock' | 'watchSession' | 'watchLiveStream' | 'watchEntityDragDrop'
->;
+type SubscriptionHostMethod = PluginUiHostSubscriptionMethodV1;
 
 /**
  * Decode a resource subscription event through the canonical Protocol owner
@@ -1151,6 +1149,13 @@ export async function createPluginUiHostApiClientFromTransport(
                 subscription.dispose();
                 throw new PluginUiHostApiClientError('invalid_payload', 'Live stream admission is invalid.');
             }
+            return Object.freeze({ dispose: subscription.dispose });
+        },
+        watchPresence: async (location, listener, requestOptions) => {
+            const parsed = PluginUiPresenceLocationV1Schema.safeParse(location);
+            if (!parsed.success) throw new PluginUiHostApiClientError('invalid_payload');
+            const subscription = await subscribe('watchPresence', { location: parsed.data },
+                value => listener(PluginUiPresenceSnapshotV1Schema.parse(value)), requestOptions?.signal);
             return Object.freeze({ dispose: subscription.dispose });
         },
         respondToSessionPermission: async (responseRequest, requestOptions) => {

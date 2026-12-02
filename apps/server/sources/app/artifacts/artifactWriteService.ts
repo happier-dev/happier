@@ -20,7 +20,7 @@ import { isPrismaErrorCode } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
-import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, getArtifactContentDeliveryPolicyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
@@ -33,7 +33,7 @@ import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/a
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
+import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
     artifactDataKeyMatchesAccountMode,
     artifactProvenanceMatchesAccountMode,
@@ -78,6 +78,7 @@ import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protoco
 import { InvalidApprovalTranscriptVisualPublicationError, settleSessionTranscriptApprovalVisualPublicationInTx } from '@/app/session/sessionTranscriptApprovalVisualPublication';
 import { isDeepStrictEqual } from 'node:util';
 import { admitSessionApprovalConsentWriteInTx } from './sessionApprovalConsentWriteAdmission';
+import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 
 type Cursor = AccountChangePublication;
 
@@ -1463,6 +1464,20 @@ export async function updateArtifactTx(
             ...(params.body ? { body: { bytes: openedCurrent.body!, version: current.bodyVersion } } : {}),
         };
     }
+    const currentKind = decodeArtifactKindV1(current.kind).kindHint;
+    if (currentKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    if (currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 &&
+        (params.authentication?.authority !== 'present_user' || params.authentication.sessionRuntimePrincipal
+            || params.authentication.contentDisclosureSessionId || params.authentication.apiTokenGrant)) {
+        const sharedWithTeam = publication.publicationGrants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
+            || await tx.artifactGrant.findFirst({
+                where: { artifactId: params.artifactId, principalKind: { in: ['team', 'group'] } },
+                select: { id: true },
+            });
+        if (sharedWithTeam) return { ok: false, error: 'artifact_access_forbidden' };
+    }
     const headerMismatch = (params.header && current.headerVersion !== params.header.expectedVersion)
         || (params.expectedHeaderVersion !== undefined && current.headerVersion !== params.expectedHeaderVersion)
         || (params.expectedRevision && current.headerVersion !== params.expectedRevision.headerVersion);
@@ -1488,6 +1503,11 @@ export async function updateArtifactTx(
             approvalSessionId: params.approvalSessionId === undefined ? current.approvalSessionId : params.approvalSessionId,
         }) : undefined;
     if (nextKind === null || nextKind && publication.requiredStoredKind !== undefined && nextKind.kind !== publication.requiredStoredKind) {
+        return { ok: false, error: 'invalid-params' };
+    }
+    if (nextKind && nextKind.kind !== current.kind &&
+        (isDesignArtifactKindV1(decodeArtifactKindV1(current.kind).kindHint) ||
+            isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint))) {
         return { ok: false, error: 'invalid-params' };
     }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId,
@@ -1605,12 +1625,14 @@ export async function updateArtifactTx(
     if (params.actorUserId !== ownerAccountId && (updateData.header || updateData.body)) updateData.writtenByOthers = true;
     const nextApprovalState = params.actorUserId !== ownerAccountId ? null
         : nextKind ? nextKind.approvalState : current.approvalState;
+    const pinnedBodyVersions = params.body ? await readProjectPinnedArtifactBodyVersionsInTx(tx, current.id, currentKind) : [];
     const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
         currentKind: current.kind, nextKind: nextKind === undefined ? current.kind : nextKind.kind, approvalState: nextApprovalState,
         ...(kindOnly ? { kindOnly: true } : {
             nextHeaderBytes: (updateData.header ?? current.header).byteLength,
             nextBodyBytes: (updateData.body ?? current.body).byteLength,
             currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength, retainCurrentBody: Boolean(params.body),
+            currentBodyVersion: current.bodyVersion, pinnedBodyVersions,
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
             nextProvenanceBytes: (params.body ? updateData.provenance : current.provenance)?.byteLength ?? 0,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
@@ -1682,7 +1704,7 @@ export async function updateArtifactTx(
         await completeArtifactBlobCandidateCustodyInTx(tx, params.preparedBlob);
     }
     if (params.body) await retainArtifactBodyRevisionInTx(tx, {
-        approvalState: nextApprovalState,
+        approvalState: nextApprovalState, pinnedBodyVersions,
         artifactId: current.id, bodyVersion: current.bodyVersion, body: current.body, blobId: current.currentBlobId,
         provenance: current.provenance,
         // History dates the displaced version by its own last save, not by the write replacing it.
@@ -1834,6 +1856,7 @@ export async function deleteArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
                 await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,
                     recipients: recipientCursors, admittedAccountIds: [], workflowRevision: artifact.bodyVersion, removed: true });
                 await markApprovalSessionsChangedInTx(tx, actorUserId, [artifact.approvalSessionId]);

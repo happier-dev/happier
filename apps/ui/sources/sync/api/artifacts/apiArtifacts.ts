@@ -1,6 +1,7 @@
 import { pick, type ZodMiniType } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactTemplateAcceptedVersionResponseV1Schema, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -42,14 +43,15 @@ export function encodeArtifactListCursor(row: Readonly<{ artifactId: string; upd
     return encodeBase64(new TextEncoder().encode(JSON.stringify({ updatedAt: row.updatedAt, id: row.artifactId })), 'base64url');
 }
 
-async function uploadArtifactContent(credentials: AuthCredentials, destination: ArtifactUploadDestinationV1,
-    content: ArtifactBlobStoredContentV1, opts: Pick<ArtifactApiOptions, 'request' | 'signal'>): Promise<Response> {
+export async function uploadArtifactContent(credentials: AuthCredentials, destination: ArtifactUploadDestinationV1,
+    content: ArtifactBlobStoredContentV1, opts: Pick<ArtifactApiOptions, 'request' | 'signal'> & ArtifactWriteAuthorityOptions): Promise<Response> {
     throwIfAborted(opts.signal);
     const upload = await createBinaryUploadBody(iterateArtifactUploadFrameV1(destination, content), { signal: opts.signal });
     try {
         return await (opts.request ?? serverFetch)(ARTIFACT_UPLOAD_PATH_V1, {
         method: 'POST', body: upload.body,
-        headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+        headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
+            ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}) },
         ...(opts.signal ? { signal: opts.signal } : {}),
         }, { includeAuth: false, retry: 'none' });
     } finally { await upload.dispose(); }
@@ -103,7 +105,8 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
             { ok: false as const, errorCode: transient.code, error: transient.code }, response.status, value);
         return new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
     }
-    const code = sourceError.success ? sourceError.data : undefined;
+    const code = sourceError.success ? sourceError.data
+        : response.status === 403 && message === 'artifact_access_forbidden' ? message : undefined;
     return new HappyError(response.status >= 500 && !code ? fallback : message,
         response.status === 408 || response.status === 429 || response.status >= 500,
         { status: response.status, ...(code ? { code } : {}) });
@@ -745,11 +748,13 @@ export async function createArtifact(
 /**
  * Update an existing artifact
  */
+type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation' }>;
+
 export async function updateArtifact(
     credentials: AuthCredentials,
     artifactId: string,
     request: ArtifactUpdateRequest,
-    opts: ArtifactApiOptions = {},
+    opts: ArtifactApiOptions & ArtifactWriteAuthorityOptions = {},
 ): Promise<ArtifactUpdateResponse & Readonly<{ writeCommitted?: false }>> {
     throwIfAborted(opts.signal);
     request = { ...request, updateOperationId: request.updateOperationId ?? randomUUID() };
@@ -781,7 +786,8 @@ export async function updateArtifact(
             ...(opts.signal ? { signal: opts.signal } : {}),
             headers: {
                 'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json'
+                'Content-Type': 'application/json',
+                ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}),
             },
             body: JSON.stringify(request)
         }, { includeAuth: false, retry: 'none' });

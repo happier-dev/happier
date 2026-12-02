@@ -84,6 +84,8 @@ export type PluginUiAccountKv = AccountKvService;
  * transport, Account scope, or persisted contract facts.
  */
 export type PluginUiDataClient = Readonly<{
+  /** Available in installed hosted Artifact surfaces through the host's mount. */
+  artifactBinary?: import('@happier-dev/plugin-sdk/ui').HostedWebArtifactBinaryClient;
   collection<TDefinition extends PluginAccountCollectionDefinition>(
     definition: TDefinition,
   ): PluginUiAccountCollectionForDefinition<TDefinition>;

@@ -7,6 +7,7 @@ import { Socket } from "socket.io";
 import * as privacyKit from "privacy-kit";
 import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
 import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService";
+import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -162,6 +163,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
             }
             const result = await updateArtifact({
                 actorUserId: userId,
+                authentication: readSessionAccessAuthenticationFromSocket(socket),
                 artifactId,
                 kind: data.kind,
                 approvalState: data.approvalState, approvalSessionId: data.approvalSessionId,

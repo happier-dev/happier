@@ -1,5 +1,6 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { doesApprovalInventoryKindMatchHeader, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
@@ -54,7 +55,7 @@ import type {
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactSavedByV1Schema, type ArtifactBodyEnvelopeV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1, ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { runArtifactRecipientKeyPreparationV1, prepareArtifactRecipientKeyEnvelopesV1, prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
@@ -1391,21 +1392,43 @@ export async function fetchArtifactBinaryFromApi(params: Readonly<{
     return openFetchedArtifactBinary(params, artifact.storageMode);
 }
 
-async function openFetchedArtifactBinary(params: Readonly<{
-    credentials: AuthCredentials; request?: ArtifactApiOptions['request']; artifactId: string;
-    reference: ArtifactBlobReferenceV1; artifactDataKeys: ArtifactDataKeyCache; signal?: AbortSignal;
+type ArtifactBinaryReadTransport = Readonly<{
+    credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal;
+}>;
+
+export type ArtifactBinaryReadContinuation = (transport: ArtifactBinaryReadTransport) => Promise<Uint8Array>;
+
+async function readOpenedArtifactBlob(params: ArtifactBinaryReadTransport, artifactId: string,
+    reference: ArtifactBlobReferenceV1, mode: 'plain' | 'e2ee', dataKey?: Uint8Array): Promise<Uint8Array> {
+    const stored = await fetchArtifactBlob(params.credentials, artifactId, reference.blobId, mode,
+        { request: params.request, signal: params.signal });
+    const bytes = await openArtifactBinaryContent({ reference, content: stored.content, mode,
+        encryption: dataKey ? new ArtifactEncryption(dataKey) : null });
+    throwIfAborted(params.signal);
+    return bytes;
+}
+
+/** Carry only the exact opened reference and its codec to the mounted consumer. Each fetch borrows fresh transport. */
+export function retainOpenedArtifactBinaryRead(artifact: DecryptedArtifact, artifactDataKeys: ArtifactDataKeyCache):
+    ArtifactBinaryReadContinuation | undefined {
+    const { id, body, storageMode } = artifact;
+    if (!artifact.isDecrypted || !storageMode || !body || typeof body === 'string') return;
+    if (storageMode === 'plain') return transport => readOpenedArtifactBlob(transport, id, body, storageMode);
+    const key = artifactDataKeys.get(id);
+    if (!key || key.envelope !== artifact.storageIdentity?.contentKeyEnvelope) return;
+    const { dataKey } = key;
+    return transport => readOpenedArtifactBlob(transport, id, body, storageMode, dataKey);
+}
+
+async function openFetchedArtifactBinary(params: ArtifactBinaryReadTransport & Readonly<{
+    artifactId: string; reference: ArtifactBlobReferenceV1; artifactDataKeys: ArtifactDataKeyCache;
 }>, mode: 'plain' | 'e2ee'): Promise<Uint8Array> {
     const key = params.artifactDataKeys.get(params.artifactId);
-    const stored = await fetchArtifactBlob(params.credentials, params.artifactId, params.reference.blobId, mode,
-        { request: params.request, signal: params.signal });
-    const dataKey = key?.dataKey;
-    const bytes = await openArtifactBinaryContent({ reference: params.reference, content: stored.content, mode,
-        encryption: dataKey ? new ArtifactEncryption(dataKey) : null });
+    const bytes = await readOpenedArtifactBlob(params, params.artifactId, params.reference, mode, key?.dataKey);
     const currentKey = params.artifactDataKeys.get(params.artifactId);
     if (mode === 'e2ee' && (!key || !currentKey || currentKey.envelope !== key.envelope || currentKey.dataKey !== key.dataKey)) {
         throw new HappyError('Artifact file changed or is unavailable', false, { code: 'artifact_content_unavailable' });
     }
-    throwIfAborted(params.signal);
     return bytes;
 }
 
@@ -1432,7 +1455,7 @@ export async function fetchArtifactHtmlPreviewFromApi(params: Readonly<{
 export type OpenedArtifactViewContent = Readonly<{
     scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     artifactId: string;
-    read: (signal?: AbortSignal) => ReturnType<import('@/sync/ops/actions/actionAccountContext').LazyActionAccountContext['readArtifactContent']>;
+    read: (signal?: AbortSignal) => Promise<import('@/sync/ops/actions/actionAccountContext').ArtifactContentRead | null>;
 }>;
 
 export type ArtifactViewRead = Readonly<{
@@ -1487,6 +1510,7 @@ type ArtifactRevisionReadParams = Readonly<{
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     signal?: AbortSignal;
+    retained?: NonNullable<ActionExecutorContext['artifactBinaryTransfer']>['retained'];
 }>;
 
 async function openRetainedArtifactBody(params: Readonly<{
@@ -1508,7 +1532,8 @@ async function openRetainedArtifactBody(params: Readonly<{
 }
 
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {
-    assertArtifactDocumentReadAllowed(await decryptArtifactListItem({ ...params, artifact }));
+    const opened = await decryptArtifactListItem({ ...params, artifact });
+    assertArtifactDocumentReadAllowed(opened);
     const inventory = await fetchArtifactRevisions(params.credentials, artifact.id, params);
     const mode = artifact.encryptionMode;
     const key = mode === 'e2ee' ? await resolveArtifactDataKey({ ...params, artifact }) : null;
@@ -1520,6 +1545,14 @@ async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, ar
         artifactId: artifact.id, mode, codec, provenanceDataKey,
     }, revision)));
     throwIfAborted(params.signal);
+    if (params.retained && opened?.rawHeader) {
+        const { bodyVersion, opened: transfer } = params.retained;
+        const selected = revisions.find(revision => revision.bodyVersion === bodyVersion);
+        const reference = ArtifactBlobReferenceV1Schema.safeParse(selected?.body);
+        if (reference.success && isAddressedArtifactReadAllowedV1({ header: opened.rawHeader, body: reference.data, access: opened.access })) {
+            transfer(artifact.id, await openFetchedArtifactBinary({ ...params, reference: reference.data }, mode));
+        }
+    }
     return { artifactId: artifact.id, revisions, retentionCount: inventory.retentionCount };
 }
 
@@ -1815,6 +1848,7 @@ function stableStringifyJsonValue(value: unknown): string {
 }
 
 export async function updateArtifactWithHeaderViaApi(params: {
+    authorityCeiling?: 'account_automation';
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
     credentials: AuthCredentials;
@@ -1972,7 +2006,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (params.memoryDecisionSource) updateRequest.memoryDecisionSource = params.memoryDecisionSource;
     throwIfAborted(params.signal);
     const response = await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
-        signal: params.signal, serverId: params.serverId });
+        signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling });
 
     if (!response.success) {
         // Handle version mismatch

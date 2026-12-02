@@ -5,6 +5,8 @@ import { PLUGIN_UI_HOST_API_BASE_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1 
 import type { PluginUiHostApiWireEnvelopeV1, PluginUiHostApiWireIdentityV1 } from '@happier-dev/protocol/plugins/ui/hostApiWire';
 import { isExactPluginHostedWebBridgeOriginV1, readPluginHostedWebBridgeFrameOriginV1 } from '@happier-dev/protocol/plugins/ui/hostedWebBridgeOrigin';
 import type { PluginHostedWebBridgeBootstrapConfigV1, PluginHostedWebBridgeBootstrapPayloadV1, PluginHostedWebBridgeEnvelopeV1, PluginHostedWebBridgeHostMessageEnvelopeV1, PluginHostedWebBridgeResponseEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import type { HostedMountedRenderHostMessageV1, MountedRenderGuestTransport } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { projectPluginUiRenderContextForHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui/hostApiPresentation';
 
 import { PluginUiHostApiClientError } from './clientError.js';
@@ -178,6 +180,7 @@ const BOOTSTRAP_PAYLOAD_KEYS = new Set([
 const BOOTSTRAP_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'origin', 'kind', 'payload']);
 const HOST_MESSAGE_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'kind', 'payload']);
 const RESPONSE_ENVELOPE_KEYS = new Set(['version', 'identity', 'sequence', 'requestSequence', 'kind', 'payload']);
+const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender']);
 
 function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
     if (!isPlainObject(raw) || !hasOnlyKeys(raw, IDENTITY_KEYS)) return null;
@@ -266,7 +269,8 @@ function parseBootstrapPayload(raw: unknown): PluginHostedWebBridgeBootstrapPayl
     if (!identity) return null;
     if (raw.capabilities !== undefined) {
         if (!isPlainObject(raw.capabilities)
-            || Object.keys(raw.capabilities).length !== 1
+            || !hasOnlyKeys(raw.capabilities, BOOTSTRAP_CAPABILITY_KEYS)
+            || (raw.capabilities.mountedRender !== undefined && raw.capabilities.mountedRender !== true)
             || typeof raw.capabilities.accountData !== 'boolean') {
             return null;
         }
@@ -316,6 +320,14 @@ function parseHostMessage(raw: unknown): PluginHostedWebBridgeHostMessageEnvelop
             sequence: raw.sequence,
             kind: PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
             payload: raw.payload as unknown as PluginHostedWebAccountDataBridgeChangeV1,
+        };
+    }
+    if (raw.kind === PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1) {
+        if (!hasOnlyKeys(raw, HOST_MESSAGE_ENVELOPE_KEYS) || !isPlainObject(raw.payload)) return null;
+        return {
+            version: 1, direction: 'hostToFrame', identity, sequence: raw.sequence,
+            kind: PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1,
+            payload: raw.payload as unknown as HostedMountedRenderHostMessageV1,
         };
     }
     return null;
@@ -390,8 +402,9 @@ function asBootstrap(
     payload: PluginHostedWebBridgeBootstrapPayloadV1,
     transport: PluginUiHostApiClientBootstrap['transport'],
     readAccountDataTransport: () => HostedWebAccountDataTransport | undefined,
+    mountedRenderTransport: MountedRenderGuestTransport | undefined,
 ): PluginUiHostApiClientBootstrap {
-    return Object.freeze(Object.defineProperty({
+    return Object.freeze(Object.defineProperties({
         identity: payload.identity,
         ...(payload.authorPlugin === undefined ? {} : { authorPlugin: payload.authorPlugin }),
         transport,
@@ -399,16 +412,19 @@ function asBootstrap(
         ...(payload.launch === undefined ? {} : { launch: payload.launch }),
         ...(payload.subPath === undefined ? {} : { subPath: payload.subPath }),
         ...(payload.composerRef === undefined ? {} : { composerRef: payload.composerRef }),
-    }, HOSTED_WEB_GUEST_ACCOUNT_DATA_KEY, { value: readAccountDataTransport }));
+    }, {
+        [HOSTED_WEB_GUEST_ACCOUNT_DATA_KEY]: { value: readAccountDataTransport },
+        ...(mountedRenderTransport ? { [PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY]: { value: mountedRenderTransport } } : {}),
+    }));
 }
 
-function readAccountDataCapability(payload: unknown): boolean {
+function readReadyCapability(payload: unknown, capability: 'accountData' | 'artifactBinary'): boolean {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
     const capabilities = Reflect.get(payload, 'capabilities');
     return capabilities !== null
         && typeof capabilities === 'object'
         && !Array.isArray(capabilities)
-        && Reflect.get(capabilities, 'accountData') === true;
+        && Reflect.get(capabilities, capability) === true;
 }
 
 function readCallerPresentationTheme(value: unknown): PluginUiThemeV1 | null {
@@ -472,9 +488,11 @@ function createHostedWebBootstrapController(
     let readySequence: number | null = null;
     let readyAcknowledged = false;
     let accountDataCapability = false;
+    let artifactBinaryCapability = false;
     let createAccountDataTransport: (() => HostedWebAccountDataTransport) | null = null;
     let documentPort: HostedWebMessagePort | null = null;
     const listeners = new Set<(message: unknown) => void>();
+    const mountedRenderListeners = new Set<(payload: unknown) => void>();
     const negotiations = createHostedWebNegotiation();
     const contextSubscriptions = new Map<string, string>();
     const accountDataListeners = new Set<(
@@ -575,6 +593,7 @@ function createHostedWebBootstrapController(
         for (const listener of accountDataDisconnectListeners) listener();
         accountDataListeners.clear();
         accountDataDisconnectListeners.clear();
+        mountedRenderListeners.clear();
     };
     const fail = (code: string, message: string): void => {
         if (state === 'disconnected') return;
@@ -700,6 +719,11 @@ function createHostedWebBootstrapController(
                         'The hosted Account Data request was invalid.',
                     ));
                 }
+                if (operation.kind === 'data' && typeof operation.operation === 'string'
+                    && operation.operation.startsWith('artifact.blob.') && !artifactBinaryCapability) {
+                    return Promise.reject(new PluginUiHostApiClientError('unavailable',
+                        'This hosted frame does not support Artifact package transfer.'));
+                }
                 // The host-injected bootstrap owns the wire projection. Older
                 // bootstraps ignore the option and their hosts issue each read directly.
                 const freshKvRead = options?.fresh === true && operation.kind === 'data'
@@ -792,7 +816,20 @@ function createHostedWebBootstrapController(
                 });
             },
         });
-        const acceptedBootstrap = asBootstrap(payload, transport, () => accountDataTransport);
+        const mountedRenderTransport: MountedRenderGuestTransport | undefined = payload.capabilities?.mountedRender ? {
+            send(message) {
+                if (state !== 'bootstrapped') return;
+                sendEnvelope({
+                    version: 1, identity: config.identity, sequence: ++sequence,
+                    kind: PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1, payload: message,
+                });
+            },
+            subscribe(listener) {
+                if (state === 'bootstrapped') mountedRenderListeners.add(listener);
+                return () => { mountedRenderListeners.delete(listener); };
+            },
+        } : undefined;
+        const acceptedBootstrap = asBootstrap(payload, transport, () => accountDataTransport, mountedRenderTransport);
         bootstrap = acceptedBootstrap;
         state = 'bootstrapped';
         const installed = Reflect.defineProperty(realm, PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY, {
@@ -907,7 +944,9 @@ function createHostedWebBootstrapController(
             && response.requestSequence === readySequence) {
             readyAcknowledged = true;
             accountDataCapability = response.kind === 'ack'
-                && readAccountDataCapability(response.payload);
+                && readReadyCapability(response.payload, 'accountData');
+            artifactBinaryCapability = response.kind === 'ack'
+                && readReadyCapability(response.payload, 'artifactBinary');
             installAccountDataTransport();
             return;
         }
@@ -923,6 +962,11 @@ function createHostedWebBootstrapController(
         if (hostMessage && hostMessage.kind === PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1) {
             if (!addressesThisSurface(config, hostMessage)) return;
             for (const listener of accountDataListeners) listener(hostMessage.payload);
+            return;
+        }
+        if (hostMessage && hostMessage.kind === PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1) {
+            if (!addressesThisSurface(config, hostMessage)) return;
+            for (const listener of mountedRenderListeners) listener(hostMessage.payload);
             return;
         }
         if (!response || !addressesThisSurface(config, response)) return;
@@ -1018,7 +1062,7 @@ function createHostedWebBootstrapController(
         identity: config.identity,
         sequence,
         kind: 'ready',
-        payload: options.callerPresentation ? { ready: true, bootstrapContext: true } : { ready: true },
+        payload: options.callerPresentation ? { ready: true, bootstrapContext: true } : { ready: true, mountedRenderV1: true },
     };
     if (typeof nativePostMessage !== 'function' && config.frameOrigin === 'null') {
         const MessageChannel = realm.MessageChannel;

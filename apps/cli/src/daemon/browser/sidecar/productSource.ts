@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
@@ -32,6 +33,7 @@ import {
 import { resolveManagedBrowserSidecarCandidate } from './source';
 import type { BrowserSidecarInteractions } from './interactions';
 import { inspectLocalBrowserWindowHost, type LocalBrowserWindowHost } from './localWindow';
+import { renderFiniteDocuments, type FiniteRenderFrame, type FiniteRenderResult } from './finiteRender';
 
 type CreateLaunchOwnerFactory = (
     input: BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
@@ -200,7 +202,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
-        async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless'): Promise<BrowserSidecarControlAdapterFactoryResult> {
+        async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless', finite = false): Promise<BrowserSidecarControlAdapterFactoryResult> {
             const existing = sessions.get(sessionId);
             if (existing?.promise) {
                 if (requestedProfileId && existing.profileId !== requestedProfileId) {
@@ -293,6 +295,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (result.ok) {
                     session.result = result;
                     invalidateProcessLaunchDiscovery();
+                    // Private render pages have no ordinary Browser diagnostics, views or history.
+                    if (finite) return result;
                     result.contextCapture?.subscribeCdpEvents?.((notification) => emit(eventListeners, {
                         ...notification,
                         ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
@@ -336,6 +340,62 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     } },
                 }));
             });
+        async function retireExitedEngines() {
+            for (const current of sessions.values()) {
+                if (!current.closing && current.result?.isProcessAlive?.() === false) await current.stop();
+            }
+        }
+        function engineCapacityFailure() {
+            const policy = params.readMachineResourcesPolicy?.();
+            if (policy && policy.status !== 'ready') {
+                return { code: 'policy_unavailable', message: 'Browser resource settings are unavailable.' } as const;
+            }
+            // Live Linux observation, 2026-10-12T13:24:11Z: peak main + descendants RSS
+            // was 2340.7 MiB across eleven Chromium trees. RSS can double-count shared pages.
+            // The vitals owner reports effective memory including Linux cgroup limits.
+            const memory = factoryInput.readMachineMemory?.();
+            const ram = memory?.reported ? memory.totalBytes : 0;
+            const automatic = Math.min(4, Math.max(1, Number.isFinite(ram) ? Math.floor(ram / (4 * 1024 ** 3)) : 1));
+            const limit = policy?.status === 'ready' ? policy.policy.processes.browserMaxConcurrent ?? automatic : automatic;
+            const activeEngines = [...sessions.values()].filter(session => session.promise).length;
+            if (activeEngines >= limit) return {
+                code: 'waiting_for_memory',
+                message: `Waiting for memory: ${activeEngines} of ${limit} browser sidecars are in use. Close a browser or raise the browser limit in resource settings, then retry.`,
+            } as const;
+            return undefined;
+        }
+        async function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
+            if (!frames.length) return { ok: true, observations: [] };
+            await retireExitedEngines();
+            if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
+            if (disposal) return { ok: false, errorCode: 'adapter_unavailable' };
+            const denied = engineCapacityFailure();
+            if (denied) return { ok: false, errorCode: denied.code };
+
+            const batchId = randomUUID();
+            let result: FiniteRenderResult;
+            try {
+                const launch = await launchSession(batchId, scope, undefined, 'headless', true);
+                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode };
+                else {
+                    const context = launch.contextCapture;
+                    const openPage = context?.transport.openPage;
+                    result = context && openPage
+                        ? await renderFiniteDocuments(context, openPage, frames, scope)
+                        : { ok: false, errorCode: 'cdp_unavailable' };
+                }
+            } catch {
+                // Private URLs and document bytes must never appear in a public failure.
+                result = { ok: false, errorCode: scope?.signal?.aborted ? 'cancelled' : 'capture_failed' };
+            }
+            try {
+                const purge = await profileStore.purgeForExplicitRequest({ profileIds: [deriveSessionBrowserProfileId(batchId)] });
+                if (purge.failedProfileIds.length) return { ...result, cleanupFailed: true };
+            } catch {
+                return { ...result, cleanupFailed: true };
+            }
+            return result;
+        }
         async function dispatchSessionCommand(
             command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{ kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string }>,
             scope: BrowserSidecarCdpCommandScope | undefined,
@@ -346,38 +406,13 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const accessFailure = getCommandAccessFailure(command, scope);
             if (accessFailure) return accessFailure;
             if (command.kind === 'openView') {
-                // Engine lifetime owns resource admission; the Session profile
-                // survives a process exit. Starting/stopping engines keep their slot.
-                for (const current of sessions.values()) {
-                    if (!current.closing && current.result?.isProcessAlive?.() === false) {
-                        await current.stop();
-                    }
-                }
+                await retireExitedEngines();
                 if (disposal) return failed(command, 'Browser runtime is closing.');
                 if (!sessions.get(command.browserSessionId)?.promise) {
-                    const policy = params.readMachineResourcesPolicy?.();
-                    if (policy && policy.status !== 'ready') {
+                    const denied = engineCapacityFailure();
+                    if (denied) {
                         return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                            code: 'policy_unavailable', message: 'Browser resource settings are unavailable.', completion: 'known', retryable: true });
-                    }
-                    // Live Linux observation, 2026-10-12T13:24:11Z: among eleven
-                    // Chromium trees, peak main + descendants RSS was 2340.7 MiB
-                    // (/proc stat RSS * getconf PAGESIZE). Round up to the next
-                    // binary GiB budget, 4 GiB per engine. RSS can double-count
-                    // shared pages; this is a sizing proxy, not a memory ceiling.
-                    // R47 Auto admits 1 below 8 GiB, 2 at 8, 3 at 12, 4 at 16+;
-                    // smaller hosts retain one usable engine. Users may override.
-                    // The vitals owner reports effective memory, including Linux
-                    // cgroup limits; physical host RAM would over-admit containers.
-                    const memory = factoryInput.readMachineMemory?.();
-                    const ram = memory?.reported ? memory.totalBytes : 0;
-                    const automatic = Math.min(4, Math.max(1, Number.isFinite(ram) ? Math.floor(ram / (4 * 1024 ** 3)) : 1));
-                    const limit = policy?.status === 'ready' ? policy.policy.processes.browserMaxConcurrent ?? automatic : automatic;
-                    const activeEngines = [...sessions.values()].filter(session => session.promise).length;
-                    if (activeEngines >= limit) {
-                        return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                            code: 'waiting_for_memory', completion: 'known', retryable: true,
-                            message: `Waiting for memory: ${activeEngines} of ${limit} browser sidecars are in use. Close a browser or raise the browser limit in resource settings, then retry.` });
+                            ...denied, completion: 'known', retryable: true });
                     }
                     // launchSession reserves synchronously before its first awaited
                     // launch, so concurrent opens cannot pass the same vacant slot.
@@ -445,6 +480,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         }
         return {
             ok: true,
+            renderFiniteBatch,
             stopSession: async browserSessionId => {
                 await sessions.get(browserSessionId)?.stop();
                 sessions.delete(browserSessionId);

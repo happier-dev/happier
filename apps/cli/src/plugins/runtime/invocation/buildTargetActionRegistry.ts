@@ -10,6 +10,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
 import type { PluginActionPresentUserGatePolicy, PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -117,9 +118,11 @@ async function invokeCapturedActionHandler(
     context: PluginInvocationContext,
     account = false,
     readAccountScope?: (signal: AbortSignal) => Promise<PluginAccountActionContext['accountScope']>,
+    decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
 ): Promise<Awaited<ReturnType<ActionHandler>>> {
     if (!account) return Reflect.apply(handler, undefined, [input, context]);
-    return Reflect.apply(handler, undefined, [input, createAccountInvocationContext(context, await readAccountScope?.(context.signal))]);
+    return Reflect.apply(handler, undefined, [input, createAccountInvocationContext(context,
+        await readAccountScope?.(context.signal), decideCanvasEditProposal)]);
 }
 
 export function buildTargetActionInvocationRegistry(params: Readonly<{
@@ -127,8 +130,11 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     admitContributedSessionReadSet?: Parameters<typeof createTargetActionInvocationRegistry>[0]['admitContributedSessionReadSet'];
     resourceSessionHomeServerId?: string;
     executionRealm?: 'account';
+    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>):
+        TargetActionInvocationRegistration['handler'] | undefined;
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
+    bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
     readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
@@ -285,13 +291,17 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 ...(observeRead === undefined ? {} : { observeRead: (async (input, invalidate, context) =>
                     Reflect.apply(observeRead, undefined, [input, invalidate, actionDefinition.execution.target === 'account'
                         ? createAccountInvocationContext(context, await params.readAccountScope?.(context.signal)) : context])) satisfies NonNullable<TargetActionInvocationRegistration['observeRead']> }),
-                handler: (input: JsonValue, context: PluginInvocationContext) => invokeCapturedActionHandler(
+                handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
+                    pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
+                }) : undefined) ?? ((input, context, admitted) => invokeCapturedActionHandler(
                     capturedHandler,
                     input,
                     context,
                     actionDefinition.execution.target === 'account',
                     params.readAccountScope,
-                ),
+                    actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                )),
             }];
         });
         const missing = expectedActionKeys.values().next().value;

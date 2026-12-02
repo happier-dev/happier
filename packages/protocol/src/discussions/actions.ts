@@ -420,7 +420,7 @@ export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'discussion.second_opinion.start': DiscussionSecondOpinionStartResultV1Schema,
   'discussion.post': DiscussionPostResultV1Schema,
   'discussion.reply': DiscussionPostResultV1Schema,
-  'discussion.pass': SessionMessageReplyMutationResultV1Schema,
+  'discussion.pass': lazyZodSchema(() => SessionMessageReplyMutationResultV1Schema),
   'discussion.rename': DiscussionDetailsResultV1Schema,
   'discussion.archive': DiscussionDetailsResultV1Schema,
   'discussion.restore': DiscussionDetailsResultV1Schema,

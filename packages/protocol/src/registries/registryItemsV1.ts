@@ -4,12 +4,12 @@ import { RegistryPetMetadataV1Schema, RegistryPetListingV1Schema } from './regis
 import { RegistryAppMappingV1Schema } from './registryAppMappingV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RegistryFormatV1Schema, RegistryKindV1Schema } from './registrySourcesV1.js';
+import { RegistryFormatV1Schema, RegistryKindV1Schema, RegistryPackageContentPathV1Schema } from './registrySourcesV1.js';
 import { MarketplaceIndexEntryV1Schema, MarketplaceIndexSourceSnapshotV1Schema } from '../marketplace/marketplaceIndexV1.js';
 import { PinnedArchivePlatformSchema } from '../installables/sourceKind.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { registryPluginListingSummaryV1 } from './formats/registryPluginListingV1.js';
-import { RegistrySkillContentRefV1Schema, RegistryContentRefV1Schema, RegistryRemoteContentRefV1Schema, RegistryPackageContentRefV1Schema, RegistryContentDigestRefV1Schema } from './registryContentRefV1.js';
+import { RegistrySkillContentRefV1Schema, RegistryContentRefV1Schema, RegistryRemoteContentRefV1Schema, RegistryPackageContentRefV1Schema, RegistryContentDigestRefV1Schema, RegistryGitTreeRefV1Schema } from './registryContentRefV1.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { RegistryBrowserExtensionV1Schema } from './registryBrowserExtensionV1.js';
 import { RegistryStarterV1Schema } from './registryStarterV1.js';
@@ -163,10 +163,31 @@ export const AcpRegistryAgentV1Schema = lazyZodSchema(() => z.strictObject({
   }),
 }));
 export type AcpRegistryAgentV1 = z.infer<typeof AcpRegistryAgentV1Schema>;
+export const RegistryDesignSystemPayloadV1Schema = lazyZodSchema(() => {
+  const gitObjectId = z.string().check(z.regex(/^[a-f0-9]{40}$/i));
+  const shared = {
+    kind: z.literal('designSystem'),
+    itemId: z.union([z.literal(''), RegistryPackageContentPathV1Schema]),
+    ref: z.extend(RegistryGitTreeRefV1Schema, {
+      path: z.union([z.literal(''), RegistryPackageContentPathV1Schema]),
+      commit: gitObjectId,
+    }),
+  };
+  return z.discriminatedUnion('state', [
+    z.strictObject({ ...shared, state: z.literal('listing') }),
+    z.strictObject({ ...shared, state: z.literal('ready'),
+      designMarkdown: z.string().check(z.minLength(1)),
+      tokensCss: z.optional(z.string()),
+      files: z.array(z.strictObject({ path: RegistryPackageContentPathV1Schema, blobSha: gitObjectId })),
+    }),
+  ]);
+});
+export type RegistryDesignSystemPayloadV1 = z.infer<typeof RegistryDesignSystemPayloadV1Schema>;
 export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pet'), pet: RegistryPetListingV1Schema,
     spritesheet: z.optional(z.strictObject({ mediaType: PetAssetMediaTypeV1Schema, contentBase64: z.string() })) }),
   RegistryThemePayloadV1Schema,
+  RegistryDesignSystemPayloadV1Schema,
   z.discriminatedUnion('state', [
     z.strictObject({ kind: z.literal('app'), state: z.literal('ready'), app: DeploymentTemplateV1Schema, ref: RegistryContentRefV1Schema }),
     z.strictObject({ kind: z.literal('app'), state: z.literal('needs_review'), ref: RegistryContentRefV1Schema,
@@ -200,6 +221,7 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       : item.payload.ref.kind === 'packageContent' ? item.payload.ref.pluginVersion : item.payload.ref.digest
     : item.payload.kind === 'pet' ? undefined
     : item.payload.kind === 'theme' ? item.payload.version
+    : item.payload.kind === 'designSystem' ? item.payload.ref.commit
     : item.payload.kind === 'agent' ? item.payload.agent.version
       : item.payload.kind === 'mcpServer' ? item.payload.server.version
         : 'listing' in item.payload ? item.payload.listing.distribution.version : undefined;
@@ -208,6 +230,7 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       ? item.summary.problem?.code !== 'needs_review' || !sameStrictJsonValue(item.summary.problem.diagnostics, item.payload.diagnostics)
       : item.summary.problem !== undefined)
     || item.payload.kind === 'agent' && item.summary.itemId !== item.payload.agent.id
+    || item.payload.kind === 'designSystem' && item.summary.itemId !== item.payload.itemId
     || item.payload.kind === 'mcpServer' && item.summary.itemId !== item.payload.server.name
     || item.payload.kind === 'plugin' && ('git' in item.payload
       ? item.summary.sourceId !== item.payload.catalog.sourceId || item.summary.itemId !== item.payload.catalog.itemId

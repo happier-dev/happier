@@ -304,6 +304,7 @@ export function artifactsRoutes(app: Fastify) {
                         currentBodyVersion: z.number(), currentHeader: z.string(), currentBody: z.string() }),
                 ]),
                 400: z.object({ error: z.string() }),
+                403: z.object({ error: z.literal('artifact_access_forbidden') }),
                 404: z.object({ error: z.literal('Artifact not found') }),
                 413: ArtifactQuotaExceededV1Schema,
                 500: z.object({ error: z.literal('Failed to restore artifact') }),
@@ -311,7 +312,7 @@ export function artifactsRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const result = await restoreArtifactBodyRevision({ actorUserId: request.userId, artifactId: request.params.id,
-            kind: request.body.kind,
+            authentication: readSessionAccessAuthenticationFromRequest(request), kind: request.body.kind,
             bodyVersion: request.params.bodyVersion, header: privacyKit.decodeBase64(request.body.header),
             ...(request.body.body !== undefined ? { body: privacyKit.decodeBase64(request.body.body) } : {}),
             ...(request.body.provenance == null ? {} : { provenance: privacyKit.decodeBase64(request.body.provenance) }),
@@ -322,6 +323,7 @@ export function artifactsRoutes(app: Fastify) {
             if (result.error === 'quota_exceeded') return reply.code(413).send({ error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
             if (result.error === 'not-found') return reply.code(404).send({ error: 'Artifact not found' });
             if (result.error === 'invalid-params') return reply.code(400).send({ error: 'Invalid parameters' });
+            if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
             if (result.error === 'version-mismatch' && result.current?.body !== undefined) return reply.send({ success: false as const,
                 error: 'version-mismatch' as const, currentHeaderVersion: result.current.headerVersion, currentBodyVersion: result.current.bodyVersion,
                 currentHeader: privacyKit.encodeBase64(new Uint8Array(result.current.header)), currentBody: privacyKit.encodeBase64(new Uint8Array(result.current.body)) });
@@ -682,7 +684,7 @@ export function artifactsRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
-            request.body.memoryDecisionSource === undefined ? undefined : readSessionAccessAuthenticationFromRequest(request),
+            readSessionAccessAuthenticationFromRequest(request),
             candidateMutationGuard(request, request.params.id), request.authTokenKind);
         return reply.code(result.statusCode).send(result.body);
     });

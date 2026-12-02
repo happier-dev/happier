@@ -4,6 +4,7 @@ import {
     SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT,
     SessionHumanPresenceTypingSetV1Schema,
     SessionHumanPresenceVisibleReplaceV1Schema,
+    type ArtifactHumanPresenceLocationV1,
     type SessionHumanPresenceTypingSetV1,
     type SessionHumanPresencePendingMessageEditV1,
     type SessionHumanPresenceVisibleReplaceResultV1,
@@ -48,6 +49,7 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
         sessionIds: readonly string[];
         locations: readonly import("@happier-dev/protocol/sessions").SessionHumanPresenceLocationV1[];
         includesLocations: boolean;
+        artifactLocations?: readonly ArtifactHumanPresenceLocationV1[];
         pendingMessageEdits?: readonly SessionHumanPresencePendingMessageEditV1[];
         reply: (result: SessionHumanPresenceVisibleReplaceResultV1) => void;
     } | null = null;
@@ -57,6 +59,7 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
             sessionIds: readonly string[];
             locations: readonly import("@happier-dev/protocol/sessions").SessionHumanPresenceLocationV1[];
             includesLocations: boolean;
+            artifactLocations?: readonly ArtifactHumanPresenceLocationV1[];
             pendingMessageEdits?: readonly SessionHumanPresencePendingMessageEditV1[];
             reply: (result: SessionHumanPresenceVisibleReplaceResultV1) => void;
         }
@@ -81,7 +84,7 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
                     try {
                         if (next.kind === "visible") {
                             const replacement = await presence.replaceVisible(
-                                socket, accountId, next.sessionIds, next.locations, next.pendingMessageEdits,
+                                socket, accountId, next.sessionIds, next.locations, next.pendingMessageEdits, next.artifactLocations,
                             );
                             next.reply({
                                 v: 1,
@@ -92,6 +95,9 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
                                     : {}),
                                 ...(next.pendingMessageEdits !== undefined
                                     ? { admittedPendingMessageEdits: replacement.admittedPendingMessageEdits }
+                                    : {}),
+                                ...(next.artifactLocations !== undefined
+                                    ? { admittedArtifactLocations: replacement.admittedArtifactLocations }
                                     : {}),
                             });
                             presence.schedule(replacement.affectedLocations);
@@ -127,7 +133,8 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
             const binding = socket.data.sessionScopedBinding;
             if (!binding
                 || parsed.data.sessionIds.some(id => id !== binding.sessionId)
-                || (parsed.data.locations?.length ?? 0) > 0 || parsed.data.pendingMessageEdits.length > 0) {
+                || (parsed.data.locations?.length ?? 0) > 0 || parsed.data.artifactLocations !== undefined
+                || parsed.data.pendingMessageEdits.length > 0) {
                 if (current) reply({ v: 1, ok: false, errorCode: "INVALID_REQUEST" });
                 return;
             }
@@ -137,6 +144,7 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
                 sessionIds: parsed.data.sessionIds,
                 locations: parsed.data.locations ?? [],
                 includesLocations: parsed.data.locations !== undefined,
+                artifactLocations: parsed.data.artifactLocations,
                 pendingMessageEdits: parsed.data.pendingMessageEdits,
                 reply,
             };
@@ -147,6 +155,7 @@ export function registerSessionHumanPresenceSocketHandlers(input: Readonly<{
             sessionIds: parsed.data.sessionIds,
             locations: parsed.data.locations ?? [],
             includesLocations: parsed.data.locations !== undefined,
+            artifactLocations: parsed.data.artifactLocations,
             pendingMessageEdits: parsed.data.pendingMessageEdits,
             reply,
         });

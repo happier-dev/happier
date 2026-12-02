@@ -8,7 +8,7 @@ import { getArtifactUseTargetV1 } from '../artifacts/artifactSharingV1.js';
 import { resolveProjectContextSourceV1 } from './projectListProjectionV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectSourcesReadOutputV1Schema,
-  type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1 } from './sources/projectSourceV1.js';
+  type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1, type ProjectSourceV1 } from './sources/projectSourceV1.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 
 export const ProjectContextTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -152,6 +152,20 @@ function parseProjectContextSourceResultV1(raw: unknown) {
   throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
 }
 
+const qualifyContextEntries = (entries: readonly PromptStackEntryV1[], serverId: string) => entries.map(entry => ({ ...entry,
+  ref: { ...entry.ref, serverId: entry.ref.serverId ?? serverId } }));
+
+/** Source attachment addresses are qualified here and confer no separate Artifact access. */
+export function projectSourceContextV1(source: ProjectSourceV1, serverId: string) {
+  const attachments = source.attachments ?? [];
+  const design = attachments.find(attachment => attachment.purpose === 'design_system');
+  return {
+    entries: qualifyContextEntries(attachments.flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : []), serverId),
+    designSystem: design && { ...design, ref: { ...design.ref, serverId: design.ref.serverId ?? serverId } },
+    designBreakpoints: source.designBreakpoints,
+  };
+}
+
 /** One Project/Source selection for read-only search and admitted attachment writes. */
 async function readProjectContextSnapshotV1(deps: ProjectContextReadDepsV1, target: QualifiedProjectKeyV1) {
   const rows = await deps.readRows();
@@ -159,19 +173,16 @@ async function readProjectContextSnapshotV1(deps: ProjectContextReadDepsV1, targ
   const association = resolveProjectContextSourceV1({ projectRef: target, workspaceRefs: rows.workspaceRefs,
     organizationPresent: !!organization });
   if (association.kind === 'unavailable') throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
-  const qualify = (entries: readonly PromptStackEntryV1[]) => entries.map(entry => ({ ...entry,
-    ref: { ...entry.ref, serverId: entry.ref.serverId ?? target.serverId } }));
   if (association.kind === 'source') {
     const result = parseProjectContextSourceResultV1(await deps.readSource({ serverId: target.serverId, sourceId: association.sourceId }));
     if (!result.ok) throw Object.assign(new Error(result.error), { code: result.error });
     if (result.source.id !== association.sourceId) {
       throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
     }
-    return { rows, organization, association, source: result,
-      entries: qualify((result.source.attachments ?? []).flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : [])) };
+    return { rows, organization, association, source: result, ...projectSourceContextV1(result.source, target.serverId) };
   }
   return { rows, organization, association, source: null,
-    entries: qualify(organization?.value.promptStack ?? []) };
+    entries: qualifyContextEntries(organization?.value.promptStack ?? [], target.serverId) };
 }
 
 /** Read authority does not require the Source's separate management authority. */

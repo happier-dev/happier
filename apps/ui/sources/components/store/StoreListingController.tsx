@@ -27,7 +27,7 @@ import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMuta
 import { StoreThemeListingController } from './StoreThemeListingController';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
 
-type BrowserExtensionListingState = Readonly<{
+type RegistryListingState = Readonly<{
     config: CapabilityListingConfig<RegistryItemV1>;
     item: RegistryItemV1 | null;
     resolving: boolean;
@@ -39,7 +39,7 @@ type BrowserExtensionListingState = Readonly<{
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
 function StoreBrowserExtensionListing({ reference, children }: Readonly<{
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
-    children: (state: BrowserExtensionListingState) => React.ReactNode;
+    children: (state: RegistryListingState) => React.ReactNode;
 }>): React.ReactNode {
     const read = useRegistryItem({ kind: 'browserExtension', sourceId: reference.sourceId,
         itemId: reference.itemId, ...(reference.version ? { version: reference.version } : {}) });
@@ -77,10 +77,25 @@ export type StoreListingState =
     | (Readonly<{ kind: 'skill' }> & StoreSkillListingState)
     | (Readonly<{ kind: 'agent' }> & StoreAgentListingState)
     | (Readonly<{ kind: 'plugin' }> & StorePluginListingState)
-    | (Readonly<{ kind: 'browserExtension' }> & BrowserExtensionListingState)
+    | (Readonly<{ kind: 'browserExtension' | 'designSystem' }> & RegistryListingState)
     | (Readonly<{ kind: 'starter' }> & StoreStarterListingState)
     | Readonly<{ kind: 'continuation'; href: string }>
     | Readonly<{ kind: 'unavailable' }>;
+
+function StoreDesignSystemListing({ reference, children }: Readonly<{
+    reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
+    children: (state: RegistryListingState) => React.ReactNode;
+}>): React.ReactNode {
+    const read = useRegistryItem({ kind: 'designSystem', sourceId: reference.sourceId, itemId: reference.itemId,
+        ...(reference.version ? { version: reference.version } : {}) });
+    const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
+        catalog: { itemKey: item => item.summary.itemId },
+        renderDetail: item => <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
+            mark={<StoreItemMark facts={{ kind: 'designSystem', title: item.summary.title }} size={40} />}
+            facts={{ extra: [t('capabilities.store.kinds.designSystem.title')] }} testID="store.designSystem.header" />,
+    }), []);
+    return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
+}
 
 /** Validated native ref in; native controller/props out. S40-UI (Apps: STORE-APP-UI) owns detail, pane and page composition. */
 export function StoreListingController(props: Readonly<{
@@ -107,6 +122,8 @@ export function StoreListingController(props: Readonly<{
     switch (reference.kind) {
         case 'theme': return <StoreThemeListingController key={key} listing={reference}>
             {view => children({ kind: 'theme', view })}</StoreThemeListingController>;
+        case 'designSystem': return <StoreDesignSystemListing key={key} reference={reference}>
+            {state => children({ kind: 'designSystem', ...state })}</StoreDesignSystemListing>;
         case 'starter': return <StoreStarterListing key={key} reference={reference}>
             {state => children({ kind: 'starter', ...state })}</StoreStarterListing>;
         case 'browserExtension': return <StoreBrowserExtensionListing key={key} reference={reference}>

@@ -1,8 +1,9 @@
 import { z } from 'zod/mini';
 import * as privacyKit from 'privacy-kit';
-import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema, DocEditDeclineTransportInputV1Schema,
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Schema,
+    DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema, DocEditDeclineTransportInputV1Schema,
     DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { decideArtifactEditProposal, type ArtifactEditProposalDecisionResult } from '@/app/artifacts/artifactEditProposalService';
+import { decideArtifactEditProposal, type ArtifactEditProposalDecisionInput, type ArtifactEditProposalDecisionResult } from '@/app/artifacts/artifactEditProposalService';
 import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -38,6 +39,13 @@ function publishAcceptedArtifact(result: Extract<ArtifactEditProposalDecisionRes
     }
 }
 
+export async function decideArtifactEditProposalHttp(input: ArtifactEditProposalDecisionInput) {
+    const result = await decideArtifactEditProposal(input);
+    if (!result.ok) return { statusCode: failureStatus(result.error), body: { error: result.error } } as const;
+    publishAcceptedArtifact(result, result.artifactId);
+    return { statusCode: 200, body: { proposalRef: input.proposalRef, docEditProposalDispositionV1: result.disposition } } as const;
+}
+
 /** Transport supplies authenticated person evidence; the single service owns access, CAS and disposition. */
 export function registerArtifactEditProposalRoutes(app: Fastify) {
     const scoped = createServerFeatureGatedRouteApp(app, 'sessions.conversations', process.env, { error: 'discussions_unavailable' });
@@ -46,18 +54,29 @@ export function registerArtifactEditProposalRoutes(app: Fastify) {
     scoped.post(DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, {
         preHandler, config, schema: { body: DocEditAcceptTransportInputV1Schema, response: responses },
     }, async (request, reply) => {
-        const result = await decideArtifactEditProposal({ actorAccountId: request.userId,
+        const result = await decideArtifactEditProposalHttp({ actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), decision: 'accept', ...request.body });
-        if (!result.ok) return reply.code(failureStatus(result.error)).send({ error: result.error });
-        publishAcceptedArtifact(result, result.artifactId);
-        return reply.send({ proposalRef: request.body.proposalRef, docEditProposalDispositionV1: result.disposition });
+        return reply.code(result.statusCode).send(result.body);
     });
     scoped.post(DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, {
         preHandler, config, schema: { body: DocEditDeclineTransportInputV1Schema, response: responses },
     }, async (request, reply) => {
-        const result = await decideArtifactEditProposal({ actorAccountId: request.userId,
+        const result = await decideArtifactEditProposalHttp({ actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), decision: 'decline', ...request.body });
-        if (!result.ok) return reply.code(failureStatus(result.error)).send({ error: result.error });
-        return reply.send({ proposalRef: request.body.proposalRef, docEditProposalDispositionV1: result.disposition });
+        return reply.code(result.statusCode).send(result.body);
+    });
+    scoped.post(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, {
+        preHandler, config, schema: { body: CanvasEditAcceptTransportInputV1Schema, response: responses },
+    }, async (request, reply) => {
+        const result = await decideArtifactEditProposalHttp({ actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request), decision: 'accept', kind: 'canvas', ...request.body });
+        return reply.code(result.statusCode).send(result.body);
+    });
+    scoped.post(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, {
+        preHandler, config, schema: { body: DocEditDeclineTransportInputV1Schema, response: responses },
+    }, async (request, reply) => {
+        const result = await decideArtifactEditProposalHttp({ actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request), decision: 'decline', kind: 'canvas', ...request.body });
+        return reply.code(result.statusCode).send(result.body);
     });
 }

@@ -34,7 +34,7 @@ import {
   DiscussionMessageContentV1Schema,
   DiscussionMessageIdSchema,
   DiscussionWorkflowProducerV1Schema,
-  isDiscussionDocEditProposalContentV1,
+  isDiscussionArtifactEditProposalContentV1,
   type DiscussionMessageContentV1,
 } from './content.js';
 import {
@@ -479,7 +479,7 @@ export function buildDiscussionMutationRequestBodyV1(
           : {}),
         content: input.firstMessage.content,
         ...buildDiscussionAttachmentBindingsV1(authoredContent, input.firstMessage.content.t),
-        ...(isDiscussionDocEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+        ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
         mentionedAccountIds: [...input.firstMessage.mentionedAccountIds],
         ...(input.firstMessage.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.firstMessage.mentionedSessionIds] }),
         ...(input.firstMessage.replyTarget === undefined ? {} : { replyTarget: input.firstMessage.replyTarget }),
@@ -495,7 +495,7 @@ export function buildDiscussionMutationRequestBodyV1(
         : {}),
       content: input.content,
       ...buildDiscussionAttachmentBindingsV1(authoredContent, input.content.t),
-      ...(isDiscussionDocEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+      ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
       mentionedAccountIds: [...input.mentionedAccountIds],
       ...(input.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.mentionedSessionIds] }),
       ...(input.replyTarget === undefined ? {} : { replyTarget: input.replyTarget }),

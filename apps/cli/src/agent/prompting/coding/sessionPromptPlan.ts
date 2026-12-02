@@ -141,6 +141,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
 }>): SessionPromptPlanResolver {
   const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalog);
   let resolvedText: string | null = null;
+  let projectDesignPrompt: string | null | undefined;
   let optionalLibraryUnavailable = false;
   let revision = params.opts.agentSessionStartupInstructionsV1?.revision ?? 1;
   let startupInstructions: AgentSessionStartupInstructionsV1 | null = null;
@@ -223,6 +224,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           credentials: params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
           machineId: params.machineId, directory: params.directory, signal, serverId,
           operationContext,
+          includeProjectDesign: true, projectDesignPrompt,
           accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
         });
         const computeGuidance = !shouldResolveComputeGuidance
@@ -326,6 +328,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     preparedBehavior = { accountSnapshot: currentAccount, settings, profileId, behavior: plan.codingPromptBehavior, operationContext,
       activeAccountSnapshot: operationContext ? activeAccountSnapshot : getActiveAccountSettingsSnapshot() };
     assertPreparedPlanCurrent();
+    if (projectDesignPrompt === undefined) projectDesignPrompt = stackInputs.projectDesignPrompt;
     // Keep the confirmed authority basis after accepting initial hydration, so
     // a later loss of availability still withdraws this admitted preparation.
     preparedBehavior = { ...preparedBehavior, activeAccountSnapshot: getActiveAccountSettingsSnapshot() };

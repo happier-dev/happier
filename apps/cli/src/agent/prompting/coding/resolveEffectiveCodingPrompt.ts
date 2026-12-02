@@ -76,6 +76,7 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
    * them into the canonical coding prompt plan.
    */
   promptAssetBlocks?: readonly PromptBlockV1[];
+  projectDesignPrompt?: string | null;
   signal?: AbortSignal;
   compositionScope?: PromptCompositionScope;
 }>;
@@ -379,6 +380,7 @@ export async function resolveEffectiveCodingPromptPlan(
     blocks: [
       ...basePlan.blocks,
       ...promptStackBlocks,
+      ...(args.projectDesignPrompt ? [{ id: 'project.design_system', scope: 'user_prompt' as const, text: args.projectDesignPrompt }] : []),
       ...(roleInstructions
         ? [{ id: 'session.role_instructions', scope: 'session' as const,
             text: roleInstructions }] : []),

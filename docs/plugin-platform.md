@@ -3293,6 +3293,12 @@ stay in the app: Browser's shared address resolver prefers a running Service
 preview, otherwise the managed Browser on the Machine. This is development-source
 behavior; it does not claim released availability.
 
+In unreleased 0.3, a mounted plugin can present the host's document share sheet
+with `openResource({ kind: 'artifact', artifactId, presentation: 'share' })`.
+Pass `projectSourceId` when the work opened through a Project Source. The host
+reads the Artifact as the mounted caller in that Home before showing the sheet,
+which applies the Artifact's ordinary sharing rules.
+
 The presented Session Git pane demands the existing branch list operation on
 mount, branch change, successful push/publish and explicit Refresh. Snapshot
 refreshes do not demand another list read. The existing bounded SCM cache keeps
@@ -13089,6 +13095,12 @@ evidence.
 
 ### Capture viewing and Session images (0.3 development)
 
+An Action with its own image bytes can call the optional
+`sessions.decodeImagePixels({ mimeType, base64 })` host service. The daemon
+validates the encoding, raster type and existing upload limit before returning
+the same bounded RGBA preview used for Session attachments. An inline image
+does not require a current Session.
+
 Browser and Computer recording share `apps/cli/src/daemon/recording`: lifecycle,
 stream encoding, Session-media persistence, retention and attachment. Computer
 supplies its existing registered screen source and target identity; Browser
@@ -13878,7 +13890,9 @@ The first-paint index carries the authored fallback titles of bundled Health Che
 
 The first-paint index carries authored Action titles, confirmation copy, input hints and their referenced translations. A retained approval can read the matching installed declaration while its executable catalog loads. It uses declared field labels and visibility, resolves choice names through the existing field-options owner, and keeps exact values in Technical details. The decision bar uses the declared destructive verb and tone. These presentation facts do not grant execution authority.
 
-Full per-plugin declaration bodies are JSON `.bundle` assets read through the existing Expo asset byte transport. Their schemas and copy remain available on demand without becoming JavaScript modules or source-map inputs, including in the single-graph development web bundle. The first-paint discovery index remains JavaScript. Last-good inventory retention can still read previously emitted declaration modules while new inventories reference content-addressed JSON assets.
+Full per-plugin declaration bodies are JSON `.bundle` assets read through the existing Expo asset byte transport. Their schemas and copy remain available on demand without becoming JavaScript modules or source-map inputs, including in the single-graph development web bundle. The first-paint discovery index remains JavaScript. Design keeps its navigation descriptors in that index and acquires its Action metadata and full declaration through the same per-plugin loader on demand. Last-good inventory retention can still read previously emitted declaration modules while new inventories reference content-addressed JSON assets.
+
+The app-preseed inventory references every prebuilt Hosted Web file through the same opaque `.bundle` asset transport. Each hosted artifact keeps its original guest paths and verified content digests. Expo can package guest files with JavaScript or JSON names without adding those files to the app's JavaScript module graph.
 
 A bundled supplier publishes a target-scoped JSON asset with its bindings, bound Actions and declared renderer chains for that foreign target. Availability checks current Account custody before using the asset for role and renderer selection. The mounted plugin acquires its own execution declaration through the existing loader. A supplier that mounts as a child and declares contribution points uses its full declaration to preserve the child’s contribution context.
 

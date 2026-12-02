@@ -363,7 +363,7 @@ export const PluginUiRendererV2Schema = lazyZodSchema(() => z.discriminatedUnion
   // installed plugin's own manifest and grants.
   z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), kind: z.literal('hostedHtml'), source: PluginHostedHtmlSourceV1Schema, requiredHostMethods: RequiredMethodsSchema, requestedCapabilities: zMini.optional(PluginUiHostedHtmlRequestedCapabilitiesV1Schema) }),
   z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), kind: z.literal('reactNative'), artifact: asProtocolZod(PluginContributionLocalIdSchema), requiredHostMethods: RequiredMethodsSchema }),
-  z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), kind: z.literal('hostedWeb'), source: z.strictObject({ kind: z.literal('artifact'), artifact: asProtocolZod(PluginContributionLocalIdSchema) }), requiredHostMethods: RequiredMethodsSchema }),
+  z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), kind: z.literal('hostedWeb'), source: z.strictObject({ kind: z.literal('artifact'), artifact: asProtocolZod(PluginContributionLocalIdSchema) }), requiredHostMethods: RequiredMethodsSchema, mountedRender: z.optional(z.literal(true)) }),
   z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), kind: z.literal('declarative'), root: PluginDeclarativeRendererRootV2Schema, documentSource: z.optional(PluginDeclarativeDocumentSourceV1Schema) }),
 ]));
 export type PluginUiRendererV2 = z.infer<typeof PluginUiRendererV2Schema>;

@@ -504,12 +504,14 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
         tier: entry.tier,
         digest: entry.digest,
         artifactGraph: entry,
-        files: [...entry.files]
+        files: [...verifiedFiles]
           .sort((left, right) => left.relativePath.localeCompare(right.relativePath))
           // The compiler manifest owns byte paths for both built and source
           // inputs; package exports declare authored modules, not bundle files.
-          .map((file) => ({ relativePath: file.relativePath,
-            specifier: assertArtifactPath(artifactsRoot, file.relativePath, packageName) })),
+          .map(({ relativePath, bytes }) => ({ relativePath,
+            specifier: assertArtifactPath(artifactsRoot, relativePath, packageName),
+            ...(entry.tier === 'hostedWeb' ? { hostedAssetBytes: bytes } : {}),
+          })),
       });
     }
     pluginFiles.push(...resourceFiles.values());
@@ -792,22 +794,31 @@ export async function generateBundledPluginUiArtifacts({
     pluginId, ...diagnostic,
   }));
   const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
-  const publishDeclarationAsset = async (relativePath, bytes) => {
+  const publishBundledDataAsset = async (directory, relativePath, bytes) => {
     const digest = computePluginUiArtifactSha256DigestV1(bytes).slice('sha256:'.length);
-    const root = resolve(artifactStoreDir ?? dirname(outputPath), 'declarations', digest);
+    const root = resolve(artifactStoreDir ?? dirname(outputPath), directory, digest);
     const path = join(root, relativePath);
     if (mode === 'write') await materializeArtifactGraph(root, [{ relativePath, bytes }], Boolean(artifactStoreDir));
-    else if (!(await readFile(path)).equals(bytes)) throw new Error(`Bundled Plugin UI declaration is out of date: ${path}`);
+    else if (!(await readFile(path)).equals(bytes)) throw new Error(`Bundled Plugin UI data asset is out of date: ${path}`);
     return path;
   };
+  // Hosted files are guest bytes regardless of their filename. Give Metro only
+  // the opaque asset path and keep the original guest URL and digest.
+  for (const { files } of sources) {
+    for (const file of files) {
+      if (file.hostedAssetBytes) {
+        file.specifier = await publishBundledDataAsset('hosted-ui-files', 'asset.bundle', file.hostedAssetBytes);
+      }
+    }
+  }
   const declarationPaths = new Map();
   const targetedDeclarationPaths = new Map();
   for (const declaration of collected.declarations) {
-    declarationPaths.set(declaration.pluginId, await publishDeclarationAsset('declaration.json.bundle',
+    declarationPaths.set(declaration.pluginId, await publishBundledDataAsset('declarations', 'declaration.json.bundle',
       Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
     const targetedPaths = [];
     for (const targeted of projectBundledPluginUiExternalTargetDeclarations(declaration)) {
-      const path = await publishDeclarationAsset('targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
+      const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
       targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
     }
     targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);

@@ -376,10 +376,10 @@ describe('compileUniversalPluginUiCommonJs', () => {
     });
 
     it('leaves host-provided Protocol subpaths to the host instead of bundling a private Protocol copy', async () => {
-        const specifier = '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
+        const specifier = '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
         const { root, entry } = await fixture([
-            `import { PluginUiArtifactsManifestV2Schema } from '${specifier}';`,
-            'export const renderSurface = () => PluginUiArtifactsManifestV2Schema.safeParse({}).success;',
+            `import { PluginComposerReferenceProviderPresentationV1Schema } from '${specifier}';`,
+            'export const renderSurface = () => PluginComposerReferenceProviderPresentationV1Schema.safeParse({}).success;',
         ].join('\n'));
         const packages = await readWorkspacePackages(resolve(import.meta.dirname, '../../../../..'));
         const result = await compileUniversalPluginUiCommonJs({
@@ -395,7 +395,7 @@ describe('compileUniversalPluginUiCommonJs', () => {
         expect(result.externalSpecifiers).toEqual([specifier]);
         const hostSchema = { safeParse: () => ({ success: 'host-instance' }) };
         const exports = evaluateWithHermesBindingSemantics(result.bytes,
-            { [specifier]: { PluginUiArtifactsManifestV2Schema: hostSchema } });
+            { [specifier]: { PluginComposerReferenceProviderPresentationV1Schema: hostSchema } });
         expect(exports.renderSurface!()).toBe('host-instance');
     });
 
@@ -674,6 +674,21 @@ describe('compileUniversalPluginUiCommonJs', () => {
         const result = await compileFixture(root, entry, 'portable-ordinary-inputs');
 
         expect(new TextDecoder().decode(result.bytes)).toContain('portable-dependency-marker');
+    });
+
+    it('loads a portable dependency whose browser map removes an optional Node import', async () => {
+        const { root, entry } = await fixture(
+            "import { parse } from 'portable-parser'; export const renderSurface = () => parse(' scene ');",
+        );
+        const dependency = join(root, 'node_modules', 'portable-parser');
+        await mkdir(dependency, { recursive: true });
+        await writeFile(join(dependency, 'package.json'), JSON.stringify({ main: './index.js', browser: { fs: false } }));
+        await writeFile(join(dependency, 'index.js'), "const fs = require('fs'); exports.parse = text => typeof fs.readFile + ':' + text.trim();");
+
+        const compiled = await compileFixture(root, entry, 'browser-mapped-dependency');
+        const module = { exports: {} as Record<string, () => unknown> };
+        evaluatePortableCommonJs(new TextDecoder().decode(compiled.bytes), module);
+        expect(module.exports.renderSurface!()).toBe('undefined:scene');
     });
 
     it('rejects live Node built-ins and missing requested exports with bounded codes', async () => {

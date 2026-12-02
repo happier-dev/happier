@@ -9,6 +9,8 @@ import {
   selectPluginUiInlineSurfaceBindingRendererV1,
 } from './surfaceRegistry.js';
 import { normalizePluginUiSemanticCommandV1 } from '../../ui/semanticCommands.js';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '../../ui/mountedRenderBridgeKindV1.js';
+import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '../../data/hostedWebAccountDataBridgeKindV1.js';
 import type {
   PluginUiViewDestinationBindingV2,
   PluginUiViewV2,
@@ -98,6 +100,7 @@ export function projectPluginHostedWebArtifactEntryV1(input: Readonly<{
     artifactSelectionOwner?: 'accountRelease' | 'daemonProjection';
     hostedWebPolicy: GeneratedHostedWebAssetPolicyV1 | null;
     requiredHostMethods: readonly string[];
+    mountedRender?: true;
     runtime: Readonly<Record<string, unknown>>;
 }>): PluginUiProjectedEntryCandidate {
     return Object.freeze({
@@ -115,7 +118,11 @@ export function projectPluginHostedWebArtifactEntryV1(input: Readonly<{
             entry: Object.freeze({ routeMode: input.hostedWebPolicy.routeMode, path: '/' }),
             security: input.hostedWebPolicy.security,
         } : {}),
-        bridge: Object.freeze({ allowedMessages: Object.freeze(['ready' as const, 'hostApi' as const]) }),
+        bridge: Object.freeze({ allowedMessages: Object.freeze([
+            'ready' as const, 'hostApi' as const,
+            ...(input.source.kind === 'artifact' ? [PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1] : []),
+            ...(input.mountedRender ? [PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1] : []),
+        ]) }),
         sandbox: Object.freeze({ scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }),
         runtimeDiagnostics: input.runtime.diagnostics,
         ...(input.artifact ? { artifactGraph: input.artifact } : {}),
@@ -1001,6 +1008,7 @@ export function projectPluginPortableUiDeclarationsV1(
                 pluginId, pluginVersion: manifest.version, contributionId: definition.id,
                 source: definition.source, artifact, hostedWebPolicy,
                 requiredHostMethods: definition.requiredHostMethods ?? [],
+                ...(definition.mountedRender ? { mountedRender: true as const } : {}),
                 runtime: Object.freeze({
                     state: 'fallback', diagnostics,
                     decision: Object.freeze({ state: 'fallback', reason, diagnostics }),

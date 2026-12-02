@@ -98,6 +98,7 @@ import {
   SessionAwarenessRuntimeV1Schema,
   SessionAwarenessWorkspaceV1Schema,
 } from '../../sessions/awareness/projectionV1.js';
+import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
 import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from './newSessionSeedOrigin.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
@@ -763,9 +764,8 @@ export type PluginUiSessionPlacementWorktreeV1 =
  * An exact candidate the host may present for a New Session placement.
  *
  * This is the one grammar shared by the incumbent `serverStartDraft`
- * presentation and the seeded-New-Session path. A plugin may suggest exact
- * candidates; it cannot turn one into an execution target without the reader
- * and New Session owner selecting it.
+ * presentation and the seeded-New-Session path. The host returns one checkout
+ * after the person selects it.
  */
 export const PluginUiSessionPlacementCandidateV1Schema = lazyZodSchema(() => z.strictObject({
   projectKey: ProjectKeyV1Schema,
@@ -778,6 +778,14 @@ export const PluginUiSessionPlacementCandidateV1Schema = lazyZodSchema(() => z.s
 }));
 export type PluginUiSessionPlacementCandidateV1 =
   z.infer<typeof PluginUiSessionPlacementCandidateV1Schema>;
+
+/** Saved checkout choices are read by the mounted New Session host. */
+export const PluginUiSessionPlacementProjectQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('saved') }),
+  z.strictObject({ kind: z.literal('repository'), repository: ScmHostingRepositoryIdentityV1Schema }),
+]));
+export type PluginUiSessionPlacementProjectQueryV1 =
+  z.infer<typeof PluginUiSessionPlacementProjectQueryV1Schema>;
 
 export const PluginUiNewSessionPlacementV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
@@ -864,16 +872,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
   placement: z.optional(PluginUiNewSessionPlacementV1Schema),
   /** Only the target Session owner allocates a managed path. */
   directoryIntent: z.optional(SessionDirectoryIntentV1Schema),
-  /**
-   * Exact candidate placements stay candidates. In particular, a caller with
-   * two matching checkouts must not convert the first array item into the
-   * singular `placement` field and launch where the reader never chose.
-   *
-   * The seed is a caller-authored request: producers hand the host their own
-   * readonly placement answers, so the array is readonly in this contract and
-   * the host never mutates it.
-   */
-  candidates: z.optional(z.readonly(z.array(PluginUiSessionPlacementCandidateV1Schema).check(z.minLength(1)))),
+  /** Suggest saved checkouts in the folder picker when the person opens it. */
+  projectQuery: z.optional(PluginUiSessionPlacementProjectQueryV1Schema),
   /**
    * Bounded by the composer's OWN instance ceiling rather than by a number
    * chosen here: a seed that carried more attachments than one composer can
@@ -983,7 +983,7 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
   }),
   z.strictObject({
     hostAction: z.strictObject({ action: z.literal('session.spawn_new'), projection: z.literal('sessionPlacement') }),
-    candidates: z.array(PluginUiSessionPlacementCandidateV1Schema),
+    projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
   }),
   z.strictObject({
     hostAction: z.strictObject({ action: z.literal('review.start'), projection: z.literal('executionRunLaunch') }),

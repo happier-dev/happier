@@ -227,6 +227,22 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         });
     });
 
+    it('builds a hosted page from an exact source export when only the manifest lives outside src', async () => {
+        const root = await hostedFixture();
+        await rm(join(root, '.happier-plugin/ui'), { recursive: true });
+        await mkdir(join(root, 'src/hosted-web/panel'), { recursive: true });
+        await writeFile(join(root, 'package.json'), JSON.stringify({
+            name: 'fixture',
+            exports: { './happier-plugin-ui/hosted-web/panel/index.html': './src/hosted-web/panel/index.html' },
+        }));
+        await writeFile(join(root, 'src/hosted-web/panel/index.html'), '<script src="./assets/app.js"></script>');
+        await writeFile(join(root, 'src/hosted-web/panel/entry.ts'), 'globalThis.document.title = "Design";');
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        expect(result.manifest.entries[0]).toMatchObject({ artifactId: 'panel', entry: 'hosted-web/panel/index.html' });
+        await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8')).resolves.toContain('"Design"');
+    });
+
     it('emits a stylesheet imported by the conventional hosted source entry beside its script', async () => {
         const root = await hostedFixture();
         await mkdir(join(root, 'vendor'), { recursive: true });

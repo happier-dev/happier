@@ -7,6 +7,7 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
+import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
 /** Sensitive file metadata stays inside the ordinary Artifact body envelope. */
 export const ArtifactBlobReferenceV1Schema = BinaryBlobReferenceV1Schema;
@@ -69,14 +70,24 @@ export function artifactSavedByFromActionContextV1(caller?: ActionExecutorContex
   const author = origin?.caller ?? caller.actionCaller;
   const sessionId = author?.kind === 'session' ? author.sessionId : origin?.sessionId ?? caller.defaultSessionId;
   const surface = origin?.surface ?? caller.surface;
-  if (caller.authority === 'account_automation' || surface === 'agent' || surface === 'mcp'
-    || author?.kind === 'session' || author?.kind === 'workflowRun' || author?.kind === 'automationRun'
-    || caller.sessionInputSource || caller.causalPermissionAuthority || caller.rpcSessionAuthorization) {
+  if (artifactWriteAuthorityCeilingFromActionContextV1(caller)) {
     return ArtifactSavedByV1Schema.parse({ kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) });
   }
   if (caller.authority !== 'present_user' || author && author.kind !== 'host'
     || surface !== 'ui' && surface !== 'cli' && surface !== 'voice') return undefined;
   return ArtifactSavedByV1Schema.parse({ kind: 'person', accountId });
+}
+
+/** Preserve the admitted automation ceiling when the effect travels on an Account bearer. */
+export function artifactWriteAuthorityCeilingFromActionContextV1(caller: ActionExecutorContext): 'account_automation' | undefined {
+  const origin = caller.approvedActionReplay?.origin;
+  const author = origin?.caller ?? caller.actionCaller;
+  const surface = origin?.surface ?? caller.surface;
+  if (caller.authority === 'account_automation' || surface === 'agent' || surface === 'mcp'
+    || author?.kind === 'session' || author?.kind === 'workflowRun' || author?.kind === 'automationRun'
+    || caller.sessionInputSource || caller.causalPermissionAuthority || caller.rpcSessionAuthorization) {
+    return 'account_automation';
+  }
 }
 
 /** Mode is explicit before any binary opening or disclosure. Payloads use standard base64. */
@@ -102,6 +113,9 @@ export const ArtifactBlobUploadInitV1Schema = lazyZodSchema(() => z.discriminate
     body: z.string(), expectedBodyVersion: z.number().check(z.int(), z.nonnegative()),
     provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())) }),
   z.strictObject({ kind: z.literal('encryption-conversion'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema }),
+  z.strictObject({ ...CanvasEditAcceptTransportInputV1Schema.shape, kind: z.literal('canvas-proposal-accept'), ...uploadIdentity,
+    preparation: CanvasEditPreparationV1Schema }).check(z.refine(
+    input => input.artifactId === input.preparation.canvas.ref.artifactId, 'Blob destination must match the proposal preparation')),
 ]));
 export type ArtifactBlobUploadInitV1 = z.infer<typeof ArtifactBlobUploadInitV1Schema>;
 export const ArtifactBlobWriteV1Schema = lazyZodSchema(() => z.strictObject({

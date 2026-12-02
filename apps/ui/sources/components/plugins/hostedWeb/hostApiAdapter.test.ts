@@ -13,6 +13,7 @@ import {
     PLUGIN_UI_HOST_METHODS_V1,
     PluginUiHostApiWireEnvelopeV1Schema,
     PluginUiSelectActionInputResultV1Schema,
+    PluginUiWatchPresenceRequestV1Schema,
 } from '@happier-dev/protocol/plugins/ui';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -23,6 +24,20 @@ import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from 
 import { createPluginHostedWebHostApiBridgeHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import { createPluginSurfaceHostApi } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import { installedPluginUiSdk1 } from '@/dev/testkit/fixtures/pluginUiInstalledSdk1';
+import { createHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ArtifactDocumentV1Schema, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
+import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
+import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiArtifactAction } from '@/sync/ops/actions/artifactActionDeps';
+import { validatePluginHostedWebBridgeMessage } from './bridge';
 
 // Load the genuine composed host graph during collection. Its cold transform
 // is setup, not part of the per-test targeted-execution behavior budget.
@@ -102,6 +117,234 @@ function createEnvelope(
 }
 
 describe('hosted web plugin host API adapter', () => {
+    it.each(['e2ee', 'plain'] as const)('opens, edits and reloads a retained Design package through a mounted %s guest', async mode => {
+        const { createArtifactWithHeaderViaApi, fetchArtifactBinaryFromApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi }
+            = await import('@/sync/engine/artifacts/syncArtifacts');
+        // The wire carries opaque package bytes. Use a V1 fixture so the host
+        // test remains runnable when the optional Design plugin is absent.
+        const packageMime = 'application/vnd.happier.design-package.v1';
+        const image = Uint8Array.of(137, 80, 78, 71, 0, 255);
+        const font = Uint8Array.of(119, 79, 70, 50, 0, 255);
+        const fontAssetId = 'asset-3c7f87e008eb4d3765ca152edc484e730a459c0429891ebdd1c719189fc14885';
+        const imageAssetId = 'asset-b6be9cf05da9ecffb0b4540cacd7d8831dbc10e4b607f9cdf38296e891f5f5a8';
+        const manifest = new TextEncoder().encode(JSON.stringify({
+            v: 1, snapshot: '{"title":"initial"}', assets: [
+                { assetId: imageAssetId, path: `assets/${imageAssetId}`, mime: 'image/png', sizeBytes: image.length,
+                    sha256: 'ffdb519b788f33bddc8647611c3a24cc5e1a9ef5780c1f6f828a637c309ad8f1' },
+                { assetId: fontAssetId, path: `assets/${fontAssetId}`, mime: 'font/woff2', sizeBytes: font.length,
+                    sha256: '75da2ddcdab880fd8ab5f263df74921b113428b070acda81ec06b50d01ba3dbc' },
+            ], fontFaces: [{ assetId: fontAssetId, family: 'Fixture' }],
+        }) + '\n');
+        const initialPackage = Uint8Array.from([...manifest, ...image, ...font]);
+        const ownerAccountId = 'independent-account';
+        const serverId = 'independent-home';
+        const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(93)) : null;
+        const principalToken = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: ownerAccountId })), 'base64url')}.signature`;
+        const credentials = { token: principalToken };
+        const accountDataKeys = new Map();
+        const artifactDataKeys = new Map();
+        let current: DecryptedArtifact | undefined;
+        let row: Artifact | undefined;
+        let access: 'owner' | 'view' | 'revoked' = 'owner';
+        const blobs = new Map<string, ArtifactBlobStoredContentV1>();
+        const request = vi.fn(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+            if (access === 'revoked') return Response.json({ error: 'not_found' }, { status: 404 });
+            if (path === ARTIFACT_UPLOAD_PATH_V1) {
+                if (access === 'view') return Response.json({ error: 'forbidden' }, { status: 403 });
+                const body = init?.body;
+                const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
+                    ? await new (await import('expo-file-system')).File(body.uri).bytes()
+                    : new Uint8Array(await new Response(body).arrayBuffer());
+                const separator = frame.indexOf(10);
+                const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, separator));
+                if (metadata.kind !== 'create' && metadata.kind !== 'update') throw new Error('Unexpected fixture upload');
+                const content = encodeBase64(frame.subarray(separator + 1), 'base64');
+                const blob = metadata.t === 'plain' ? { t: 'plain' as const, v: content } : { t: 'encrypted' as const, c: content };
+                if (metadata.kind === 'create') {
+                    row = { id: metadata.artifactId, header: metadata.header, body: metadata.body,
+                        encryptionMode: mode, dataEncryptionKey: metadata.dataEncryptionKey,
+                        ownerAccountId, access, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                } else {
+                    if (!row || typeof row.bodyVersion !== 'number'
+                        || metadata.expectedHeaderVersion !== row.headerVersion || metadata.expectedBodyVersion !== row.bodyVersion)
+                        return Response.json({ success: false, error: 'version-mismatch' }, { status: 409 });
+                    row = { ...row, header: metadata.header ?? row.header, body: metadata.body,
+                        headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1, seq: row.seq + 1 };
+                }
+                blobs.set(metadata.blobId, blob);
+                return Response.json(metadata.kind === 'create' ? row : { success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion });
+            }
+            if (!row) throw new Error('Artifact fixture has no row yet');
+            const census = { artifactId: row.id, ownerAccountId, access, encryptionMode: mode, dataEncryptionKey: row.dataEncryptionKey,
+                callerDataEncryptionKey: row.dataEncryptionKey, recipients: [] };
+            if (path === '/v1/artifacts/read') return Response.json({ items: [{ artifactId: row.id, ok: true, artifact: { ...row, access },
+                recipientCensus: mode === 'e2ee' ? census : null }] });
+            if (path.endsWith('/recipients')) return Response.json(census);
+            if (path.includes('/blobs/')) {
+                const blobId = path.slice(path.lastIndexOf('/') + 1);
+                return Response.json({ blobId, content: blobs.get(blobId) });
+            }
+            if (path === `/v1/artifacts/${row.id}`) return Response.json({ ...row, access });
+            throw new Error(`Unexpected Home boundary request: ${path}`);
+        });
+        const header = { kind: 'design_work.v1', title: 'Draft' };
+        const base = { credentials, request, encryption, serverId };
+        const artifactId = await createArtifactWithHeaderViaApi({ ...base, header, artifactDataKeys,
+            body: { bytes: initialPackage, mime: packageMime }, savedBy: null, addArtifact: () => {} });
+        const initialStorage = [...blobs.values()][0];
+        if (mode === 'e2ee') expect(initialStorage).toMatchObject({ t: 'encrypted' });
+        const reader = { ...base, artifactDataKeys: accountDataKeys };
+        const logout = new AbortController();
+        const accountLifetime = {
+            scope: { serverId, accountId: ownerAccountId },
+            isCurrent: () => !logout.signal.aborted,
+            onRetire(listener: () => void) {
+                logout.signal.addEventListener('abort', listener, { once: true });
+                return { dispose() { logout.signal.removeEventListener('abort', listener); } };
+            },
+        };
+        const port = createHostedWebArtifactBinary({
+            accountLifetime, pluginId: surface.pluginId,
+            readBinary: (artifact, reference, signal) => fetchArtifactBinaryFromApi({ ...reader, artifactId: artifact.id, artifact, reference, signal }),
+        });
+        const caller = { surface: 'plugin' as const, serverId, runtimeAccountId: ownerAccountId,
+            actionCaller: { kind: 'plugin' as const, pluginId: surface.pluginId, occurrenceId: 'independent-install', contributionLocalId: 'preview-web' } };
+        const readArtifact = async (id: string, options?: { signal?: AbortSignal }) => {
+            current = (await fetchArtifactWithBodyFromApi({ ...reader, artifactId: id, signal: options?.signal })) ?? undefined;
+            return current ?? null;
+        };
+        // The in-memory ports here model Account currentness and the HTTP
+        // persistence boundary. All Artifact, bridge and wire code runs normally.
+        const account = {
+            ...reader, accountId: ownerAccountId, endpointUrl: 'https://home.invalid',
+            assertCurrent: () => logout.signal.throwIfAborted(),
+            readArtifact,
+            updateArtifactDocument: async ({ artifactId: id, header: nextHeader, body, expectedRevision, signal }:
+                Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]) => {
+                await updateArtifactWithHeaderViaApi({ ...reader, artifactId: id, header: nextHeader, body, expectedRevision,
+                    signal, savedBy: null, getArtifact: () => current, updateArtifact: artifact => { current = artifact; } });
+                if (!current?.bodyVersion) throw new Error('Missing update receipt');
+                return { ok: true, revision: { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion } };
+            },
+        } as unknown as LazyActionAccountContext;
+        const artifactAction = createUiArtifactAction(account, { hostedArtifactBinary: port });
+        function mountedGuest() {
+            let sequence = 0;
+            let unexpectedEffectFailure: unknown;
+            const handler = createPluginHostedWebHostApiBridgeHandler({
+                surface, requestIdPrefix: `package-${mode}`, identity: canonicalIdentity,
+                canonicalHostApi: { identity: canonicalIdentity, surface: canonicalSurface, methods: ['context', 'executeAction'] },
+                // This surface invokes Artifact Actions exclusively.
+                createAccountDataBridge: ({ publish }) => createHostedWebAccountDataBridge({
+                    artifactBinary: port.mount(), dataClient: {} as Parameters<typeof createHostedWebAccountDataBridge>[0]['dataClient'], publish,
+                }),
+                async handleRequest(message) {
+                    if (message.method !== 'executeAction') throw new Error('Expected Artifact Action');
+                    const payload = message.payload as { action: string; input: PluginUiJsonValueV1 };
+                    const base = { context: caller, input: payload.input };
+                    let result: unknown;
+                    try {
+                        result = payload.action === 'artifact.get' ? await artifactAction({ ...base, actionId: 'artifact.get' })
+                            : await artifactAction({ ...base, actionId: 'artifact.update' });
+                    } catch (error) {
+                        unexpectedEffectFailure = error;
+                        throw error;
+                    }
+                    if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+                        throw new PluginError({ code: String(Reflect.get(result, 'errorCode')) });
+                    }
+                    return projectNativeJsonValueForTransport(result);
+                },
+            });
+            async function send(envelope: PluginHostedWebBridgeEnvelopeV1, origin = 'https://frame.invalid') {
+                // Serialize at the actual JSON/native boundary and apply the production origin/nonce check.
+                const checked = validatePluginHostedWebBridgeMessage({ message: JSON.parse(JSON.stringify(envelope)),
+                    origin, expectedOrigin: 'https://frame.invalid', identity: canonicalIdentity,
+                    allowedMessageKinds: new Set(['ready', 'accountData', 'hostApi']) });
+                if (!checked.ok) throw new PluginError({ code: checked.code });
+                const response = await handler(checked.envelope);
+                if (response.kind === 'error') throw new PluginError({ code: String(Reflect.get(response.payload as object, 'code')) });
+                return response;
+            }
+            const ready = send({ ...createEnvelope('ready', { ready: true }), sequence: ++sequence });
+            const negotiated = ready.then(() => send({ ...createEnvelope('hostApi', {
+                wireVersion: 1, identity: canonicalIdentity, kind: 'negotiate', apiRange: '^1.0.0',
+            }), sequence: ++sequence }));
+            const binary = (origin?: string) => createHostedWebArtifactBinaryClient(async () => ({
+                async request(operation) {
+                    const result = await send({ ...createEnvelope('accountData', { kind: 'request', operation }), sequence: ++sequence }, origin);
+                    return JSON.parse(JSON.stringify(result.payload));
+                },
+            }));
+            async function execute(action: 'artifact.get', input: ArtifactActionInputV1<'artifact.get'>): Promise<unknown>;
+            async function execute(action: 'artifact.update', input: ArtifactActionInputV1<'artifact.update'>): Promise<unknown>;
+            async function execute(action: string, input: PluginUiJsonValueV1) {
+                await negotiated;
+                const message = await send({ ...createEnvelope('hostApi', {
+                    wireVersion: 1, kind: 'request', identity: canonicalIdentity, requestId: `action-${sequence}`,
+                    method: 'executeAction', payload: { action, input },
+                }), sequence: ++sequence });
+                const outcome = PluginUiHostApiWireEnvelopeV1Schema.parse(message.payload);
+                if (outcome.kind === 'error') {
+                    if (outcome.error.code === 'internal_error' && unexpectedEffectFailure) throw unexpectedEffectFailure;
+                    throw new PluginError(outcome.error);
+                }
+                if (outcome.kind !== 'result') throw new Error('Expected Artifact Action result');
+                return outcome.result;
+            }
+            return { ready, binary, execute, dispose: () => handler.dispose() };
+        }
+        let guest = mountedGuest();
+        await expect(guest.ready).resolves.toMatchObject({ kind: 'ack', payload: { capabilities: { artifactBinary: true } } });
+        async function openPackage() {
+            request.mockClear();
+            const output = await guest.execute('artifact.get', { artifactId });
+            const opened = ArtifactDocumentV1Schema.parse(Reflect.get(output as object, 'artifact'));
+            const input = { artifactId, revision: opened.revision };
+            const bytes = await guest.binary().read(input);
+            expect(request.mock.calls.filter(([path]) => path === '/v1/artifacts/read' || path === `/v1/artifacts/${artifactId}`)).toHaveLength(1);
+            expect(request.mock.calls.filter(([path]) => path.includes('/blobs/'))).toHaveLength(1);
+            return { input, bytes };
+        }
+        const opened = await openPackage();
+        expect(opened.bytes).toEqual(initialPackage);
+        const destination = { artifactId, expectedRevision: opened.input.revision };
+        await expect(guest.binary('https://other.invalid').read(opened.input)).rejects.toMatchObject({ code: 'origin_mismatch' });
+        const snapshotEnd = opened.bytes.indexOf(10) + 1;
+        const openedManifest = new TextDecoder().decode(opened.bytes.subarray(0, snapshotEnd));
+        const modifiedManifest = new TextEncoder().encode(openedManifest.replace('initial', 'modified'));
+        const staged = { ...destination, bytes: Uint8Array.from([...modifiedManifest, ...opened.bytes.subarray(snapshotEnd)]), mime: packageMime };
+        expect(modifiedManifest).not.toEqual(manifest);
+        await guest.binary().withStagedUpload(staged, uploadHandle => guest.execute('artifact.update', { ...destination, header, uploadHandle }));
+        guest.dispose();
+        guest = mountedGuest();
+        await guest.ready;
+        const reloaded = await openPackage();
+        expect(reloaded.bytes).toEqual(Uint8Array.from([...modifiedManifest, ...image, ...font]));
+        expect(blobs.size).toBe(2);
+        access = 'view';
+        const viewing = await openPackage();
+        const forbiddenSave = vi.fn(async () => { throw new Error('View-only Action must be refused before writing'); });
+        await expect(guest.binary().withStagedUpload({ ...staged, expectedRevision: viewing.input.revision }, forbiddenSave))
+            .rejects.toMatchObject({ code: 'forbidden' });
+        expect(forbiddenSave).not.toHaveBeenCalled();
+        access = 'revoked';
+        await expect(guest.binary().read(viewing.input)).rejects.toMatchObject({ code: expect.any(String) });
+        access = 'owner';
+        const again = await openPackage();
+        await expect(guest.binary().withStagedUpload({ ...staged, expectedRevision: again.input.revision }, async uploadHandle => {
+            guest.dispose();
+            guest = mountedGuest();
+            await guest.ready;
+            await openPackage();
+            return guest.execute('artifact.update', { artifactId, header, expectedRevision: again.input.revision, uploadHandle });
+        })).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
+        expect(blobs.size).toBe(2);
+        logout.abort();
+        await expect(guest.binary().read(again.input)).rejects.toMatchObject({ code: 'artifact_blob_stage_unavailable' });
+        guest.dispose();
+    });
     it('keeps per-client semantic advertisement separate from shared mounted dispatch authority', async () => {
         const delivered: string[] = [];
         // Terminal platform ports; the mount dispatcher, wire parser, method
@@ -214,6 +457,51 @@ describe('hosted web plugin host API adapter', () => {
             .resolves.toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'unsupported_method' } } });
         expect(reads).toBe(0);
     });
+    it('delivers Artifact presence through the mounted hosted-web bridge and releases the wire-owned watch', async () => {
+        const postToFrame = vi.fn();
+        const release = vi.fn();
+        const location = { kind: 'artifact' as const, artifactId: 'design-a' };
+        const snapshot = { v: 1 as const, artifactId: location.artifactId, state: 'withdrawn' as const, observedAt: 1, viewers: [] };
+        let update: (() => void) | undefined;
+        const owner = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: {
+            watchPresence: (request, options) => {
+                const subscription = options?.presenceSubscription;
+                if (!subscription) throw new Error('Expected the mounted subscription');
+                const { subscriptionId } = PluginUiWatchPresenceRequestV1Schema.parse(request.payload);
+                subscription.retain(release);
+                update = () => subscription.publish(snapshot);
+                return { subscriptionId };
+            },
+        } });
+        const bridge = createPluginHostedWebHostApiBridgeHandler({
+            surface, identity: canonicalIdentity, requestIdPrefix: 'presence-watch', postToFrame,
+            canonicalHostApi: { identity: canonicalIdentity, surface: canonicalSurface, methods: owner.installedMethods },
+            handleRequest: owner.handleRequest,
+        });
+        let sequence = 0;
+        const send = (...args: Parameters<typeof createEnvelope>) => bridge({ ...createEnvelope(...args), sequence: ++sequence });
+        try {
+            await send('ready', { ready: true });
+            await send('hostApi', { wireVersion: 1, kind: 'negotiate', identity: canonicalIdentity, apiRange: '^1.0.0' });
+            await expect(send('hostApi', {
+                wireVersion: 1, kind: 'subscribe', identity: canonicalIdentity, requestId: 'watch',
+                method: 'watchPresence', subscriptionId: 'wire-owned', payload: { location, subscriptionId: 'guest' },
+            })).resolves.toMatchObject({ kind: 'result', payload: { kind: 'result', result: { subscriptionId: 'wire-owned' } } });
+            update?.();
+            expect(postToFrame).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({ kind: 'subscription', subscriptionId: 'wire-owned', event: snapshot }),
+            }));
+            await send('hostApi', { wireVersion: 1, kind: 'disposeHostResource', identity: canonicalIdentity,
+                requestId: 'dispose', subscriptionId: 'wire-owned' });
+            expect(release).toHaveBeenCalledTimes(1);
+            postToFrame.mockClear();
+            update?.();
+            expect(postToFrame).not.toHaveBeenCalled();
+        } finally {
+            bridge.dispose();
+        }
+    });
+
     it('negotiates, delivers, and retires an exact Composer observation through the existing host subscription bridge', async () => {
         const postToFrame = vi.fn();
         const requests: PluginUiHostApiRequestEnvelopeV1[] = [];

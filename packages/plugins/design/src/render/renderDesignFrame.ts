@@ -1,0 +1,407 @@
+/**
+ * The isolated preview boundary for one design frame (plan M2).
+ *
+ * A renderer draws one `DesignFrameV1` into an open shadow root on its host element. The frame is the person's (or an
+ * agent's) design, so it keeps its own type, tokens and CSS and inherits none of Happier's: `:host` resets every
+ * inherited property, contains layout and paint, and is a size container so the design's container queries read the
+ * frame, not the page around it. Tokens are the Work's `--sc-*` custom properties, declared on the frame root.
+ *
+ * Trust: the layer tree arrives parsed by `DesignLayerTreeV1Schema` (`artifacts/designMarkup.ts`), which owns the tag,
+ * attribute and CSS allowlist. The renderer creates exactly what that tree names through `createElement` and
+ * `setAttribute`, never through markup parsing, so nothing it draws can run script.
+ *
+ * Drawing is imperative and keyed: each layer id owns one DOM node for as long as it keeps its parent and tag. The
+ * reducer returns structured clones, so every node is compared by value; DOM work is O(changed layers).
+ */
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
+import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
+
+/** One offline font face of the Work: WOFF2 bytes from the Work's package, or an already-resolved blob URL. */
+export type DesignFontFace = Readonly<{
+  family: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
+  bytes?: Uint8Array;
+  url?: string;
+}>;
+
+export type DesignRenderInput = Readonly<{
+  frame: DesignFrameV1;
+  /** The viewport the frame is drawn at. */
+  width: number;
+  height: number;
+  /** The active mode's tokens (`--sc-*` → value). */
+  tokens?: Readonly<Record<string, string>>;
+  fonts?: readonly DesignFontFace[];
+}>;
+
+export type DesignRenderOptions = Readonly<{
+  /** The element being edited inline: it and its content stay as the person is typing them until the edit ends. */
+  skipLayerId?: string | null;
+}>;
+
+/** The document's font registry (platform boundary: `document.fonts` and the `FontFace` constructor). */
+export type DesignFontRegistry = Readonly<{
+  set: Pick<FontFaceSet, 'add' | 'delete'>;
+  FontFace: typeof FontFace;
+}>;
+
+export type DesignFrameRendererOptions = Readonly<{
+  fonts?: DesignFontRegistry | null;
+  /** The URL of a packaged image asset (a blob URL over the opened package), or `null` while it is unavailable. */
+  resolveAsset?: (assetId: string) => string | null;
+}>;
+
+export type DesignFrameRenderer = Readonly<{
+  render: (input: DesignRenderInput, options?: DesignRenderOptions) => void;
+  /** The element drawn for an element layer, or `null` when it is not drawn. */
+  layerElement: (layerId: string) => HTMLElement | SVGElement | null;
+  /** The innermost drawn element layer on an event's composed path (hit-testing through the shadow root). */
+  layerIdAt: (event: Event) => string | null;
+  /** The frame root inside the shadow root: the coordinate space of every layer. */
+  frameRoot: () => HTMLElement;
+  dispose: () => void;
+}>;
+
+/** A media condition made only of width/height features, optionally after `screen` or `all`. */
+const SIZE_MEDIA = /@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?((?:\(\s*(?:min-|max-)?(?:width|height)\s*[:<>=][^()]*\)\s*(?:and\s*)?)+)\{/giu;
+
+/**
+ * A frame's width queries mean the frame's width. The frame is drawn inside a page (the canvas, a card, the render
+ * document), so a `@media (max-width: …)` rule would read that page; size media queries become container queries
+ * against the frame host (a size container). Other media features (colour scheme, print, pointer) stay media.
+ */
+export function designFrameQueryCss(stylesheet: string): string {
+  return stylesheet.replace(SIZE_MEDIA, (_rule, condition: string) => `@container ${condition.trim()} {`);
+}
+
+export const DESIGN_FRAME_ISOLATION_CSS = [
+  ':host { all: initial; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
+  '[data-sc-frame] { position: relative; overflow: clip; box-sizing: border-box; }',
+  '[data-sc-frame] *, [data-sc-frame] *::before, [data-sc-frame] *::after { box-sizing: border-box; }',
+].join('\n');
+
+type Drawn =
+  | {
+      kind: 'element';
+      layer: Extract<DesignLayerV1, { kind: 'element' }>;
+      node: HTMLElement | SVGElement;
+      parent: Node;
+    }
+  | {
+      kind: 'text';
+      layer: Extract<DesignLayerV1, { kind: 'text' }>;
+      node: Text;
+      parent: Node;
+    };
+
+function sameRecord(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
+function patchRecord(
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>,
+  remove: (key: string) => void,
+  set: (key: string, value: string) => void,
+) {
+  if (before === after) return;
+  for (const key of Object.keys(before))
+    if (!Object.hasOwn(after, key)) remove(key);
+  for (const [key, value] of Object.entries(after))
+    if (before[key] !== value) set(key, value);
+}
+
+const fontDigests = new WeakMap<Uint8Array, string>();
+
+function fontKey(face: DesignFontFace): string {
+  const { bytes } = face;
+  let digest = bytes && fontDigests.get(bytes);
+  if (bytes && digest === undefined) {
+    digest = computeSha256HexDigest(bytes);
+    fontDigests.set(bytes, digest);
+  }
+  return JSON.stringify([
+    face.family,
+    face.weight ?? '',
+    face.style ?? '',
+    face.unicodeRange ?? '',
+    digest ?? face.url ?? '',
+  ]);
+}
+
+type RegisteredDesignFont = { face: FontFace; users: number };
+// FontFaceSet is document-scoped. The same font can serve several viewport renderers.
+const registeredFonts = new WeakMap<DesignFontRegistry['set'], Map<string, RegisteredDesignFont>>();
+
+export function attachDesignFrameRenderer(
+  host: HTMLElement,
+  options: DesignFrameRendererOptions = {},
+): DesignFrameRenderer {
+  const doc = host.ownerDocument;
+  const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+  const fontRegistry: DesignFontRegistry | null =
+    options.fonts !== undefined
+      ? options.fonts
+      : typeof FontFace === 'function' && doc.fonts
+        ? { set: doc.fonts, FontFace }
+        : null;
+  const resolveAsset = options.resolveAsset ?? (() => null);
+
+  const isolation = doc.createElement('style');
+  isolation.setAttribute('data-sc-isolation', '');
+  isolation.textContent = DESIGN_FRAME_ISOLATION_CSS;
+  const frameCss = doc.createElement('style');
+  frameCss.setAttribute('data-sc-frame-css', '');
+  const root = doc.createElement('div');
+  root.setAttribute('data-sc-frame', '');
+  shadow.replaceChildren(isolation, frameCss, root);
+
+  const drawn = new Map<string, Drawn>();
+  let fontKeys = new Set<string>();
+  let previous: DesignRenderInput | null = null;
+  let skip: string | null = null;
+  // The element skipped in the last render: its subtree is redrawn from the tree once the inline edit ends.
+  let skippedLast: string | null = null;
+
+  function setAssetSource(node: Element, assetId: string | undefined) {
+    const url = assetId === undefined ? null : resolveAsset(assetId);
+    if (url === null) node.removeAttribute('src');
+    else if (node.getAttribute('src') !== url) node.setAttribute('src', url);
+  }
+
+  function create(id: string, layer: DesignLayerV1, parent: Node): Drawn {
+    if (layer.kind === 'text') {
+      const entry: Drawn = {
+        kind: 'text',
+        layer,
+        node: doc.createTextNode(layer.text),
+        parent,
+      };
+      drawn.set(id, entry);
+      return entry;
+    }
+    const node =
+      layer.namespace === 'svg'
+        ? (doc.createElementNS(SVG_NS, layer.tag) as SVGElement)
+        : doc.createElement(layer.tag);
+    for (const [name, value] of Object.entries(layer.attributes))
+      node.setAttribute(name, value);
+    node.setAttribute(DESIGN_LAYER_ATTRIBUTE, id);
+    for (const [property, value] of Object.entries(layer.styles))
+      node.style.setProperty(property, value);
+    if (layer.assetId !== undefined) setAssetSource(node, layer.assetId);
+    const entry: Drawn = { kind: 'element', layer, node, parent };
+    drawn.set(id, entry);
+    return entry;
+  }
+
+  function forget(id: string) {
+    const entry = drawn.get(id);
+    if (!entry) return;
+    drawn.delete(id);
+    if (entry.kind === 'element')
+      for (const child of entry.layer.children) forget(child);
+  }
+
+  /** Patch one drawn layer to `next`; returns false when the node cannot be reused (another kind, tag or namespace). */
+  function patch(entry: Drawn, next: DesignLayerV1): boolean {
+    if (entry.kind === 'text') {
+      if (next.kind !== 'text') return false;
+      if (entry.layer.text !== next.text) entry.node.data = next.text;
+      entry.layer = next;
+      return true;
+    }
+    if (
+      next.kind !== 'element' ||
+      next.tag !== entry.layer.tag ||
+      next.namespace !== entry.layer.namespace
+    )
+      return false;
+    const before = entry.layer;
+    const node = entry.node;
+    if (!sameRecord(before.attributes, next.attributes)) {
+      patchRecord(
+        before.attributes,
+        next.attributes,
+        (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE) node.removeAttribute(name); },
+        (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE) node.setAttribute(name, value); },
+      );
+    }
+    if (!sameRecord(before.styles, next.styles)) {
+      patchRecord(
+        before.styles,
+        next.styles,
+        (property) => node.style.removeProperty(property),
+        (property, value) => node.style.setProperty(property, value),
+      );
+    }
+    if (before.assetId !== next.assetId) setAssetSource(node, next.assetId);
+    entry.layer = next;
+    return true;
+  }
+
+  function reconcile(
+    parent: Node,
+    childIds: readonly string[],
+    nodes: Readonly<Record<string, DesignLayerV1>>,
+  ) {
+    let cursor: ChildNode | null = parent.firstChild;
+    for (const id of childIds) {
+      const next = nodes[id];
+      if (!next) continue;
+      let entry = drawn.get(id);
+      if (entry && id === skip && entry.parent === parent) {
+        // The person is typing into this element: keep it exactly as it is, in its place.
+        if (entry.node === cursor) cursor = cursor.nextSibling;
+        else parent.insertBefore(entry.node, cursor);
+        continue;
+      }
+      if (entry && (entry.parent !== parent || !patch(entry, next))) {
+        if (entry.node === cursor) cursor = cursor.nextSibling;
+        entry.node.remove();
+        forget(id);
+        entry = undefined;
+      } else if (entry?.kind === 'element' && id === skippedLast) {
+        // The inline edit ended: the browser rewrote this element's content, so its children are drawn again.
+        for (const child of entry.layer.children) forget(child);
+        entry.node.replaceChildren();
+      }
+      if (!entry) {
+        if (cursor && cursor.parentNode === parent)
+          parent.insertBefore((entry = create(id, next, parent)).node, cursor);
+        else parent.appendChild((entry = create(id, next, parent)).node);
+      } else if (entry.node === cursor) {
+        cursor = cursor.nextSibling;
+      } else {
+        parent.insertBefore(entry.node, cursor);
+      }
+      if (entry.kind === 'element' && next.kind === 'element')
+        reconcile(entry.node, next.children, nodes);
+    }
+    // Anything left after the cursor is no longer a child here.
+    while (cursor) {
+      const stale: ChildNode = cursor;
+      cursor = cursor.nextSibling;
+      stale.remove();
+    }
+  }
+
+  function dropRemoved(
+    before: Readonly<Record<string, DesignLayerV1>>,
+    after: Readonly<Record<string, DesignLayerV1>>,
+  ) {
+    for (const id of Object.keys(before))
+      if (!Object.hasOwn(after, id)) forget(id);
+  }
+
+  function updateFonts(faces: readonly DesignFontFace[] = []) {
+    if (!fontRegistry) return;
+    let registry = registeredFonts.get(fontRegistry.set);
+    if (!registry) {
+      if (faces.length === 0) return;
+      registeredFonts.set(fontRegistry.set, registry = new Map());
+    }
+    const next = new Set<string>();
+    for (const face of faces) {
+      if (!face.bytes && !face.url) continue;
+      const key = fontKey(face);
+      if (next.has(key)) continue;
+      next.add(key);
+      if (fontKeys.has(key)) continue;
+      const registered = registry.get(key);
+      if (registered) {
+        registered.users++;
+        fontKeys.add(key);
+        continue;
+      }
+      const source = face.bytes ? face.bytes.slice().buffer : `url(${JSON.stringify(face.url)})`;
+      const descriptors: FontFaceDescriptors = {};
+      if (face.weight) descriptors.weight = face.weight;
+      if (face.style) descriptors.style = face.style;
+      if (face.unicodeRange) descriptors.unicodeRange = face.unicodeRange;
+      const fontFace = new fontRegistry.FontFace(
+        face.family,
+        source,
+        descriptors,
+      );
+      fontRegistry.set.add(fontFace);
+      registry.set(key, { face: fontFace, users: 1 });
+      fontKeys.add(key);
+      void fontFace.load().catch(() => undefined);
+    }
+    for (const key of fontKeys) {
+      if (next.has(key)) continue;
+      const registered = registry.get(key)!;
+      if (--registered.users === 0) {
+        fontRegistry.set.delete(registered.face);
+        registry.delete(key);
+      }
+    }
+    fontKeys = next;
+  }
+
+  return {
+    render(input, renderOptions = {}) {
+      skip = renderOptions.skipLayerId ?? null;
+      const before = previous;
+      if (before?.width !== input.width) root.style.width = `${input.width}px`;
+      if (before?.height !== input.height)
+        root.style.height = `${input.height}px`;
+      if (before?.frame.stylesheet !== input.frame.stylesheet)
+        frameCss.textContent = designFrameQueryCss(input.frame.stylesheet);
+      patchRecord(
+        before?.tokens ?? {},
+        input.tokens ?? {},
+        (name) => root.style.removeProperty(name),
+        (name, value) => root.style.setProperty(name, value),
+      );
+      patchRecord(
+        before?.frame.styles ?? {},
+        input.frame.styles,
+        (property) => root.style.removeProperty(property),
+        (property, value) => root.style.setProperty(property, value),
+      );
+      if (before?.fonts !== input.fonts) updateFonts(input.fonts);
+      const tree = input.frame.layerTree;
+      if (before?.frame.layerTree !== tree || skippedLast !== skip) {
+        if (before) dropRemoved(before.frame.layerTree.nodes, tree.nodes);
+        reconcile(root, tree.roots, tree.nodes);
+      }
+      skippedLast = skip;
+      previous = input;
+    },
+    layerElement(layerId) {
+      const entry = drawn.get(layerId);
+      return entry?.kind === 'element' ? entry.node : null;
+    },
+    layerIdAt(event) {
+      for (const target of event.composedPath()) {
+        if (target === root || target === host) return null;
+        if (target instanceof Element) {
+          const id = target.getAttribute(DESIGN_LAYER_ATTRIBUTE);
+          if (id !== null && drawn.get(id)?.node === target) return id;
+        }
+      }
+      return null;
+    },
+    frameRoot: () => root,
+    dispose() {
+      updateFonts();
+      drawn.clear();
+      previous = null;
+      shadow.replaceChildren();
+    },
+  };
+}

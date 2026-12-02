@@ -8,7 +8,7 @@ import { createEntityFilterConditionCodecV1 } from '../../collections/filter/fie
 import { DiscussionAnchorV1Schema, type DiscussionAnchorV1 } from '../replyTargets.js';
 
 type DiscussionAnchorKindV1 = DiscussionAnchorV1['kind'];
-export const DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1: readonly DiscussionAnchorKindV1[] = Object.freeze(['doc', 'task']);
+export const DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1: readonly DiscussionAnchorKindV1[] = Object.freeze(['doc', 'canvas', 'task']);
 export const DiscussionListAnchorKindsV1Schema = lazyZodSchema(() => {
     const kinds = DiscussionAnchorV1Schema.def.options.map(option => option.shape.kind);
     return z.array(z.union(kinds)).check(z.minLength(1), z.maxLength(kinds.length));
