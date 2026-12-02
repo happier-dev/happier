@@ -21,7 +21,7 @@ function writePackageTarball(root, tarballPath) {
   fs.mkdirSync(packageDir);
   fs.writeFileSync(
     path.join(packageDir, 'package.json'),
-    `${JSON.stringify({ name: '@happier-dev/provenance-fixture', version: '1.0.0-preview.1' })}\n`,
+    `${JSON.stringify({ name: '@happier-dev/provenance-fixture', version: '1.0.0-dev.1' })}\n`,
     'utf8',
   );
   execFileSync('tar', ['-czf', tarballPath, '-C', root, 'package']);
@@ -40,7 +40,7 @@ set -euo pipefail
 case " $* " in
   *" view "*" dist.integrity "*) if [ -f "$NPM_STUB_PUBLISHED" ]; then printf '"%s"\\n' "$NPM_STUB_INTEGRITY"; else echo "npm error code E404" >&2; exit 1; fi; exit 0 ;;
   *" publish "*) touch "$NPM_STUB_PUBLISHED"; echo "PROVENANCE=$NPM_CONFIG_PROVENANCE"; exit 0 ;;
-  *" view "*" dist-tags "*) echo '{"next":"1.0.0-preview.1"}'; exit 0 ;;
+  *" view "*" dist-tags "*) echo '{"dev":"1.0.0-dev.1"}'; exit 0 ;;
 esac
 echo "unexpected npx invocation: $*" >&2
 exit 2
@@ -56,7 +56,7 @@ exit 2
 
   const outLocal = execFileSync(
     process.execPath,
-    [script, '--channel', 'preview', '--tarball', tarballPath],
+    [script, '--channel', 'dev', '--tarball', tarballPath],
     {
       cwd: repoRoot,
       env: { ...process.env, ...stubEnv, NPM_STUB_PUBLISHED: path.join(tmpDir, 'published-local'), CI: '', GITHUB_ACTIONS: '', PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` },
@@ -70,7 +70,7 @@ exit 2
 
   const outGithub = execFileSync(
     process.execPath,
-    [script, '--channel', 'preview', '--tarball', tarballPath],
+    [script, '--channel', 'dev', '--tarball', tarballPath],
     {
       cwd: repoRoot,
       env: { ...process.env, ...stubEnv, NPM_STUB_PUBLISHED: path.join(tmpDir, 'published-ci'), GITHUB_ACTIONS: 'true', PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` },

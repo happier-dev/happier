@@ -21,8 +21,8 @@ test('the configured stable Homebrew publication follows its own verified CLI an
   assert.match(jobs.plan.outputs.publish_homebrew_tap_needed, /vars\.HOMEBREW_TAP_REPO_NAME != ''/);
   assert.match(job.if, /inputs\.dry_run != true/);
   assert.match(job.if, /needs\.plan\.outputs\.publish_homebrew_tap_needed == 'true'/);
-  assert.match(job.if, /needs\.verify_cli_candidate\.result == 'success'/);
-  assert.ok(job.needs.includes('verify_cli_candidate'));
+  assert.match(job.if, /needs\.verify_candidates\.outputs\.cli_verified == 'true'/);
+  assert.ok(job.needs.includes('verify_candidates'));
   assert.ok(!job.needs.includes('release_verify'));
   assert.ok(jobs.release_verify.needs.includes('publish_homebrew_tap'));
   const projection = jobs.release_status.steps.find((step) => step.name === 'Project release status facts');

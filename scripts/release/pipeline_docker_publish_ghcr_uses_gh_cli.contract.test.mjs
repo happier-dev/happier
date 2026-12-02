@@ -73,7 +73,7 @@ exit 2
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'docker', 'publish-images.mjs'),
       '--channel',
-      'preview',
+      'dev',
       '--sha',
       sha,
       '--push-latest',

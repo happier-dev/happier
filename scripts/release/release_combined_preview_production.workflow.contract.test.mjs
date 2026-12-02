@@ -20,7 +20,7 @@ test('all release selections share one static channel tree and one source-risk u
   await assert.rejects(readFile(join(repoRoot, '.github/workflows/release-preview-and-production.yml')), { code: 'ENOENT' });
   assert.ok(combined.on.workflow_dispatch.inputs.environment.options.includes('preview-and-production'));
   assert.equal(combined.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(combined.jobs.source_validation.with.base_refs, "${{ inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
+  assert.equal(combined.jobs.source_validation.with.base_refs, "${{ inputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
   const calls = Object.values(combined.jobs).filter(job => job.uses === './.github/workflows/release-channel.yml');
   assert.equal(calls.length, 1, 'conditional copies expand even when they are skipped at runtime');
   const channel = combined.jobs.release_channels;
