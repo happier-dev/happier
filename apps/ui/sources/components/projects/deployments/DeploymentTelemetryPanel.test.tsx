@@ -497,21 +497,28 @@ describe('Environment Telemetry tabs', () => {
   });
 
   it('shows collector storage is full while keeping previously captured data readable', async () => {
+    let storageFull = true;
     const { invoke, calls } = collector(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1
       ? {
           ok: true,
           source,
+          ...(storageFull && { storageFull: true }),
           coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded' },
           lastReceivedAt: request.at,
         }
       : answers(call));
-    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied: true }));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied: true }, transport));
     try {
       await settle();
       expect(screen.findByTestId('project-deployments.telemetry.collector')?.props.children).toBe('Collector storage full');
       await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
       expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toHaveLength(1);
+      storageFull = false;
+      transport.invalidate();
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.collector')?.props.children).toContain('Receiving');
     } finally {
       await screen.unmount();
     }
@@ -1121,7 +1128,7 @@ describe('Environment Telemetry tabs', () => {
       if (call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) {
         return cleared
           ? { ok: true, source, lastReceivedAt: null, coverage: { lostObservations: 0, reason: null } }
-          : { ok: true, source, lastReceivedAt: request.at, coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded' } };
+          : { ok: true, source, lastReceivedAt: request.at, storageFull: true, coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded' } };
       }
       return answers(call);
     });

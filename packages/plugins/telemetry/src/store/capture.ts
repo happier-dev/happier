@@ -360,7 +360,7 @@ FROM selected ORDER BY at DESC,id DESC`;
     after = partitions[partitions.length - 1]!;
    }
   },
-  async write(events: readonly CaptureEvent[], changedCoveragePartition?: string): Promise<readonly string[]> {
+  async write(events: readonly CaptureEvent[], coverageChangesAfterCommit?: () => Iterable<string>): Promise<readonly string[]> {
    if (!events.length) return [];
    const changed = new Map<string, CapturePartitionChange>();
    const markChanged = (partition: string, kind: CaptureEvent['kind'], databaseMemberKey?: string) => {
@@ -372,7 +372,6 @@ FROM selected ORDER BY at DESC,id DESC`;
     change.kinds.add(kind);
     if (kind === 'query') (change.queryDatabaseMembers ??= new Set()).add(databaseMemberKey);
    };
-   if (changedCoveragePartition !== undefined) markChanged(changedCoveragePartition, 'coverage');
    let changedTraceIds: Set<string> | undefined;
    await db.transaction(async tx => {
     // Local observations and the lookup used by settled worktree removal commit together.
@@ -475,6 +474,7 @@ FROM selected ORDER BY at DESC,id DESC`;
     await flushExceptions();
     await flushMetrics();
    });
+   for (const partition of coverageChangesAfterCommit?.() ?? []) markChanged(partition, 'coverage');
    if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
   },

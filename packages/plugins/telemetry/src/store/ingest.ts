@@ -6,14 +6,14 @@ const MAXIMUM_PENDING_CAPTURE_BYTES = OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES;
 
 export type CaptureCoverage = Readonly<{ lostObservations: number; reason: string | null }>;
 type WorktreeIdentity = Pick<CaptureEvent, 'physicalRootIdentity'>;
-type PartitionCoverage = Readonly<{ coverage: CaptureCoverage }> & WorktreeIdentity;
+type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; storageFull?: boolean }> & WorktreeIdentity;
 type ObservationLoss = Readonly<{ count: number }> & WorktreeIdentity;
 type PendingCaptureBatch = { events: CaptureEvent[]; bytes: number; overflow: Map<string, ObservationLoss> };
 type RejectedTelemetry = ObservationLoss & Readonly<{ partition: string }>;
-type CaptureWriteResult = { accepted: true; changedTraceIds: readonly string[] } | { accepted: false; code: string };
+type CaptureWriteResult = { accepted: true; changedTraceIds: readonly string[] } | { accepted: false; code: string; storageFull?: true };
 /** One persistence batch at a time. Only request-bound work can wait for the writer. */
 export function createCaptureIngest(
- write: (events: readonly CaptureEvent[], changedCoveragePartition?: string) => Promise<readonly string[]>,
+ write: (events: readonly CaptureEvent[], coverageChangesAfterCommit?: () => Iterable<string>) => Promise<readonly string[]>,
  publish: (partitions: readonly string[]) => void = () => {},
  retainedCoverage: readonly (PartitionCoverage & { partition: string })[] = [],
 ) {
@@ -32,12 +32,13 @@ export function createCaptureIngest(
   }
   return { lostObservations, reason };
  }
- function addLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string) {
+ function addLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, storageFull?: boolean) {
   for (const [partition, { count, physicalRootIdentity }] of counts) {
    const previous = partitions.get(partition);
    // Keep the latest cause last for the aggregate diagnostic view.
    partitions.delete(partition);
    partitions.set(partition, { physicalRootIdentity: physicalRootIdentity ?? previous?.physicalRootIdentity,
+    storageFull: storageFull ?? previous?.storageFull,
     coverage: { lostObservations: (previous?.coverage.lostObservations ?? 0) + count, reason: cause } });
    dirtyPartitions.add(partition);
   }
@@ -50,8 +51,8 @@ export function createCaptureIngest(
     physicalRootIdentity: event.physicalRootIdentity ?? previous?.physicalRootIdentity });
   }
  }
- function reportLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string) {
-  addLoss(counts, cause);
+ function reportLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, storageFull?: boolean) {
+  addLoss(counts, cause, storageFull);
   publish([...counts.keys()]);
  }
  async function persist(events: readonly CaptureEvent[], rejected?: RejectedTelemetry): Promise<CaptureWriteResult> {
@@ -63,45 +64,37 @@ export function createCaptureIngest(
   if (!events.length && !dirtyPartitions.size) return { accepted: true, changedTraceIds: [] };
   // Accepted and rejected records share the admitted OTLP partition. On failure,
   // reportLoss publishes the loss for that same partition.
-  const recovered = new Map<string, { previous: PartitionCoverage; cleared: PartitionCoverage }>();
-  for (const event of events) {
-   if (event.kind === 'coverage' || event.worktree === rejected?.partition || recovered.has(event.worktree)) continue;
-   const current = partitions.get(event.worktree);
-   if (current && current.coverage.reason !== null) {
-    recovered.set(event.worktree, { previous: current, cleared: { ...current, coverage: { ...current.coverage, reason: null } } });
-   }
-  }
-  const markerPartitions = new Set([...dirtyPartitions, ...recovered.keys()]);
-  const snapshots = [...markerPartitions].map(partition => ({
-   partition,
-   previous: partitions.get(partition)!,
-   snapshot: recovered.get(partition)?.cleared ?? partitions.get(partition)!,
-  }));
+  const snapshots = [...dirtyPartitions].map(partition => ({ partition, snapshot: partitions.get(partition)! }));
   const at = Date.now();
   const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at,
    physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
   try {
-   const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, rejected?.partition);
-   const clearedPartitions: string[] = [];
-   // A loss arriving while this batch commits belongs to the next snapshot.
-   for (const { partition, previous, snapshot } of snapshots) {
-    if (partitions.get(partition) !== previous) continue;
-    if (snapshot !== previous) {
-     partitions.set(partition, snapshot);
-     clearedPartitions.push(partition);
+   const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, partitions.size ? () => {
+    // A loss arriving while this batch commits belongs to the next snapshot.
+    for (const { partition, snapshot } of snapshots) {
+     if (partitions.get(partition) === snapshot) dirtyPartitions.delete(partition);
     }
-    dirtyPartitions.delete(partition);
-   }
-   if (clearedPartitions.length) publish(clearedPartitions);
+    // Report recovery with the committed observations. Flushing a gap marker
+    // for a different partition does not indicate that its capture resumed.
+    const changed = new Set<string>(rejected ? [rejected.partition] : []);
+    for (const event of events) {
+     const current = partitions.get(event.worktree);
+     if (event.kind === 'coverage' || !current?.storageFull) continue;
+     partitions.set(event.worktree, { ...current, storageFull: false });
+     changed.add(event.worktree);
+    }
+    return changed;
+   } : undefined);
    return { accepted: true, changedTraceIds };
   } catch (error: unknown) {
    const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
+   const storageFull = code === 'daemon_database_quota_exceeded';
    if (events.length) {
     const counts = new Map<string, ObservationLoss>();
     countLoss(counts, events);
-    reportLoss(counts, code);
+    reportLoss(counts, code, storageFull);
    }
-   return { accepted: false, code };
+   return storageFull ? { accepted: false, code, storageFull } : { accepted: false, code };
   }
  }
  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -147,6 +140,7 @@ export function createCaptureIngest(
    return false;
   },
   coverage,
+  storageFull: (partition: string): boolean => partitions.get(partition)?.storageFull === true,
   recordLoss(partition: string, cause: string, count = 1, physicalRootIdentity?: string) {
    addLoss(new Map([[partition, { count, physicalRootIdentity }]]), cause);
    publish([partition]);
@@ -160,7 +154,7 @@ export function createCaptureIngest(
    if (!current || !previousLostCount) return;
    const remaining = current.coverage.lostObservations - previousLostCount;
    if (remaining) {
-    partitions.set(partition, { ...current, coverage: { ...current.coverage, lostObservations: remaining } });
+    partitions.set(partition, { ...current, storageFull: false, coverage: { ...current.coverage, lostObservations: remaining } });
     dirtyPartitions.add(partition);
    } else {
     partitions.delete(partition);

@@ -7,7 +7,7 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import { createTelemetryAssignments } from './telemetry/assignments.js';
 import { createCaptureSelectedSourceReaders } from './actions.js';
-import { DatabaseCaptureQueryGetResultV1Schema } from '@happier-dev/database-protocol';
+import { DatabaseCaptureQueryGetResultV1Schema, DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
 
 const partition = 'environment:production';
 const token = 'fixture-exporter-token';
@@ -227,6 +227,10 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
     it('returns 507 on quota exhaustion and recovers on the next successful write without Clear', async () => {
         const f = await fixture();
         const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => f.assignments.admit(request) });
+        const source = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
+        const read = createCaptureSelectedSourceReaders({ source, partition, runtime: f.runtime }).captureStatus;
+        const status = async () => DatabaseCaptureStatusResultV1Schema.parse(await read({ source }));
+        const gap = { lostObservations: 2, reason: 'daemon_database_quota_exceeded' };
         try {
             expect((await post(receiver.endpoint, 1)).status).toBe(200);
             f.failWrites('daemon_database_quota_exceeded');
@@ -236,11 +240,14 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             const secondFailed = await post(receiver.endpoint, 3);
             expect(secondFailed.status).toBe(507);
             expect(await secondFailed.json()).toMatchObject({ code: 8, message: 'collector storage full' });
-            expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 2, reason: 'daemon_database_quota_exceeded' });
+            expect.soft(await status()).toMatchObject({ ok: true, storageFull: true, coverage: gap });
             // Disk recovers without Clear, retention, or restart.
             f.failWrites(null);
             expect((await post(receiver.endpoint, 3)).status).toBe(200);
-            expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 2, reason: null });
+            const recovered = await status();
+            expect.soft(recovered).not.toHaveProperty('storageFull');
+            expect.soft(recovered).toMatchObject({ ok: true, coverage: gap });
+            expect.soft(await f.runtime.store.detail(partition, 'coverage')).toEqual(gap);
             await f.runtime.clear(partition);
             expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 0, reason: null });
             expect((await post(receiver.endpoint, 4)).status).toBe(200);
@@ -248,7 +255,7 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });
 
-    it('records deployed quota loss even after local Capture exhausted the shared store, then clears the reason on recovery', async () => {
+    it('retains both gaps when deployed capture recovers after exhausting the shared store', async () => {
         const f = await fixture();
         const localPartition = 'local-worktree';
         const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => f.assignments.admit(request) });
@@ -263,10 +270,10 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             const deployedFailed = await post(receiver.endpoint, 1);
             expect(deployedFailed.status).toBe(507);
             expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: 'daemon_database_quota_exceeded' });
-            // Once storage recovers, deployed write succeeds and clears its active reason while preserving historical loss count.
+            // Once storage recovers, both partitions retain their loss evidence.
             f.failWrites(null);
             expect((await post(receiver.endpoint, 2)).status).toBe(200);
-            expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: null });
+            expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: 'daemon_database_quota_exceeded' });
             expect(f.runtime.ingest.coverage(localPartition)).toEqual({ lostObservations: 1, reason: 'daemon_database_quota_exceeded' });
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });

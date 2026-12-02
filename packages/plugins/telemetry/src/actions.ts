@@ -233,11 +233,12 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         async captureStatus(_input: database.DatabaseCaptureStatusInputV1): Promise<Extract<database.DatabaseCaptureStatusResultV1, { ok: true }>> {
             const status = { ok: true as const, source: selected.source, coverage: selected.runtime.ingest.coverage(selected.partition) };
             if (selected.source.kind !== 'environment') return status;
+            const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
             const observations = await selected.runtime.store.environmentStatus(selected.partition);
-            if (selected.assignmentStamped === undefined) return { ...status, ...observations };
+            if (selected.assignmentStamped === undefined) return { ...status, ...observations, ...writeStatus };
             const environmentReadiness = !selected.assignmentStamped ? 'redeploy_required'
                 : observations.lastReceivedAt === null ? 'waiting_for_first_data' : 'receiving';
-            return { ...status, ...observations, environmentReadiness };
+            return { ...status, ...observations, ...writeStatus, environmentReadiness };
         },
         async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1) {
             return readSummaryPage({ ...input.page, since: input.since, until: input.until,

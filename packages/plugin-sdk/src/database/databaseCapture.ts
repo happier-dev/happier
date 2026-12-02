@@ -80,6 +80,8 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
     restartRequired: z.optional(z.literal(true)),
     /** Environment status: the newest retained observation, null until the collector stores data. */
     lastReceivedAt: z.optional(z.nullable(time)),
+    /** Environment status: the latest capture write was refused for lack of storage. */
+    storageFull: z.optional(z.literal(true)),
     /** Environment status from the admitted assignment and latest retained evidence. */
     environmentReadiness: z.optional(z.enum(['redeploy_required', 'waiting_for_first_data', 'receiving'])),
     /** Environment status: latest retained evidence times, independent of the selected chart window. */

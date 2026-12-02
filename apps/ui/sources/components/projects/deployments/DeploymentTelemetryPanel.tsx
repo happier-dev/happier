@@ -440,7 +440,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
   const collectorLabelText = telemetryApplied === false || readiness === 'redeploy_required'
     ? `${keptOn} ${t('deploymentTelemetry.recording.nextDeploy')}`
-    : status?.coverage?.reason === 'daemon_database_quota_exceeded' ? t('deploymentTelemetry.recording.storageFull')
+    : status?.storageFull === true ? t('deploymentTelemetry.recording.storageFull')
     : hosted && readiness === 'waiting_for_first_data'
       ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
     : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)

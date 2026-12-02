@@ -155,7 +155,7 @@ export async function createCaptureRuntime(input: {
      }
      if ('status' in result) return result;
      if (options.admit) {
-      const full = result.code === 'daemon_database_quota_exceeded';
+      const full = result.storageFull === true;
       return { accepted: false as const, retryable: !full, ...(full ? { status: 507 as const } : {}),
        message: full ? 'collector storage full' : 'OTLP store write failed' };
      }
