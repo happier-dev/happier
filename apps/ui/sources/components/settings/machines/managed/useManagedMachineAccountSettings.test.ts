@@ -19,6 +19,42 @@ beforeEach(async () => { await harness.reset(); });
 afterEach(() => { standardCleanup(); storage.getState().clearSettingsScope(); vi.restoreAllMocks(); });
 
 describe('managed creation preferences on the addressed Account', () => {
+    it('updates the deployment wizard creation offer without re-rendering for retention edits', async () => {
+        const { NewAppMachineSetup } = await import('@/components/projects/starters/NewAppMachineSetup');
+        const target = await harness.addHome({ name: 'Compute', serverUrl: 'https://wizard-settings.test',
+            serverIdentityId: 'srv_wizard_settings', accountId: 'wizard-settings-owner' });
+        const disabled = { ...settingsDefaults, managedMachineCreationEnabled: false };
+        harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: disabled }, version: 1 } });
+        const scopeHook = await renderHook(() => useServerCredentialAccountScopeBinding(target).binding?.scope);
+        const counter = createRenderCommitCounter();
+        const wizard = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return NewAppMachineSetup({ serverId: target, draft: null, onDraftChange: vi.fn(),
+                onArrived: () => false, onCancel: vi.fn() });
+        });
+        try {
+            await waitForHomeGovernance(() => expect(scopeHook.getCurrent()).toBeDefined());
+            const scope = scopeHook.getCurrent();
+            if (!scope) throw new Error('Expected a bound Account scope');
+            const enabled = { ...disabled, managedMachineCreationEnabled: true };
+            await act(async () => { saveAccountSettings(scope, enabled, 2); });
+            await waitForHomeGovernance(() => expect(wizard.getCurrent().props.canCreate).toBe(true));
+
+            counter.reset();
+            const retention = { ...enabled, machineRetentionDefaultsV1: {
+                v: 1 as const, local: { retention: { kind: 'unused' as const, afterMs: 18_000, effect: 'stop' as const },
+                    wakeOnAcceptedMessage: true },
+            } };
+            await act(async () => { saveAccountSettings(scope, retention, 3); });
+            await flushHookEffects();
+            expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+            expect(wizard.getCurrent().props.canCreate).toBe(true);
+        } finally {
+            await wizard.unmount();
+            await scopeHook.unmount();
+        }
+    });
+
     it('does zero reads or invalidations for another Home settings change, including during its own read', async () => {
         const target = await harness.addHome({ name: 'Compute', serverUrl: 'https://settings-scope.test', serverIdentityId: 'srv_settings_scope', accountId: 'settings-scope-owner' });
         const other = await harness.addHome({ name: 'Other', serverUrl: 'https://settings-other.test', serverIdentityId: 'srv_settings_other', accountId: 'settings-other-owner' });
