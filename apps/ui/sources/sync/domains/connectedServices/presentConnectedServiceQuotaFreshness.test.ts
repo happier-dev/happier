@@ -8,7 +8,7 @@ describe('presentConnectedServiceQuotaFreshness', () => {
         },
     );
     it('expires from observation time at the exclusive boundary', () => {
-        const snapshot = { fetchedAt: 1_500, observedAtMs: 1_000, staleAfterMs: 2_000 };
+        const snapshot = { fetchedAt: 1_500, evidence: { observedAtMs: 1_000 }, staleAfterMs: 2_000 };
         expect(presentConnectedServiceQuotaFreshness(snapshot, 2_999)).toEqual({ fetchedAt: 1_500, staleSince: null });
         expect(presentConnectedServiceQuotaFreshness(snapshot, 3_000)).toEqual({ fetchedAt: 1_500, staleSince: 1_000 });
     });

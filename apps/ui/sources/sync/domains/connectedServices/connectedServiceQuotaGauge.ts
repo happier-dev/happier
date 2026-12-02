@@ -26,6 +26,7 @@ import { presentConnectedServiceQuotaReportedAmount, type ConnectedServiceQuotaR
 import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
 import { readQuotaResetOffers } from './connectedServiceQuotaResetOffers';
+import { readConnectedServiceQuotaObservation } from './presentConnectedServiceQuotaFreshness';
 export type { ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 export { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 
@@ -335,9 +336,10 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         : resolveConnectedServiceQuotaMeterScopePrefix(effectiveMeter);
     const roundedRemaining = Math.round(effectiveRemainingPct);
     const remainingValueLabel = params.formatter.remaining({ percent: `${roundedRemaining}%` });
-    const isStale = params.isStale ?? !isConnectedServiceQuotaObservationFresh({
-        observedAtMs: params.snapshot.fetchedAt, maxAgeMs: params.snapshot.staleAfterMs, nowMs: params.nowMs,
-    });
+    const { observedAtMs } = readConnectedServiceQuotaObservation(params.snapshot);
+    const isStale = params.isStale ?? (observedAtMs !== null && !isConnectedServiceQuotaObservationFresh({
+        observedAtMs, maxAgeMs: params.snapshot.staleAfterMs, nowMs: params.nowMs,
+    }));
     return {
         serviceId: params.snapshot.serviceId ?? null,
         providerDisplayName: params.providerDisplayName ?? null,

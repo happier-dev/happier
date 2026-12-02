@@ -210,12 +210,18 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         unsubscribe();
     });
 
-    it('publishes the stale deadline once without acquiring another snapshot', async () => {
+    it.each([
+        { ageAtFetchMs: null, reading: 'legacy fetch time' },
+        { ageAtFetchMs: 40, reading: 'provider observation time' },
+    ])('publishes the stale deadline once from $reading without another read', async ({ ageAtFetchMs }) => {
         vi.useFakeTimers();
         const store = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
         const context = buildContext('server-a', 1);
         const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
-        const snapshot = { v: 1, ref, activeAccountId: 'provider-work', fetchedAt: Date.now(), staleAfterMs: 100,
+        const fetchedAt = Date.now();
+        const observedAtMs = ageAtFetchMs === null ? fetchedAt : fetchedAt - ageAtFetchMs;
+        const snapshot = { v: 1, ref, activeAccountId: 'provider-work', fetchedAt, staleAfterMs: 100,
+            ...(ageAtFetchMs === null ? {} : { evidence: { observedAtMs } }),
             planLabel: null, accountLabel: null, meters: [] };
         getQuotaMock.mockResolvedValue({ ref, sourceResolution });
         snapshotFixture.mockReturnValue(snapshot);
@@ -226,7 +232,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         expect(before).toMatchObject({ snapshot, loading: false, read: true });
         const listener = vi.fn();
         const unsubscribe = store.subscribeQualifiedQuotaSnapshotEntry(key, listener);
-        await vi.advanceTimersByTimeAsync(snapshot.fetchedAt + snapshot.staleAfterMs - Date.now() - 1);
+        await vi.advanceTimersByTimeAsync(observedAtMs + snapshot.staleAfterMs - Date.now() - 1);
         expect(store.getQualifiedQuotaSnapshotEntry(key)).toBe(before);
         expect(listener).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);

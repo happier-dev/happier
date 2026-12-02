@@ -22,8 +22,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { readQuotaProfileChanges } from './quotaProfileChanges';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { presentConnectedServiceQuotaFreshness } from './presentConnectedServiceQuotaFreshness';
-import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
+import { presentConnectedServiceQuotaFreshness, quotaPresentationDeadlineMs } from './presentConnectedServiceQuotaFreshness';
 import { quotaResetOfferIsDefinitivelyAbsent } from './connectedServiceQuotaResetOffers';
 
 import {
@@ -237,8 +236,7 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
-        presentationDeadlineMs: () =>
-            resolveConnectedServiceQuotaFreshUntilMs(entry.snapshot?.fetchedAt, entry.snapshot?.staleAfterMs) ?? undefined,
+        presentationDeadlineMs: () => quotaPresentationDeadlineMs(entry.snapshot),
         publish: () => publish(key, entry),
     });
     entry.observation.reconcile();
