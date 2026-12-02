@@ -47,6 +47,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
   scope: Readonly<{ serverId: string; accountId: string }>;
   trend: ServiceCheckCollectorTrend;
   collectorLabel: string | null;
+  nowMs: number;
   /** The saved check result owns its current window. The collector read below supplies 24-hour history. */
   noTrafficInCheckWindow: boolean;
   /** The limit line's tone: error only while the check is down; a breached limit is failing (warning), as at rest. */
@@ -65,21 +66,34 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
     ? t(`${m}.keyFlowSource`, { machine: props.collectorLabel })
     : t(`${m}.keyFlowSourceAnywhere`);
   const color = theme.colors.text.secondary;
+  const { periodMs } = props.trend;
+  const { nowMs } = props;
   const charts = React.useMemo(() => {
     if (read.kind !== 'ready') return null;
-    const point = (interval: Interval, y: number | null) => ({ id: JSON.stringify([interval.since, interval.until]), x: interval.until, y,
-      label: formatClock(interval.until) });
+    const trend = read.read.trend;
+    const first = trend[0];
+    const last = trend.at(-1);
+    const axisEnd = Math.max(last?.until ?? nowMs, nowMs);
+    const gap = (at: number) => ({ id: `gap-${at}`, x: at, y: null, label: formatClock(at) });
+    const points = (value: (interval: Interval) => number | null): HappierSeries['points'] => {
+      const points: HappierSeries['points'][number][] = [];
+      for (const [index, interval] of trend.entries()) {
+        const previous = trend[index - 1];
+        if (previous && interval.since - previous.until > periodMs) points.push(gap(interval.since));
+        points.push({ id: JSON.stringify([interval.since, interval.until]), x: interval.until, y: value(interval),
+          label: formatClock(interval.until) });
+      }
+      if (last && last.until < axisEnd) points.push(gap(axisEnd));
+      return points;
+    };
     const latency: HappierSeries = { id: 'latency', label: config.measure.kind === 'runtime' ? config.measure.metricName
       : spend ? t(`${m}.keyFlowSpend`) : t(`${m}.keyFlowLatency`, { statistic: latencyWord(config) }), color,
-      points: read.read.trend.map((interval) => point(interval, serviceCheckCollectorLatency(config, interval))) };
+      points: points(interval => serviceCheckCollectorLatency(config, interval)) };
     const errors: HappierSeries = { id: 'errors', label: t(`${m}.keyFlowErrors`), color,
-      points: read.read.trend.map((interval) => point(interval, interval.errorRate ?? null)) };
-    // The axis names the window's two ends with their day: its first interval's start and its last interval's end.
-    const first = read.read.trend[0];
-    const last = read.read.trend[read.read.trend.length - 1];
-    const axisTicks = first && last ? serviceCheckWindowEnds(first.since, last.until, Date.now()) : undefined;
+      points: points(interval => interval.errorRate ?? null) };
+    const axisTicks = first ? serviceCheckWindowEnds(first.until, axisEnd, nowMs) : undefined;
     return { latency, errors, axisTicks };
-  }, [color, config, read, spend]);
+  }, [color, config, nowMs, periodMs, read, spend]);
   const formatValue = routeFlow ? formatServiceCheckLatency : spend ? (value: number) => formatUsageCost(value, 'USD') : String;
   const limitLabel = t(`${m}.keyFlowLimit`);
   // Both trend heads carry one detail line, so the two plots start level beside each other.

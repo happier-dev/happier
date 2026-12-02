@@ -650,6 +650,7 @@ export const SERVICE_CHECK_ROW_BARS = 30;
 export type ServiceCheckCollectorTrend = Readonly<{
   collectorMachineId: string;
   config: TelemetryKeyFlowConfigV1;
+  periodMs: number;
   until: number;
 }>;
 
@@ -722,11 +723,12 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
   const window = recent?.results.slice(0, slots) ?? [];
   const usual = window.flatMap((result) => (result.status === 'up' && result.latencyMs !== undefined ? [result.latencyMs] : []));
   const observerMachineId = row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null;
-  const keyFlow = row.definitionFacts.kind === 'available'
-    ? (row.definitionFacts.checks.find((check) => check.checkId === shown?.checkId) ?? definition)?.keyFlow ?? null : null;
+  const shownDefinition = row.definitionFacts.kind === 'available'
+    ? row.definitionFacts.checks.find((check) => check.checkId === shown?.checkId) ?? definition : null;
+  const keyFlow = shownDefinition?.keyFlow ?? null;
   const newest = recent?.results[0]?.observedAt;
-  const collectorTrend = keyFlow && observerMachineId !== null && newest !== undefined
-    ? { collectorMachineId: observerMachineId, config: keyFlow, until: newest } : null;
+  const collectorTrend = shownDefinition && keyFlow && observerMachineId !== null && newest !== undefined
+    ? { collectorMachineId: observerMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
   const named = serviceCheckTitle(definition ? { ...definition, keyFlow } : null,
     row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
   return {

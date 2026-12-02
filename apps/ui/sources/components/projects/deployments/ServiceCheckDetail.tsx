@@ -555,7 +555,7 @@ export function ServiceCheckDetail(
         {spendBasis ? <Text variant="meta" style={styles.captionText}>{spendBasis}</Text> : null}
       </ItemGroup>
       {collectorTrend ? (
-        <ServiceCheckKeyFlowSection scope={row.scope} trend={collectorTrend} collectorLabel={collectorLabel}
+        <ServiceCheckKeyFlowSection scope={row.scope} trend={collectorTrend} collectorLabel={collectorLabel} nowMs={nowMs}
           noTrafficInCheckWindow={shown?.result.measurements?.reasons?.includes('no_traffic') === true}
           limitTone={failing && facts.status === 'down' ? 'error' : 'warning'} />
       ) : null}

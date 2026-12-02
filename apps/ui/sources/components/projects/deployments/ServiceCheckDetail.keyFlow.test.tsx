@@ -188,6 +188,29 @@ it('keeps historical errors in the graph and Routes when the saved check window 
   expect(screen.getTextContent()).toContain('2.4% errors');
 });
 
+it('draws separate error traces across a six-hour gap and leaves space through now', async () => {
+  const interval = read.trend[0]!;
+  const minute = 60_000;
+  const untils = [NOW - 8 * HOUR, NOW - 8 * HOUR + minute, NOW - 2 * HOUR + minute, NOW - 2 * HOUR + 2 * minute];
+  const history = { ...read, trend: untils.map(until => ({ ...interval, since: until - minute, until })) };
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={async () => history}>
+      <ItemList><ServiceCheckDetail row={row('keyFlow')} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  const errors = screen.findHostByTestId('services.check.keyFlow.errors');
+  expect(errors).toBeTruthy();
+  await act(async () => {
+    for (const node of errors!.findAll(candidate => typeof candidate.props.onLayout === 'function')) {
+      node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 100 } } });
+    }
+  });
+  const paths = errors!.findAll(candidate => typeof candidate.type === 'string' && typeof candidate.props.d === 'string');
+  expect(paths).toHaveLength(2);
+  const axis = errors!.findByType(StackedSeriesChart).props;
+  expect(axis.series[0].points.at(-1)).toMatchObject({ x: NOW, y: null });
+});
+
 it('Monitoring plots collector p95 intervals when the saved check reports only error rate', async () => {
   const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
     measure: { ...keyFlow.measure, statistic: 'errorRate' }, threshold: { operator: 'above', value: 0.01 } };
