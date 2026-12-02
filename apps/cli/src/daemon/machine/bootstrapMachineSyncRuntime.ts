@@ -2499,6 +2499,7 @@ export async function bootstrapMachineSyncRuntime(
         ? { prepareServerTransportForReconnect: params.prepareServerTransportForReconnect }
         : {}),
       onConnect: handleMachineConnected,
+      onAuthFailed: () => params.requestShutdown('happier-app', 'machine-auth-failed'),
       onOwnershipConflict: (conflict) => {
         logger.warn('[DAEMON RUN] Relay ownership conflict prevented machine connection', conflict);
         // A refused relay connection must let service managers retry after the incumbent retires.

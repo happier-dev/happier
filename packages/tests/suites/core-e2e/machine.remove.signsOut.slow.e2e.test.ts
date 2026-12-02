@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +17,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 
+import { readDaemonState } from '../../src/testkit/daemon/daemon';
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemon';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
@@ -98,6 +100,13 @@ describe('Remove machine signs out a paired computer', () => {
         if (!daemonLogPath) throw new Error('Removed daemon did not publish its log path');
         await waitForRegexInFile({ path: daemonLogPath, regex: /\[API MACHINE\] Auth failed/,
           context: 'removed daemon settles in terminal authentication failure' });
+        const revokedProcess = removed.daemon.proc.child;
+        expect(revokedProcess.pid).toBe(removed.daemon.state.pid);
+        const exit = revokedProcess.exitCode !== null || revokedProcess.signalCode !== null
+          ? [revokedProcess.exitCode, revokedProcess.signalCode]
+          : await once(revokedProcess, 'exit', { signal: AbortSignal.timeout(30_000) });
+        expect(exit).toEqual([0, null]);
+        expect(await readDaemonState(removed.homeDir)).toBeNull();
         expect(await invoke(removed.homeDir, 'removed-after', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
         expect(await invoke(retained.homeDir, 'retained-after', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
@@ -110,12 +119,14 @@ describe('Remove machine signs out a paired computer', () => {
           beforeRows.filter(row => row.id !== removedSignIn?.id).map(row => row.id).sort(),
         );
 
-        await removed.daemon.stop();
         const repaired = await enrollProjectDaemonHome({
           testDir: join(testDir, 'repair'), homeDir: removed.homeDir, account: owner,
           serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
         });
         expect(repaired.machineId).not.toBe(machineId);
+        const repairedDaemon = await fixture.enrollDaemon(owner, { pairedHome: repaired });
+        expect(repairedDaemon.daemon.state.pid).not.toBe(revokedProcess.pid);
+        await fixture.assertKnownGoodMachineControl(owner, repairedDaemon);
         expect(await invoke(removed.homeDir, 'repaired', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: true });
         const beforeSignOut = await runCliJson({

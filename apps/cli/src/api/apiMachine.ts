@@ -6403,6 +6403,7 @@ export class ApiMachineClient {
     connect(params?: {
         takeover?: boolean;
         onConnect?: () => void | Promise<void>;
+        onAuthFailed?: () => void;
         onOwnershipConflict?: (conflict: { owner: MachineOwnerConflictDetails }) => void;
         onMachineReplaced?: (event: { machineId: string; reason?: 'revoked' }) => void;
         prepareServerTransportForReconnect?: () => Promise<ReadinessProbeResult>;
@@ -6640,6 +6641,7 @@ export class ApiMachineClient {
                         return;
                     }
                     this.teardownActiveSocket();
+                    params?.onAuthFailed?.();
                 },
             });
         }

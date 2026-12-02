@@ -140,7 +140,7 @@ A QR-linked device can approve a terminal for personal work and Teams without a 
 
 After a declined request or scan error, the unreleased 0.3 scanner pauses. Choose **Scan new QR** to resume, or **Enter URL manually** to paste a link. Leaving the same QR in view does not automatically reopen the request.
 
-In unreleased 0.3, use **Machines → Details → Remove machine** or `happier machines remove <id>` to sign out a computer paired through terminal connect. Its daemon disconnects and its CLI loses access to the Home, while local files stay intact. To reconnect it, run `happier auth login` on that computer and approve the new terminal request.
+In unreleased 0.3, use **Machines → Details → Remove machine** or `happier machines remove <id>` to sign out a computer paired through terminal connect. Its CLI loses access to the Home, and the daemon shuts down when the Home rejects its credential. Local files stay intact. To reconnect it, run `happier auth login` on that computer and approve the new terminal request.
 
 To re-pair an existing installation while keeping its Machine ID, run `happier auth login --force --keep-machine-id` and approve the browser or mobile pairing request for the same Account. The Home retires the previously paired credential before moving the machine to the new one; if the Home cannot retire an older credential individually, the existing binding is kept and re-pairing reports the refusal.
 

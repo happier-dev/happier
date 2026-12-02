@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
+import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { FeaturesResponseSchema, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -14,7 +14,7 @@ import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from './
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
 
 const ioMock = vi.hoisted(() => vi.fn());
-const probeReadiness = vi.hoisted(() => vi.fn(async () => ({ status: 'ready' as const })));
+const probeReadiness = vi.hoisted(() => vi.fn<() => Promise<ReadinessProbeResult>>(async () => ({ status: 'ready' })));
 
 // Only network, environment and logging boundaries are replaced. Both the
 // connection supervisor and RPC manager execute their production lifecycle.
@@ -25,6 +25,7 @@ vi.mock('@/configuration', () => ({ configuration: {
     socketForceWebsocketOnly: false, socketIoTransports: ['polling', 'websocket'],
     activeServerDir: '/private/tmp/happier-api-machine-reconnect-race/server',
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
+    installationIdentityFile: '',
 } }));
 vi.mock('@/utils/proxy/socketIoProxy', () => ({ getSocketIoProxyOptions: () => ({}) }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));
@@ -251,6 +252,44 @@ describe('ApiMachineClient reconnect race handling', () => {
             await expect(settled.promise).resolves.toBe('continued');
             expect(signal.aborted).toBe(false);
         }
+    });
+
+    it('signals terminal credential rejection after retiring the Machine transport', async () => {
+        const socket = createSocket('revoked');
+        bindApiSessionSocketSequenceMock(ioMock, [socket]);
+        const client = createClient();
+        const onAuthFailed = vi.fn(() => {
+            expect(client.readServerTransportIdentity()).toBeNull();
+        });
+
+        client.connect({ onAuthFailed });
+        await vi.waitFor(() => expect(client.readServerTransportIdentity()).toBe(socket));
+        probeReadiness.mockResolvedValueOnce({ status: 'auth_failed', statusCode: 401 });
+        socket.disconnect();
+
+        await vi.waitFor(() => expect(readState(client).phase).toBe('auth_failed'));
+        expect(onAuthFailed).toHaveBeenCalledOnce();
+        expect(socket.connected).toBe(false);
+    });
+
+    it.each([
+        { status: 'retry_later', retryAfterMs: 1, errorMessage: 'Authenticated probe returned 503' },
+        { status: 'server_unreachable', errorMessage: 'Readiness request timed out' },
+    ] satisfies ReadinessProbeResult[])('reconnects after $errorMessage without terminal shutdown', async (failure) => {
+        const first = createSocket('before-outage');
+        const second = createSocket('after-outage');
+        bindApiSessionSocketSequenceMock(ioMock, [first, second]);
+        const client = createClient();
+        const onAuthFailed = vi.fn();
+
+        client.connect({ onAuthFailed });
+        await vi.waitFor(() => expect(client.readServerTransportIdentity()).toBe(first));
+        probeReadiness.mockResolvedValueOnce(failure);
+        first.disconnect();
+
+        await vi.waitFor(() => expect(client.readServerTransportIdentity()).toBe(second), { timeout: 5000 });
+        expect(readState(client).phase).toBe('online');
+        expect(onAuthFailed).not.toHaveBeenCalled();
     });
 
     it('does not let queued auth failure callbacks from an older transport clear the current socket', async () => {
