@@ -333,9 +333,10 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   /**
    * A folder's label (`level: 'subgroup'`: a Project group, a subfolder) is one block with its rows: nothing between
    * it and its first row, and this much before it when it follows another folder's rows. Directly under its section's
-   * label (`first`) it adds nothing (owner, 2026-12-01).
+   * label (`first`) it adds nothing (owner, 2026-12-01). The pause is a group edge's (owner, 2026-12-02: 8 → 12 with
+   * the 32 sidebar row).
    */
-  subgroupLabelPaddingTop: 8,
+  subgroupLabelPaddingTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
   /** Air after the last row, in both static and virtualized navigation columns. */
   endSpacing: 16,
   /** A label directly under the header (after its `headerGap`): one rail step under the title row's centre. */

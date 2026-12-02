@@ -337,10 +337,11 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   same grid. Dense desktop rows are compact; a row's hit area is the whole row, and its drawn height follows
   the design, not a touch-target number. Row heights sit on the 4 px grid (owner, 2026-12-01): a one-line
   work row is 32 and each detail line adds 20 (52, 72), the same pitch for every work row; a sidebar's own
-  rows (Sessions, Runs, their folder trees) are 28 with the same pitch (48, 68); a navigation row is 32; a
+  rows (destinations, Sessions, Runs, their folder trees) are the control height, 32, with the same pitch
+  (52, 72), as Linear's and Capy's sidebars breathe (owner, 2026-12-02); a navigation row is 32; a
   described column row is 48; a catalog row 60. A column groups by
   proximity, never by rules: a section label stands 16 above its rows and 4 over its first row; a folder's
-  label is one block with its rows (nothing between), 8 after another folder's rows and flush under its
+  label is one block with its rows (nothing between), 12 after another folder's rows and flush under its
   section's label; the Bots row ends 16 above the next section. Cards take the radius scale's card step, as sheets do.
 - **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
   on one title row: the centre of the pane band, level with the rail's first icon. The title row is one

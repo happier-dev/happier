@@ -62,10 +62,11 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
     // The phone's flat row: its title line with a little air, closer than a sheet row (owner 1250 #03: too spread).
     touchCompact: 32,
     /**
-     * A sidebar's own one-line row (the session list's Sessions and Runs, its folder trees): tighter than a content
-     * list's 32, so a sidebar groups by proximity (owner, 2026-12-01). Its lined rows keep the detail-line pitch.
+     * A sidebar's own one-line row (the session list's Sessions and Runs, its destinations, its folder trees): the
+     * control height, as Linear's and Capy's sidebars breathe (owner, 2026-12-02: 28 read cramped). Its lined rows keep
+     * the detail-line pitch. Its own role, so the sidebar can be tuned apart from content lists.
      */
-    sidebar: 28,
+    sidebar: HAPPIER_PAGE_METRICS.controlHeightPx,
   }),
   /** The leading identity column and the mark inside it. */
   identity: Object.freeze({
