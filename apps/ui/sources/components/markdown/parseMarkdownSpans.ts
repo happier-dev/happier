@@ -30,9 +30,8 @@ function pushMergedSpan(out: MarkdownSpan[], span: MarkdownSpan): void {
     out.push(span);
 }
 
-function splitPlainTextWithAutoLinks(text: string, styles: MarkdownSpan['styles'] = []): MarkdownSpan[] {
 /** Plain text with its bare http(s)/www URLs as link spans; markdown syntax stays literal. */
-export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
+export function splitPlainTextWithAutoLinks(text: string, styles: MarkdownSpan['styles'] = []): MarkdownSpan[] {
     const out: MarkdownSpan[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -78,11 +77,7 @@ function parseStyledSpans(inner: string, styles: MarkdownSpan['styles']): Markdo
     let lastIndex = 0;
 
     for (const match of inner.matchAll(styledContentPattern)) {
-        const { linkText, destination } = match.groups!;
-    for (const match of inner.matchAll(boldContentPattern)) {
         const [, , linkText, destination] = match;
-        // Keep code and unfinished link syntax literal inside bold text.
-        if (!linkText || !destination) continue;
         if (match.index > lastIndex) {
             for (const s of splitPlainTextWithAutoLinks(inner.slice(lastIndex, match.index), styles)) {
                 pushMergedSpan(spans, s);
