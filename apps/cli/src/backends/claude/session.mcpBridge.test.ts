@@ -175,28 +175,6 @@ describe('Session (MCP bridge)', () => {
         session.cleanup();
       }
     });
-
-    it('asks the lazily created bridge to publish its endpoint only when enabled', async () => {
-      envScope.patch({ HAPPIER_CLAUDE_MCP_DIRECT_HTTP: 'true' });
-      reloadConfiguration();
-      const enabled = createSession();
-      try {
-        await enabled.getOrCreateHappierMcpBridge();
-        expect(createHappierMcpBridgeSpy.mock.calls.at(-1)?.[1]).toEqual(expect.objectContaining({ advertiseDirectEndpoint: true }));
-      } finally {
-        enabled.cleanup();
-      }
-
-      envScope.patch({ HAPPIER_CLAUDE_MCP_DIRECT_HTTP: undefined });
-      reloadConfiguration();
-      const disabled = createSession();
-      try {
-        await disabled.getOrCreateHappierMcpBridge();
-        expect(createHappierMcpBridgeSpy.mock.calls.at(-1)?.[1]).toEqual(expect.objectContaining({ advertiseDirectEndpoint: false }));
-      } finally {
-        disabled.cleanup();
-      }
-    });
   });
 
   it('exposes the last Claude session permission mode to the MCP bridge', async () => {

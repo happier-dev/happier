@@ -142,7 +142,8 @@ empty for direct delivery. Happier uses its stdio bridge when the agent lacks
 support or when the server has configured headers, environment values, or a URL
 with credentials, a query string, or a fragment.
 
-Claude Code can use the same direct delivery. Set
+In unreleased development builds, Claude Code can use the same direct
+delivery; released CLIs ignore this setting. Set
 `HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` in the environment of the Happier CLI or
 daemon that starts the session. Claude Code then receives eligible managed
 servers, and Happier's own tools server, as URLs instead of stdio bridge
