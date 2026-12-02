@@ -158,7 +158,10 @@ export { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryOb
 
 export function createWorkflowAcceptedAuthorizationCurrentness(params: Readonly<{
   accountId: string;
-  listAccountApiTokens: (signal?: AbortSignal) => Promise<AccountApiTokensListActionOutputV1>;
+  listAccountApiTokens: (
+    signal?: AbortSignal,
+    options?: Readonly<{ tokenId?: string }>,
+  ) => Promise<AccountApiTokensListActionOutputV1>;
   resolveCurrentPluginOccurrenceId: (pluginId: string) => Promise<string | null>;
   isMediatedSourceCurrent: (
     sourceAuthority: NonNullable<WorkflowAcceptedAuthorizationV1['sourceAuthority']>,
@@ -193,7 +196,7 @@ export function createWorkflowAcceptedAuthorizationCurrentness(params: Readonly<
     if (principal.accountId !== params.accountId || principal.principalId !== params.accountId) {
       return false;
     }
-    const current = await params.listAccountApiTokens(signal);
+    const current = await params.listAccountApiTokens(signal, { tokenId: principal.credentialId });
     const token = current.tokens.find((candidate) => candidate.tokenId === principal.credentialId);
     return token !== undefined
       && (token.expiresAt === null || Date.parse(token.expiresAt) > now());
@@ -212,15 +215,24 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
   const readBaseUrl = explicitBaseUrl === undefined ? captureServerHttpBaseUrl() : () => explicitBaseUrl;
   return createWorkflowAcceptedAuthorizationCurrentness({
     accountId: params.accountId,
-    listAccountApiTokens: async (signal) => {
+    listAccountApiTokens: async (signal, options) => {
       const list = createAccountServerActionDeps({ token: params.credentials.token, serverId,
         serverHttpBaseUrl: readBaseUrl() }).accountApiTokensListAction;
       if (!list) throw new Error('workflow_api_token_currentness_unavailable');
-      const result = await list({
-        input: {},
+      const tokenId = options?.tokenId;
+      let result = await list({
+        input: tokenId ? { tokenId } : {},
         context: { surface: 'cli', authority: 'account_automation', serverId },
         ...(signal ? { signal } : {}),
       });
+      if (tokenId && !('tokens' in result) && 'errorCode' in result && result.errorCode === 'invalid_request') {
+        // Older servers reject the optional exact tokenId projection; fall back to the full Account list.
+        result = await list({
+          input: {},
+          context: { surface: 'cli', authority: 'account_automation', serverId },
+          ...(signal ? { signal } : {}),
+        });
+      }
       if (!('tokens' in result)) throw new Error('workflow_api_token_currentness_unavailable');
       return result;
     },

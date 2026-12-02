@@ -3,7 +3,7 @@ import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { randomUUID } from 'node:crypto';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { WorkflowStepProgress } from './stepProgress';
+import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
@@ -414,6 +414,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     index: WorkflowRunInvocationIndexV1,
     progress: WorkflowProgressEnvelopeV1,
     localWrite = false,
+    acknowledgedPreview?: WorkflowStepProgressPreview,
   ): WorkflowCoordinatorInvocation {
     const cached = this.recordsById.get(index.id);
     if (cached?.contentRevision !== undefined && BigInt(cached.contentRevision) > BigInt(index.contentRevision)) return cached;
@@ -489,8 +490,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
     if (index.lifecycle === 'failed') this.hasLocalFailure = true;
     const parent = index.parentRecordId ? this.recordsById.get(index.parentRecordId) : undefined;
-    this.stepProgress.remember(index, progress, record, parent?.blockKind === 'root'
-      && this.currentSlots.get(slot)?.recordId === record.recordId, !cached);
+    if (!acknowledgedPreview || !this.stepProgress.commitPreview(acknowledgedPreview)) {
+      this.stepProgress.remember(index, progress, record, parent?.blockKind === 'root'
+        && this.currentSlots.get(slot)?.recordId === record.recordId, !cached);
+    }
     if (localWrite && this.stepProgress.version !== prevStepVersion) {
       this.pendingStepProgressSync = true;
     }
@@ -1014,6 +1017,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       : prepareWorkflowDestinationPublicationV1({
         accountId: this.params.accountId, runId: this.params.runId,
         ...sealMode(this.params.encryption), progress, previous: persisted.progress,
+        ...(progress.stepProgress?.destinations !== undefined
+          && persisted.progress.stepProgress?.destinations === progress.stepProgress.destinations
+          ? { changedDestinationOrdinals: [] }
+          : {}),
       });
     const fitted = usePresealed
       ? { progress: presealed.progress, contentEnvelope: presealed.contentEnvelope }
@@ -1032,6 +1039,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       record: WorkflowCoordinatorInvocation;
       progress: WorkflowProgressEnvelopeV1;
       versionBeforeRequest: number;
+    }> | undefined;
+    let previewedStepProgress: Readonly<{
+      expectedIndex: WorkflowRunInvocationIndexV1;
+      preview: WorkflowStepProgressPreview;
     }> | undefined;
     try {
       const frontierCheckpoint = advanceFrontierTo !== undefined
@@ -1077,38 +1088,52 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           const topLevel = index.parentRecordId === this.params.rootRecordId
             && (this.currentSlots.get(slot)?.recordId ?? current.recordId) === current.recordId;
           const preview = this.stepProgress.preview(nextIndex, progress, nextRecord, topLevel, loopProgress);
-          if (preview.changed && !sameStrictJsonValue(rootPersisted.progress.stepProgress, preview.stepProgress)) {
-            const nextRootProgress = WorkflowProgressEnvelopeV1Schema.parse({
-              ...rootPersisted.progress,
-              stepProgress: preview.stepProgress,
-            });
-            const rootPub = prepareWorkflowDestinationPublicationV1({
-              accountId: this.params.accountId, runId: this.params.runId,
-              ...sealMode(this.params.encryption), progress: nextRootProgress, previous: rootPersisted.progress,
-            });
-            const rootBinding = {
-              v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
-              recordId: rootPersisted.index.id, sequence: rootPersisted.index.sequence, parentRecordId: null,
-              memberOrdinal: rootPersisted.index.memberOrdinal, attempt: rootPersisted.index.attempt,
-            };
-            const rootEnvelope = this.trySerializeProgress(rootBinding, rootPub.progress);
-            if (rootEnvelope !== undefined) {
-              foldedRoot = {
-                key: rootRecord.key,
-                record: rootRecord,
-                progress: nextRootProgress.stepProgress?.destinations
-                  ? { ...rootPub.progress, stepProgress: nextRootProgress.stepProgress }
-                  : rootPub.progress,
-                versionBeforeRequest: this.stepProgress.version,
+          if (preview.changed) {
+            previewedStepProgress = { expectedIndex: nextIndex, preview };
+            const rootStepProgress = rootPersisted.progress.stepProgress;
+            const sameDestinationsBasis = preview.basisDestinations !== undefined
+              && rootStepProgress?.destinations === preview.basisDestinations;
+            const rootStepProgressChanged = sameDestinationsBasis
+              ? (preview.changedDestinationOrdinals.length > 0
+                || rootStepProgress.completed !== preview.stepProgress.completed
+                || rootStepProgress.skipped !== preview.stepProgress.skipped
+                || rootStepProgress.total !== preview.stepProgress.total
+                || !sameStrictJsonValue(rootStepProgress.currentLoop, preview.stepProgress.currentLoop))
+              : !sameStrictJsonValue(rootStepProgress, preview.stepProgress);
+            if (rootStepProgressChanged) {
+              const nextRootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+                ...rootPersisted.progress,
+                stepProgress: preview.stepProgress,
+              });
+              const rootPub = prepareWorkflowDestinationPublicationV1({
+                accountId: this.params.accountId, runId: this.params.runId,
+                ...sealMode(this.params.encryption), progress: nextRootProgress, previous: rootPersisted.progress,
+                ...(sameDestinationsBasis ? { changedDestinationOrdinals: preview.changedDestinationOrdinals } : {}),
+              });
+              const rootBinding = {
+                v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
+                recordId: rootPersisted.index.id, sequence: rootPersisted.index.sequence, parentRecordId: null,
+                memberOrdinal: rootPersisted.index.memberOrdinal, attempt: rootPersisted.index.attempt,
               };
-              rootProgressPayload = {
-                invocationId: rootPersisted.index.id,
-                invocationAttempt: rootPersisted.index.attempt,
-                expectedContentRevision: rootPersisted.index.contentRevision,
-                expectedLifecycle: rootPersisted.index.lifecycle,
-                contentEnvelope: rootEnvelope,
-                ...(rootPub.destinationWrites.length ? { destinationWrites: rootPub.destinationWrites } : {}),
-              };
+              const rootEnvelope = this.trySerializeProgress(rootBinding, rootPub.progress);
+              if (rootEnvelope !== undefined) {
+                foldedRoot = {
+                  key: rootRecord.key,
+                  record: rootRecord,
+                  progress: nextRootProgress.stepProgress?.destinations
+                    ? { ...rootPub.progress, stepProgress: preview.stepProgress }
+                    : rootPub.progress,
+                  versionBeforeRequest: this.stepProgress.version,
+                };
+                rootProgressPayload = {
+                  invocationId: rootPersisted.index.id,
+                  invocationAttempt: rootPersisted.index.attempt,
+                  expectedContentRevision: rootPersisted.index.contentRevision,
+                  expectedLifecycle: rootPersisted.index.lifecycle,
+                  contentEnvelope: rootEnvelope,
+                  ...(rootPub.destinationWrites.length ? { destinationWrites: rootPub.destinationWrites } : {}),
+                };
+              }
             }
           }
         }
@@ -1250,7 +1275,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
     if (discussionRound) this.lastDiscussionRoundProgress = discussionRound;
     const versionBeforeRemember = this.stepProgress.version;
-    const remembered = this.remember(updatedIndex, progress, true);
+    const acknowledgedPreview = previewedStepProgress
+      && updatedIndex.id === previewedStepProgress.expectedIndex.id
+      && updatedIndex.sequence === previewedStepProgress.expectedIndex.sequence
+      && updatedIndex.attempt === previewedStepProgress.expectedIndex.attempt
+      && updatedIndex.contentRevision === previewedStepProgress.expectedIndex.contentRevision
+      && updatedIndex.lifecycle === previewedStepProgress.expectedIndex.lifecycle
+      ? previewedStepProgress.preview : undefined;
+    const remembered = this.remember(updatedIndex, progress, true, acknowledgedPreview);
     if (committedRootProgress && foldedRoot) {
       if (!this.rootIndex || BigInt(committedRootProgress.contentRevision) > BigInt(this.rootIndex.contentRevision)) {
         this.persisted.set(foldedRoot.key, { index: committedRootProgress, progress: foldedRoot.progress });

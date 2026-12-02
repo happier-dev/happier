@@ -1204,14 +1204,57 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
     .map(({ pipeline }) => pipeline);
 }
 
-/** Both collection strategies advance admission, never a completion watermark. */
+/** Both collection strategies advance admission, never a completion watermark.
+ * Coalesces concurrent same-wave and in-flight-arriving advances to the highest
+ * actually admitted frontier, updating committed state only after CAS succeeds. */
 function createMemberFrontier(initial: number, commit: (next: number) => Promise<void>) {
-  let current = initial;
-  let tail = Promise.resolve();
-  return (next: number) => {
-    const advance = tail.then(async () => { if (next > current) { await commit(next); current = next; } });
-    tail = advance.catch(() => undefined);
-    return advance;
+  let committed = initial;
+  let flushScheduled = false;
+  let inFlight = false;
+  let waiters: Array<{ target: number; resolve: () => void; reject: (error: unknown) => void }> = [];
+
+  const flush = async (): Promise<void> => {
+    flushScheduled = false;
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      while (waiters.length > 0) {
+        const batch = waiters;
+        waiters = [];
+        let highest = committed;
+        for (const waiter of batch) {
+          if (waiter.target > highest) highest = waiter.target;
+        }
+        if (highest <= committed) {
+          for (const waiter of batch) waiter.resolve();
+          continue;
+        }
+        try {
+          await commit(highest);
+          committed = highest;
+          for (const waiter of batch) waiter.resolve();
+        } catch (error) {
+          for (const waiter of batch) waiter.reject(error);
+        }
+      }
+    } finally {
+      inFlight = false;
+      if (waiters.length > 0 && !flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(() => { void flush(); });
+      }
+    }
+  };
+
+  return (next: number): Promise<void> => {
+    if (next <= committed) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      waiters.push({ target: next, resolve, reject });
+      if (!inFlight && !flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(() => { void flush(); });
+      }
+    });
   };
 }
 
@@ -3371,12 +3414,13 @@ async function executeLoop(
           const waiting = scheduledPipelines[nextPipelineIndex];
           // Item input is lazy: only the immediately reached unstarted member
           // is durable while every authored worker slot is occupied.
+          if (!pipeline || !waiting || repetition.maxConcurrent === undefined || index + 1 < workerCount) {
+            return pipeline;
+          }
           const persist = scheduling.then(async () => {
-            if (pipeline && waiting && repetition.maxConcurrent !== undefined && index + 1 >= workerCount) {
-              assertWorkflowAbortSignal(itemContext);
-              await persistWaitingForCapacity({ owner: block, source: waiting.source,
-                scope: waiting.scope, context: itemContext, parentKey, memberOrdinal: waiting.memberOrdinal });
-            }
+            assertWorkflowAbortSignal(itemContext);
+            await persistWaitingForCapacity({ owner: block, source: waiting.source,
+              scope: waiting.scope, context: itemContext, parentKey, memberOrdinal: waiting.memberOrdinal });
           });
           scheduling = persist.catch(() => undefined);
           await persist;

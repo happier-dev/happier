@@ -177,7 +177,10 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
 
-            const tokens = await auth.listApiTokens(request.userId, { includeChildren: request.body.includeChildren === true });
+            const tokens = await auth.listApiTokens(request.userId, {
+                includeChildren: request.body.includeChildren === true,
+                ...(request.body.tokenId === undefined ? {} : { tokenId: request.body.tokenId }),
+            });
             return await reply.send({ tokens: tokens.map(serializeApiTokenSummary) });
         },
     );

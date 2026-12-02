@@ -382,6 +382,18 @@ describe("authRoutes (API-token management) (integration)", () => {
                     grant: child.grant, activeChildCount: 0 }),
             ]));
             expect(listed.tokens).toHaveLength(2);
+            const exactRoot = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+                headers: bearer(signed), payload: { tokenId: root.tokenId } });
+            expect(exactRoot.statusCode, exactRoot.body).toBe(200);
+            expect(AccountApiTokensListActionOutputV1Schema.parse(exactRoot.json()).tokens.map(row => row.tokenId)).toEqual([root.tokenId]);
+            const exactChildWithoutFlag = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+                headers: bearer(signed), payload: { tokenId: child.tokenId } });
+            expect(exactChildWithoutFlag.statusCode).toBe(200);
+            expect(AccountApiTokensListActionOutputV1Schema.parse(exactChildWithoutFlag.json()).tokens).toEqual([]);
+            const exactChild = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+                headers: bearer(signed), payload: { includeChildren: true, tokenId: child.tokenId } });
+            expect(exactChild.statusCode).toBe(200);
+            expect(AccountApiTokensListActionOutputV1Schema.parse(exactChild.json()).tokens.map(row => row.tokenId)).toEqual([child.tokenId]);
             const foreign = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
                 headers: bearer(signed), payload: { includeChildren: true, accountId: foreignAccount.id } });
             expect(foreign.statusCode).toBe(400);

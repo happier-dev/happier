@@ -427,23 +427,30 @@ export function prepareWorkflowDestinationPublicationV1(params: Readonly<{
   runId: string;
   progress: WorkflowProgressEnvelopeV1;
   previous?: WorkflowProgressEnvelopeV1;
+  changedDestinationOrdinals?: readonly number[];
 }> & WorkflowStoredEnvelopeSealModeV1): Readonly<{
   progress: WorkflowProgressEnvelopeV1;
   destinationWrites: readonly WorkflowRunDestinationWriteV1[];
 }> {
-  const { accountId, runId, progress, previous } = params;
+  const { accountId, runId, progress, previous, changedDestinationOrdinals } = params;
   const stepProgress = progress.stepProgress;
   if (!stepProgress?.destinations) return { progress, destinationWrites: [] };
   const { destinations, ...counts } = stepProgress;
   const old = previous?.destinationSnapshotDigest ? previous.stepProgress?.destinations : undefined;
   if (old && old.length !== destinations.length) throw new Error('workflow_destination_catalog_changed');
-  const destinationWrites = destinations.flatMap((content, ordinal) => {
-    if (sameStrictJsonValue(old?.[ordinal], content)) return [];
+  const sealOrdinal = (ordinal: number): WorkflowRunDestinationWriteV1 => {
+    const content = destinations[ordinal]!;
     const binding = { v: 1 as const, purpose: 'run_destination' as const, accountId, runId, ordinal };
-    return [{ ordinal, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
+    return { ordinal, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
       ...params, binding, payload: { v: 2, binding, content },
-    })) }];
-  });
+    })) };
+  };
+  const destinationWrites = old && changedDestinationOrdinals !== undefined
+    ? [...new Set(changedDestinationOrdinals)]
+      .filter((ordinal) => Number.isInteger(ordinal) && ordinal >= 0 && ordinal < destinations.length)
+      .sort((left, right) => left - right)
+      .flatMap((ordinal) => sameStrictJsonValue(old[ordinal], destinations[ordinal]) ? [] : [sealOrdinal(ordinal)])
+    : destinations.flatMap((content, ordinal) => sameStrictJsonValue(old?.[ordinal], content) ? [] : [sealOrdinal(ordinal)]);
   return {
     progress: { ...progress, stepProgress: counts, destinationSnapshotDigest: old && destinationWrites.length === 0
       ? previous?.destinationSnapshotDigest : digestWorkflowDestinations(destinations) },

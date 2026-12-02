@@ -165,6 +165,7 @@ export function projectAccountApiTokenCreationObservation(value: unknown): Reado
 
 export const AccountApiTokensListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   includeChildren: z.optional(z.literal(true)),
+  tokenId: z.optional(AccountApiTokenIdV1Schema),
 }));
 export type AccountApiTokensListActionInputV1 = z.infer<typeof AccountApiTokensListActionInputV1Schema>;
 

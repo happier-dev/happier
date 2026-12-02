@@ -99,7 +99,8 @@ describe('API token encryption credentials', () => {
   it('requests delegated summaries explicitly without accepting an Account selector or false completeness', () => {
     expect(tokens.AccountApiTokensListActionInputV1Schema.parse({})).toEqual({});
     expect(tokens.AccountApiTokensListActionInputV1Schema.parse({ includeChildren: true })).toEqual({ includeChildren: true });
-    for (const input of [{ includeChildren: false }, { includeChildren: true, accountId: 'foreign' }]) {
+    expect(tokens.AccountApiTokensListActionInputV1Schema.parse({ tokenId: CREDENTIAL_ID })).toEqual({ tokenId: CREDENTIAL_ID });
+    for (const input of [{ includeChildren: false }, { includeChildren: true, accountId: 'foreign' }, { tokenId: 'not-a-uuid' }]) {
       expect(tokens.AccountApiTokensListActionInputV1Schema.safeParse(input).success).toBe(false);
     }
   });

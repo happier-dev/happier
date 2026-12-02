@@ -14,6 +14,29 @@ type Stage = {
   lifecycle?: WorkflowCoordinatorInvocation['lifecycle'];
 };
 
+export type WorkflowStepProgressPreview = Readonly<{
+  changed: true;
+  stepProgress: WorkflowRunStepProgressV1;
+  changedDestinationOrdinals: readonly number[];
+  basisDestinations: WorkflowRunStepProgressV1['destinations'];
+  basisStateVersion: number;
+  observationKey: string;
+  observation: Observation;
+  stageUpdate?: Readonly<{
+    stage: Stage;
+    completedLeaves: number;
+    skippedLeaves: number;
+    lifecycle: WorkflowCoordinatorInvocation['lifecycle'];
+    completed: number;
+    skipped: number;
+  }>;
+  loopUpdate?: Readonly<{
+    ordinal: number;
+    record?: WorkflowCoordinatorInvocation;
+  }>;
+  projectionChanged: boolean;
+}>;
+
 /** The durable coordinator's aggregate: authored structure is indexed once;
  * admitted invocation facts replace only their stage and destination entries. */
 export class WorkflowStepProgress {
@@ -28,6 +51,7 @@ export class WorkflowStepProgress {
   private readonly total: number;
   private readonly loops = new Map<number, WorkflowCoordinatorInvocation>();
   private projectionVersion = 0;
+  private stateVersion = 0;
 
   get version(): number {
     return this.projectionVersion;
@@ -75,6 +99,7 @@ export class WorkflowStepProgress {
   rememberTopLevel(record: WorkflowCoordinatorInvocation): void {
     const stage = this.stages.get(record.blockId);
     if (!stage) return;
+    this.stateVersion += 1;
     stage.lifecycle = record.lifecycle;
     this.updateStage(stage);
     const ordinal = Number(record.memberOrdinal);
@@ -103,6 +128,7 @@ export class WorkflowStepProgress {
     // observations of the same physical row. Equal reads retain their entry.
     if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
       || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) return;
+    this.stateVersion += 1;
     this.observations.set(key, observation);
     const stage = sourceKey === '$root' ? this.leafStages.get(blockId) : undefined;
     if (stage) {
@@ -173,7 +199,7 @@ export class WorkflowStepProgress {
     record: WorkflowCoordinatorInvocation,
     topLevel: boolean,
     currentLoop?: WorkflowRunStepProgressV1['currentLoop'],
-  ): Readonly<{ changed: false } | { changed: true; stepProgress: WorkflowRunStepProgressV1 }> {
+  ): Readonly<{ changed: false }> | WorkflowStepProgressPreview {
     if (progress.blockKind === 'root') return { changed: false };
     const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
     if (!sourceKey) return { changed: false };
@@ -190,6 +216,7 @@ export class WorkflowStepProgress {
     let nextCompleted = this.completed;
     let nextSkipped = this.skipped;
     let changed = false;
+    let stageUpdate: WorkflowStepProgressPreview['stageUpdate'];
     const leafStage = sourceKey === '$root' ? this.leafStages.get(record.blockId) : undefined;
     const topStage = topLevel ? this.stages.get(record.blockId) : undefined;
     const stage = leafStage ?? topStage;
@@ -203,28 +230,34 @@ export class WorkflowStepProgress {
       const lifecycle = topStage === stage ? record.lifecycle : stage.lifecycle;
       const stageCompleted = lifecycle === 'completed' ? completedLeaves : 0;
       const stageSkipped = lifecycle === 'skipped' ? stage.total : lifecycle === 'completed' ? skippedLeaves : 0;
+      stageUpdate = { stage, completedLeaves, skippedLeaves, lifecycle, completed: stageCompleted, skipped: stageSkipped };
       if (stageCompleted !== stage.completed || stageSkipped !== stage.skipped) {
         nextCompleted += stageCompleted - stage.completed;
         nextSkipped += stageSkipped - stage.skipped;
         changed = true;
       }
     }
-    let nextDestinations = this.destinations;
+    const basisDestinations = this.destinations;
+    let nextDestinations = basisDestinations;
+    let changedDestinationOrdinals: readonly number[] = [];
     if (observation.lifecycle !== 'pending' && observation.lifecycle !== 'admitting'
       && !(previous?.recordId === observation.recordId && previous.lifecycle === observation.lifecycle
         && previous.blockKind === observation.blockKind)) {
       const indices = this.destinationIndices.get(key);
-      if (indices && this.destinations) {
-        const updated = [...this.destinations];
+      if (indices && basisDestinations) {
+        const updated = [...basisDestinations];
         for (const idx of indices) updated[idx] = { ...updated[idx], observation };
         nextDestinations = updated;
+        changedDestinationOrdinals = [...indices];
         changed = true;
       }
     }
-    if (topLevel) {
+    let loopUpdate: WorkflowStepProgressPreview['loopUpdate'];
+    if (topLevel && topStage) {
       const ordinal = Number(record.memberOrdinal);
       const previousLoop = this.loops.get(ordinal);
       if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
+        loopUpdate = { ordinal, record };
         const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
         const nextTotal = record.container.mode === 'items' ? record.container.itemCount
           : record.container.mode === 'count' ? record.container.count : undefined;
@@ -235,6 +268,7 @@ export class WorkflowStepProgress {
           changed = true;
         }
       } else if (previousLoop !== undefined) {
+        loopUpdate = { ordinal };
         changed = true;
       }
     }
@@ -248,7 +282,43 @@ export class WorkflowStepProgress {
         ...(currentLoop ? { currentLoop } : {}),
         ...(nextDestinations ? { destinations: nextDestinations } : {}),
       },
+      changedDestinationOrdinals,
+      basisDestinations,
+      basisStateVersion: this.stateVersion,
+      observationKey: key,
+      observation,
+      ...(stageUpdate ? { stageUpdate } : {}),
+      ...(loopUpdate ? { loopUpdate } : {}),
+      projectionChanged: changed,
     };
+  }
+
+  /** Commit an acknowledged preview in place when the CAS basis is unchanged,
+   * reusing its destinations vector without a second copy. Returns false if
+   * another observation mutated state in the meantime so the caller falls back to remember(). */
+  commitPreview(preview: WorkflowStepProgressPreview): boolean {
+    if (this.stateVersion !== preview.basisStateVersion) return false;
+    this.stateVersion += 1;
+    this.observations.set(preview.observationKey, preview.observation);
+    if (preview.stageUpdate) {
+      const { stage, completedLeaves, skippedLeaves, lifecycle, completed, skipped } = preview.stageUpdate;
+      stage.completedLeaves = completedLeaves;
+      stage.skippedLeaves = skippedLeaves;
+      stage.lifecycle = lifecycle;
+      stage.completed = completed;
+      stage.skipped = skipped;
+    }
+    this.completed = preview.stepProgress.completed;
+    this.skipped = preview.stepProgress.skipped;
+    if (preview.changedDestinationOrdinals.length > 0 && preview.stepProgress.destinations) {
+      this.destinations = preview.stepProgress.destinations;
+    }
+    if (preview.loopUpdate) {
+      if (preview.loopUpdate.record) this.loops.set(preview.loopUpdate.ordinal, preview.loopUpdate.record);
+      else this.loops.delete(preview.loopUpdate.ordinal);
+    }
+    if (preview.projectionChanged) this.projectionVersion += 1;
+    return true;
   }
 
   project(currentLoop?: WorkflowRunStepProgressV1['currentLoop']): WorkflowRunStepProgressV1 {

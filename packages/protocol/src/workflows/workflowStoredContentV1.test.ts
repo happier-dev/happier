@@ -547,4 +547,94 @@ describe('Workflow stored Account content', () => {
       mode: 'plain', envelope: encryptedProgress, binding: progressBinding,
     })).toEqual({ kind: 'modeMismatch' });
   });
+
+  it('publishes only exact changedDestinationOrdinals while preserving authenticated digest and full fallback without prior digest', () => {
+    const destinations = [0, 1, 2, 3].map((idx) => ({
+      sourceKey: '$root',
+      blockId: `step-${idx}`,
+      sessionIds: [],
+    }));
+    const initialProgress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: '$root', scope: [] },
+      blockKind: 'root',
+      attempt: '0',
+      logicalInvocationRecordId: 'row-1',
+      stepProgress: { completed: 0, skipped: 0, total: 4, destinations },
+    });
+    // Without prior destinationSnapshotDigest, changedDestinationOrdinals is ignored and all 4 ordinals publish.
+    const initial = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: initialProgress,
+      changedDestinationOrdinals: [2],
+    });
+    expect(initial.destinationWrites.map((w) => w.ordinal)).toEqual([0, 1, 2, 3]);
+    const previousWithDestinations = {
+      ...initial.progress,
+      stepProgress: initialProgress.stepProgress,
+    };
+
+    // With empty changedDestinationOrdinals and matching prior digest, 0 writes and digest is reused.
+    const unchanged = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: {
+        ...initialProgress,
+        stepProgress: { ...initialProgress.stepProgress!, completed: 1 },
+      },
+      previous: previousWithDestinations,
+      changedDestinationOrdinals: [],
+    });
+    expect(unchanged.destinationWrites).toEqual([]);
+    expect(unchanged.progress.destinationSnapshotDigest).toBe(initial.progress.destinationSnapshotDigest);
+
+    // Updating ordinal 2 with changedDestinationOrdinals: [2] seals only ordinal 2 and produces a valid snapshot digest.
+    const updatedDestinations = destinations.map((d, idx) => (idx === 2
+      ? {
+        ...d,
+        observation: {
+          recordId: 'inv-2',
+          sequence: '3',
+          attempt: '0',
+          contentRevision: '1',
+          lifecycle: 'running' as const,
+          blockKind: 'step' as const,
+        },
+      }
+      : d));
+    const delta = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: {
+        ...initialProgress,
+        stepProgress: { ...initialProgress.stepProgress!, destinations: updatedDestinations },
+      },
+      previous: previousWithDestinations,
+      changedDestinationOrdinals: [2],
+    });
+    expect(delta.destinationWrites.map((w) => w.ordinal)).toEqual([2]);
+    expect(delta.progress.destinationSnapshotDigest).not.toBe(initial.progress.destinationSnapshotDigest);
+
+    const destinationEnvelopes = initial.destinationWrites.map((w) => w.contentEnvelope);
+    destinationEnvelopes[2] = delta.destinationWrites[0]!.contentEnvelope;
+    const rootEnvelope = sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: progressBinding,
+      progress: delta.progress,
+    });
+    const opened = openWorkflowProgressSnapshotV1({
+      mode: 'plain',
+      binding: progressBinding,
+      envelope: rootEnvelope,
+      destinationEnvelopes,
+    });
+    expect(opened.kind).toBe('available');
+    if (opened.kind === 'available') {
+      expect(opened.content.stepProgress?.destinations?.[2]?.observation?.lifecycle).toBe('running');
+    }
+  });
 });
