@@ -1,0 +1,62 @@
+{
+  "cut": 75,
+  "revision": "cf5603ecf20",
+  "captures": [
+    {
+      "path": "r11/real/database-insights-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Statements"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbInsights-statements-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Statements"
+    },
+    {
+      "path": "r11/media/databases/telemetry-health-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        2080
+      ],
+      "scene": "Tables and indexes"
+    },
+    {
+      "path": "r11/media/databases/browse-grid-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Invoices data grid"
+    },
+    {
+      "path": "r11/media/deployments/telemetry-panel-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        2000
+      ],
+      "scene": "Deployment Telemetry"
+    },
+    {
+      "path": "r11/media/deployments/deployment-link-guest-share-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Deployment Link Guest share sheet"
+    },
+    {
+      "path": "r11/media/monitoring/exception-triage-regressed-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Exception triage with Regressed badge"
+    }
+  ]
+}
