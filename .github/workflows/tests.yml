@@ -380,6 +380,8 @@ jobs:
           cache-dependencies: 'true'
       - name: Enforce source test policy and plugin import boundaries
         run: pnpm run test:policy
+      - name: Check release admission and publish conditions
+        run: node --test scripts/release/release_conditions.workflow.contract.test.mjs
       - name: Report the exact dependency cache result
         run: echo "Exact dependency cache hit=${{ steps.dependencies.outputs.cache-hit }}; mandatory frozen install and non-compiling postinstalls completed. Cold and warm install durations are distinct measurements."
       - name: Key the canonical Iroh native outputs
