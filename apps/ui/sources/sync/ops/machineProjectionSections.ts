@@ -125,7 +125,7 @@ export async function readDeferredProjection(params: Readonly<{
         const chunks: string[] = [];
         let offset = 0;
         for (;;) {
-            const response = await params.read(digest, offset, offset === 0 ? framePeers(digest, includeDigests) : []);
+            const response = await params.read(digest, offset, offset === 0 ? includeDigests : []);
             if (response && typeof response === 'object' && 'errorCode' in response
                 && response.errorCode === DAEMON_PROJECTION_SECTION_STALE_CODE) {
                 throw new RpcError('Projection section is no longer current', DAEMON_PROJECTION_SECTION_STALE_CODE);
@@ -202,10 +202,10 @@ export async function readDeferredProjection(params: Readonly<{
             pending = successor;
         }
         const shared = params.shared;
-        const candidates = includeDigests.filter(peer => !bodies.has(peer) && !params.held.has(peer)
-            && !shared?.bodies.has(peer) && !pendingReads.has(peer));
-        // Claim included bodies before dispatch too. The frame budget may
-        // omit a candidate; its waiters then read it through their own Machine.
+        const candidates = framePeers(digest, includeDigests.filter(peer => !bodies.has(peer) && !params.held.has(peer)
+            && !shared?.bodies.has(peer) && !pendingReads.has(peer)));
+        // Reserve only peers named in this frame. Known non-fitting bodies can
+        // start their own read before the carrier's first reply.
         let revealIncluded!: (repack: boolean) => void;
         const firstPage = new Promise<boolean>(resolve => { revealIncluded = resolve; });
         const read = Promise.resolve().then(() => readBody(digest, candidates, frame, revealIncluded));

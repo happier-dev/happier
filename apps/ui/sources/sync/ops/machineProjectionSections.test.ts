@@ -279,7 +279,7 @@ describe('deferred Machine projection demand', () => {
         expect(changed.projection.installedPackagesById['acme.plugin-0']?.enabled).toBe(false);
     });
 
-    it('starts independent omitted bodies after the first carrier page, sharing duplicate demand without a serial tail', async () => {
+    it('starts bodies that cannot fit a shared frame before any body reply and shares duplicate demand', async () => {
         const packageCount = 8;
         const snapshot = buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: '7'.repeat(64),
@@ -312,9 +312,9 @@ describe('deferred Machine projection demand', () => {
                 held: new Map<string, readonly string[]>(), shared, read: carrier.request };
             const first = readDeferredProjection(params);
             const duplicate = readDeferredProjection(params);
-            // Index discovery takes one round. The first body page discloses
-            // which peers fit; omitted bodies must not wait for its last page.
-            await vi.advanceTimersByTimeAsync(delay * 2);
+            // The index states that no body can fit beside another, so all
+            // first pages can start while the first body reply is still held.
+            await vi.advanceTimersByTimeAsync(delay * 2 - 1);
             expect(peak).toBe(packageCount);
             await vi.runAllTimersAsync();
             const [answer, same] = await Promise.all([first, duplicate]);
@@ -323,7 +323,7 @@ describe('deferred Machine projection demand', () => {
             expect(Object.values(carrier.read()).every(count => count === 1)).toBe(true);
             // One packed index frame + two pages per independent package.
             expect(Object.keys(carrier.read())).toHaveLength(1 + packageCount * 2);
-            expect(Date.now()).toBe(startedAt + delay * 4);
+            expect(Date.now()).toBe(startedAt + delay * 3);
         } finally { vi.useRealTimers(); }
     });
 
