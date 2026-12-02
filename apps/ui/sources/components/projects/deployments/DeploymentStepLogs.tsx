@@ -171,8 +171,8 @@ function BandWorkingLine(props: Readonly<{ testID: string }>) {
 const alwaysFalse = () => false;
 
 /**
- * The band for a deploy the Environment card carries: that deploy's own receipt lease (the one its receipt page and
- * the Logs companion read), mounted only while the card shows it, so an idle Overview reads nothing more.
+ * The Environment card's log band uses the receipt already opened by Overview History. If that entry is missing
+ * or unopened, it requests the exact receipt while the card shows it.
  */
 export function DeploymentReceiptLogBand(
   props: Readonly<{
@@ -185,14 +185,13 @@ export function DeploymentReceiptLogBand(
     running: boolean;
     readLogs: DeploymentReadLogs | null;
     lines: number;
-    /** Pre-opened receipt facts from settled history; avoids a redundant receipts.get RTT when not running. */
+    /** Facts opened by the current History snapshot for this exact receipt. */
     facts?: DeploymentReceiptFactsV1 | null;
     style?: StyleProp<ViewStyle>;
   }>,
 ) {
-  const needsRead = props.running || !props.facts;
-  const value = useReceiptRead(needsRead ? props.controller : null, props.environmentId, props.deploymentId, props.demand).snapshot.value;
-  const facts = props.running ? (value?.content ? value.facts : null) : (props.facts ?? (value?.content ? value.facts : null));
+  const value = useReceiptRead(props.facts ? null : props.controller, props.environmentId, props.deploymentId, props.demand).snapshot.value;
+  const facts = props.facts ?? (value?.content ? value.facts : null);
   if (!facts) return props.running && props.readLogs ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
   return (
     <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={facts}

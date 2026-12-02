@@ -279,7 +279,7 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     }
   });
 
-  it('reuses pre-opened settled receipt facts in DeploymentReceiptLogBand without calling readReceipt, while keeping live readReceipt for running deploys', async () => {
+  it('uses the opened History receipt for the live log band and reads the receipt only when History has no opened facts', async () => {
     const { DeploymentReceiptLogBand } = await import('./DeploymentStepLogs');
     const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
     const serverId = await homes.addHome({ name: 'Band settled', serverUrl: 'https://deploy-band-settled.test',
@@ -306,45 +306,37 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     });
     const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptLogBand>['readLogs']>>(async input => ({
       ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
-        sourceRevision: 'page-1', text: 'settled error line\n', truncated: false, nextCursor: null,
+        sourceRevision: 'page-1', text: 'deployment log line\n', truncated: false, nextCursor: null,
       } },
     }));
     const demand = { mounted: true, visible: true, focused: true };
+    const renderBand = (running: boolean, openedFacts: typeof facts | null) => (
+      <DeploymentReceiptLogBand
+        testID="receipt-band"
+        serverId={serverId}
+        controller={controller}
+        environmentId={receipt.deployment.environmentId}
+        deploymentId={receipt.deployment.id}
+        demand={demand}
+        running={running}
+        facts={openedFacts}
+        readLogs={readLogs}
+        lines={3}
+      />
+    );
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
       await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
-      screen = await renderScreen(
-        <DeploymentReceiptLogBand
-          testID="settled-band"
-          serverId={serverId}
-          controller={controller}
-          environmentId={receipt.deployment.environmentId}
-          deploymentId={receipt.deployment.id}
-          demand={demand}
-          running={false}
-          facts={facts}
-          readLogs={readLogs}
-          lines={3}
-        />,
-      );
-      await vi.waitFor(() => expect(screen!.findByTestId('settled-band.log.lines')).not.toBeNull());
+      screen = await renderScreen(renderBand(true, facts));
+      expect(readReceipt).toHaveBeenCalledTimes(0);
+      await vi.waitFor(() => expect(screen!.findByTestId('receipt-band.log.lines')).not.toBeNull());
+      expect(readLogs).toHaveBeenCalledTimes(1);
+
+      await screen.update(renderBand(false, facts));
       expect(readReceipt).toHaveBeenCalledTimes(0);
       expect(readLogs).toHaveBeenCalledTimes(1);
 
-      await screen.update(
-        <DeploymentReceiptLogBand
-          testID="settled-band"
-          serverId={serverId}
-          controller={controller}
-          environmentId={receipt.deployment.environmentId}
-          deploymentId={receipt.deployment.id}
-          demand={demand}
-          running={true}
-          facts={facts}
-          readLogs={readLogs}
-          lines={3}
-        />,
-      );
+      await screen.update(renderBand(true, null));
       await vi.waitFor(() => expect(readReceipt).toHaveBeenCalledTimes(1));
     } finally {
       await screen?.unmount();

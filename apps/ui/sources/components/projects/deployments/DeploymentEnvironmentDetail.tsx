@@ -1138,11 +1138,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
       const running = attention.kind === 'deploying';
-      const settledFacts = !running && latest?.id === runId ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
+      const historyFacts = latest?.id === runId ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
       const band = (placement: StyleProp<ViewStyle>) => (
         <DeploymentReceiptLogBand testID="project-deployments.environment.run.log" serverId={props.serverId}
           controller={props.controller} environmentId={detail.environment.id} deploymentId={runId} demand={props.demand}
-          running={running} facts={settledFacts} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
+          running={running} facts={historyFacts} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
       );
       if (running) {
         return {
