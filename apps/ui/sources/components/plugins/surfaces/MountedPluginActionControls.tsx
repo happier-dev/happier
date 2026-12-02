@@ -30,15 +30,15 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
 }>) {
     const { theme } = useUnistyles();
     const testID = id === undefined ? {} : { testID: `plugin-surface-action-control:${id}` };
-    const onPress = () => { if (id !== undefined) void controls.press(id, reviewedInput); };
-    // The shortcut presses this same host button, so it prepares and executes exactly like a click and is ignored while the
-    // control is busy or disabled.
+    const disabled = busy || presentation.disabled === true;
+    const onPress = (): 'pass' | undefined => {
+        if (id === undefined || disabled) return 'pass';
+        void controls.press(id, reviewedInput);
+    };
+    // The mount owns the binding. Temporary pressability changes must not publish
+    // new keyboard labels or editor bindings throughout the app.
     const shortcutCommandId = contributedActionId === undefined ? undefined : readActionControlKeyboardCommandId(contributedActionId);
-    const shortcutPressable = !busy && presentation.disabled !== true;
-    useKeyboardShortcutHandlers(React.useMemo(
-        () => shortcutCommandId !== undefined && id !== undefined && shortcutPressable
-            ? { [shortcutCommandId]: () => { void controls.press(id, reviewedInput); } } : {},
-        [shortcutCommandId, shortcutPressable, controls, id, reviewedInput]));
+    useKeyboardShortcutHandlers(shortcutCommandId === undefined || id === undefined ? {} : { [shortcutCommandId]: onPress });
     // A described control is a row (glyph, title over its line, the disclosure when it leads somewhere): the list
     // row's own anatomy, so it reads like every other row that opens something.
     // The host's button for an author's Action.Control stands at the plugin Button's own default size (`normal`, the page
@@ -52,7 +52,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
                 accessibilityLabel={presentation.accessibilityLabel}
                 icon={presentation.icon ? <Icon name={resolvePluginUiIconName(presentation.icon)} color={theme.colors.text.secondary} /> : undefined}
                 showChevron={presentation.disclosure === true}
-                disabled={busy || presentation.disabled}
+                disabled={disabled}
                 loading={busy}
                 {...testID}
                 onPress={onPress} />
@@ -62,7 +62,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
                 leading={presentation.icon
                     ? <Icon name={resolvePluginUiIconName(presentation.icon)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     : undefined}
-                disabled={busy || presentation.disabled}
+                disabled={disabled}
                 loading={busy}
                 {...testID}
                 onPress={onPress} />}
