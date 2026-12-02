@@ -15,6 +15,8 @@ export const boundedJournal: Omit<MachineRecipeV1, 'id'> = {
   inputSchema: { type: 'object', properties: {
     maximumUse: { type: 'string', pattern: '^[1-9][0-9]*[KMGTPE]?$(?![\\s\\S])' },
   }, required: ['maximumUse'], additionalProperties: false },
+  inputHints: { fields: [{ path: 'maximumUse', title: 'Most disk the logs use', widget: 'text', defaultValue: '1G',
+    description: 'A size such as 500M or 2G.' }] },
   steps: [{ id: 'journal-directory', kind: 'directory', path: '/etc/systemd/journald.conf.d', owner: 'root', group: 'root', mode: 0o755,
     preserveExistingOwnership: true, requiredFacts: file.requiredFacts }, { ...file, content }, service],
   removeSteps: [{ ...file, state: 'absent', expectedContentDigest: { kind: 'renderedContent', content } }, service],

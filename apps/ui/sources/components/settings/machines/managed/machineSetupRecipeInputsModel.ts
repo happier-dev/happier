@@ -2,6 +2,7 @@ import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/pr
 import { machineRecipeInputConstraintsSatisfiedV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { compilePluginJsonSchema, describePluginJsonSchemaValueIssues, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { omitBlankSoftwareInputs, readSoftwareInputFields } from '@/components/store/StoreSoftwareInputs';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
@@ -32,4 +33,27 @@ export function readMachineSetupRecipeInputState(setup: MachineSetupV1, projecti
         return [{ index, recipe, input, ...form, valid }];
     });
     return { valid: rows.every(row => row.valid), rows };
+}
+
+/**
+ * A review starts from each selected recipe's declared defaults (its own input hints), so what is left to ask is only
+ * what the recipe cannot decide. Values already chosen stay; recipes this projection does not know are left as they are.
+ */
+export function seedMachineSetupRecipeInputDefaults(setup: MachineSetupV1, projection: PluginUiProjectionModel | null): MachineSetupV1 {
+    if (!setup.items) return setup;
+    let changed = false;
+    const items = setup.items.map((item) => {
+        if (!isMachineSetupRecipeItemV1(item)) return item;
+        const ref = item.selection.ref;
+        const recipe = projection?.machineRecipesById[`${ref.pluginId}/${ref.recipeId}`];
+        if (!recipe || recipe.definition.revision !== ref.revision) return item;
+        const input = item.selection.inputs;
+        if (typeof input !== 'object' || input === null || Array.isArray(input)) return item;
+        const hints = normalizePluginActionInputHintsV2(recipe.definition.inputHints, recipe.definition.inputSchema);
+        const seeded = seedInputByFieldHints({ inputHints: hints }, input as Record<string, unknown>);
+        if (Object.keys(seeded).length === Object.keys(input).length) return item;
+        changed = true;
+        return { ...item, selection: { ...item.selection, inputs: seeded as typeof input } };
+    });
+    return changed ? { ...setup, items } : setup;
 }

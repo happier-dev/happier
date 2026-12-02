@@ -186,7 +186,7 @@ it('keeps the receiving Plan administrator prerequisite through the Security rev
   // No Install that cannot run: the review leads to the administrator access it needs.
   expect(describeActionExecutionPrerequisite('mode_none')?.recovery).toBe('machine_security');
   expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-apply' })).toBeUndefined();
-  expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-admin-access' })).toBeDefined();
+  expect(findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-review-admin-access' })).toBeDefined();
   expect(blocked.getTextContent()).toContain(t('machineDetailPage.security.installNeedsAdmin'));
   await act(async () => { findTestInstanceByTypeWithProps(blocked, RoundButton, { testID: 'machine-security-cancel' })?.props.onPress(); });
   expect(hook.getCurrent().review.review.kind).toBe('idle');

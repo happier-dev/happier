@@ -15,6 +15,8 @@ export const auditLogging: Omit<MachineRecipeV1, 'id'> = {
   inputSchema: { type: 'object', properties: {
     profile: { type: 'string', enum: ['host-security'] },
   }, required: ['profile'], additionalProperties: false },
+  inputHints: { fields: [{ path: 'profile', title: 'What to audit', widget: 'select', defaultValue: 'host-security',
+    options: [{ value: 'host-security', label: 'Account, SSH and sudo changes' }] }] },
   checks: packages.checks,
   steps: [...packages.steps!,
     { id: 'audit-kernel', kind: 'command', executable: 'auditctl', args: ['-s'],

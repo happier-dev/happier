@@ -1,18 +1,46 @@
 import { expect, it } from 'vitest';
 import { MachineSetupPresetContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineSetupPresets';
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { compilePluginJsonSchema, describePluginJsonSchemaValueIssues, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { MACHINE_RECIPES_PLUGIN } from './manifest.js';
 import { securityPresets } from './securityPresets.js';
 
-it('offers ordered setup-only security presets without choosing required machine-specific inputs or an app', () => {
-  const expected = {
-    'secure-web-host-v1': ['automatic-security-updates', 'ssh-hardening', 'ssh-fail2ban', 'audit-logging', 'bounded-journal', 'docker-engine', 'caddy', 'firewall'],
-    'private-box-v1': ['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall'],
-  };
+const expected = {
+  'secure-web-host-v1': ['automatic-security-updates', 'ssh-hardening', 'ssh-fail2ban', 'audit-logging', 'bounded-journal', 'docker-engine', 'caddy', 'firewall'],
+  'private-box-v1': ['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall'],
+};
+
+it('offers ordered setup-only security presets that state only what makes each bundle, never a machine-specific input', () => {
   expect(Object.keys(securityPresets)).toEqual(Object.keys(expected));
   for (const [id, recipeIds] of Object.entries(expected)) {
     const preset = MachineSetupPresetContributionV1Schema.parse({ id, ...securityPresets[id] });
     expect(preset.setup.items?.map(item => item.kind === 'app' ? 'app' : item.selection.ref.recipeId)).toEqual(recipeIds);
-    expect(preset.setup.items).toEqual(recipeIds.map(recipeId => ({ kind: 'setupRecipe', selection: {
-      ref: { pluginId: 'happier.machine.recipes', recipeId, revision: '1' }, inputs: {},
-    } })));
+    for (const item of preset.setup.items ?? []) {
+      if (item.kind === 'app') continue;
+      // A web host opens 80 and 443 beside SSH; nothing else is chosen for the person.
+      expect(item.selection.inputs).toEqual(id === 'secure-web-host-v1' && item.selection.ref.recipeId === 'firewall'
+        ? { open: { tcp: ['22', '80', '443'] } } : {});
+    }
   }
+});
+
+/** What a preset's review still has to ask once each recipe starts from its declared defaults. */
+function questionsLeft(presetId: keyof typeof expected): string[] {
+  const recipes = MACHINE_RECIPES_PLUGIN.manifest.contributes.machineRecipes ?? [];
+  return (securityPresets[presetId]!.setup.items ?? []).flatMap((item) => {
+    if (item.kind === 'app') return [];
+    const recipe = recipes.find(entry => entry.id === item.selection.ref.recipeId)!;
+    const hints = normalizePluginActionInputHintsV2(recipe.inputHints, recipe.inputSchema);
+    const seeded = seedInputByFieldHints({ inputHints: hints }, item.selection.inputs as Record<string, unknown>);
+    const validate = compilePluginJsonSchema(recipe.inputSchema);
+    if (isValidPluginJsonSchemaValue(validate, seeded)) return [];
+    return describePluginJsonSchemaValueIssues(validate).map(issue => `${recipe.id}${issue.pointer}`);
+  });
+}
+
+it('starts every security recipe from decided defaults, so a web host asks only who keeps SSH access', () => {
+  expect(questionsLeft('secure-web-host-v1')).toEqual(['ssh-hardening/administrator']);
+  // A private box also needs the machine's distribution and a saved Tailscale key, which only the person can name.
+  expect(questionsLeft('private-box-v1')).toEqual(['ssh-hardening/administrator', 'tailscale-server/distribution', 'tailscale-server/joinCredential']);
 });

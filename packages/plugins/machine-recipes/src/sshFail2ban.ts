@@ -44,6 +44,16 @@ export const sshFail2ban: Omit<MachineRecipeV1, 'id'> = {
     port: { type: 'integer', minimum: 1, maximum: 65535 }, maxRetry: positiveInteger, findTime: positiveInteger, banTime: positiveInteger,
     recidiveMaxRetry: positiveInteger, recidiveFindTime: positiveInteger, recidiveBanTime: positiveInteger,
   }, required: ['port', 'maxRetry', 'findTime', 'banTime', 'recidiveMaxRetry', 'recidiveFindTime', 'recidiveBanTime'], additionalProperties: false },
+  // fail2ban's own sshd and recidive defaults, so the review is decided and every value stays editable.
+  inputHints: { fields: [
+    { path: 'port', title: 'SSH port', widget: 'integer', defaultValue: 22, description: '22 unless you moved SSH.' },
+    { path: 'maxRetry', title: 'Failed sign-ins before a ban', widget: 'integer', defaultValue: 5 },
+    { path: 'findTime', title: 'Counted over (seconds)', widget: 'integer', defaultValue: 600 },
+    { path: 'banTime', title: 'Ban length (seconds)', widget: 'integer', defaultValue: 3600 },
+    { path: 'recidiveMaxRetry', title: 'Bans before a long ban', widget: 'integer', defaultValue: 3 },
+    { path: 'recidiveFindTime', title: 'Repeat bans counted over (seconds)', widget: 'integer', defaultValue: 86400 },
+    { path: 'recidiveBanTime', title: 'Long ban length (seconds)', widget: 'integer', defaultValue: 604800 },
+  ] },
   checks: packages.checks,
   steps: [...packages.steps!, { ...file, content, validate: probe, probe }, service],
   removeSteps: [{ ...file, state: 'absent', expectedContentDigest: { kind: 'renderedContent', content }, validate: probe }, service],

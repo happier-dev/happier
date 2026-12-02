@@ -15,7 +15,8 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 import { MachineSetupReviewFooter } from './MachineSetupPlanReview';
-import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsModel';
+import { readHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
+import { readMachineSetupRecipeInputState, seedMachineSetupRecipeInputDefaults } from './machineSetupRecipeInputsModel';
 
 /** The existing Software Action field renderer edits each selected recipe's own inputs. */
 export function MachineSetupRecipeInputs(props: Readonly<{
@@ -26,12 +27,27 @@ export function MachineSetupRecipeInputs(props: Readonly<{
     scope?: ServerAccountScope | null;
     suppliedInputKeys?: readonly string[];
     action?: React.ReactNode;
+    /**
+     * The review before a Plan asks only what is still unanswered once each recipe starts from its defaults: required
+     * fields left blank, under the recipe's own description. Editing a Machine's setup shows every field.
+     */
+    unansweredOnly?: boolean;
 }>) {
     const localize = usePluginLocalizedTextResolver({ projection: props.projection });
     const state = readMachineSetupRecipeInputState(props.setup, props.projection, { suppliedInputKeys: props.suppliedInputKeys });
     const pickerContext = React.useMemo(() => props.scope ? { serverId: props.scope.serverId } : undefined, [props.scope?.serverId]);
-    return <>{state.rows.filter(row => row.fields.length > 0).map(row => <ItemGroup key={row.index}
-        title={localize(row.recipe.pluginId, row.recipe.definition.title)} action={props.action}>
+    const rows = state.rows.map(row => {
+        if (!props.unansweredOnly) return row;
+        if (row.valid) return { ...row, fields: [] };
+        const unanswered = row.fields.filter(field =>
+            field.required && omitBlankSoftwareInputs(readHappierActionInputPath(row.input, field.path)) === undefined);
+        // A value the recipe refuses (not a blank) keeps the whole recipe on screen so it can be corrected.
+        return { ...row, fields: unanswered.length > 0 ? unanswered : row.fields };
+    });
+    return <>{rows.filter(row => row.fields.length > 0).map(row => <ItemGroup key={row.index}
+        title={localize(row.recipe.pluginId, row.recipe.definition.title)} action={props.action}
+        description={props.unansweredOnly && row.recipe.definition.description
+            ? localize(row.recipe.pluginId, row.recipe.definition.description) : undefined}>
         <SectionContentRow><SoftwareInputFields fields={row.fields} draft={row.input} testID={`${props.testID}.${row.index}`}
             pickerContext={pickerContext}
             onPatch={patch => props.onChange({ ...props.setup, items: props.setup.items?.map((item, index) =>
@@ -50,7 +66,9 @@ export async function reviewMachineSetupRecipeInputs(params: ReviewParams): Prom
     const scope = typeof serverId === 'string' && typeof expectedAccountId === 'string'
         ? { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: expectedAccountId } : null;
     const projection = readCurrentAppShellPluginUiProjection(scope ? { scope, declarationsOnly: true } : undefined);
-    if (readMachineSetupRecipeInputState(params.setup, projection).valid) return params.setup;
+    // Each recipe starts from its declared defaults; only what is still unanswered opens the review.
+    const seeded = seedMachineSetupRecipeInputDefaults(params.setup, projection);
+    if (readMachineSetupRecipeInputState(seeded, projection).valid) return seeded;
     return new Promise(resolve => {
         const finish = (setup: MachineSetupV1 | null) => {
             params.context.signal?.removeEventListener('abort', abort);
@@ -58,7 +76,7 @@ export async function reviewMachineSetupRecipeInputs(params: ReviewParams): Prom
         };
         const abort = () => { Modal.hide(id); finish(null); };
         const id = Modal.show({ component: MachineSetupRecipeInputReview,
-            props: { setup: params.setup, projection, scope, onReviewed: finish },
+            props: { setup: seeded, projection, scope, onReviewed: finish },
             onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
         });
         params.context.signal?.addEventListener('abort', abort, { once: true });
@@ -83,6 +101,7 @@ function MachineSetupRecipeInputReview(props: CustomModalInjectedProps & Readonl
         phonePresentation: 'fullscreen' as const, dimensions: { size: 'md' as const, maxHeightRatio: 0.84 } }), [footer]);
     useModalCardChrome(props.setChrome, chrome);
     return <ItemList presentation="grouped" keyboardShouldPersistTaps="handled">
-        <MachineSetupRecipeInputs setup={setup} projection={props.projection} scope={props.scope} onChange={setSetup} testID="machine-setup-inputs" />
+        <MachineSetupRecipeInputs setup={setup} projection={props.projection} scope={props.scope} onChange={setSetup} testID="machine-setup-inputs"
+            unansweredOnly />
     </ItemList>;
 }

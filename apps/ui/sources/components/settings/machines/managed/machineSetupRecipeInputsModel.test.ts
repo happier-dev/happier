@@ -77,3 +77,25 @@ it('requires inputs for bundled secure-web-host recipes including nested object 
     } } }] }, sshProjection);
     expect(filledState.valid).toBe(true);
 });
+
+it('starts a review from each recipe’s declared defaults, keeping chosen values, so only real questions stay', async () => {
+    const { seedMachineSetupRecipeInputDefaults } = await import('./machineSetupRecipeInputsModel');
+    const withDefault = { ...recipe, definition: MachineRecipeV1Schema.parse({ ...recipe.definition,
+        inputSchema: { type: 'object', properties: { maximumUse: { type: 'string', minLength: 1 }, owner: { type: 'string', minLength: 1 } },
+            required: ['maximumUse', 'owner'], additionalProperties: false },
+        inputHints: { fields: [{ path: 'maximumUse', title: 'Maximum disk use', widget: 'text', defaultValue: '1G' },
+            { path: 'owner', title: 'Owner', widget: 'text', required: true }] },
+    }) };
+    const seededProjection = { ...projection, machineRecipesById: { [recipe.id]: withDefault } };
+    const setup = { items: [
+        { kind: 'setupRecipe' as const, selection: { ref, inputs: {} } },
+        { kind: 'setupRecipe' as const, selection: { ref, inputs: { maximumUse: '4G' } } },
+        { kind: 'setupRecipe' as const, selection: { ref: { ...ref, revision: '2' }, inputs: {} } },
+    ] };
+    const seeded = seedMachineSetupRecipeInputDefaults(setup, seededProjection);
+    expect(seeded.items?.map(item => item.kind === 'setupRecipe' ? item.selection.inputs : null))
+        .toEqual([{ maximumUse: '1G' }, { maximumUse: '4G' }, {}]);
+    // What is left to ask is the field with no default.
+    expect(readMachineSetupRecipeInputState(seeded, seededProjection).rows.map(row => row.missing)).toEqual(['Owner', 'Owner']);
+    expect(setup.items[0]?.selection.inputs).toEqual({});
+});

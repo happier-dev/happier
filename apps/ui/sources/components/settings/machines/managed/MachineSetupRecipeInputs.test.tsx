@@ -79,6 +79,25 @@ it('collects required selected recipe inputs before the first effects Plan and c
     dispose();
 });
 
+it('prepares bundled presets without account-preset operation metadata', async () => {
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineSetupPlan: async ({ input }) => {
+        const single = 'targets' in input ? null : input;
+        return MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0,
+            sources: single?.sources ?? [{ kind: 'direct', setup: {} }], support: [], exclusions: [],
+            ...(single?.mode === 'effects' ? { recipePlans: [] } : {}),
+        });
+    } }));
+    const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: executor.execute,
+        context: { surface: 'ui', serverId: 'fixture-home', expectedAccountId: 'owner' },
+        homeId: 'home', machineId: 'machine', preset: { kind: 'bundledPreset',
+            ref: { pluginId: 'example.setup', localId: 'secure', revision: '1' }, setup: {} }, isCurrent: () => true });
+    expect(prepared).toMatchObject({ ok: true, input: { targets: [{
+        sources: [{ kind: 'bundledPreset' }, { kind: 'direct' }],
+    }] } });
+    if (!prepared || !prepared.ok) throw new Error('Expected bundled preset preparation to succeed');
+    expect(prepared.input.targets[0]).not.toHaveProperty('preset');
+});
+
 it('cancels input review without planning or changing the preset', async () => {
     const dispose = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [recipe.id]: recipe } }));
     const requests: unknown[] = [];
@@ -97,6 +116,49 @@ it('cancels input review without planning or changing the preset', async () => {
     const item = preset.setup?.items?.[0];
     if (item?.kind !== 'setupRecipe') throw new Error('Expected retained setup recipe');
     expect(item.selection.inputs).toEqual({});
+    await screen.unmount();
+    dispose();
+});
+
+it('asks a preset only its unanswered questions and plans with each recipe’s declared defaults', async () => {
+    const bansRef = { pluginId: 'example.host', recipeId: 'bans', revision: '1' };
+    const bans = { id: 'example.host/bans', pluginId: bansRef.pluginId, pluginVersion: '1', definition: MachineRecipeV1Schema.parse({
+        id: bansRef.recipeId, revision: bansRef.revision, title: 'Bans', description: 'Ban addresses that keep failing to sign in.',
+        inputSchema: { type: 'object', properties: { port: { type: 'integer', minimum: 1 }, owner: { type: 'string', minLength: 1 } },
+            required: ['port', 'owner'], additionalProperties: false },
+        inputHints: { fields: [{ path: 'port', title: 'Port', widget: 'integer', defaultValue: 22 },
+            { path: 'owner', title: 'Who keeps access', widget: 'text', required: true }] }, steps: [],
+    }) };
+    const dispose = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [bans.id]: bans } }));
+    const requests: unknown[] = [];
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineSetupPlan: async ({ input }) => {
+        requests.push(input);
+        const single = 'targets' in input ? null : input;
+        return MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0,
+            sources: single?.sources ?? [{ kind: 'direct', setup: {} }], support: [], exclusions: [],
+            ...(single?.mode === 'effects' ? { recipePlans: [] } : {}),
+        });
+    } }));
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    let prepared: Awaited<ReturnType<typeof prepareMachineSetupPresetApplyInput>> | undefined;
+    let pending: Promise<void>;
+    await act(async () => { pending = prepareMachineSetupPresetApplyInput({ executeAction: executor.execute,
+        context: { surface: 'ui', serverId: 'fixture-home', expectedAccountId: 'owner' }, homeId: 'home', machineId: 'machine',
+        preset: { kind: 'bundledPreset', ref: { pluginId: 'example.setup', localId: 'secure', revision: '1' },
+            setup: { items: [{ kind: 'setupRecipe', selection: { ref: bansRef, inputs: {} } }] } },
+        isCurrent: () => true }).then(value => { prepared = value; }); });
+    const fields = (path: string) => screen.tree.findAll(node => node.props?.testID === `machine-setup-inputs.0.${path}`);
+    // The decided value is not asked again; the one real question is.
+    expect(fields('port')).toHaveLength(0);
+    const owner = fields('owner').find(node => typeof node.props.onChangeText === 'function');
+    expect(owner).toBeDefined();
+    await act(async () => { owner!.props.onChangeText('alice'); });
+    await screen.pressByTestIdAsync('machine-setup-inputs.confirm');
+    await act(async () => { await pending!; });
+    expect(prepared).toMatchObject({ ok: true, input: { targets: [{ sources: [
+        { kind: 'bundledPreset', setup: { items: [{ selection: { inputs: { port: 22, owner: 'alice' } } }] } },
+        { kind: 'direct' },
+    ] }] } });
     await screen.unmount();
     dispose();
 });

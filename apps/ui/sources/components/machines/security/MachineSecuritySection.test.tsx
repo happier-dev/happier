@@ -141,7 +141,7 @@ describe('Machine → Security page', () => {
     const group = findTestInstanceByTypeWithProps(screen, ItemGroup, { testID: 'machine-security-review-card' });
     expect(group?.props.description).toBe(t('machineDetailPage.security.installNeedsAdmin'));
     expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-apply' })).toBeUndefined();
-    await screen.pressByTestIdAsync('machine-security-admin-access');
+    await screen.pressByTestIdAsync('machine-security-review-admin-access');
     expect(onOpenAdminAccess).toHaveBeenCalledTimes(1);
   });
 

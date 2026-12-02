@@ -35,7 +35,7 @@ export const dockerEngine: Omit<MachineRecipeV1, 'id'> = {
   // Derived from the oneOf above, Mode would be a raw JSON box and Daemon settings would be asked even for rootless,
   // which shares no daemon settings; group access (and saved inputs without a mode) still asks for them.
   inputHints: { fields: [
-    { path: 'mode', title: 'Access', widget: 'select',
+    { path: 'mode', title: 'Access', widget: 'select', defaultValue: 'rootless',
       description: 'Rootless is recommended. Docker group access is compatible but close to administrator power.',
       options: [{ value: 'rootless', label: 'Rootless (recommended)' }, { value: 'group', label: 'Docker group' }] },
     { path: 'daemonConfig', title: 'Daemon settings', widget: 'json', required: true,

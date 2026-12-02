@@ -905,7 +905,7 @@ function UpdatesReviewCard(
           <SectionButtonRow>
             {needsAdminAccess ? (
               <RoundButton
-                testID="machine-security-admin-access"
+                testID="machine-security-review-admin-access"
                 size="small"
                 title={t(`${s}.grade.recoverAdminAccess`)}
                 onPress={props.controls.onOpenAdminAccess}
