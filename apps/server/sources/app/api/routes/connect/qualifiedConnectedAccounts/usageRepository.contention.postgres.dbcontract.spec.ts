@@ -9,6 +9,7 @@ import { initEncrypt } from "@/modules/encrypt";
 import { withAuthenticatedTestApp as withAuthenticatedAppHarness } from "@/app/api/testkit/sqliteFastify";
 import type { Fastify } from "@/app/api/types";
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
+import { buildProviderAccountUsageMaterialChangesV1 } from "@happier-dev/protocol/changes/providerAccountUsage";
 import { ConnectedServiceQuotaSnapshotV1Schema } from "@happier-dev/protocol/connect/connected-service-schemas";
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol/connect/account-usage-primitives";
 import { buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from "@happier-dev/protocol/connect/providerAccountUsagePageProjection";
@@ -179,6 +180,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
     it("commits ordinary usage while another content writer is in domain work and preserves terminal cursors", async () => {
         const { account, payload, headers } = await fixture();
         const before = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
+        const usageChanges = buildProviderAccountUsageMaterialChangesV1(payload.recordId)
+            .map(({ kind, entityId }, index) => ({ kind, entityId, cursor: before.seq + index + 1 }));
+        const peerCursor = before.seq + usageChanges.length + 1;
         const pending: Promise<unknown>[] = [];
         let usageCommittedDuringDomain = false;
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
@@ -190,22 +194,24 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                     usageCommittedDuringDomain = true;
                 }, pending);
                 if (usageCommittedDuringDomain) {
-                    const usage = await db.accountChange.findUniqueOrThrow({ where: {
-                        accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "provider-account-usage" },
-                    } });
-                    expect(usage.cursor).toBe(before.seq + 1);
-                    expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(usage.cursor);
+                    expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq)
+                        .toBe(peerCursor - 1);
+                    expect(await db.accountChange.findMany({
+                        where: { accountId: account.id, cursor: { gt: before.seq } },
+                        orderBy: { cursor: "asc" },
+                        select: { kind: true, entityId: true, cursor: true },
+                    })).toEqual(usageChanges);
                 }
                 await markAccountChanged(peer, { accountId: account.id, kind: "account", entityId: "dbperf-content-peer" });
             });
             await Promise.all(pending);
         });
         expect(usageCommittedDuringDomain, "Ordinary usage must not wait for compatible content admission").toBe(true);
-        expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(before.seq + 2);
+        expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(peerCursor);
         expect(await db.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(1);
         expect(await db.accountChange.findUniqueOrThrow({ where: {
             accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "dbperf-content-peer" },
-        } })).toMatchObject({ cursor: before.seq + 2 });
+        } })).toMatchObject({ cursor: peerCursor });
     });
 
     it.each(["projection", "observation"] as const)("does not read back the packed history body after a %s write", async kind => {
@@ -503,31 +509,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                         }
                         return rows;
                     }) as unknown as typeof tx.connectedServiceUsageSource.findMany;
-                } else if (kind === "record_delete") {
-                    const queryRaw = tx.$queryRaw.bind(tx);
-                    tx.$queryRaw = (async (...args: Parameters<typeof queryRaw>) => {
-                        const rows = await queryRaw(...args);
-                        if (!observed && Array.isArray(rows) && rows.length > 0) {
-                            observed = true;
-                            interleavings++;
-                            await commitOrBlock(tx, () => db.providerAccountUsageRecord.update({
-                                where: { accountId_recordId: { accountId: account.id, recordId: payload.recordId } },
-                                data: { refreshRequestedAt: new Date(Date.now() + interleavings) },
-                            }), pending);
-                        }
-                        return row;
-                    }) as unknown as typeof tx.providerAccountUsageRecord.findUnique;
                 } else {
-                    const find = tx.account.findUnique.bind(tx.account);
-                    tx.account.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                        const row = await find(args);
-                        if (!observed) {
-                            observed = true;
-                            interleavings++;
-                            await commitOrBlock(tx, () => db.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } }), pending);
-                        }
-                        return row;
-                    }) as unknown as typeof tx.account.findUnique;
+                    tx.$queryRaw = new Proxy(tx.$queryRaw, {
+                        async apply(target, _receiver, args) {
+                            const rows: unknown = await Reflect.apply(target, tx, args);
+                            // Rendezvous after the joined admission read for this record.
+                            if (!observed && Array.isArray(rows) && rows.some((row: unknown) =>
+                                row !== null && typeof row === "object"
+                                && "rec_recordId" in row && row.rec_recordId === payload.recordId)) {
+                                observed = true;
+                                interleavings++;
+                                await commitOrBlock(tx, kind === "record_delete"
+                                    ? () => db.providerAccountUsageRecord.update({
+                                        where: { accountId_recordId: { accountId: account.id, recordId: payload.recordId } },
+                                        data: { refreshRequestedAt: new Date() },
+                                    })
+                                    : () => db.account.update({
+                                        where: { id: account.id }, data: { seq: { increment: 1 } },
+                                    }), pending);
+                            }
+                            return rows;
+                        },
+                    });
                 }
             }, () => {
                 const record = { accountId: account.id, recordId: payload.recordId };
