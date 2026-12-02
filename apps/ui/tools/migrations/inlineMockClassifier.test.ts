@@ -30,6 +30,20 @@ describe('collectInlineMockFamilyStats', () => {
         expect(stats.reactNative).toEqual({ total: 1, canonical: 0, adHoc: 1 });
     });
 
+    it("counts the real web layout harness's react-native-web module as canonical", () => {
+        // Geometry tests render real react-native-web for Chromium to measure (`measureWebLayout`); the harness owns
+        // that module, so a test takes it from there instead of an inline `importActual`.
+        const canonical = collectInlineMockFamilyStats([
+            "vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());",
+        ].join('\n'), { filePath: 'geometry.webLayout.real.integration.test.tsx' });
+        const adHoc = collectInlineMockFamilyStats([
+            "vi.mock('react-native', async () => vi.importActual('react-native-web'));",
+        ].join('\n'), { filePath: 'geometry.webLayout.real.integration.test.tsx' });
+
+        expect(canonical.reactNative).toEqual({ total: 1, canonical: 1, adHoc: 0 });
+        expect(adHoc.reactNative).toEqual({ total: 1, canonical: 0, adHoc: 1 });
+    });
+
     it('counts alias-backed canonical router mocks as canonical', () => {
         const input = [
             "const expoRouterMock = createExpoRouterMock({ params: { sessionId: 'session-1' } });",

@@ -23,7 +23,7 @@ import {
 } from '@/dev/testkit/render/measureWebLayout';
 import { CoreCollectionScope } from './CoreCollectionScope';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 
 import { relativeLineHeight } from '@/components/ui/text/webUnistylesFontOverrides';
 
@@ -84,6 +85,15 @@ const geometry = new WeakMap<Element, ElementGeometry>();
 // owns the recording, so the next harness can replay that same platform observer.
 const observerRecords = Symbol.for('happier.test.webLayout.observers');
 type ObservedElement = Element & { [observerRecords]?: Set<LayoutObserver> };
+
+/**
+ * The real react-native-web module for a geometry test's `react-native` mock: Chromium measures exactly what
+ * react-native-web renders, so the test mounts the real renderer rather than the host stub
+ * (`vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock())`).
+ */
+export function createReactNativeWebLayoutMock(): Promise<Record<string, unknown>> {
+    return vi.importActual<Record<string, unknown>>('react-native-web');
+}
 
 /**
  * Lets react-native-web's `onLayout` and a field's content measurement read the browser's boxes:
