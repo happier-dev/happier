@@ -12,7 +12,7 @@ const directory = resolve(root, '.github/workflows');
 const workflows = Object.fromEntries(readdirSync(directory).filter(file => /\.ya?ml$/.test(file))
   .map(file => [file, YAML.parse(readFileSync(resolve(directory, file), 'utf8'))]));
 function needs(job) { return Array.isArray(job?.needs) ? job.needs : job?.needs ? [job.needs] : []; }
-function admitted(file, id, seen = new Set()) {
+function admitted(file, id, seen = new Set(), inheritedContext = true) {
   const key = `${file}/${id}`;
   if (seen.has(key)) return false;
   seen = new Set([...seen, key]);
@@ -22,13 +22,14 @@ function admitted(file, id, seen = new Set()) {
     && (step.if === undefined || step.if === '${{ !(' + inherited + ') }}') && step['continue-on-error'] !== true)) return true;
   const dependencies = needs(job);
   if (/\b(?:always|cancelled|failure)\s*\(/.test(job.if ?? '')) {
-    return everyTruthyPathRequires(job.if, atom => {
+    return everyTruthyPathRequires(inheritedContext ? job.if : String(job.if).replaceAll(inherited, 'false'), atom => {
+      if (atom === 'false') return true;
       if (atom === inherited) return true;
       const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*'success'$/)?.[1];
-      return dependencies.includes(dependency) && admitted(file, dependency, seen);
+      return dependencies.includes(dependency) && admitted(file, dependency, seen, inheritedContext);
     });
   }
-  return dependencies.some(dependency => admitted(file, dependency, seen));
+  return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
 test('channel execution consumes root release actor admission', () => {
   const channel = workflows['release-channel.yml'];
@@ -140,4 +141,16 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     assert.equal(red.status, 1, red.stdout + red.stderr);
     assert.match(red.stdout, /direct release entry retains trusted-ref and actor admission/);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('every direct release entry requires actor admission before secret or environment jobs', () => {
+  for (const [file, workflow] of Object.entries(workflows)) {
+    if (!Object.keys(workflow.on ?? {}).some(event => event !== 'workflow_call')) continue;
+    if (!workflow.jobs?.trusted_ref_guard && !reachable(file, 'release.yml')) continue;
+    for (const [id, job] of Object.entries(workflow.jobs ?? {})) {
+      if (job.uses?.startsWith('./.github/workflows/')) continue; // callee owns admission before disclosure
+      if (!job.environment && !/secrets\s*(?:\.|\[)/.test(JSON.stringify({ env: workflow.env, job }))) continue;
+      assert.equal(admitted(file, id, new Set(), false), true, `${file}/${id} direct-trigger credentials require successful admission`);
+    }
+  }
 });
