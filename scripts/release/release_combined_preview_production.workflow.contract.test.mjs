@@ -18,7 +18,7 @@ async function workflow(name) {
 test('all release selections share one static channel tree and one source-risk union', async () => {
   const [combined, release] = await Promise.all([workflow('release.yml'), workflow('release-channel.yml')]);
   await assert.rejects(readFile(join(repoRoot, '.github/workflows/release-preview-and-production.yml')), { code: 'ENOENT' });
-  assert.ok(combined.on.workflow_dispatch.inputs.environment.options.includes('preview-and-production'));
+  assert.deepEqual(combined.on.workflow_dispatch.inputs.environment.options, ['production']);
   assert.equal(combined.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
   assert.equal(combined.jobs.source_validation.with.base_refs, "${{ inputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
   const calls = Object.values(combined.jobs).filter(job => job.uses === './.github/workflows/release-channel.yml');

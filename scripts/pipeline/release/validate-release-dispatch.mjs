@@ -4,6 +4,7 @@
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
@@ -37,6 +38,7 @@ export function resolveReleasePromotionSourceBranch(action) {
 
 /** The public owner of release target/confirmation/source intent, shared by CLI and hosted admission. */
 export function resolveReleasePromotionIntent({ environment, confirm }) {
+  if (environment === 'preview' || environment === 'preview-and-production') assertReleaseRingActive('preview');
   const sourceBranch = resolveReleasePromotionSourceBranch(confirm);
   if (environment === 'dev' && confirm === 'release dev to dev') return { target: environment, sourceBranch, mode: 'dev_release' };
   if (environment === 'preview' && confirm === 'release dev to preview') return { target: environment, sourceBranch, mode: 'preview_release' };
