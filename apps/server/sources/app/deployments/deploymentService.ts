@@ -167,10 +167,18 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
         const audiencesBySourceId = new Map<string, string[]>(
             custodyEntries.map(([sourceId], index) => [sourceId, resolvedAudiences[index]!]),
         );
+        for (const chunk of portableQueryChunks({ values: currentReceipts, bindingsPerValue: 3, fixedBindings: 3 })) {
+            const firstRevision = chunk[0]!.revision;
+            const sameRevision = chunk.every(receipt => receipt.revision === firstRevision);
+            const changed = await tx.deployment.updateMany({
+                where: sameRevision
+                    ? { id: { in: chunk.map(receipt => receipt.id) }, revision: firstRevision }
+                    : { id: { in: chunk.map(receipt => receipt.id) }, OR: chunk.map(receipt => ({ id: receipt.id, revision: receipt.revision })) },
+                data: { state: 'outcome_unknown', revision: { increment: 1 }, settledAt: wentOfflineAt },
+            });
+            if (changed.count !== chunk.length) throw new Error('Locked deployment receipt changed during controller loss');
+        }
         for (const current of currentReceipts) {
-            const changed = await tx.deployment.updateMany({ where: { id: current.id, revision: current.revision },
-                data: { state: 'outcome_unknown', revision: { increment: 1 }, settledAt: wentOfflineAt } });
-            if (changed.count !== 1) throw new Error('Locked deployment receipt changed during controller loss');
             const custody = custodies.get(current.environment.projectSourceId);
             if (!custody) continue;
             const accountIds = audiencesBySourceId.get(current.environment.projectSourceId)!;

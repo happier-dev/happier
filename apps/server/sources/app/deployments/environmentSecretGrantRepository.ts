@@ -137,7 +137,6 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         && (grant.kind === 'secret' || grant.binding.phase === 'build')
         && acceptedBuilders.has(JSON.stringify([grant.machineId, grant.installationId]));
     const toCreate: ReturnType<typeof grantRow>[] = [];
-    const toUpdate: { subjectKey: string; contentEnvelope: string }[] = [];
     const toDelete: string[] = [];
     // Accepted custody has no historical ciphertext fallback. Partition and
     // refuse every same-subject conflict before admission or any write.
@@ -146,25 +145,23 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         if (!previous) toCreate.push(grantRow(grant));
         else if (previous.sealedContent !== grant.sealedContent) {
             if (retainedBuild(previous)) return null;
-            toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
+            toDelete.push(subjectKey);
+            toCreate.push(grantRow(grant));
         }
     }
     for (const [subjectKey, grant] of existing) {
         if (!desired.has(subjectKey) && !retainedBuild(grant)) toDelete.push(subjectKey);
     }
-    if (!toCreate.length && !toUpdate.length && !toDelete.length) return false;
+    if (!toCreate.length && !toDelete.length) return false;
     if (input.admitMutation) {
         const denied = await input.admitMutation();
         if (denied) return denied;
     }
-    for (const rows of portableQueryChunks({ values: toCreate, bindingsPerValue: Object.keys(toCreate[0] ?? {}).length || 1 })) {
-        await tx.machineSecretGrant.createMany({ data: [...rows] });
-    }
-    for (const { subjectKey, contentEnvelope } of toUpdate) {
-        await tx.machineSecretGrant.update({ where: { subjectKey }, data: { contentEnvelope } });
-    }
     for (const keys of portableQueryChunks({ values: toDelete, bindingsPerValue: 1 })) {
         await tx.machineSecretGrant.deleteMany({ where: { subjectKey: { in: [...keys] } } });
+    }
+    for (const rows of portableQueryChunks({ values: toCreate, bindingsPerValue: Object.keys(toCreate[0] ?? {}).length || 1 })) {
+        await tx.machineSecretGrant.createMany({ data: [...rows] });
     }
     return true;
 }
@@ -205,8 +202,12 @@ export async function setEnvironmentCopyRestoreSealInTx(tx: Tx, input: Readonly<
         (await tx.machineSecretGrant.findMany({ where: { subjectKey: { in: [...chunk] } }, select: { subjectKey: true } }))
             .forEach(row => present.add(row.subjectKey));
     }
+    const toCreate: ReturnType<typeof grantRow>[] = [];
     for (const [subjectKey, grant] of desired) {
-        if (!present.has(subjectKey)) await tx.machineSecretGrant.create({ data: grantRow(grant) });
+        if (!present.has(subjectKey)) toCreate.push(grantRow(grant));
+    }
+    for (const rows of portableQueryChunks({ values: toCreate, bindingsPerValue: Object.keys(toCreate[0] ?? {}).length || 1 })) {
+        await tx.machineSecretGrant.createMany({ data: [...rows] });
     }
     return true;
 }

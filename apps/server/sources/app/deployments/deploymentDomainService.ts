@@ -12,7 +12,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Tx } from '@/storage/inTx';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
@@ -628,19 +628,65 @@ async function captureDeploymentDomainRemovalContentInTx(tx: Tx, loaded: Admitte
     })) }));
 }
 
+function buildRemovingDomainCapturedPlacements(captures: Captures,
+    input: Readonly<{ actorAccountId: string; actionOperationId: string; requestId: string; retireSharedTunnel: boolean;
+        binding?: ExternalActionExecutionAuthorizationBindingV1 }>,
+) {
+    const binding = input.binding;
+    return captures.map(capture => ({ ...publicCapture(capture), retireSharedTunnel: input.retireSharedTunnel,
+        installationPublicKey: capture.installationPublicKey,
+        ...(binding ? { execution: { controller: { machineId: binding.machineId, installationId: binding.installationId },
+            requestEnvelopeDigest: binding.requestEnvelopeDigest!, actionId: 'deployments.domains.remove' as const } } : {}),
+        desired: false, placement: { ...capture.placement, accountId: input.actorAccountId,
+            actionOperationId: input.actionOperationId, requestId: input.requestId } }));
+}
+
 /** Both removal entry points retain the same captures and installation custody. */
 async function markDeploymentDomainRemovingInTx(tx: Tx, row: DeploymentDomainRow, captures: Captures,
     input: Readonly<{ actorAccountId: string; actionOperationId: string; requestId: string; retireSharedTunnel: boolean;
         binding?: ExternalActionExecutionAuthorizationBindingV1 }>,
 ) {
-    const binding = input.binding;
     return tx.deploymentDomain.update({ where: { id: row.id }, data: { state: 'removing', revision: { increment: 1 },
-        capturedPlacements: captures.map(capture => ({ ...publicCapture(capture), retireSharedTunnel: input.retireSharedTunnel,
-            installationPublicKey: capture.installationPublicKey,
-            ...(binding ? { execution: { controller: { machineId: binding.machineId, installationId: binding.installationId },
-                requestEnvelopeDigest: binding.requestEnvelopeDigest!, actionId: 'deployments.domains.remove' as const } } : {}),
-            desired: false, placement: { ...capture.placement, accountId: input.actorAccountId,
-                actionOperationId: input.actionOperationId, requestId: input.requestId } })) } });
+        capturedPlacements: buildRemovingDomainCapturedPlacements(captures, input) } });
+}
+
+async function batchMarkDeploymentDomainsRemovingInTx(
+    tx: Tx,
+    updates: readonly Readonly<{ id: string; capturedPlacements: unknown }>[],
+): Promise<void> {
+    if (updates.length === 0) return;
+    if (updates.length === 1) {
+        const [only] = updates;
+        await tx.deploymentDomain.update({
+            where: { id: only!.id },
+            data: { state: 'removing', revision: { increment: 1 }, capturedPlacements: only!.capturedPlacements as never },
+        });
+        return;
+    }
+    const { sql, raw, join } = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const quote = dialect === 'mysql' ? '`' : '"';
+    const identifier = (name: string) => raw(`${quote}${name}${quote}`);
+    const now = new Date();
+    const jsonValue = (payload: unknown) => {
+        const serialized = JSON.stringify(payload);
+        if (dialect === 'postgres') return sql`CAST(${serialized} AS jsonb)`;
+        if (dialect === 'mysql') return sql`CAST(${serialized} AS JSON)`;
+        return sql`${serialized}`;
+    };
+    for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const cases = join(chunk.map(update => sql`WHEN ${update.id} THEN ${jsonValue(update.capturedPlacements)}`), ' ');
+        const ids = join(chunk.map(update => sql`${update.id}`));
+        const updated = await tx.$executeRaw(sql`
+            UPDATE ${identifier('DeploymentDomain')}
+            SET ${identifier('state')} = ${'removing'},
+                ${identifier('revision')} = ${identifier('revision')} + 1,
+                ${identifier('capturedPlacements')} = CASE ${identifier('id')} ${cases} END,
+                ${identifier('updatedAt')} = ${now}
+            WHERE ${identifier('id')} IN (${ids})
+        `);
+        if (updated !== chunk.length) throw new Error('Locked deployment domain changed during teardown');
+    }
 }
 
 /** Teardown's one admission captures the Domains selected by its canonical removal scope. */
@@ -659,6 +705,7 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
     const jobs = await captureDeploymentDomainRemovalContentInTx(tx, loaded,
         captured.flatMap(job => job.captures ? [{ row: job.row, captures: job.captures }] : []));
     if (!jobs) return deploymentFailure('deployment_conflict');
+    const updates: Array<{ id: string; capturedPlacements: unknown }> = [];
     const providers = captured.flatMap(job => job.provider ? [{ row: job.row, capture: job.provider }] : []);
     if (providers.length) {
         // Home already admitted this controller. Capture its key once for the retained Domain job.
@@ -666,12 +713,15 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
             select: { installationId: true, installationPublicKey: true } });
         if (!controller?.installationPublicKey || controller.installationId !== binding.installationId)
             return deploymentMachineUnavailable(binding.machineId, 'controller');
-        for (const job of providers) await tx.deploymentDomain.update({ where: { id: job.row.id }, data: {
-            state: 'removing', revision: { increment: 1 }, capturedPlacements: { ...job.capture,
-                installationPublicKey: encodeBase64(controller.installationPublicKey, 'base64url'),
+        const controllerPublicKey = encodeBase64(controller.installationPublicKey, 'base64url');
+        for (const job of providers) updates.push({
+            id: job.row.id,
+            capturedPlacements: { ...job.capture,
+                installationPublicKey: controllerPublicKey,
                 requestEnvelopeDigest: binding.requestEnvelopeDigest, placement: { ...job.capture.placement,
                     accountId: actorAccountId, controller: { machineId: binding.machineId, installationId: binding.installationId },
-                    actionOperationId, requestId: binding.requestId } } } });
+                    actionOperationId, requestId: binding.requestId } },
+        });
     }
     let lastTunnel: (typeof captured)[number] | undefined;
     for (let index = captured.length - 1; index >= 0; index -= 1) {
@@ -684,9 +734,13 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
     const retainedTunnel = lastTunnel !== undefined && scope.targetLinkId !== undefined
         && await hasRetainedTunnelDomain(tx, loaded.row.id, { targetLinkId: scope.targetLinkId });
     for (const job of jobs) {
-        await markDeploymentDomainRemovingInTx(tx, job.row, job.captures, { actorAccountId, actionOperationId,
-            requestId: binding.requestId, retireSharedTunnel: !retainedTunnel && job.row.id === lastTunnel?.row.id, binding });
+        updates.push({
+            id: job.row.id,
+            capturedPlacements: buildRemovingDomainCapturedPlacements(job.captures, { actorAccountId, actionOperationId,
+                requestId: binding.requestId, retireSharedTunnel: !retainedTunnel && job.row.id === lastTunnel?.row.id, binding }),
+        });
     }
+    await batchMarkDeploymentDomainsRemovingInTx(tx, updates);
     return { ok: true as const };
 }
 
