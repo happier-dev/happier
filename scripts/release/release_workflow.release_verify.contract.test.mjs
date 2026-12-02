@@ -105,8 +105,8 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.match(JSON.stringify(snapshot.steps), /inputs\.environment == 'preview'/);
   assert.match(JSON.stringify(snapshot.steps), /release dev to main/);
   assert.match(JSON.stringify(snapshot.steps), /reset main from dev/);
-  assert.match(JSON.stringify(snapshot.steps), /release preview to main/);
-  assert.match(JSON.stringify(snapshot.steps), /reset main from preview/);
+  assert.equal(snapshot.steps.find((step) => step.id === 'snapshot').env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}", 'stable releases retain historical preview corrections after preview retirement');
+  assert.equal(advance.steps.find((step) => step.env?.INCLUDE_PREVIEW_STAGE).env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}");
   const snapshotRun = String(snapshot.steps.find((step) => step.id === 'snapshot')?.run ?? '');
   assert.match(
     snapshotRun,
@@ -132,7 +132,6 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   assert.match(JSON.stringify(advance.steps), /stage:source/);
   assert.match(JSON.stringify(advance.steps), /stage:dev/);
   assert.match(JSON.stringify(advance.steps), /stage:preview/);
-  assert.match(JSON.stringify(advance.steps), /release preview to main/);
   assert.match(JSON.stringify(advance.steps), /inputs\.environment == 'production' && 'stage:stable' \|\| 'stage:preview'/);
 });
 
