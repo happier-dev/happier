@@ -625,46 +625,46 @@ jobs:
 
   mobile_native:
     name: Mobile native (local runner)
-    if: ${{ needs.promote.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: ${{ inputs.ui_native_ios_complete && 'android' || inputs.ui_native_android_complete && 'ios' || 'all' }}
       profile: auto
       action: ${{ (inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') && 'build_and_submit' || 'build_only' }}
       publish_apk_release: "false"
-      release_message: ${{ needs.promote.outputs.release_notes_expo_message }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   mobile_apk_release:
     name: Mobile APK release (local runner)
-    if: ${{ needs.promote.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: android
       profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
       action: build_only
       publish_apk_release: "true"
-      release_message: ${{ needs.promote.outputs.release_notes_github_markdown }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   desktop:
     name: Desktop bundles (Tauri)
-    if: ${{ inputs.desktop_mode != 'none' }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && inputs.desktop_mode != 'none' }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       contents: write
       actions: read
@@ -672,9 +672,9 @@ jobs:
     secrets: inherit
     with:
       environment: ${{ inputs.environment }}
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       publish_release: ${{ inputs.desktop_mode == 'build_and_publish' }}
-      release_message: ${{ needs.promote.outputs.release_notes_github_markdown }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
       resume_desktop_artifacts: ${{ inputs.resume_desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ inputs.resume_desktop_finalized_artifacts }}

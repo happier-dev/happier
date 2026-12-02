@@ -8,6 +8,19 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+test('native and desktop work starts after candidate validation while feed publication retains verification', async () => {
+  const { jobs } = YAML.parse(await loadWorkflow('promote-ui.yml'));
+  for (const name of ['mobile_native', 'mobile_apk_release', 'desktop']) {
+    assert.ok(jobs[name].needs.includes('validate_candidate'), `${name} requires admitted candidate bytes`);
+    assert.ok(jobs[name].needs.includes('apply_bump'));
+    assert.ok(!jobs[name].needs.includes('promote'), `${name} overlaps web and OTA publication`);
+    assert.match(jobs[name].if, /needs.validate_candidate.result == 'success'/);
+  }
+  const desktop = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  assert.ok(desktop.jobs.publish_stable_release.needs.includes('prepare_assets'));
+  assert.ok(desktop.jobs.promote_stable_feed.needs.includes('publish_stable_release'));
+});
+
 test('full mobile promotion includes OTA, native store submission, and APK with actual candidate outputs', async () => {
   const workflow = YAML.parse(await loadWorkflow('promote-ui.yml'));
   assert.ok(workflow.on.workflow_dispatch.inputs.expo_action.options.includes('full'));
@@ -90,11 +103,11 @@ test('promote-ui passes the exact candidate release-note projection to desktop a
   assert.match(projectionStep?.run ?? '', /\$\{key\}<<\$\{delimiter\}\\n\$\{value\}\\n\$\{delimiter\}\\n/);
   assert.equal(
     workflow.jobs?.mobile_apk_release?.with?.release_message,
-    '${{ needs.promote.outputs.release_notes_github_markdown }}',
+    '${{ needs.validate_candidate.outputs.release_notes_github_markdown }}',
   );
   assert.equal(
     workflow.jobs?.desktop?.with?.release_message,
-    '${{ needs.promote.outputs.release_notes_github_markdown }}',
+    '${{ needs.validate_candidate.outputs.release_notes_github_markdown }}',
   );
 });
 
