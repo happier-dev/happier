@@ -29,11 +29,25 @@ describe('Design media acquisition', () => {
             font-family: 'Example Font';
             src: url('${extendedUrl}') format("woff2");
             unicode-range: U+0100-024F;
+        }
+        @font-face {
+            font-family: 'Example Font';
+            src: url(${fontUrl}) format('woff2');
+            font-weight: 500;
         }`;
-        const request = vi.fn()
-            .mockResolvedValueOnce({ status: 200, body: new TextEncoder().encode(css) })
-            .mockResolvedValueOnce({ status: 200, body: Uint8Array.of(119, 79, 70, 50, 1) })
-            .mockResolvedValueOnce({ status: 200, body: Uint8Array.of(119, 79, 70, 50, 2) });
+        let extendedRequested = false;
+        const request = vi.fn(async ({ url }: { url: string }) => {
+            if (url === fontUrl) {
+                await Promise.resolve();
+                expect(extendedRequested).toBe(true);
+                return { status: 200, body: Uint8Array.of(119, 79, 70, 50, 1) };
+            }
+            if (url === extendedUrl) {
+                extendedRequested = true;
+                return { status: 200, body: Uint8Array.of(119, 79, 70, 50, 2) };
+            }
+            return { status: 200, body: new TextEncoder().encode(css) };
+        });
         const { assets, faces } = await readGoogleFontAssets({ request }, { family: 'Example Font' });
         expect(request.mock.calls.map(([input]) => input.url)).toEqual([
             'https://fonts.googleapis.com/css2?family=Example+Font', fontUrl, extendedUrl,
@@ -44,6 +58,7 @@ describe('Design media acquisition', () => {
         expect(opened.fontFaces).toEqual([
             { assetId: assets[0]?.assetId, family: 'Example Font', style: 'normal', weight: '400', unicodeRange: 'U+0000-00FF' },
             { assetId: assets[1]?.assetId, family: 'Example Font', unicodeRange: 'U+0100-024F' },
+            { assetId: assets[0]?.assetId, family: 'Example Font', weight: '500' },
         ]);
         expect(opened.assets.get(assets[1]!.assetId)?.bytes).toEqual(Uint8Array.of(119, 79, 70, 50, 2));
     });

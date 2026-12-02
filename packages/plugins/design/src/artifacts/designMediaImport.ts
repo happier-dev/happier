@@ -76,14 +76,13 @@ export async function readGoogleFontAssets(
     }, options);
     if (response.status !== 200) fontUnavailable();
     const sources = parseFontFaces(response.body);
-    const assets = new Map<string, DesignPackageAssetV1>();
-    const faces: DesignPackageFontFaceV1[] = [];
-    for (const { url, ...descriptors } of sources) {
+    const urls = [...new Set(sources.map(source => source.url))];
+    const byUrl = new Map(await Promise.all(urls.map(async url => {
         const font = await http.request({ url, redirect: 'error' }, options);
         if (font.status !== 200) fontUnavailable();
-        const asset = createDesignPackageAssetV1('font/woff2', font.body);
-        assets.set(asset.assetId, asset);
-        faces.push({ assetId: asset.assetId, family, ...descriptors });
-    }
+        return [url, createDesignPackageAssetV1('font/woff2', font.body)] as const;
+    })));
+    const assets = new Map([...byUrl.values()].map(asset => [asset.assetId, asset] as const));
+    const faces = sources.map(({ url, ...descriptors }) => ({ assetId: byUrl.get(url)!.assetId, family, ...descriptors }));
     return { faces, assets: [...assets.values()] };
 }
