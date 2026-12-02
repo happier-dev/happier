@@ -2931,6 +2931,30 @@ describe('Project deployments page', () => {
     });
   });
 
+  // Its next try keeps the facts and What runs in place while it runs (DESIGN-ACCEPT-OWNED-1202 §1 b, d: no drop and return).
+  it('keeps what a never-served Environment runs under the card while its next deploy runs', async () => {
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(link => ({
+      ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
+    const runtimeId = detail.environment.runtimeTargetLinkId!;
+    const failed = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'first-failed', targetLinkId: runtimeId, state: 'failed', requestedAtMs: 1 }) });
+    const retry = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'retry-running', targetLinkId: runtimeId, state: 'running', requestedAtMs: 2,
+        settledAtMs: undefined }) });
+    const { controller } = controllerFor({ detail, receipt: retry, history: [retry, failed] });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+        onOpenReceipt={() => {}} />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.facts')).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.services')).not.toBeNull();
+      const { t } = await import('@/text');
+      // Running, nothing has failed to start yet.
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.overviewStatus.serviceDidntStart'));
+    } finally { controller.retire(); }
+  });
+
   it('says nothing is deployed when the runtime link has no active receipt, and who can deploy for a reader', async () => {
     const base = environmentDetailForHome();
     const detail = environmentDetailForHome({

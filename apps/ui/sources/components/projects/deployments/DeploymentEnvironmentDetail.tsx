@@ -348,9 +348,12 @@ export const DeploymentEnvironmentDetail = React.memo(
       || (!!props.promote && detail?.environment.protection === 'nonProduction');
     const receipt = useReceiptRead(needsReceipt ? props.controller : null, props.environmentId, activeId, props.demand);
     // A first deploy that failed has served nothing, but it ran: its receipt names the services it tried, so What runs
-    // and the facts keep showing which one did not start (lab siaR3 q8c, DESIGN-ACCEPT-OWNED-1202 §1 b).
+    // and the facts keep showing which one did not start (lab siaR3 q8c, DESIGN-ACCEPT-OWNED-1202 §1 b). The next try
+    // keeps them in place while it runs, from its own receipt, so the page does not drop them and bring them back.
     const newestAttempt = history.result.items[0] ?? null;
-    const failedFirstId = overview && activeId === null && newestAttempt?.state === 'failed' ? newestAttempt.id : null;
+    const failedFirstId = overview && activeId === null && (newestAttempt?.state === 'failed'
+      || newestAttempt?.state === 'running' || newestAttempt?.state === 'queued') ? newestAttempt.id : null;
+    const neverStarted = newestAttempt?.state === 'failed';
     const failedFirst = useReceiptRead(failedFirstId ? props.controller : null, props.environmentId, failedFirstId, props.demand)
       .snapshot.value;
     const active = useDeploymentReceiptWithContext(receipt, environment, history);
@@ -498,8 +501,12 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
-    const failedFirstContent = !activeReceipt && failedFirst?.content && failedFirst.deployment.id === failedFirstId
-      ? failedFirst.content : null;
+    const attemptContent = failedFirst?.content && failedFirst.deployment.id === failedFirstId ? failedFirst.content : null;
+    // Until the next try's receipt answers (a queued one has none yet), the last attempt's services hold their place.
+    const lastAttemptContent = React.useRef<Readonly<{ environmentId: string; content: DeploymentContentV1 }> | null>(null);
+    if (attemptContent) lastAttemptContent.current = { environmentId: props.environmentId, content: attemptContent };
+    const failedFirstContent = activeReceipt || failedFirstId === null ? null : attemptContent
+      ?? (lastAttemptContent.current?.environmentId === props.environmentId ? lastAttemptContent.current.content : null);
     const services = React.useMemo(() => activeReceipt ? deploymentServices(activeReceipt.content)
       : failedFirstContent ? deploymentServices(failedFirstContent) : NO_SERVICES, [activeReceipt, failedFirstContent]);
     // Decouple Wave-1-ready data subscriptions from the visual arrival.body / arrival.tail layout-stability gates
@@ -1545,7 +1552,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 >
                   <EnvironmentServiceRows
                     services={services}
-                    neverStarted={failedFirstContent !== null}
+                    neverStarted={failedFirstContent !== null && neverStarted}
                     serverId={props.serverId}
                     environmentId={props.environmentId}
                     // Row operations act on one Machine's live rows; several servers keep the rows as facts.
