@@ -640,6 +640,10 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   /* A phone shows only the chosen panel, so a short panel never leaves the tallest one's empty band; the tap that switches
      panels sits above the change. */
   .ed-tabs__panel:not([data-on]) { display: none; }
+  /* The title takes the full width (18ch wraps it to three or four lines here), and the points under the lede, which
+     spell out what the lede and the picture already say, return on wider screens. */
+  .ed-tabs__info h3 { max-width: none; }
+  .ed-tabs__info > .ed-spot__pts { display: none; }
   .ed-tabs__plate { padding: 16px; }
   .ed-lg__rows { border-radius: var(--r-3); }
   .ed-lg__h button { padding: 18px 52px 18px 18px; }

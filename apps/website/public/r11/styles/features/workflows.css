@@ -505,3 +505,15 @@
   .ed--workflows .wfi__graph > .wfi__node { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 10px; }
   .ed--workflows .wfi__graph > .wfi__node .wfi__nh { gap: 8px; }
 }
+
+/* R19 · #in-session on phones: a multi-agent workflow drafted in the thread runs as one graph. The thread and the run
+   graph stay; the step inspector under the graph and the "Drafted from your prompt" line return on wider screens.
+   #sentence: a workflow reads as one sentence you build from When, Where and Then. The live-events list and the
+   repeated sentence under Save return on wider screens. */
+@media (max-width: 720px) {
+  .ed--workflows .wfi__insp, .ed--workflows .wfi__trig { display: none; }
+  .ed--workflows .wfs__events, .ed--workflows .wfs__foot code { display: none; }
+  /* A steered step gains a "Steered by you" line; the parallel steps keep that height from the start (the review steps
+     already hold theirs), so the graph does not grow mid-run. */
+  .ed--workflows .wfi__fan .wfi__node--sm { min-height: 102px; }
+}

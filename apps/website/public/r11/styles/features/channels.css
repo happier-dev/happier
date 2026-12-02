@@ -1732,3 +1732,19 @@ html.light .ed--channels .dg--stage .dg__map::before {
 /* #briefs: one app surface per stop in the shared loop figure slot (data/channels.js BRIEF_FIGS). */
 .ed--channels .ch-brief { width: 100%; }
 .ed--channels .ch-brief__row { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full demo stays on wider screens.
+   #thread-sync: one conversation lives in your chat app and in the Happier Session, and either side can approve. Each
+   window's bar already names its app, so the big app names above the windows return on wider screens, the encrypted
+   wire between them is shorter, and each feed is a little shorter.
+   #thread-router: each incoming thread becomes its own read-only Session by the first matching route. Two threads show
+   it; the third, the routes' tool notes, the thread count and the footnotes return on wider screens. */
+@media (max-width: 720px) {
+  .ed--channels .cts__col { grid-template-rows: minmax(0, 1fr); }
+  .ed--channels .cts__head { display: none; }
+  .ed--channels .cts__flow { min-height: 84px; }
+  /* The feeds keep their newest lines (the app scrolls them to the end); an older line cut at the top fades out. */
+  .ed--channels .cts__feed { height: 262px; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 26px); mask-image: linear-gradient(to bottom, transparent, #000 26px); }
+  .ed--channels .chr__threads > li:nth-child(n + 3), .ed--channels .chr__to em, .ed--channels #thread-router .chs__pill,
+  .ed--channels #thread-router .chs__foot { display: none; }
+}

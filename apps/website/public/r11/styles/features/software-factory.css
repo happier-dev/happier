@@ -43,3 +43,14 @@
 .ed--software-factory .sf-drv__foot { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); }
 @media (max-width: 1100px) { .ed--software-factory .sf-drv__card { grid-template-columns: 1fr; } .ed--software-factory .sf-drv__card > .sf-drv__ui { grid-column: 1; grid-row: auto; } }
 @media (max-width: 640px) { .ed--software-factory .sf-drv__grid { grid-template-columns: 1fr; } }
+
+/* R19 · #drivers on phones: four ways to start the factory, each a card with the real thing that starts it and who picks it
+   up. The number sits beside the title, and each card's description (its picture shows the same thing) returns on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--software-factory .sf-drv__grid { gap: 12px; }
+  .ed--software-factory .sf-drv__card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 10px; padding: 14px 16px; }
+  .ed--software-factory .sf-drv__ui { padding: 10px 12px; }
+  .ed--software-factory .sf-drv__card > :not(.sf-drv__n, h3) { grid-column: 1 / -1; }
+  .ed--software-factory .sf-drv__d { display: none; }
+}

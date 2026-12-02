@@ -295,3 +295,20 @@
 /* R18 · #ask-by-name on phones: you mention agents by name and they answer in the room. The Participants panel (each
    agent's answer policy) returns on wider screens; the thread already shows a draft waiting for approval. */
 @media (max-width: 720px) { .dsr .dsr__panel { display: none; } }
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full demo stays on wider screens.
+   #ask-by-name: mention agents by name and they answer in the room. The header's Invite row, the room's ticket and
+   privacy facts and the "Today" divider return on wider screens.
+   #workflows: run a pattern from the composer; agents answer and a synthesis settles it in the room. Only the latest
+   finished round keeps its digest (earlier rounds return on wider screens), the header hint and "You ran" line return on
+   wider screens, and the room keeps the height of its fullest step, so the walkthrough never moves the page. */
+@media (max-width: 720px) {
+  .dsr .dsr__hacts, .dsr .dsr__day, .dsr .dsr__meta > :nth-child(n+3) { display: none; }
+  .dwf__hdr > span, .dwf__ask small, .dwf__past:has(+ .dwf__past) { display: none; }
+  .dwf__body { min-height: 560px; } /* the fullest step (Debate's synthesis) at 440-720 */
+  /* #sync: a message from where your team talks is checked and lands in the right room. The Agents card returns on wider
+     screens; the People card shows who hears it. */
+  #sync .xt__col--out > .xt__card:nth-of-type(2) { display: none; }
+}
+@media (max-width: 420px) { .dwf__body { min-height: 622px; } } /* the same step at 360-420 */
+@media (max-width: 380px) { .dwf__desc { min-height: 2lh; } } /* a pattern's one-line description wraps here */

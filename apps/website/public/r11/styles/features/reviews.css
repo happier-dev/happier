@@ -548,3 +548,21 @@
   [data-rr] :is(.rp-parts, .rp-foot-lines, .rp-h__meta, .rp-notice, .rp-gt small, .rp-step:nth-child(2), [data-rr-row="1"], [data-rr-row="3"]) { display: none; }
   [data-rr] .rp-step { padding-block: 10px; }
 }
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full window stays on wider screens.
+   Every review window drops its title bar (window chrome) on phones.
+   #decide-fix: ask about one finding in its thread, then send the fix you chose. The suggested question, the dock's
+   "verified first" line, its destination menu and the summary line under the title ("Blockers 2" already counts them)
+   return on wider screens; the ask field, both blockers and the fix buttons stay.
+   #rounds: round 2 marks each finding Not found, Still there or New. The Round switch stays without its step list, the
+   Findings/Changes/Activity tabs return on wider screens, and the findings keep round 2's height in round 1 so the
+   window does not grow when the walkthrough reaches round 2. */
+@media (max-width: 720px) {
+  .ed--reviews .rp-win > .rp-tb { display: none; }
+  [data-rd] .rp-sugg, [data-rd] .rp-dock__t small, [data-rd] .rp-dock > .rp-menu, [data-rd] .rp-glance { display: none; }
+  [data-rd] .rp .rp-dock__t, [data-rd] .rp-dock__t { flex: 1 1 100%; }
+  [data-rd] .rp-dock > button { flex: 1 1 0; justify-content: center; }
+  [data-rr] [data-rr-steps], [data-rr] .rp-tabs { display: none; }
+  [data-rr] [data-rr-findings] { min-height: 507px; } /* round 2's three rows at 360-440 */
+  [data-rr] .rp-h h4 { min-height: 2lh; } /* the title wraps once Submit review shows in round 2 */
+}

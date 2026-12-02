@@ -680,3 +680,35 @@
   .pw__ladder button { padding-block: 7px; }
   .pw__feed { height: 400px; }
 }
+
+/* R19 · Phones keep each demo to one idea in about one screen; the full window stays on wider screens.
+   Every PRs & Issues window drops its title bar (window chrome) on phones.
+   #handoff: the entry's source crumb and file line return on wider screens, and the session feed is a little shorter;
+   the evidence chips, the composer the Ask button fills and both entries stay.
+   #explain-evidence: Explain answers a PR from its diff and comments without a checkout. The three promise lines under
+   the button return on wider screens; the answer's own "No checkout" line says the same.
+   #bulk: select entries and start one Action on each. The unticked entry and each entry's source line return on wider
+   screens; the five ticked entries keep their own outcome.
+   #merge-readiness: a failing required check is reproduced locally and fixed in a session, then Merge turns green. The
+   optional docs check, the run's note, the fix's diff and the branch line return on wider screens; the local run shows
+   its last lines. */
+@media (max-width: 720px) {
+  .ed--issues .rp-win > .rp-tb { display: none; }
+  .ho .tr-detail .tr-crumb, .ho .tr-detail .tr-sub { display: none; }
+  .ho .tr-feed { height: 270px; }
+  .ex__facts2 { display: none; }
+  .ed--issues .bk__head small, .ed--issues .bk__t small, .ed--issues .bk__r:nth-child(5) { display: none; }
+  .ed--issues .mr__reqs > li:nth-child(4), .ed--issues .mr__tbar small, .ed--issues .mr__diff, .ed--issues .mr__head .ho__ttl small { display: none; }
+  .ed--issues .mr__out { height: 124px; }
+  /* The chosen PR-watch mode's description runs to two lines, so the ladder keeps that height at every step. */
+  .pw__ladder button[aria-checked="true"] small { min-height: 2lh; }
+  /* #handoff: each entry keeps its title and tag (its source line returns on wider screens); the open entry's title
+     holds three lines for both entries, and the session header keeps its name. */
+  .ho .tr-row__w, .ho .tr-sess__h small { display: none; }
+  .ed .ho .tr-title { min-height: 3lh; }
+  /* The evidence Ask puts in the composer sits in one row you can swipe, so the composer reserves one row, not four. */
+  .ho .tr-comp__att { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .ho .tr-comp__att > .tr-att { flex: none; }
+  /* #bulk: "Try again" overlaps the row's padding instead of growing the row when "Outcome unknown" arrives. */
+  .ed--issues .bk__retry { margin-block: -3px; }
+}
