@@ -50,6 +50,8 @@ it.each([
     const retained = judge === 'retained' || repeated;
     const candidate = { variant: { serverId: 'home', artifactId: 'variant', revision: { headerVersion: 1, bodyVersion: 1 } }, frameIds: ['hero'] };
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const panelPlacement = designPlacements.find(placement => placement.id === DESIGN_PANEL_CARD_ID);
+    if (panelPlacement?.container !== 'widget') throw new Error('Expected the Design Panel widget placement');
     const declarations = manifest.contributes.actions.filter(action => Object.hasOwn(designPanelResultActions, action.id))
         .map(action => projectDaemonContributedActionDefinition(manifest, action));
     const listDeclarations = () => declarations;
@@ -87,7 +89,7 @@ it.each([
         widgetAccountScope: () => ({ serverId: 'home', accountId: 'requester' }),
         widgetInputs: createWidgetActionInputResolverV1({
             readDescriptor: async () => ({
-                sizeDeclaration: designPlacements[2].sizeDeclaration,
+                sizeDeclaration: panelPlacement.sizeDeclaration,
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
             }),
             readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
