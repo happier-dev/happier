@@ -79,12 +79,69 @@ test('every actor-skip condition refuses callers outside the admitted ref, event
     assert.equal(Boolean(evaluate(expression, inputs, needs, github(file, releaseRefs[0]))), true, `${file} requires direct actor admission`);
   }
 });
-test('GitHub release publisher requires the admitted root caller', () => {
-  const expression = workflows['publish-github-release.yml'].jobs.trusted_ref_guard.if;
-  assert.ok(expression, 'publisher must restrict its caller before running trusted-ref admission');
-  for (const ref of releaseRefs) assert.equal(evaluate(expression, {}, {}, github('release.yml', ref)), true);
-  for (const caller of ['release.yml', 'publish-github-release.yml', 'nightly.yml']) for (const ref of ['refs/heads/untrusted', 'refs/tags/dev']) assert.equal(evaluate(expression, {}, {}, github(caller, ref)), false);
-  assert.equal(evaluate(expression, {}, {}, github('nightly.yml', releaseRefs[0])), false);
+// Follow real reusable-workflow edges while preserving GitHub's original caller context.
+function descendants(root, seen = new Set()) {
+  if (seen.has(root)) return seen;
+  seen.add(root);
+  for (const job of Object.values(workflows[root]?.jobs ?? {})) {
+    if (job.uses?.startsWith('./.github/workflows/')) descendants(job.uses.split('/').at(-1), seen);
+  }
+  return seen;
+}
+test('scheduled caller chains and direct desktop dispatch retain child admission and publishing', () => {
+  const roots = ['nightly-dev.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'].filter(file => workflows[file]);
+  assert.ok(roots.includes('nightly-dev.yml'));
+  assert.ok(descendants('nightly-dev.yml').has('publish-github-release.yml'), 'nightly desktop chain reaches GitHub publisher');
+  roots.push('build-tauri.yml');
+  let evaluated = 0;
+  for (const root of roots) {
+    const event = workflows[root].on.schedule ? 'schedule' : 'workflow_dispatch';
+    if (event === 'schedule') assert.ok(workflows[root].on.schedule, `${root} is scheduled`);
+    for (const file of descendants(root)) {
+      const workflow = workflows[file];
+      if (!workflow?.jobs.release_actor_guard && file !== 'publish-github-release.yml') continue;
+      if (file === root) continue;
+      const context = github(root, releaseRefs[0], event);
+      const guard = workflow.jobs.release_actor_guard;
+      const fixtures = contexts(workflow).map(fixture => ({ ...fixture, inputs: { ...fixture.inputs, build_only: false } }));
+      const { inputs, needs } = fixtures[0];
+      if (root === 'release-build-dry-run.yml' && file === 'publish-docker.yml') {
+        const call = Object.values(workflows[root].jobs).find(job => job.uses === `./.github/workflows/${file}`);
+        assert.equal(call.with.build_only, true, 'weekly call requests the non-publishing path');
+        const buildInputs = { ...inputs, ...call.with };
+        for (const result of ['skipped', 'success', 'failure']) {
+          needs.release_actor_guard.result = result;
+          needs.trusted_ref_guard.result = result;
+          assert.equal(Boolean(evaluate(workflow.jobs.build_only.if, buildInputs, needs, context)), true, 'weekly build stays independent of publication guards');
+        }
+        evaluated++;
+        continue;
+      }
+      const refGuard = workflow.jobs.trusted_ref_guard;
+      assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
+      assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} must run control-ref guard`);
+      assert.ok(guard, `${root} -> ${file} requires actor admission`);
+      const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
+      assert.ok(actor, file);
+      assert.equal(Boolean(evaluate(guard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor job`);
+      assert.equal(Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor check`);
+      for (const [id, job] of Object.entries(workflow.jobs)) {
+        if (!job.if?.includes("needs.release_actor_guard.result == 'skipped'")) continue;
+        const fixture = fixtures.find(({ inputs, needs }) => evaluate(job.if, inputs, needs, context));
+        assert.ok(fixture, `${root} -> ${file}/${id} admits successful actor and ref guards`);
+        for (const result of ['skipped', 'success', 'failure']) {
+          fixture.needs.release_actor_guard.result = result;
+          assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success', `${root} -> ${file}/${id}: actor ${result}`);
+        }
+        evaluated++;
+      }
+      if (file === 'publish-github-release.yml') {
+        needs.release_actor_guard.result = 'success';
+        assert.equal(Boolean(evaluate(workflow.jobs.publish.if, inputs, needs, context)), true, `${root} publishes GitHub release`);
+      }
+    }
+  }
+  assert.ok(evaluated > 0);
 });
 test('OS-temp deploy regression control rejects the old trailing successful-guard requirement', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'guard-deploy-condition-'));
