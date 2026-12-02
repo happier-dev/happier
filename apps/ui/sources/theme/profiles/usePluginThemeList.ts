@@ -2,6 +2,8 @@ import * as React from 'react';
 import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { resolvePluginThemeList } from './pluginThemeCatalog';
 import type { PluginThemeListItem } from './pluginThemeCatalog';
 import type { ThemeReference } from '@happier-dev/protocol/account/settings/themeProfiles';
@@ -32,6 +34,9 @@ export function usePluginThemeList(reference?: Extract<ThemeReference, { kind: '
     const all = reference === undefined || typeof reference === 'boolean';
     const enabled = observe && reference !== false;
     const key = reference && typeof reference !== 'boolean' ? buildQualifiedPluginContributionKey({ pluginId: reference.pluginId, localId: reference.contributionId }) : null;
+    const needsCatalog = enabled && (all || (key !== null && committedScope !== null));
+    const activeScope = useActiveServerAccountScope(undefined, needsCatalog && committedScope === undefined);
+    usePluginAccountAvailabilityDemand(committedScope === undefined ? activeScope : committedScope, needsCatalog);
     const subscribeFamily = React.useCallback((listener: () => void) => all && enabled ? projection.subscribe(listener) : () => {}, [all, enabled, projection]);
     const readFamily = React.useCallback(() => all && enabled ? projection.getSnapshot().pluginUiProjection?.themesById : undefined, [all, enabled, projection]);
     const family = React.useSyncExternalStore(subscribeFamily, readFamily, readFamily);

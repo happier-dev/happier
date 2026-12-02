@@ -925,7 +925,8 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
                         originSelectionWaiters.delete(settle);
                         release();
                         resolve(null);
-                    } else if (!current.candidateFactsByPluginId.has(pluginId) || originReports.has(pluginId)) {
+                    } else if (!current.accountCensusPending
+                        && (!current.candidateFactsByPluginId.has(pluginId) || originReports.has(pluginId))) {
                         originSelectionWaiters.delete(settle);
                         resolve({ snapshot: current, release });
                     }

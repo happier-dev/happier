@@ -4,6 +4,7 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import { MOUNTED_PLUGIN_UI_SECTIONS, mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 
 import type { AppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
 import type { AppShellWidgetDeclarationRequest } from './committedPluginUiProjection';
@@ -16,6 +17,8 @@ export async function prepareAppShellWidgetDeclarations(
 ): Promise<boolean> {
     if (!areServerAccountScopesEqual(request.scope, lifetime.scope)) return false;
     const isCurrent = () => !signal.aborted && lifetime.isCurrent() && publication.getSnapshot().accountLifetime === lifetime;
+    if (!isCurrent()) return false;
+    await getSyncSingleton().ensurePluginAccountAvailability(signal);
     if (!isCurrent()) return false;
     const installed = readPluginAccountAvailability(lifetime.scope).readInstalledPlugins();
     if (installed.kind !== 'available') return false;
@@ -35,26 +38,29 @@ export async function prepareAppShellWidgetDeclarations(
             MOUNTED_PLUGIN_UI_SECTIONS.every(section => report.currentPresentationSections?.includes(section))
             || (request.pluginId !== undefined && report.mountedPresentationPluginIds?.has(request.pluginId) === true)));
     };
-    const snapshot = publication.getSnapshot();
-    const relevant = snapshot.projectionTargets.filter(({ machineId }) => machineIds.has(machineId));
-    const targets = relevant.filter(({ machineId }) =>
-        !isCovered(machineId) && snapshot.currentnessForActiveAccountByMachineId.get(machineId)?.phase !== 'retainedOffline');
-    const hasCoverage = () => relevant.some(target => isCovered(target.machineId));
-    if (!targets.length) return hasCoverage();
+    if (!machineIds.size) return false;
 
-    const sections = request.pluginId === undefined ? MOUNTED_PLUGIN_UI_SECTIONS : mountedPluginUiSections(request.pluginId);
-    const answered = await Promise.all(targets.map(async target => {
-        const input = await loadDaemonMergedProjectionInputs({ ...target, accountLifetime: lifetime, sections, signal });
-        return input?.pluginProjectionV2 ? target.machineId : null;
-    }));
-    if (!isCurrent()) return false;
-
-    // A successful cache answer attaches the passive AppShell reader. Wait for
-    // its answer to be published before exposing the admitted widget catalogue.
     const settlement = createPluginConnectionSettlement();
     const unsubscribe = publication.subscribe(settlement.notify, 'committed');
     const retirement = lifetime.onRetire(settlement.notify);
     try {
+        // The Availability answer can supply targets that were absent before the first census.
+        await settlement.wait({ signal, isCurrent, isPending: () => publication.getSnapshot().accountCensusPending });
+        if (!isCurrent()) return false;
+        const relevant = publication.getSnapshot().projectionTargets.filter(({ machineId }) => machineIds.has(machineId));
+        const targets = relevant.filter(({ machineId }) =>
+            !isCovered(machineId) && publication.getSnapshot().currentnessForActiveAccountByMachineId.get(machineId)?.phase !== 'retainedOffline');
+        const hasCoverage = () => relevant.some(target => isCovered(target.machineId));
+        if (!targets.length) return hasCoverage();
+
+        const sections = request.pluginId === undefined ? MOUNTED_PLUGIN_UI_SECTIONS : mountedPluginUiSections(request.pluginId);
+        const answered = await Promise.all(targets.map(async target => {
+            const input = await loadDaemonMergedProjectionInputs({ ...target, accountLifetime: lifetime, sections, signal });
+            return input?.pluginProjectionV2 ? target.machineId : null;
+        }));
+        if (!isCurrent()) return false;
+
+        // The passive AppShell reader must publish the answer before the catalogue can use it.
         await settlement.wait({ signal, isCurrent, isPending: () => {
             const snapshot = publication.getSnapshot();
             return answered.some(id => {

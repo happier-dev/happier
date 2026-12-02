@@ -121,7 +121,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
 }>) {
     const presented = useLayoutPresentationActive();
     const active = params.enabled && presented;
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier(params.pluginId);
+    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier(params.pluginId, active);
     const checkout = params.surfaceTarget?.kind === 'project' ? params.surfaceTarget.checkout : undefined;
     const projectMachineId = checkout?.machineId;
     const projectServerIdentityId = checkout ? resolvePortableServerIdentityForRoutingId(checkout.serverId) : null;

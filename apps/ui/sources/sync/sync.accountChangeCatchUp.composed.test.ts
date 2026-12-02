@@ -830,19 +830,19 @@ describe('sync AccountChange catch-up projection', () => {
         try {
             // Observe an actual failed attempt, not an HTTP read that is
             // intentionally still pending under its existing recovery policy.
-            await expect(queue.invalidateAndAwait({ settleOnFirstAttempt: true })).rejects.toBeInstanceOf(Error);
+            await expect(syncRuntime!.ensurePluginAccountAvailability()).rejects.toBeInstanceOf(Error);
             await vi.waitFor(() => expect(settled).toEqual({ kind: 'unavailable', code: failureCode }));
             expect(reader.readCurrentAccountExecution(AVAILABILITY_PLUGIN_ID)).toMatchObject({
                 kind: 'unavailable', code: failureCode,
             });
             expect(fetchBytes).not.toHaveBeenCalled();
             malformed = false;
-            await queue.invalidateAndAwait();
+            await syncRuntime!.ensurePluginAccountAvailability();
             expect(reader.readMaterializations()).toMatchObject({ kind: 'available', availabilityCursor: 9 });
             expect(reader.readCurrentAccountExecution(AVAILABILITY_PLUGIN_ID)).not.toMatchObject({ code: failureCode });
             // A failed refresh is not a withdrawal of already confirmed facts.
             malformed = true;
-            await queue.invalidateAndAwait({ settleOnFirstAttempt: true }).catch(() => undefined);
+            await expect(syncRuntime!.refreshPluginAccountAvailability()).rejects.toBeInstanceOf(Error);
             expect(reader.readMaterializations()).toMatchObject({ kind: 'available', availabilityCursor: 9 });
             expect(reader.readCurrentAccountExecution(AVAILABILITY_PLUGIN_ID)).not.toMatchObject({ code: failureCode });
             expect(fetchBytes).not.toHaveBeenCalled();
@@ -3508,6 +3508,7 @@ describe('sync AccountChange catch-up projection', () => {
     it('projects one V3 AccountChange catch-up page through the existing Data, Settings, and Availability owners', async () => {
         const availabilityRefresh = createDeferred<void>();
         let dataReadCount = 0;
+        let holdAvailability = false;
         domainHttp.mockImplementation(async ({ url }: { url: string }) => {
             const path = new URL(url).pathname;
             if (path === '/v1/features') {
@@ -3528,10 +3529,12 @@ describe('sync AccountChange catch-up projection', () => {
                 );
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (!holdAvailability) return jsonResponse({ availabilityCursor: 0, inventoryComplete: true, snapshots: [] });
                 await availabilityRefresh.promise;
                 return availabilityMaterializationsResponse();
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                if (!holdAvailability) return jsonResponse({ availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [] });
                 // A named Availability change reads only that plugin's intent (an exact named read).
                 return availabilityIntentDiscoveryResponse();
             }
@@ -3607,6 +3610,9 @@ describe('sync AccountChange catch-up projection', () => {
         } = await import('./api/account/apiAccountEncryptionMode');
         await restoreTestAccount({ mountAuth: true });
         const { sync } = await import('./sync');
+        await sync.ensurePluginAccountAvailability();
+        const callsAfterAvailabilityCensus = domainHttp.mock.calls.length;
+        holdAvailability = true;
         const syncHarness = sync as unknown as SyncAccountChangeCatchUpHarness;
         const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
         const cursorScope = syncHarness.getChangesCursorScope();
@@ -3712,11 +3718,11 @@ describe('sync AccountChange catch-up projection', () => {
             rows: [{ fields: { title: 'after AccountChange' } }],
         });
         // The named change is read row-level: X's materializations and exact intent only, no census.
-        const intentReadBodies = domainHttp.mock.calls.flatMap(([params]) => new URL(params.url).pathname
+        const intentReadBodies = domainHttp.mock.calls.slice(callsAfterAvailabilityCensus).flatMap(([params]) => new URL(params.url).pathname
             === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'] ? [JSON.parse(String(params.init?.body))] : []);
         expect(domainHttp.mock.calls.map(([params]) => new URL(params.url).pathname)).toContain(
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']);
-        expect(intentReadBodies).toEqual([{ pluginIds: [AVAILABILITY_PLUGIN_ID] }]);
+        expect(intentReadBodies).toEqual([{ pluginIds: [AVAILABILITY_PLUGIN_ID], omitDeclarations: true }]);
 
         accountEncryptionModeInvalidation();
         settingsWatch.dispose();
@@ -3779,6 +3785,8 @@ describe('sync AccountChange catch-up projection', () => {
             entityId: `pluginDomain/${AVAILABILITY_PLUGIN_ID}/availability`, changedAt: cursor,
             hint: { pluginDomain: 'availability', pluginId: AVAILABILITY_PLUGIN_ID } }], nextCursor: String(cursor) });
         changesResponse.mockResolvedValueOnce(changePage(1)).mockResolvedValueOnce(changePage(2));
+        const { useActivePluginAccountAvailabilityReader } = await import('./domains/plugins/availability/projection');
+        const mounted = await renderHook(() => useActivePluginAccountAvailabilityReader(AVAILABILITY_PLUGIN_ID));
         try {
             await harness.handleUpdate(accountChangeWake('availability-first'));
             await firstReadStarted.promise;
@@ -3802,6 +3810,7 @@ describe('sync AccountChange catch-up projection', () => {
                 : { kind: 'available', artifact: { releaseVersion: '2.0.0', digest: `sha256:${'b'.repeat(64)}` } });
         } finally {
             releaseFirstRead.resolve();
+            await mounted.unmount();
             harness.disconnectServer();
         }
     });

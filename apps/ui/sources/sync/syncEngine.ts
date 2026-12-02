@@ -1629,7 +1629,7 @@ class Sync {
     private automationDefinitionTraversalToken: number | null = null;
     private automationRunTraversalTokensByAutomationId = new Map<string, number>();
     private accountPetsSync: ViewDemandSync;
-    private pluginAvailabilitySync: InvalidateSync;
+    private pluginAvailabilitySync: ViewDemandSync;
     private readonly pluginAvailabilityProjectionHydrator =
         createActivePluginAccountAvailabilityProjectionHydrator();
     private activityAccumulator: ActivityUpdateAccumulator;
@@ -1943,10 +1943,10 @@ class Sync {
             this.todosSync = new ViewDemandSync(this.fetchTodos, { pause, backoff, shouldRetry });
             this.automationsSync = new InvalidateSync(this.fetchAutomations, { pause, backoff, shouldRetry });
             this.accountPetsSync = new ViewDemandSync(this.fetchAccountPets, { pause, backoff, shouldRetry });
-            this.pluginAvailabilitySync = new InvalidateSync(
-                () => refreshPluginAccountAvailabilityProjection(this.pluginAvailabilityProjectionHydrator),
-                { pause, backoff, shouldRetry },
-            );
+            this.pluginAvailabilitySync = new ViewDemandSync(async () => {
+                if (!await this.awaitBootstrapForegroundAcquisition() || !this.pluginAvailabilitySync.hasDemand()) return;
+                await refreshPluginAccountAvailabilityProjection(this.pluginAvailabilityProjectionHydrator, true);
+            }, { pause, backoff, shouldRetry });
 
             this.activityAccumulator = new ActivityUpdateAccumulator(
                 this.flushActivityUpdates.bind(this),
@@ -4804,11 +4804,22 @@ class Sync {
         });
     };
 
+    /** A mounted presenter borrows the Account's complete report while it uses it. */
+    public acquirePluginAccountAvailability = (lifetime: ServerAccountScopeLifetime): (() => void) | undefined => {
+        if (!lifetime.isCurrent()) return;
+        const release = this.pluginAvailabilitySync.acquire();
+        const retirement = lifetime.onRetire(release);
+        return () => { retirement.dispose(); release(); };
+    };
+
+    /** Imperative consumers borrow the same read without invalidating a current report. */
+    public ensurePluginAccountAvailability = (signal?: AbortSignal): Promise<void> => this.pluginAvailabilitySync.read(signal);
+
     /** Join the existing Availability queue after an authenticated declaration claim. */
     public refreshPluginAccountAvailability = async (pluginIds?: readonly string[]): Promise<void> => {
-        if (pluginIds) this.pluginAvailabilityProjectionHydrator.requestPlugins(pluginIds);
-        else this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
-        await this.pluginAvailabilitySync.invalidateAndAwait({ settleOnFirstAttempt: true });
+        if (pluginIds === undefined) this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
+        else this.pluginAvailabilityProjectionHydrator.requestPlugins(pluginIds);
+        await this.pluginAvailabilitySync.read();
     };
 
     /** Content-addressed declaration bodies a consumer demands; the projection keeps identities only. */
@@ -9169,8 +9180,7 @@ class Sync {
               this.selectArtifactRefresh(undefined, 'load');
               inventories.push(this.artifactsSync);
           }
-          this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
-          inventories.push(this.pluginAvailabilitySync);
+          if (this.pluginAvailabilitySync.hasDemand()) inventories.push(this.pluginAvailabilitySync);
           for (const syncUnit of inventories) syncUnit.invalidateCoalesced();
           // Envelope repair is independent of the first Session snapshot. If Settings
           // failed its first attempt, let repair proceed while Settings retries.
@@ -9242,7 +9252,9 @@ class Sync {
               [
                   () => invalidateBounded(this.sessionsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   () => invalidateBounded(this.machinesSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
-                  () => invalidateBounded(this.pluginAvailabilitySync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
+                  () => this.pluginAvailabilitySync.hasDemand()
+                      ? invalidateBounded(this.pluginAvailabilitySync, this.syncTuning.invalidateSyncAwaitTimeoutMs)
+                      : Promise.resolve({ status: 'completed' } as const),
                   async () => {
                       if (!isCurrent()) return { status: 'stopped' } as const;
                       const projects = await this.refreshProjectAccountRows(opts.signal, { fresh: true });
@@ -14445,7 +14457,7 @@ class Sync {
                             }
                             publishActiveScopedPluginSettingsChanges(changes);
                             const changedAvailabilityPluginIds = this.pluginAvailabilityProjectionHydrator.invalidate(changes);
-                            if (changedAvailabilityPluginIds.length > 0) {
+                            if (changedAvailabilityPluginIds.length > 0 && this.pluginAvailabilitySync.hasDemand()) {
                                 // AccountChange is a freshness observation, not
                                 // withdrawal authority. Retain confirmed facts
                                 // until each named plugin read replaces them.

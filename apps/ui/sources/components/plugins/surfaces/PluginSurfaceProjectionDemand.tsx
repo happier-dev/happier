@@ -32,10 +32,14 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     presents?: 'selectedOrigin' | 'allInstallations';
     /** The sections the surface actually presents. */
     sections?: readonly string[];
+    /** Optional data may use already available reports while its configuration is closed. */
+    observeInventoryOnly?: boolean;
 }>): React.ReactElement {
     const active = useLayoutPresentationActive();
     const presented = props.enabled !== false && active;
-    const availability = usePluginAccountAvailabilityReader(props.accountScope, props.pluginId, { enabled: presented });
+    const availability = usePluginAccountAvailabilityReader(props.accountScope, props.pluginId, {
+        enabled: presented, observeOnly: props.observeInventoryOnly === true,
+    });
     const installed = presented ? availability?.readInstalledPlugins() : null;
     const selectedOrigin = props.pluginId !== undefined && props.presents !== 'allInstallations';
     // A surface presenting registry sources reads every Machine the registry wait is on, also one no installation names.

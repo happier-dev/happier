@@ -23,10 +23,10 @@ export class ViewDemandSync extends InvalidateSync {
     }
 
     /** An explicit operation borrows the same demand and queue as a view. */
-    async read(): Promise<void> {
+    async read(signal?: AbortSignal): Promise<void> {
         const consumer = Symbol();
         this.consumers.add(consumer);
-        try { await this.invalidateAndAwait({ settleOnFirstAttempt: true }); }
+        try { await this.invalidateAndAwait({ settleOnFirstAttempt: true, signal }); }
         finally { this.consumers.delete(consumer); }
     }
 }

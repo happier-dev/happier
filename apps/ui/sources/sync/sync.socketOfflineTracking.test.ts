@@ -1226,6 +1226,7 @@ describe('sync socket offline tracking', () => {
     expect(storage.getState().isDataReady).toBe(true);
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('The real fixture Account was not admitted');
+    await sync.ensurePluginAccountAvailability();
     expect(readPluginAccountAvailability(lifetime.scope).readMaterializations()).toMatchObject({
       kind: 'available', availabilityCursor: 0,
     });
@@ -1249,8 +1250,7 @@ describe('sync socket offline tracking', () => {
 
   it('keeps a connected Home reachable when a Plugin Availability read fails', async () => {
     emitSocketStatus('connected');
-    const availabilityQueue = Reflect.get(sync, 'pluginAvailabilitySync') as InvalidateSync;
-    await availabilityQueue.awaitQueue({ timeoutMs: loadSyncTuning().invalidateSyncAwaitTimeoutMs });
+    await sync.ensurePluginAccountAvailability();
     expect(storage.getState().syncError).toBeNull();
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('The real fixture Account was not admitted');
@@ -1258,8 +1258,7 @@ describe('sync socket offline tracking', () => {
     // open socket read "Can't reach This Home" with no request or retry until the user pressed Retry.
     availabilityResponseOverride.current = () => Response.json({ unexpected: true });
     try {
-      availabilityQueue.invalidate();
-      await availabilityQueue.awaitQueue({ timeoutMs: loadSyncTuning().invalidateSyncAwaitTimeoutMs });
+      await expect(sync.refreshPluginAccountAvailability()).rejects.toBeInstanceOf(Error);
     } finally {
       availabilityResponseOverride.current = null;
     }

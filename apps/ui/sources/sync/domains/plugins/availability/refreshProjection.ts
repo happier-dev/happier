@@ -10,9 +10,10 @@ import { isPluginAvailabilityResponseFailure } from './responseFailure';
 /** One Sync attempt publishes readiness and preserves the owner's retry classification. */
 export async function refreshPluginAccountAvailabilityProjection(
     hydrator: ActivePluginAccountAvailabilityProjectionHydrator,
+    onlyPending = false,
 ): Promise<void> {
     try {
-        const projection = await hydrator.refresh({ canMergePlugins: canMergePluginAccountAvailabilityRows });
+        const projection = await hydrator.refresh({ canMergePlugins: canMergePluginAccountAvailabilityRows, onlyPending });
         if (projection?.pluginIds && !canMergePluginAccountAvailabilityRows(projection.scope)) {
             // The held projection changed while the row-level read was in
             // flight; the Sync owner's retry reads the whole inventory.

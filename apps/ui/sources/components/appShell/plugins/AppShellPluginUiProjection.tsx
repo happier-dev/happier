@@ -52,8 +52,11 @@ import {
 import {
     readPluginAccountAvailability,
     useActivePluginAccountUiProjectionInputs,
+    usePluginAccountAvailabilityDemand,
     useActivePluginAccountAvailabilityReleaseClassifier,
 } from '@/sync/domains/plugins/availability/projection';
+import { sync } from '@/sync/sync';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { getPluginExecutionOriginCandidateOrigin, isPluginMachineExecutionOriginCandidateSelectable } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import {
@@ -441,10 +444,15 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
         // The publication owner replaces the incumbent binding atomically.
         // Withdrawing it before replacement would notify readers twice.
         const publication = props.publication;
+        const acquireOrigin = publication?.acquireExecutionOriginDemand;
         committedProjectionCleanup.current = publishCommittedAppShellPluginUiProjection(read, readCandidates,
             publication ? listener => publication.subscribe(listener, 'committed') : undefined, translationRuntime,
             providerId => valueRef.current.getVoiceProviderActivation?.(providerId) ?? null, readRegistrySourcesPending,
-            publication?.acquireExecutionOriginDemand, readExecutionOriginSelectionPending, readDeclarationsPending,
+            acquireOrigin && lifetime ? pluginId => {
+                const releaseOrigin = acquireOrigin(pluginId);
+                const releaseAvailability = sync?.acquirePluginAccountAvailability?.(lifetime);
+                return () => { releaseOrigin(); releaseAvailability?.(); };
+            } : undefined, readExecutionOriginSelectionPending, readDeclarationsPending,
             createAppShellClientActionAdmissionSource(valueSubscription),
             publication && lifetime ? (request, signal) => prepareAppShellWidgetDeclarations(publication, lifetime, request, signal) : undefined);
     }, [lifetime, props.publication, standaloneProjection, standalonePhase, standaloneDeclarationReady, standaloneCandidates, standaloneSkills, translationRuntime, valueSubscription]);
@@ -625,6 +633,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }, [voiceProviderIds]);
     const voiceProjectionDemand = (selectedVoiceProviderId !== null && parseQualifiedPluginContributionKey(selectedVoiceProviderId) !== null)
         || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
+    usePluginAccountAvailabilityDemand(accountLifetime?.scope ?? null, voiceProjectionDemand);
     // Settings can also acquire the same catalog. Keep the Shell's wider
     // presentation observer passive and share Machine currentness and bytes.
     const scopedVoiceCurrentness = usePluginUiProjectionCurrentness({
@@ -802,11 +811,21 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         ? settledClientExecutableActivation.state
         : ESTABLISHING_CLIENT_EXECUTABLE_ACTIVATION;
     const prepareExecutionOrigin = React.useCallback(async (pluginId: string) => {
-        if (!accountLifetime) return null;
-        const prepared = await projectionPublication.prepareExecutionOriginSelection(pluginId, accountLifetime);
-        if (!prepared) return null;
-        return { placements: prepared.snapshot.destinationSurfacePlacements, settingsPages: prepared.snapshot.settingsPages,
-            release: prepared.release };
+        if (!accountLifetime?.isCurrent()) return null;
+        const releaseAvailability = sync?.acquirePluginAccountAvailability?.(accountLifetime);
+        try {
+            if (projectionPublication.getSnapshot().accountCensusPending) {
+                await sync?.ensurePluginAccountAvailability?.();
+                if (!accountLifetime.isCurrent()
+                    || !readPluginAccountAvailability(accountLifetime.scope).readUiProjectionInputs()) return null;
+            }
+            const prepared = await projectionPublication.prepareExecutionOriginSelection(pluginId, accountLifetime);
+            if (!prepared) return null;
+            return { placements: prepared.snapshot.destinationSurfacePlacements, settingsPages: prepared.snapshot.settingsPages,
+                release: prepared.release };
+        } finally {
+            releaseAvailability?.();
+        }
     }, [accountLifetime, projectionPublication]);
     const appNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: pluginUiProjection,
@@ -1112,6 +1131,8 @@ export function useAppShellMachinePresentationCoverage(
     sections: readonly AppShellPresentationSection[],
 ): 'pending' | 'complete' | 'partial' {
     const publication = React.useContext(MachineProjectionPublicationContext);
+    const presented = useLayoutPresentationActive();
+    usePluginAccountAvailabilityDemand(lifetime?.scope ?? null, presented && publication !== null);
     const subscribe = React.useCallback((listener: () => void) =>
         publication?.subscribe(listener, 'committed') ?? noProjectionSubscription(),
     [publication]);
@@ -1169,10 +1190,13 @@ export type AppShellPluginUiPageProjection =
     PluginUiProjectionCurrentness & Pick<AppShellPluginUiProjectionValue, 'hasEstablishingMembers'>;
 
 export function useAppShellPluginUiPageProjection(): AppShellPluginUiPageProjection {
-    return useAppShellPluginUiProjection(value => ({
+    const projection = useAppShellPluginUiProjection(value => ({
         ...selectAppShellPluginUiProjectionCurrentness(value),
         ...(value.hasEstablishingMembers !== undefined ? { hasEstablishingMembers: value.hasEstablishingMembers } : {}),
     }));
+    const presented = useLayoutPresentationActive();
+    usePluginAccountAvailabilityDemand(projection.accountLifetime?.scope ?? null, presented);
+    return projection;
 }
 
 const selectAppShellPluginUiProjectionModel = (value: AppShellPluginUiProjectionValue) => value.pluginUiProjection;

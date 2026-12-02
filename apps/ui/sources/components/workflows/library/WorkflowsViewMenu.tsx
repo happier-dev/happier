@@ -12,6 +12,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
 
 import type { RowDetailChoice } from './workflowLibraryCells';
+import { WorkflowListExtensionDemand } from './WorkflowListExtensionDemand';
 
 type CollectionLines = 1 | 2 | 3;
 const LINES: readonly CollectionLines[] = [1, 2, 3];
@@ -69,16 +70,19 @@ export function WorkflowsViewRowDetails(
   }>,
 ): React.ReactElement {
   return (
-    <ActionListSection
-      title={t('workflows.destination.display.rowDetails')}
-      actions={props.choices.map((detail) => ({
-        id: detail.id,
-        testID: `${props.testIDPrefix}:${detail.id}`,
-        label: detail.title,
-        checked: detail.on,
-        onPress: () => props.onChange(detail.id, !detail.on),
-      }))}
-    />
+    <>
+      <WorkflowListExtensionDemand />
+      <ActionListSection
+        title={t('workflows.destination.display.rowDetails')}
+        actions={props.choices.map((detail) => ({
+          id: detail.id,
+          testID: `${props.testIDPrefix}:${detail.id}`,
+          label: detail.title,
+          checked: detail.on,
+          onPress: () => props.onChange(detail.id, !detail.on),
+        }))}
+      />
+    </>
   );
 }
 
@@ -200,6 +204,7 @@ export function WorkflowsViewSheetBody<Group extends string>(props: Readonly<{
     const lineTabs = React.useMemo(() => LINES.map(lines => ({ id: String(lines), label: String(lines) })), []);
     // A configuration sheet takes the page anatomy: its section labels stand on the cards' edge (acceptance item 5).
     return <ItemList presentation="page">
+        {rows ? <WorkflowListExtensionDemand /> : null}
         <ItemGroup>
             <Item testID={`${props.testIDPrefix}:filters`} title={t('sessionsList.filterButton')} showChevron onPress={props.onFilters} />
         </ItemGroup>

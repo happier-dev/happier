@@ -16,7 +16,8 @@ import {
     areServerAccountScopesEqual,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { sync } from '@/sync/sync';
 import {
     forgetPluginUiProjectionAdmissionSnapshots,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
@@ -190,17 +191,18 @@ export function retirePluginAccountAvailabilityProjection(pluginIds: readonly st
  * accidentally pass a local server id or machine choice into currentness.
  */
 export function useActivePluginAccountAvailabilityReader(pluginId?: string,
-    options?: Readonly<{ enabled?: boolean }>): PluginAccountAvailabilityReader | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountAvailabilityReader | null {
     return usePluginAccountAvailabilityReader(undefined, pluginId, options);
 }
 
 /** Explicit readers retain native scope-mismatch admission instead of borrowing the focused Account. */
 export function usePluginAccountAvailabilityReader(requestedScope: ServerAccountScope | null | undefined, pluginId?: string,
-    options?: Readonly<{ enabled?: boolean }>): PluginAccountAvailabilityReader | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountAvailabilityReader | null {
     const activeScope = useActiveServerAccountScope();
     const scope = requestedScope === undefined ? activeScope : requestedScope;
     const readSnapshot = React.useCallback(() => readerStore.getObservationSnapshot(pluginId), [pluginId]);
     const enabled = options?.enabled !== false;
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!enabled) return noAvailabilitySubscription();
         if (scope && pluginId !== undefined) {
@@ -234,14 +236,24 @@ function useAvailabilityScopeRetirement(accountId: string | null, serverId: stri
     }, [accountId, serverId]);
 }
 
+/** Only a presented reader of the active Account starts its existing Availability queue. */
+export function usePluginAccountAvailabilityDemand(scope: ServerAccountScope | null, enabled: boolean): void {
+    const lifetime = useActiveServerAccountScopeLifetime(enabled && scope !== null);
+    const matchesScope = scope !== null && lifetime !== null && areServerAccountScopesEqual(scope, lifetime.scope);
+    React.useEffect(() => {
+        if (matchesScope && lifetime?.isCurrent()) return sync?.acquirePluginAccountAvailability?.(lifetime);
+    }, [lifetime, matchesScope]);
+}
+
 /** Descriptive App/UI consumers do not subscribe to transport observation revisions. */
 export function useActivePluginAccountUiProjectionInputs(): PluginAccountUiProjectionInputs | null {
     const scope = useActiveServerAccountScope();
-    return usePluginAccountUiProjectionInputs(scope);
+    return usePluginAccountUiProjectionInputs(scope, { observeOnly: true });
 }
 
 /** Installation membership for index presentation, independent of Machine and cursor observations. */
 export function usePluginAccountInstallationCensus(scope: ServerAccountScope | null, enabled: boolean) {
+    usePluginAccountAvailabilityDemand(scope, enabled);
     const read = useShallow(React.useCallback((): readonly [boolean, ...string[]] | null => {
         if (!scope) return null;
         const installed = readPluginAccountAvailability(scope).readInstalledPlugins();
@@ -266,6 +278,7 @@ export function usePluginSettingsAvailability(
     enabled: boolean,
 ) {
     const activeScope = useActiveServerAccountScope();
+    usePluginAccountAvailabilityDemand(activeScope, enabled);
     const read = useShallow(React.useCallback((): readonly [
         Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
         ...(boolean | null)[],
@@ -282,8 +295,9 @@ export function usePluginSettingsAvailability(
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
 export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
-    options?: Readonly<{ enabled?: boolean }>): PluginAccountUiProjectionInputs | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountUiProjectionInputs | null {
     const enabled = options?.enabled !== false;
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true);
     useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
     const readSnapshot = React.useCallback(() => enabled && scope
         ? readPluginAccountAvailability(scope).readUiProjectionInputs() : null, [enabled, scope]);
@@ -297,10 +311,10 @@ export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | n
  * Account projection is an explicit fail-closed release result, not a local
  * version or source fallback.
  */
-export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: string): (
+export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: string, enabled = true): (
     materialization: PluginMachineMaterializationV1,
 ) => PluginAccountAvailabilityReleaseClassificationV1 {
-    const reader = useActivePluginAccountAvailabilityReader(pluginId);
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled });
     return reader?.classifyRelease ?? classifyUnavailablePluginRelease;
 }
 

@@ -361,9 +361,9 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     observeOriginsOnly?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
-    const reader = useActivePluginAccountAvailabilityReader(params.pluginId);
-    const availabilityRevision = reader?.getObservationSnapshot(params.pluginId) ?? null;
     const enabled = params.enabled !== false;
+    const reader = useActivePluginAccountAvailabilityReader(params.pluginId, { enabled });
+    const availabilityRevision = reader?.getObservationSnapshot(params.pluginId) ?? null;
     const materializationAdmission = React.useMemo(
         () => enabled ? reader?.readMaterializations() ?? null : null,
         [enabled, reader, availabilityRevision],

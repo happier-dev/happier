@@ -61,6 +61,7 @@ import { readCollectionPluginDetails, useCollectionListExtensions } from '@/comp
 import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, readWorkflowRowStrip, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowRowDetailChoices,
     WorkflowLibraryStateWord, readWorkflowLibraryLineTrigger, type WorkflowLibraryRowFacts } from './workflowLibraryCells';
 import { WorkflowMarks } from '../presentation/WorkflowMarks';
+import { WorkflowListExtensionDemand, WORKFLOWS_COLLECTION_ID } from './WorkflowListExtensionDemand';
 import { WorkflowsViewGroupBy, WorkflowsViewNewSection, WorkflowsViewRowDetails } from './WorkflowsViewMenu';
 import { WorkflowsLibraryHeaderActions } from './WorkflowsLibraryHeaderActions';
 import { workflowLibraryProjectAxis } from './workflowLibraryProjectGroups';
@@ -108,7 +109,6 @@ const LIBRARY_MIN_WIDTH_PX = 320;
 const WORKFLOW_CARD_MIN_WIDTH_PX = 360;
 /** Cards lay out the built-ins too: the toolbar's one Table | Cards switch reaches every list on the page. */
 const BUILTIN_CARDS = { minCardWidth: WORKFLOW_CARD_MIN_WIDTH_PX } as const;
-const WORKFLOWS_COLLECTION_ID = 'workflows.library';
 
 type LibraryRowCommands = Readonly<{
     deleting: ReadonlySet<string>;
@@ -480,7 +480,7 @@ function WorkflowsHomeSpaceHeaderBand(props: Readonly<{
                     columns={props.menuColumns}
                     fittedIds={props.fittedColumns}
                     label={t('workflows.destination.columns.view')}
-                    beforeColumns={props.groupOptions}
+                    beforeColumns={<><WorkflowListExtensionDemand />{props.groupOptions}</>}
                     afterColumns={props.newSectionOption}
                 /> : <CollectionColumnsMenuTrigger testID="workflows-home:view" trigger="labelled" label={t('workflows.destination.columns.view')}>
                     {props.groupOptions}

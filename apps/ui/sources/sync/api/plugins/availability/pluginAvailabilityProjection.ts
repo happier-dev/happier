@@ -82,6 +82,7 @@ export type ActivePluginAccountAvailabilityProjectionHydrator = Readonly<{
      */
     refresh: (options?: Readonly<{
         canMergePlugins?: (scope: ServerAccountScope) => boolean;
+        onlyPending?: boolean;
     }>) => Promise<ActivePluginAccountAvailabilityRefresh | null>;
     /**
      * Content-addressed release-less declaration bodies for the named digests,
@@ -366,10 +367,13 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
 
     const refresh = async (options?: Readonly<{
         canMergePlugins?: (scope: ServerAccountScope) => boolean;
+        onlyPending?: boolean;
     }>): Promise<ActivePluginAccountAvailabilityRefresh | null> => {
         const lifetime = dependencies.captureLifetime();
         if (!lifetime || !lifetime.isCurrent()) return null;
         ensureScope(lifetime.scope);
+        if (options?.onlyPending && fullRefreshesSatisfied >= fullRefreshRequests && pendingPluginIds.size === 0
+            && materializationsForIntentRetry === null && options.canMergePlugins?.(lifetime.scope)) return null;
         const serverSnapshot = dependencies.getServerSnapshot();
         if (serverSnapshot.serverId !== lifetime.scope.serverId) return null;
         const epoch = ++requestEpoch;

@@ -27,6 +27,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { WORK_STATUS_PILL_VARIANT } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { t, usePreferredLanguage } from '@/text';
+import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './WorkflowListExtensionDemand';
 import { WorkflowRunsViewGroupBy } from './WorkflowsViewMenu';
 import { resolveWorkflowRunRowDetails } from './workflowLibraryCells';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
@@ -269,7 +270,7 @@ export function WorkflowRunsPage(props: Readonly<{
     columns={menuColumns}
     fittedIds={fittedColumns}
     label={t('workflows.destination.columns.view')}
-    beforeColumns={<WorkflowRunsViewGroupBy groupBy={model.display.groupBy} onGroupBy={model.display.setGroupBy} testID="workflow-runs:view" />}
+    beforeColumns={<><WorkflowListExtensionDemand /><WorkflowRunsViewGroupBy groupBy={model.display.groupBy} onGroupBy={model.display.setGroupBy} testID="workflow-runs:view" /></>}
   /> : null;
   return (
     <View style={styles.frame}>
@@ -306,7 +307,6 @@ export function WorkflowRunsPage(props: Readonly<{
 }
 
 /** The Runs table's one stable Collection id: its Columns choice is kept under it. */
-const WORKFLOW_RUNS_COLLECTION_ID = 'workflows.runs';
 
 /** The narrowest readable run row at normal text size (the library page's own floor). */
 const RUNS_MIN_WIDTH_PX = 320;
