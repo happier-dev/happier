@@ -231,6 +231,7 @@ export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGue
 export type RemoteFirstPartyPayloadInstallDeps = Readonly<{
   resolveRemoteReleaseTarget: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>;
   runRemoteText: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['runRemoteText']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['runRemoteText']>;
+  cleanupRemoteText?: (command: string) => Promise<RemoteFirstPartyCommandResult>;
   copyLocalDirectoryToRemote: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['copyLocalDirectoryToRemote']>[0], 'ssh' | 'knownHostsMode'>) => Promise<void>;
   transferHomeArchive?: (params: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array>; signal?: AbortSignal }>) => Promise<void>;
   preparePayload?: RemoteFirstPartyInstallDeps['preparePayload'];
@@ -274,6 +275,7 @@ export async function installRemoteFirstPartyComponentPayload(
   requireHomePayload?: boolean;
   guestCli?: GuestCliIdentityV1;
   homeUrl?: string;
+  preferGuestHomeArchiveDownload?: boolean;
   signal?: AbortSignal;
   onPhase?(phase: 'prepare' | 'archive' | 'transfer' | 'promote'): void;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
@@ -313,6 +315,8 @@ export async function installRemoteFirstPartyComponentPayload(
     return await installManagedGuestCliViaRemoteDownload({ homeUrl: cliHomeUrl, channel, ...target,
       guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal,
       cacheHomeArchive: !!resolvedDeps.transferHomeArchive,
+      preferGuestHomeArchiveDownload: params.preferGuestHomeArchiveDownload,
+      cleanupRemoteText: resolvedDeps.cleanupRemoteText,
       onPromote: () => params.onPhase?.('promote'),
       onPromotionBranch: params.onPromotionBranch,
       transferArchive: async ({ path, chunks }) => {

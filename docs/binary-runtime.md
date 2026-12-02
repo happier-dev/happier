@@ -341,9 +341,12 @@ cross-build or public fallback is introduced. Home captures its own descriptor i
 existing Create admission. Update/Retry receives a new Home-owned snapshot through
 its admitted root or the existing authenticated Account context response; requester
 descriptors never choose the retained archive. The installer verifies the pinned
-archive digest before extraction or execution. For managed enrollment, the invoking
-app or controller fetches the admitted Home archive and delivers it over the existing
-native file or SSH transport. A cold Session or workspace target with an admitted
+archive digest before extraction or execution. For native managed enrollment without
+a byte channel, the guest can fetch a reachable, credential-free HTTPS archive
+from the admitted Home directly into private staging. If the guest cannot resolve
+or connect to Home, or has no curl, the controller fetches the same admitted archive
+and delivers it over the existing native file transport. SSH and plain HTTP Home
+URLs use controller delivery. A cold Session or workspace target with an admitted
 byte channel streams the gzip archive directly into private staging. Its install
 root retains one compressed archive for digest-verified reuse. The guest verifies
 the admitted SHA-256 before extraction under the install root. A fresh POSIX
@@ -351,9 +354,8 @@ managed guest with a finalized CLI payload publishes the version with a
 same-filesystem rename and writes the standard release markers and command links
 without starting the installer CLI. Existing installations and payloads without
 the finalized CLI manifest use `self __install-payload`.
-The guest needs no HTTP downloader and receives no
-controller-local Home URL for installation; its Home profile still consumes the
-existing remote-carrier decision. Copied Add Machine commands for
+The guest's Home profile still consumes the existing remote-carrier decision.
+Copied Add Machine commands for
 This machine and Another machine capture the same server-supplied pins and use
 the same download, verification and promotion owner before running personal setup.
 Only exported Linux/macOS targets are offered; an unavailable target never falls

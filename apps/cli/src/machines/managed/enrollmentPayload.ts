@@ -4,6 +4,7 @@ import { Readable, type Duplex } from 'node:stream';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskExecutionError, type ManagedNativePayloadInstallation } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
+import { logger } from '@/ui/logger';
 import { writeManagedChannelFile } from './channelFileDelivery';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 
@@ -15,6 +16,7 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
   const openChannel = input.openChannel;
   return await installRemoteFirstPartyComponentPayload({
     requireHomePayload: true,
+    preferGuestHomeArchiveDownload: !openChannel,
     homeUrl: input.homeUrl,
     guestCli: input.guestCli,
     componentId: 'happier-cli', channel, signal, onPhase: input.onPhase, onPromotionBranch: input.onPromotionBranch,
@@ -26,6 +28,16 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
     runRemoteText: async ({ remoteCommand, signal: commandSignal }) => exec({
       command: `export HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1; ${remoteCommand}`, signal: commandSignal,
     }),
+    cleanupRemoteText: async command => {
+      try {
+        const result = await cleanupExec({ command });
+        if (result.status !== 0 || result.stderr) logger.warn('[managed] Guest CLI upload staging cleanup failed');
+        return result;
+      } catch (error) {
+        logger.warn('[managed] Guest CLI upload staging cleanup failed');
+        throw error;
+      }
+    },
     ...(openChannel ? {
       transferHomeArchive: async ({ path, chunks }: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => {
         await writeManagedChannelFile({
@@ -36,7 +48,7 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
     } : {}),
     copyLocalDirectoryToRemote: async ({ localPath, remotePath, signal: copySignal }) => {
       const archiveRoot = posix.resolve(home, remotePath, localPath.split(/[\\/]/u).at(-1)!);
-      const mkdirResult = await exec({ command: `mkdir -p ${safeBashSingleQuote(archiveRoot)}`, signal: copySignal });
+      const mkdirResult = await exec({ command: `umask 077; mkdir -p ${safeBashSingleQuote(archiveRoot)}`, signal: copySignal });
       if (mkdirResult.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native payload staging failed.');
       for (const entry of await readdir(localPath, { withFileTypes: true })) {
         if (!entry.isFile()) throw new SystemTaskExecutionError('invalid_payload', 'The binary payload archive was not a regular file.');

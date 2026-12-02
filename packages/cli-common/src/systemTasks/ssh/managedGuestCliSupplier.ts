@@ -248,7 +248,7 @@ export function prepareManagedGuestCliPayloadInstallAndRunCommand(input: Readonl
   return runCommand => `(case "$(uname -s | tr '[:upper:]' '[:lower:]')/$(uname -m | tr '[:upper:]' '[:lower:]')" in ${branches.map(branch => `${branch} ${runCommand} ;;`).join(' ')} *) printf '%s\\n' guest_payload_missing >&2; exit 1 ;; esac)`;
 }
 
-/** The invoking host fetches admitted Home archives; the guest verifies before promotion. */
+/** Transfer the admitted Home archive, then verify it inside the guest before promotion. */
 export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   homeUrl: string;
   channel: string;
@@ -256,11 +256,13 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   arch: 'x64' | 'arm64';
   remoteHomeDir?: string;
   runRemoteText: RemoteText;
+  cleanupRemoteText?: RemoteText;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onPromote?(): void;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   cacheHomeArchive?: boolean;
+  preferGuestHomeArchiveDownload?: boolean;
   /** Existing file/exec transport; no Home HTTP client is required on the guest. */
   transferArchive?: (input: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => Promise<void>;
   /** The admitted source-Home snapshot; this supplier selects its probed target once. */
@@ -299,14 +301,31 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       const [stage, cacheStatus] = staged.stdout.trim().split('\n');
       cleanupUpload = buildRemoteFirstPartyStagingCleanupCommand(safeBashSingleQuote(stage));
       const archivePath = `${stage}/archive`;
-      // The controller reaches its selected Home. Only the admitted archive bytes,
-      // never a controller-local URL, cross the guest's existing install channel.
       if (cacheStatus !== 'cached') {
-        const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
-          credentials: 'omit', redirect: 'error', signal: input.signal,
-        });
-        if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
-        await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
+        const url = new URL(guestCliPayload.url);
+        let pulled = false;
+        if (input.preferGuestHomeArchiveDownload && url.protocol === 'https:'
+          && !url.username && !url.password && !url.search && !url.hash) {
+          // Open the file in the shell so cleanup can unlink it even if the
+          // provider leaves curl running after the request is cancelled.
+          const downloaded = await input.runRemoteText(
+            `umask 077; curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > ${safeBashSingleQuote(archivePath)} 2>/dev/null`,
+          );
+          input.signal?.throwIfAborted();
+          pulled = downloaded.status === 0;
+          // Curl 5/6/7 are proxy DNS, DNS and connect failures. Shell 127
+          // means curl is missing. Both cases can use the controller's route.
+          if (!pulled && ![5, 6, 7, 127].includes(downloaded.status)) {
+            throw new SystemTaskExecutionError('guest_payload_missing', `The guest could not download the admitted Home CLI archive (exit ${downloaded.status}).`);
+          }
+        }
+        if (!pulled) {
+          const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
+            credentials: 'omit', redirect: 'error', signal: input.signal,
+          });
+          if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
+          await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
+        }
       }
       input.signal?.throwIfAborted();
       plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload,
@@ -336,7 +355,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
     cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };
   } finally {
-    if (cleanupUpload) await input.runRemoteText(cleanupUpload).catch(() => undefined);
+    if (cleanupUpload) await (input.cleanupRemoteText ?? input.runRemoteText)(cleanupUpload).catch(() => undefined);
   }
 }
 
