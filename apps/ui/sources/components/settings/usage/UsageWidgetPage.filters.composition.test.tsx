@@ -67,7 +67,7 @@ import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
 import { UsageRhythmWidget } from './widgets/UsageRhythmWidget';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageProjectLedgerWidget } from './widgets/UsageProjectLedgerWidget';
-import { HappierDataMetric, HappierDataRows, UsageDaylight, UsagePeriodSummaryBody, UsageSkyOfDays, UsageWeekTide } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, HappierDataRows, HappierDataTable, UsageDaylight, UsagePeriodSummaryBody, UsageSkyOfDays, UsageWeekTide } from '@happier-dev/plugin-ui/presentation';
 import * as pluginResource from '@happier-dev/plugin-ui/advanced';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
@@ -424,7 +424,7 @@ describe('mounted Usage page scope commands', () => {
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
         const chip = (field: string) => screen.findAllByType(SelectionListFilterChip).find(node => node.props.filter.id === field)!.props.filter;
-        const ledger = () => screen.findByType(UsageProjectLedgerWidget).findAllByType(HappierDataRows)[0]!.props.rows;
+        const ledger = () => screen.findByType(UsageProjectLedgerWidget).findByType(HappierDataTable).props.rows;
         await waitForHomeGovernance(() => expect(ledger()).toHaveLength(unfilteredProjectCount));
         // A period selection echoes through the real route/state owner before any scope selection.
         await act(async () => { await screen.findByType(UsageFilterBar).props.onPeriodChange('30days'); });
