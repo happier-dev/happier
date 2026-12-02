@@ -10,6 +10,7 @@ export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.
   'disabled',
   'resource_unavailable',
   'resource_changed',
+  'model_not_allowed',
   'session_not_active',
   'operation_not_current',
   'execution_run_not_found',

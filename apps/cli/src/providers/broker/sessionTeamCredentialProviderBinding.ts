@@ -38,6 +38,7 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 import {
   PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
   ProviderBrokerTeamPolicyRefusalV1Schema,
+  type SignedProviderBrokerModelRouteGrantV1,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -81,7 +82,7 @@ type SessionTeamCredentialProviderBindingOpenDependencies = Readonly<{
   openBroker(request: ProviderBrokerOpenRequestV1, signal: AbortSignal): Promise<ProviderBrokerOpenResponseV1>;
   openTunnel(request: Readonly<{
     brokerOpen: Extract<ProviderBrokerOpenResponseV1, { ok: true }>;
-    refreshBrokerOpen: (signal?: AbortSignal) => Promise<ProviderBrokerOpenResponseV1>;
+    refreshBrokerOpen: (signal?: AbortSignal, priorSessionAuthority?: SignedProviderBrokerModelRouteGrantV1) => Promise<ProviderBrokerOpenResponseV1>;
     openedForThisDial?: true;
     signal?: AbortSignal;
   }>): Promise<BrokerTunnel>;
@@ -293,9 +294,9 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       // An established tunnel renews by presenting the prior signed authority it
       // already holds. How the Home first selected this exact target is not a
       // runtime renewal policy, so every established open refreshes the same way.
-      refreshBrokerOpen: (signal = input.signal) => discovery.refreshBrokerOpen(() => input.openBroker({
+      refreshBrokerOpen: (signal = input.signal, priorSessionAuthority) => discovery.refreshBrokerOpen(() => input.openBroker({
         ...brokerOpenRequest,
-        refreshAuthority: opened.authority,
+        refreshAuthority: priorSessionAuthority ?? opened.authority,
       }, signal), signal),
       signal: input.signal,
     }), input.signal)).catch((error: unknown) => {

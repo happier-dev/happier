@@ -59,9 +59,6 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
     });
   });
 
-  // `reasonCode` is pinned to ProviderBrokerAdmissionFailureCodeV1, so only an
-  // admission refusal can be typed today. A request-policy refusal (for example
-  // `model_not_allowed`) still reaches the member as a generic Agent failure.
   it('names a structural refusal that carries no allowance facts', () => {
     const issue = classifyPrimarySessionRuntimeIssue({
       cause: 'status_error',

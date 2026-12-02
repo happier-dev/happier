@@ -480,6 +480,7 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
   it.each([
     { failure: { ok: false as const, reasonCode: 'resource_forbidden' as const }, nativeRefusal: 'socket_close' },
     { failure: { ok: false as const, reasonCode: 'access_removed' as const }, nativeRefusal: 'http_403' },
+    { failure: { ok: false as const, reasonCode: 'model_not_allowed' as const }, nativeRefusal: 'http_403' },
     { failure: { ok: false as const, reasonCode: 'resource_forbidden' as const }, nativeRefusal: 'http_403' },
     { failure: { ok: false as const, reasonCode: 'broker_unavailable' as const }, nativeRefusal: 'http_403' },
     { failure: { ok: false as const, reasonCode: 'resource_unavailable' as const,
@@ -906,7 +907,7 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     await expect(openHttpTunnel.mock.calls[0]?.[0].handshakeProvider?.()).rejects.toMatchObject({ code: 'broker_consumer_closed' });
   });
 
-  it('fails a new stream closed when Home returns a changed sealed binding', async () => {
+  it('accepts a re-admitted Session job and fails closed if the resource changes', async () => {
     const openHttpTunnel = vi.fn<DaemonMachineIrohRuntime['openHttpTunnel']>(async () => ({
       localPort: 41_001,
       localCapability: 'c'.repeat(64),
@@ -919,13 +920,19 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       runtime: { endpoint: { endpointId: initiatorEndpoint }, openHttpTunnel } as never,
       resolveTrustRoots: () => [root], nowMs: () => 200,
     });
-    let refreshes = 0;
+    const readmitted = authority({ grantId: 'readmitted', brokerPlacementFingerprint: 'd'.repeat(64) });
+    const changedResource = authority({ resourceId: 'other-resource' });
+    const refreshBrokerOpen = vi.fn(async () => brokerOpen(readmitted))
+      .mockResolvedValueOnce(brokerOpen())
+      .mockResolvedValueOnce(brokerOpen(readmitted))
+      .mockResolvedValueOnce(brokerOpen(changedResource));
     await open({
       brokerOpen: brokerOpen(),
-      refreshBrokerOpen: async () => ++refreshes === 1 ? brokerOpen() : brokerOpen(authority({ resourceId: 'other-resource' })),
+      refreshBrokerOpen,
     });
     const transport = openHttpTunnel.mock.calls[0]?.[0];
     await expect(transport?.handshakeProvider?.()).resolves.toMatchObject({ kind: 'provider_broker' });
+    await expect(transport?.handshakeProvider?.()).resolves.toMatchObject({ authority: readmitted });
     await expect(transport?.handshakeProvider?.()).rejects.toMatchObject({ code: 'broker_binding_changed' });
   });
 

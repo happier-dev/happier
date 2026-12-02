@@ -1514,6 +1514,14 @@ No migration, capability, compatibility adapter or new storage owner is added.
 
 ## Provider broker refusal causes (unreleased 0.3)
 
+A retained Team broker Session refresh can admit the selected model at the
+current resource revision using the original requester's access. A removed
+model returns the closed `model_not_allowed` reason through the broker reply
+and Session runtime issue already used for Team credential refusals. The
+Session opens its existing model picker for recovery. Home, daemon, Runner,
+and UI carry the new enum value on the same 0.3 cut. Earlier strict readers
+only understand the previous admission codes.
+
 Broker admission and finite Action refusals accept optional `failureCause` using
 `ActionFailureCauseV1`. Broker producers retain their original closed refusal
 code and source-open reason; consumers project the sanitized cause through the

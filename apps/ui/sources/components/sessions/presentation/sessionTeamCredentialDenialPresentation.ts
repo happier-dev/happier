@@ -64,6 +64,8 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         resourceId,
         title: reconnect?.title ?? t('teams.credentials.sessionDeniedTitle'),
         ...(details.length > 0 ? { body: details.join(' · ') } : {}),
-        actionLabel: t('teams.credentials.recovery.chooseAnother'),
+        actionLabel: reason === 'model_not_allowed'
+            ? t('session.providerBinding.chooseModelAction')
+            : t('teams.credentials.recovery.chooseAnother'),
     };
 }

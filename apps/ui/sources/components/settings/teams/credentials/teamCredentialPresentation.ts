@@ -498,6 +498,8 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
                 ? failure.details.message : t('common.unavailable');
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
+        case 'model_not_allowed':
+            return t('session.pendingMessages.admissionRejected.modelNotGranted');
         case 'broker_unavailable':
             return t('teams.credentials.errors.brokerUnavailable');
         case 'source_owner_required':

@@ -323,7 +323,7 @@ export const TeamCredentialBrokerApplicationFailureCodeV1Schema = lazyZodSchema(
   ProviderErrorCodeV1Schema,
   z.enum([
     'source_invalid', 'source_unavailable',
-    'request_malformed', 'route_not_allowed', 'model_not_allowed',
+    'request_malformed', 'route_not_allowed',
     'reasoning_effort_not_allowed', 'request_constraint_unsupported',
     'grant_invalid', 'grant_unknown_key', 'grant_bad_signature', 'grant_expired',
     'grant_not_yet_valid', 'grant_binding_mismatch', 'transport_identity_mismatch',

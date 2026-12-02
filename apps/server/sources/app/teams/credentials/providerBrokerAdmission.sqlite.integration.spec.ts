@@ -2017,20 +2017,41 @@ describe('Team credential Provider broker admission', () => {
         ] }) });
         registerTeamCredentialProviderBrokerRoutes(app);
         try {
-            const response = await app.inject({ method: 'POST', url: '/v1/teams/credential-resources/broker/open',
-                headers: { authorization: `Bearer ${token}` }, payload: {
-                    v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
-                    modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
-                    consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
-                } });
+            const openRequest = {
+                v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
+                consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
+            } as const;
+            const open = (actorToken: string, payload: typeof openRequest & { refreshAuthority?: SignedProviderBrokerModelRouteGrantV1 }) =>
+                app.inject({ method: 'POST', url: '/v1/teams/credential-resources/broker/open',
+                    headers: { authorization: `Bearer ${actorToken}` }, payload });
+            const response = await open(token, openRequest);
             expect(response.statusCode).toBe(200);
             const opened = response.json<Awaited<ReturnType<typeof fixture.open>>>();
             if (!opened.ok) throw new Error(`expected credential-bound open: ${opened.reasonCode}`);
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: fixture.custodian.id,
+                input: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [] },
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+            expect(current.revision).toBeGreaterThan(resource.revision);
+            const refreshRequest = { ...openRequest, refreshAuthority: opened.authority };
+            const wrongRequester = await open(custodianToken, refreshRequest);
+            expect(wrongRequester.json()).toEqual({ ok: false, reasonCode: 'invalid_request' });
+            const refreshedResponse = await open(token, refreshRequest);
+            expect(refreshedResponse.statusCode).toBe(200);
+            const refreshed = refreshedResponse.json<Awaited<ReturnType<typeof fixture.open>>>();
+            if (!refreshed.ok) throw new Error(`expected refreshed credential-bound open: ${refreshed.reasonCode}`);
+            expect(refreshed.authority.payload).toMatchObject({ initiator: { accountId: fixture.requester.id },
+                target: { custodianAccountId: fixture.custodian.id }, consumer: openRequest.consumer });
+            expect(refreshed.authority.payload.brokerPlacementFingerprint).not.toBe(opened.authority.payload.brokerPlacementFingerprint);
             const admit = async (requestId: string) => {
                 const result = await app.inject({
                     method: 'POST', url: '/v1/teams/credential-resources/broker/admit',
                     headers: { authorization: `Bearer ${custodianToken}` }, payload: {
-                        v: 1, authority: opened.authority, expectedResourceRevision: resource.revision,
+                        v: 1, authority: refreshed.authority, expectedResourceRevision: current.revision,
                         sourceMemberKey: providerSourceMemberKey(`connection-credential-${kind}`, 'apiKey'),
                         requestId, requestFacts: {
                             generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null,
@@ -2047,7 +2068,7 @@ describe('Team credential Provider broker admission', () => {
             expect(usageBefore).toBe(1);
             await expect(admit('after-revoke'))
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
-            await expect(fixture.catalog({ authority: opened.authority, resource }))
+            await expect(fixture.catalog({ authority: refreshed.authority, resource: current }))
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(usageBefore);
         } finally {
@@ -4303,7 +4324,7 @@ describe('Team credential Provider broker admission', () => {
         // A Session tunnel refreshes its signed job before each carrier stream,
         // so that refresh is the consumer's next admission boundary. A job the
         // resource revision moved past is over; the ordinary open admission
-        // decides the refresh against the revision it names (QA-MUSE-LIVE-1117 #50).
+        // decides the refresh against the current grant for the same requester.
         const fixture = await createBrokerFixture('restore-admission');
         const resource = await fixture.createResource('connection-restore-admission');
         const session = await fixture.createSession();
@@ -4345,23 +4366,12 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
             .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
 
-        // Restoration: the next refresh at the current revision is admitted
-        // as a fresh job; one naming the old revision is told it changed.
+        // The idle Session still has its original selection revision after
+        // the custodian's writes. The current grant permits that model again.
         await expect(setAudience(withdrawn.revision, true)).resolves.toMatchObject({ ok: true });
         const restored = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
         expect(restored.revision).toBe(resource.revision + 2);
-        const sink = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-        try {
-            await expect(refresh(resource)).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-            expect(sink).toHaveBeenCalledWith({
-                module: 'provider-broker-admission', operation: 'open', reasonCode: 'resource_changed',
-                refusalReason: 'binding_resource_revision_mismatch',
-                expectedRevision: resource.revision, observedRevision: restored.revision,
-            });
-        } finally {
-            sink.mockRestore();
-        }
-        const readmitted = await refresh(restored);
+        const readmitted = await refresh(resource);
         expect(readmitted).toMatchObject({ ok: true });
         if (!readmitted.ok) return;
         expect(readmitted.authority.payload.brokerPlacementFingerprint)
@@ -4373,6 +4383,15 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.admit({ authority: opened.authority, resource: restored, requestId: 'old-job-after-restore' }))
             .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await usage()).toBe(usageBefore + 1);
+
+        await db.teamCredentialResource.update({
+            where: { id: resource.id },
+            data: {
+                revision: { increment: 1 },
+                requestPolicyJson: JSON.stringify({ allowedModelIds: ['model-2'], allowedProtocolKinds: null, reasoningEffort: null }),
+            },
+        });
+        await expect(refresh(resource, readmitted.authority)).resolves.toEqual({ ok: false, reasonCode: 'model_not_allowed' });
     });
 
     it.each(['all-members', 'group-derived'] as const)(

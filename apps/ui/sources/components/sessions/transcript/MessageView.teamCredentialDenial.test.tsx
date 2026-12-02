@@ -214,6 +214,26 @@ describe('MessageView Team credential denial row', () => {
     },
   );
 
+  it('states that a withdrawn model is unavailable and opens the Session model picker', async () => {
+    const composer = mountComposer(true);
+    try {
+      const meta = {
+        ...teamIssueMeta,
+        runtimeIssueV1: {
+          ...teamIssueMeta.runtimeIssueV1,
+          teamCredential: { ...teamIssueMeta.runtimeIssueV1.teamCredential, reasonCode: 'model_not_allowed' },
+        },
+      };
+      const screen = await renderRow(projectFailure(meta), 'shared-editor');
+      expect(screen.getTextContent()).toMatch(/session\.pendingMessages\.admissionRejected\.modelNotGranted/i);
+      expect(screen.getTextContent()).toContain('session.providerBinding.chooseModelAction');
+      await act(async () => screen.pressByTestId(RECOVERY));
+      expect(composer.openActionChip).toHaveBeenCalledExactlyOnceWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+    } finally {
+      await act(async () => composer.unregister());
+    }
+  });
+
   it('never prints the resource id as a name, and does not borrow another Account catalog', async () => {
     seedCatalog('someone-else');
     const composer = mountComposer(true);
