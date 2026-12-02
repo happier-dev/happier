@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
-import { inspectDependencyRefresh, publishDependencyRefreshMarker, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
 
@@ -375,4 +375,65 @@ test('finite worker validation keeps private links and caches and recovers inter
   assert.equal(await readFile(join(packetModules, 'private-install'), 'utf8'), 'fresh ordinary preparation');
   assert.deepEqual(await snapshot(lender), before);
   await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
+});
+
+test('borrowed server validation refreshes Prisma from the basis schema before launching', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'hstack-finite-server-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const workerRepoDir = join(root, 'worker');
+  const repoDir = join(root, 'basis');
+  const componentRelativeDir = 'apps/server';
+  for (const [repo, schema] of [[workerRepoDir, 'worker-model'], [repoDir, 'basis-model']]) {
+    const server = join(repo, componentRelativeDir);
+    await mkdir(join(server, 'scripts'), { recursive: true });
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# compatible dependency inputs\n');
+    await writeFile(join(server, 'package.json'), '{"name":"@happier-dev/server","scripts":{"generate:providers":"node generate.cjs"}}');
+    await writeFile(join(server, 'schema'), schema);
+    await cp(new URL('../../../../server/scripts/prismaInstallLayout.mjs', import.meta.url),
+      join(server, 'scripts/prismaInstallLayout.mjs'));
+  }
+  const installed = join(workerRepoDir, 'node_modules', '@prisma', 'client');
+  await mkdir(installed, { recursive: true });
+  await writeFile(join(installed, 'package.json'), '{"name":"@prisma/client"}');
+  const workerGenerated = join(workerRepoDir, 'node_modules', '.prisma', 'client', 'index.js');
+  await mkdir(dirname(workerGenerated), { recursive: true });
+  await writeFile(workerGenerated, 'worker-model');
+  const pnpm = join(root, 'pnpm');
+  // Only the package-manager child is replaced. Layout, custody and view cleanup are real.
+  await writeFile(pnpm, `#!${process.execPath}
+    const fs = require('node:fs');
+    const path = require('node:path');
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('generate:providers')) process.exit(24);
+    const server = path.resolve('apps/server');
+    const output = path.join(server, 'generated/default-client/index.js');
+    const bytes = fs.readFileSync(path.join(server, 'schema'), 'utf8');
+    if (process.argv.includes('--check')) process.exit(fs.existsSync(output) && fs.readFileSync(output, 'utf8') === bytes ? 0 : 1);
+    if (!fs.existsSync(process.env.FIXTURE_DEPENDENCY_LOCK)) process.exit(25);
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, bytes);
+  `, { mode: 0o755 });
+  const env = { ...process.env, PATH: root + delimiter + process.env.PATH, npm_execpath: '', npm_node_execpath: '',
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+  env.FIXTURE_DEPENDENCY_LOCK = resolveDependencyRefreshLockPath(repoDir, env);
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+  await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+
+  for (const schema of ['basis-model', 'edited-model']) {
+    await writeFile(join(repoDir, componentRelativeDir, 'schema'), schema);
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir, componentRelativeDir, env }, async ({ borrowed }) => {
+      assert.equal(borrowed, true);
+      assert.equal(await readFile(join(repoDir, componentRelativeDir, 'generated/default-client/index.js'), 'utf8'), schema);
+    });
+    await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+    assert.equal(await readFile(workerGenerated, 'utf8'), 'worker-model');
+  }
 });

@@ -24,7 +24,7 @@ async function pathExists(path) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, env = process.env, signal, log = message => console.error(message),
+  repoDir, workerRepoDir, componentRelativeDir, env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
     log(`[dev-targets] worker replica uses its own dependency preparation: ${reason}`);
@@ -68,6 +68,14 @@ export async function withRemoteValidationDependencies({
         await symlink(commandTemp, temporaryDependencyViewMarker(scopedView), 'dir');
         await rename(scopedView, modules[index]);
         mounted.push(modules[index]);
+      }
+      // Borrowed validation skips the install bootstrap. Server schema outputs
+      // still belong to this replica, and need to exist before source imports.
+      if (componentRelativeDir === 'apps/server') {
+        const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
+        await ensureServerGeneratedProviderOutputs(join(repoDir, componentRelativeDir), repoDir, {
+          env: packetEnv, signal, runLocalOnly: true,
+        });
       }
       return { value: await runValidation({ borrowed: true, env: packetEnv }) };
     } finally {
@@ -125,7 +133,9 @@ export async function withRemoteValidationDependencies({
 
 const entry = process.argv[1];
 if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
-  const [replica, worker, separator, command, ...args] = process.argv.slice(2);
+  const [replica, worker, ...rest] = process.argv.slice(2);
+  const componentRelativeDir = rest[0]?.startsWith('--component=') ? rest.shift().slice('--component='.length) : undefined;
+  const [separator, command, ...args] = rest;
   if (!replica || !worker || separator !== '--' || !command) {
     throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
   }
@@ -136,7 +146,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   let outcome;
   try {
     outcome = await withRemoteValidationDependencies({
-      repoDir: resolve(replica), workerRepoDir: resolve(worker), signal: controller.signal,
+      repoDir: resolve(replica), workerRepoDir: resolve(worker), componentRelativeDir, signal: controller.signal,
     }, ({ borrowed, env }) => runCommand(command, args, {
       env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed ? '1' : '0' },
       stdio: 'inherit', ownedProcessGroup: true, signal: controller.signal,

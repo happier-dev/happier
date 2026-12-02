@@ -447,7 +447,9 @@ async function readPackageJsonIfExists(pkgJsonPath) {
   return await readJson(pkgJsonPath);
 }
 
-export async function ensureServerGeneratedProviderOutputs(componentDir, installDir, { quiet = false, env: envIn, pm: pmIn, checkOnly = false, signal } = {}) {
+export async function ensureServerGeneratedProviderOutputs(componentDir, installDir, {
+  quiet = false, env: envIn, pm: pmIn, checkOnly = false, runLocalOnly = false, signal,
+} = {}) {
   const componentPkgJsonPath = join(componentDir, 'package.json');
   const componentPkg = await readPackageJsonIfExists(componentPkgJsonPath);
   if (componentPkg?.name !== '@happier-dev/server') {
@@ -455,6 +457,13 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
   }
   if (typeof componentPkg?.scripts?.['generate:providers'] !== 'string') {
     return;
+  }
+  if (runLocalOnly) {
+    const { resolveServerPrismaInstallLayout } = await import(pathToFileURL(join(componentDir, 'scripts/prismaInstallLayout.mjs')).href);
+    if (resolveServerPrismaInstallLayout({ serverRoot: componentDir }).ownsInstalledClient) {
+      throw Object.assign(new Error('Borrowed validation requires a run-local Prisma client'),
+        { code: 'HAPPIER_PRISMA_BORROWED_OUTPUT_NOT_LOCAL' });
+    }
   }
 
   const preparedEnv = pmIn
@@ -492,7 +501,7 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
     // Generation replaces client files, not dependency packages. Loaded servers
     // keep their client. The publication owner keeps this named server output
     // separate from the dependency generation consumed by Expo.
-    await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
+    if (!runLocalOnly) await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
     await invoke(false, writerEnv);
   });
 }
