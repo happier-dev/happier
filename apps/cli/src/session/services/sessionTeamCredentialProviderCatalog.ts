@@ -20,6 +20,7 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   teamId: string;
   deliveryMode: TeamCredentialRouteV1;
   application?: ProviderBrokerApplicationBindingV1;
+  brokerModelId?: string;
   signal: AbortSignal;
 }>): Promise<TeamCredentialResourceCatalogEntryV1['providerModels']> {
   const requirements = readLeasedAgentProviderRequirements(input);
@@ -38,6 +39,7 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   const resources = await readSessionTeamCredentialResourceCatalog({
     homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+    ...(input.brokerModelId ? { brokerModelId: input.brokerModelId } : {}),
   });
   const resource = resources.find(candidate => candidate.id === input.resourceId);
   if (resource) {

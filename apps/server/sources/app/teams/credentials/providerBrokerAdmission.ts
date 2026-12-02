@@ -31,7 +31,7 @@ import { admitTeamCredentialOperationBindingInTx, type TeamCredentialOperationCo
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { signProviderBrokerRouteGrantV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { projectTeamCredentialProviderModels } from './providerModelProjection';
+import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels } from './providerModelProjection';
 import type { MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runnerBrokerOpenSelection';
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
@@ -707,8 +707,7 @@ function finalizePreparedBrokerOpen(
     if (!selection) {
         return failure(prepared.request.refreshAuthority
             && prepared.request.consumer.kind === 'session'
-            && prepared.allowedModelIds !== null
-            && !prepared.allowedModelIds.includes(prepared.request.modelId)
+            && !isTeamCredentialModelAllowed(prepared.allowedModelIds, prepared.request.modelId)
             ? 'model_not_allowed' : 'resource_unavailable');
     }
     const brokerPlacementFingerprint = resolveTeamCredentialBrokerJobFingerprint(

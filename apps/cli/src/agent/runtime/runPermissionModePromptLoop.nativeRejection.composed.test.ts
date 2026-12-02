@@ -16,6 +16,7 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { once } from 'node:events';
 import { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createLease,
     createSessionHostServiceOwners } from './registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
@@ -444,16 +445,17 @@ describe('native prompt loop non-admission recovery', () => {
     );
 });
 
-it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_redeliver'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
+it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_bump', 'daemon_restart_model_removed', 'daemon_restart_access_removed'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
     const refusalDelivery = recoveryPath === 'runtime_event' ? 'runtime_event' : 'admission';
-    const daemonRestart = recoveryPath === 'daemon_restart' || recoveryPath === 'daemon_restart_redeliver';
-    // The person delivers the refused queued message again (its row's Deliver), rather than sending a new one.
-    const redeliver = recoveryPath === 'daemon_restart_redeliver';
+    const daemonRestart = recoveryPath.startsWith('daemon_restart');
+    const reopenRefusal = recoveryPath === 'daemon_restart_model_removed' ? 'model_not_allowed'
+        : recoveryPath === 'daemon_restart_access_removed' ? 'access_removed' : null;
     // A daemon identity restart keeps access but ends the predecessor's
     // broker endpoint; its successor refuses the retained runtime typed.
     let daemonRestartedWithoutReopen = false;
     // Home's fresh binding admission is the boundary a reopen crosses.
     let bindingAdmissions = 0;
+    let rejectReopen = false;
     const abort = new AbortController();
     const agentId = 'acme-team-recovery';
     const contributions = createExternalContributionFixtures(agentId);
@@ -498,6 +500,9 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         // while each external Agent below retains the signed job it received.
         prepareTeamCredentialProviderBinding: async () => {
             bindingAdmissions++;
+            if (rejectReopen && reopenRefusal) {
+                throw new SessionTeamCredentialLaunchUnavailableError(reopenRefusal);
+            }
             if (!available) throw new Error('resource_forbidden');
             daemonRestartedWithoutReopen = false;
             admittedRevisions.push(revision);
@@ -559,16 +564,13 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                 if (index === 2 && daemonRestart) {
                     daemonRestartedWithoutReopen = true;
                     bindingAdmissions = 0;
+                    if (recoveryPath !== 'daemon_restart') revision = 5;
+                    rejectReopen = reopenRefusal !== null;
                 } else if (index === 2) { revision = 5; available = false; }
-                if (index === 3 && daemonRestart) {
-                    // The refused input is not retried inside its request: the live
-                    // fresh-binding reopen of a reattached runtime is not proven.
-                    expect(bindingAdmissions).toBe(0);
-                }
                 if (index === 3 && !daemonRestart) { revision = 6; available = true; }
                 const prompts = recoveryPath === 'clear'
                     ? ['first', 'second', 'withdrawn', '/clear', 'restored']
-                    : redeliver ? ['first', 'second', 'withdrawn', 'withdrawn']
+                    : daemonRestart ? ['first', 'second', 'after-restart']
                     : ['first', 'second', 'withdrawn', 'restored'];
                 if (index === prompts.length) { abort.abort(); return; }
                 const text = prompts[index]!;
@@ -578,15 +580,20 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             onPromptFailure: async error => { failures.push(error); },
         });
         if (daemonRestart) {
-            // A stale endpoint is refused cleanly before any effect, read as its
-            // own cause; the next input reopens through a fresh binding.
-            // Delivering the refused message again goes through the same fresh-binding admission as a new send.
-            expect(completed).toEqual(['first', 'second', redeliver ? 'withdrawn' : 'restored']);
-            expect(failures).toHaveLength(1);
-            const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failures[0], startupPhase: 'turn_start' });
-            expect(issue.code).toBe('team_credential_binding_not_current');
-            expect(admittedRevisions).toEqual([4, 4]);
-            expect(opens).toEqual(['create', 'resume']);
+            expect(bindingAdmissions).toBe(1);
+            if (reopenRefusal) {
+                expect(completed).toEqual(['first', 'second']);
+                expect(failures).toHaveLength(1);
+                const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failures[0], startupPhase: 'turn_start' });
+                expect(issue).toMatchObject({ code: reopenRefusal, source: 'team_credential',
+                    failureCause: { code: reopenRefusal } });
+                expect(opens).toEqual(['create']);
+            } else {
+                expect(completed).toEqual(['first', 'second', 'after-restart']);
+                expect(failures).toEqual([]);
+                expect(admittedRevisions).toEqual([4, revision]);
+                expect(opens).toEqual(['create', 'resume']);
+            }
         } else {
             expect(completed).toEqual(['first', 'second', 'restored']);
             expect(admittedRevisions).toEqual([4, 6]);

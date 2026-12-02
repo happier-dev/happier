@@ -281,6 +281,7 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import {
     classifyNativeAgentSessionEffectBoundaryError,
+    isStaleTeamEndpointAdmissionRefusal,
     projectNativeAgentSessionHostServiceError,
     sanitizeNativeAgentSessionBoundaryError,
 } from './nativeAgentSessionBoundaryError';
@@ -3852,13 +3853,9 @@ export function createNativeAgentSessionOperations(
                         throw new Error('Native Agent runtime already has an active turn');
                     }
                 } catch (error) {
-                    if (
-                        classifyNativeAgentSessionEffectBoundaryError(error)
-                        === 'authority_unavailable_before_effect'
-                    ) {
-                        const cause = readSessionRuntimeFailureCause(error);
-                        const resetBeforeEffect = cause?.phase === 'turn_start'
-                            && cause.code === 'team_credential_binding_not_current';
+                    const resetBeforeEffect = isStaleTeamEndpointAdmissionRefusal(error);
+                    if (classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect'
+                        && !(meta?.hostReopensStaleTeamEndpoint && resetBeforeEffect)) {
                         emitDeliveryOutcome({
                             type: 'input-rejected-before-provider',
                             localInputId: correlation.inputId,

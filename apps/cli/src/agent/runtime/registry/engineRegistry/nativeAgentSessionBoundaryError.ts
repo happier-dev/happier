@@ -13,6 +13,7 @@ import {
     RuntimeTranscriptRequiredAdmissionError,
 } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
 
 export const NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE =
@@ -67,6 +68,13 @@ export function classifyNativeAgentSessionEffectBoundaryError(
         === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
     ) return 'outcome_unknown_after_dispatch';
     return null;
+}
+
+export function isStaleTeamEndpointAdmissionRefusal(error: unknown): boolean {
+    const cause = readSessionRuntimeFailureCause(error);
+    return classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect'
+        && cause?.phase === 'turn_start'
+        && cause.code === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT;
 }
 
 /**

@@ -169,6 +169,10 @@ export function projectTeamCredentialProviderModels(
     return projectAdmittedTeamCredentialProviderModels(input, admitTeamCredentialSourceModelRowsV1(input.response));
 }
 
+export function isTeamCredentialModelAllowed(allowedModelIds: readonly string[] | null, modelId: string): boolean {
+    return allowedModelIds === null || allowedModelIds.includes(modelId);
+}
+
 export function projectAdmittedTeamCredentialProviderModels(
     input: TeamCredentialProviderModelInput,
     admitted: TeamCredentialSourceModelObservation,

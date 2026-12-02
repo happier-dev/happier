@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { createServer, request as requestHttp } from 'node:http';
+import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
@@ -55,6 +55,9 @@ import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessio
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ensureSkillSessionDirHttp } from '@/daemon/controlClient';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
+import { startProviderBrokerApplicationServer } from '@/providers/broker/providerBrokerApplicationServer';
+import { SignedProviderBrokerModelRouteGrantV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { providerBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { spawnPublicInstalledProjectAgentSession } from '@/daemon/testkit/publicInstalledProjectAgentSpawn.testkit';
 import { resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -424,15 +427,18 @@ it('reopens a guest Session with the restored broker revision when the runner re
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
 });
 
-it.each(['fresh owner native', 'fresh member native', 'fresh member native manage', 'ready', 'requester Home', 'reattached requester Home', 'reattached with a cold registry', 'admission refused', 'tunnel start failed', 'binding not current', 'missing declaration', 'non-204', 'typed non-204', 'unknown non-204', 'socket closed', 'refresh refused', 'slow catalog', 'slow refresh'] as const)(
+it.each(['fresh owner native', 'fresh member native', 'fresh member native manage', 'ready', 'requester Home', 'reattached requester Home', 'reattached with a cold registry', 'reattached after model removal', 'reattached after access withdrawal', 'model removed between turns', 'admission refused', 'tunnel start failed', 'binding not current', 'missing declaration', 'non-204', 'typed non-204', 'unknown non-204', 'socket closed', 'refresh refused', 'slow catalog', 'slow refresh'] as const)(
   'opens the real Codex Team binder with the tracked recipient catalog, never custodian consent (%s)', async scenario => {
   const freshNative = scenario === 'fresh owner native' || scenario === 'fresh member native' || scenario === 'fresh member native manage';
   const freshActor = scenario === 'fresh member native' || scenario === 'fresh member native manage' ? 'member' : 'owner';
   const freshRole = scenario === 'fresh member native' ? 'use' as const : 'manage' as const;
   const freshHome = 'srv_fresh_team_codex';
   const coldRegistry = scenario === 'reattached with a cold registry';
-  const reattached = scenario === 'reattached requester Home' || coldRegistry;
-  const metadata = reattached ? 'requester Home' : scenario;
+  const coldRefusal = scenario === 'reattached after model removal' ? 'model_not_allowed'
+    : scenario === 'reattached after access withdrawal' ? 'access_removed' : null;
+  const reattached = scenario === 'reattached requester Home' || coldRegistry || coldRefusal !== null;
+  const modelRemoval = scenario === 'model removed between turns';
+  const metadata = reattached || modelRemoval ? 'requester Home' : scenario;
   const httpRefusal = metadata === 'non-204' || metadata === 'typed non-204' || metadata === 'unknown non-204';
   let h: Awaited<ReturnType<typeof createInstalledProjectAgentDaemonFixture>>;
   let restoredRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -456,6 +462,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   let workerRuntime: DaemonMachineIrohRuntime | undefined;
   let dropRequesterContext = false;
   let laterRefusal = false;
+  let modelRemoved = false;
   let refreshRefusalCode: 'resource_changed' | null = null;
   let disconnectUpstream = false;
   let holdNextRefresh: (() => Promise<void>) | undefined;
@@ -660,7 +667,12 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
         // This real Home HTTP boundary exposes the Team only to its recipient.
         // The strict page/model readers beneath it stay real.
         const recipient = options?.headers?.Authorization === `Bearer ${h.requester.bootstrap.credentials.token}`;
-        return { status: 200, data: { resources: recipient ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
+        if (recipient && coldRefusal === 'model_not_allowed') {
+          return query.brokerModelId === model.descriptor.id
+            ? { status: 403, data: { error: coldRefusal } }
+            : { status: 200, data: { resources: [], nextCursor: null } };
+        }
+        return { status: 200, data: { resources: recipient && coldRefusal !== 'access_removed' ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
           id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared Pool' }, recipientEnvelope: null }, resourceRevision: 2,
           readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
           directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
@@ -680,6 +692,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
           const heldRefresh = holdNextRefresh;
           holdNextRefresh = undefined;
           await heldRefresh?.();
+          if (modelRemoved) return { status: 200, data: { ok: false, reasonCode: 'model_not_allowed' } };
           if (laterRefusal) return { status: 200, data: { ok: false, reasonCode: 'resource_forbidden' } };
           if (refreshRefusalCode) return { status: 200, data: { ok: false, reasonCode: refreshRefusalCode } };
         }
@@ -691,6 +704,17 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   if (metadata === 'slow catalog' || metadata === 'slow refresh' || metadata === 'refresh refused' || metadata === 'requester Home' || metadata === 'admission refused') {
     // The target HTTP service is the external boundary. Keep real signed
     // cross-Account admission, native Iroh and capability gating in the path.
+    const application = modelRemoval ? await startProviderBrokerApplicationServer({
+      handler: async ({ request }) => {
+        if (request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+          return { ok: true, response: { ok: true, status: 204, statusText: 'No Content',
+            headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }, body: null } };
+        }
+        if (modelRemoved) return { ok: false, reasonCode: 'operation_not_current' };
+        return { ok: true, response: { ok: true, status: 204, statusText: 'No Content', headers: {}, body: null } };
+      },
+    }) : undefined;
+    if (application) cleanup.push(application.close);
     const http = createServer((request, response) => {
       if (disconnectUpstream && request.url !== PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
         request.socket.destroy();
@@ -726,7 +750,12 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       trustRoots, endpointExpiresAt: Date.now() + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
       irohMachineAdmission: { localEndpointId: broker.endpoint.endpointId, role: 'acceptor', allowedFlows: [],
         resolveApplicationTarget: async () => null,
-        resolveProviderBrokerApplicationTarget: async () => ({ port: address.port }) },
+        resolveProviderBrokerApplicationTarget: async ({ handshake, authenticatedRemoteEndpointId }) => {
+          if (!application) return { port: address.port };
+          const authority = SignedProviderBrokerModelRouteGrantV1Schema.parse(handshake.value.authority);
+          return await application.createStreamTarget({ authority, authenticatedRemoteEndpointId,
+            expected: providerBrokerRouteGrantExpectedBindingV1(authority) });
+        } },
     });
     cleanup.push(admission.stop);
     await broker.startAttemptAcceptor({ admissionPort: Number(new URL(admission.url).port) });
@@ -880,6 +909,12 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     const openBinding = async () => await source.prepareTeamCredentialProviderBinding!({ sessionId: h.sessionId,
       resourceId: 'resource', expectedResourceRevision: 2, agentTargetKey, modelId: model.descriptor.id,
       signal: h.signal });
+    if (coldRefusal) {
+      await expect(openBinding()).rejects.toMatchObject({ code: coldRefusal, failureCause: { code: coldRefusal } });
+      await expect(admitTurn('after-refused-open')).resolves.toMatchObject(bindingNotCurrent);
+      expect(brokerOpens).toBe(0);
+      return;
+    }
     const opened = await openBinding();
     await expect(admitTurn('after-open')).resolves.toMatchObject(turnAdmitted);
     expect(opened.providerBinding).toMatchObject({ source: { kind: 'team_resource', resourceId: 'resource' },
@@ -890,7 +925,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     const roots = phases.filter(row => row.phase === 'credential_binding_resolution' && row.materializationKey === h.sessionId);
     expect(roots).toHaveLength(2);
     expect(roots.map(row => row.status)).toEqual(['started', 'completed']);
-    for (const [phase, count] of [['runtime_registry', 1], ['binding_read', 1], ['launch_credentials', 2]] as const) {
+    for (const [phase, count] of [['runtime_registry', 1], ['binding_read', 1], ['launch_credentials', 1]] as const) {
       const starts = phases.filter(row => row.phase === phase && row.status === 'started');
       expect(starts, phase).toHaveLength(count);
       for (const start of starts) {
@@ -909,14 +944,15 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     expect(catalogReads).toBe(applications.length);
     expect(consentCatalogReads, consentCatalogReadStacks.join('\n')).toBe(0);
     expect(catalogApplications).toEqual(applications);
-    expect(brokerOpens).toBe(2);
+    expect(brokerOpens).toBe(1);
     // Fresh admission belongs to each native TCP stream. Never reuse the
     // already-admitted endpoint-discovery connection for this request.
-    const requestApplicationThrough = (binding: typeof opened) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const requestApplicationThrough = (binding: typeof opened, agent: Agent | false = false) => new Promise<{ status: number; body: string }>((resolve, reject) => {
       const credential = binding.environmentOverlay.find(entry => entry.name === 'HAPPIER_CODEX_PROVIDER_API_KEY')?.value;
       if (!credential) throw new Error('Missing scoped native carrier credential');
-      const request = requestHttp(binding.providerBinding.upstream.normalizedUrl, {
-        agent: false,
+      const url = binding.providerBinding.upstream.normalizedUrl;
+      const request = requestHttp(modelRemoval ? `${url}/responses` : url, {
+        agent,
         // Match Codex: one bearer capability. Native rejects duplicate capability transports.
         headers: { authorization: `Bearer ${credential}` },
       }, response => {
@@ -930,6 +966,36 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     });
     const requestApplication = () => requestApplicationThrough(opened);
     h.tracked.activeTurnId = 'later-refusal-turn';
+    if (modelRemoval) {
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+      onTestFinished(() => agent.destroy());
+      await expect(requestApplicationThrough(opened, agent)).resolves.toMatchObject({ status: 204 });
+      h.tracked.activeTurnId = 'model-removed-turn';
+      modelRemoved = true;
+      const beforeRemoval = brokerOpens;
+      const response = await requestApplicationThrough(opened, agent);
+      expect(response.status).toBe(403);
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: 'model_not_allowed' } });
+      const mutations: SessionTurnMutationV1[] = [];
+      const lifecycle = createSessionTurnLifecycle({
+        session: { sessionId: h.sessionId, enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
+        readTeamCredentialFailureEvidence: turnId => readTeamCredentialFailureEvidence({ sessionId: h.sessionId, turnId }),
+      });
+      lifecycle.observeRuntimeEvent({ sequence: 0, sessionId: h.sessionId, emittedAtMs: 100,
+        kind: 'turn-start', turnId: 'model-removed-turn', startedBy: 'host' });
+      lifecycle.observeRuntimeEvent({ sequence: 1, sessionId: h.sessionId, emittedAtMs: 101,
+        kind: 'turn-failed', turnId: 'model-removed-turn',
+        diagnostic: { code: 'codex_app_server_turn_failed', severity: 'error' } });
+      await lifecycle.drainAcceptedLifecycle();
+      const failure = mutations.find(mutation => mutation.action === 'fail');
+      expect(brokerOpens).toBe(beforeRemoval + 1);
+      expect(failure).toMatchObject({ issue: { source: 'team_credential',
+        teamCredential: { resourceId: 'resource', reasonCode: 'model_not_allowed' } } });
+      if (failure?.action !== 'fail') throw new Error('Missing failed Session turn');
+      expect(presentSessionTeamCredentialDenial({ issue: failure.issue,
+        resolveResourceDisplayName: () => 'Shared Pool' })).toMatchObject({ action: 'choose-model' });
+      return;
+    }
     if (reattached) {
       const accepted = await requestApplication();
       expect(accepted.status).toBe(204);

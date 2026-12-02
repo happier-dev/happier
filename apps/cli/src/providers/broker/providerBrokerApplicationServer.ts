@@ -501,6 +501,13 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 if (localConsumer ? !localConsumer.authorize(headers) : !streamContext) {
                     return reply.code(403).send();
                 }
+                if (streamContext && (streamContext.kind === undefined || streamContext.kind === 'private')
+                    && streamContext.authority.payload.consumer.kind === 'session'
+                    && !streamContext.authority.payload.poolRequest) {
+                    // A reused socket would keep the previous job's signed
+                    // fingerprint. The next request needs Home's stream admission.
+                    reply.header('connection', 'close');
+                }
                 const watcherAuthorization = streamContext?.kind === 'automation_event_watcher' ? headers.authorization : undefined;
                 // The local bearer authenticates the tunnel. Only the
                 // custodian supplies the credential for the provider.

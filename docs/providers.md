@@ -2733,10 +2733,17 @@ use `intent: 'agent'` and `sessionId: null`. The signed Start carries the
 requester's Account custody to the installed receiver. Direct Run starts,
 Workflow starts and guest Sessions use their requester's Account and Home to
 read the Team Provider catalog, open the broker, or acquire Direct material.
-When a brokered Session reopens its binding after a grant is restored, the
-daemon uses the current revision from that Session's accepted Home binding
-for the same resource. The broker still checks the requester's current
-entitlement and exact model. Inheriting Runs use the revision the Session opened.
+When a daemon joins a retained brokered Session, the first Send can reopen
+the expired local endpoint before Provider dispatch. The replacement daemon
+uses the original requester's Account and Home and the current revision of
+the Session's accepted binding for that resource. The same queued input
+continues after the binding opens. Inheriting Runs use the revision the
+Session opened.
+
+An exact brokered model read reports `model_not_allowed` when current Team
+policy excludes the selected model. A withdrawn grant reports
+`access_removed`. The recipient catalog still accepts the earlier query
+shape for mixed-version clients.
 
 For a detached Workflow step using a Team model, put the Team in the step's
 `modelSelection.ref.teamId`. Use `primaryTeamId` only for Session launch placement.
@@ -3551,7 +3558,10 @@ In 0.3 development, a cold private endpoint request from an admitted Team
 Session reads the source binding and request policy in the same Home call that
 checks the signed broker job's activity. The custodian checks the exact
 application and model against its local catalog before opening the source and
-projecting the endpoint path.
+projecting the endpoint path. Each ordinary brokered Team Session request
+uses a fresh carrier stream, so a client that keeps connections alive still
+receives Home's current refusal after a revision change. Removing the
+selected model offers **Choose model** in the Session.
 
 For a placed Session, the Team broker projects its controller endpoint through
 the Session's existing guest loopback and preserves the discovered application

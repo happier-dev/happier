@@ -52,6 +52,7 @@ import {
 import { authorizeRunnerBrokerReadiness } from "./runnerBrokerReadinessAuthorization";
 import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
 import { projectTeamCredentialCatalogModels } from './catalogModels';
+import { isTeamCredentialModelAllowed } from './providerModelProjection';
 import { readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
 import { projectTeamCredentialCatalogBrokerReadiness, projectTeamCredentialBrokerSourceRefusal,
     readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
@@ -1178,6 +1179,13 @@ export function registerTeamCredentialResourceRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
+        if (body.brokerModelId !== undefined) {
+            const brokerModel = result.projectionRequests.find(request =>
+                request.resourceId === body.resourceId && request.deliveryMode === 'brokered');
+            if (brokerModel && !isTeamCredentialModelAllowed(brokerModel.allowedModelIds, body.brokerModelId)) {
+                return fail(reply, 'model_not_allowed');
+            }
+        }
         const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
         if (!body.application || current.projectionRequests.length === 0) return reply.send(current.page);
         return reply.send(await projectTeamCredentialCatalogModels(app, current, body.application));

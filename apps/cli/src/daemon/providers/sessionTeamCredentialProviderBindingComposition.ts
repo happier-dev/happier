@@ -162,6 +162,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           agentTargetKey: input.agentTargetKey, resourceId: input.resourceId, teamId: input.teamId,
           executionMachineId: dependencies.machineId,
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
+          ...(input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run' ? { brokerModelId: input.modelId } : {}),
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () => openTeamCredentialProviderBroker({
           token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),

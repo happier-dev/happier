@@ -3397,6 +3397,20 @@ describe("Team credential resource routes (SQLite integration)", () => {
             mayBroker: true,
         });
         expect(rejected.body).not.toContain("private source details");
+
+        const exactBrokerModel = {
+            teamId: team.id, resourceId: combinedResource.id, application, brokerModelId: 'gpt-5',
+        };
+        await db.teamCredentialResource.update({ where: { id: combinedResource.id }, data: {
+            revision: { increment: 1 },
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['another-model'], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        const refused = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toEqual({ error: 'model_not_allowed' });
+        await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: combinedResource.id } });
+        const withdrawn = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
+        expect(withdrawn.json()).not.toEqual({ error: 'model_not_allowed' });
     });
 
     it("does not read source-custodian presence before resource Test authorization", async () => {

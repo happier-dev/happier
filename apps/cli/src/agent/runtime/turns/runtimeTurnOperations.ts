@@ -90,6 +90,8 @@ export type RuntimeTurnPromptMeta = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   /** Host-private admission facts, never projected into the Agent's send request. */
   agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+  /** The prompt host owns settlement while it reopens a stale Team endpoint before any provider effect. */
+  hostReopensStaleTeamEndpoint?: true;
 }>;
 
 /**

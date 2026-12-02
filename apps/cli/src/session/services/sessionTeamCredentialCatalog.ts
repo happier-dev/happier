@@ -79,22 +79,28 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   resourceId?: string;
   executionMachineId?: string;
   application?: ProviderBrokerApplicationBindingV1;
+  brokerModelId?: string;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const readTeam = async (teamId: string): Promise<TeamCredentialResourceCatalogEntryV1[]> => {
     const resources: TeamCredentialResourceCatalogEntryV1[] = [];
     let cursor: string | null = null;
+    let brokerModelId = params.brokerModelId;
     do {
       params.signal?.throwIfAborted();
-      const raw = await readCatalogPage({ ...params, phase: 'resource_catalog', request: {
+      const read = (): Promise<unknown> => readCatalogPage({ ...params, phase: 'resource_catalog', request: {
         actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
           ...(params.resourceId ? { resourceId: params.resourceId } : {}),
           ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
-          ...(params.application ? { application: params.application } : {}) },
+          ...(params.application ? { application: params.application } : {}),
+          ...(brokerModelId ? { brokerModelId } : {}) },
         context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
         ...(params.signal ? { signal: params.signal } : {}),
-      } });
-      const parsed = TeamCredentialResourceEntitledPageV1Schema.safeParse(raw);
+      }, ...(brokerModelId && !cursor ? { onUnsupported: () => {
+        brokerModelId = undefined;
+        return read();
+      } } : {}) });
+      const parsed = TeamCredentialResourceEntitledPageV1Schema.safeParse(await read());
       if (!parsed.success) throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
       resources.push(...parsed.data.resources);
       cursor = parsed.data.nextCursor ?? null;
@@ -141,6 +147,7 @@ type CatalogInput = Readonly<{
   teamIds?: readonly string[];
   resourceId?: string;
   resourceIds?: readonly string[];
+  brokerModelId?: string;
   applications: readonly ProviderBrokerApplicationBindingV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
@@ -200,6 +207,7 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
     readSpawnConnectedServicesTeamResources({
       homeDomainAction: input.homeDomainAction, teamIds, ...(application ? { application } : {}),
       ...(exactId ? { resourceId: exactId } : {}),
+      ...(input.brokerModelId && application ? { brokerModelId: input.brokerModelId } : {}),
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });

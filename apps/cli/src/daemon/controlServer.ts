@@ -20,6 +20,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
 import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
@@ -3646,12 +3647,16 @@ export function createDaemonControlApp({
           },
         } };
       }
-      if (request.body.operation.kind === 'provider_broker.binding.open'
-        && error instanceof SessionTeamCredentialLaunchUnavailableError) {
-        return { ok: false as const, error: {
-          code: error.code, message: error.message,
-          failureCause: projectActionFailureCauseV1(error),
-        } };
+      if (request.body.operation.kind === 'provider_broker.binding.open') {
+        const refusal = error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed'
+          ? new SessionTeamCredentialLaunchUnavailableError(error.reason, 'resource_catalog')
+          : error;
+        if (refusal instanceof SessionTeamCredentialLaunchUnavailableError) {
+          return { ok: false as const, error: {
+            code: refusal.code, message: refusal.message,
+            failureCause: projectActionFailureCauseV1(refusal),
+          } };
+        }
       }
       if (request.body.operation.kind === 'model_transition.authorize') {
         const providerError = ProviderErrorV1Schema.safeParse(error);

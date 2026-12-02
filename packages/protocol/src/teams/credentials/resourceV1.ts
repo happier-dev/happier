@@ -24,6 +24,7 @@ import {
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
+import { ProviderModelIdSchema } from '../../providers/ids.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
 export { TeamCredentialProviderModelCatalogEntryV1Schema, TeamCredentialProviderModelSelectionV1Schema } from './providerModelCatalogV1.js';
@@ -338,9 +339,11 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Exact Agent/Provider application whose current models are requested. */
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
+  brokerModelId: z.optional(ProviderModelIdSchema),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-}));
+}).check(z.refine(input => input.brokerModelId === undefined || Boolean(input.resourceId && input.application))));
 export type TeamCredentialResourceReadInputV1 = z.infer<typeof TeamCredentialResourceReadInputV1Schema>;
 
 /** Account-scoped set read; Team authority is still admitted independently. */
@@ -703,7 +706,7 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
   'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'update_required', 'resource_corrupt',
-  'resource_not_found', 'resource_forbidden',
+  'resource_not_found', 'resource_forbidden', 'model_not_allowed',
   'member_not_eligible', 'session_policy_incompatible',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
   'token_limit_unavailable', 'cost_limit_unavailable', 'team_credential_usage_limit',
@@ -738,6 +741,7 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
   switch (code) {
     case 'forbidden':
     case 'resource_forbidden':
+    case 'model_not_allowed':
     case 'member_not_eligible':
     case 'team_authentication_required':
       return 403;
