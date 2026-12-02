@@ -8,6 +8,12 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+test('one channel verification resolves the selected product suite union once', async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
+  const verifiers = Object.values(workflow.jobs).filter((job) => job.uses === './.github/workflows/release-verify.yml');
+  assert.equal(verifiers.length, 1, 'one admitted channel must resolve and run its artifact suite union once');
+});
+
 test('release workflow verifies immutable candidates before promoting preview or production channels', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
 
@@ -36,12 +42,12 @@ test('release workflow verifies immutable candidates before promoting preview or
     'CLI artifacts must remain immutable candidates until verification succeeds',
   );
   for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
-    const verifier = workflow.jobs[`verify_${product}_candidate`];
+    const verifier = workflow.jobs.verify_candidates;
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
     assert.equal(verifier.with.candidate_source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
     assert.equal(verifier.with[`candidate_${product}_version`], `\${{ needs.publish_${publisher}.outputs.version }}`);
     const promotion = workflow.jobs[`promote_${publisher}`];
-    assert.ok(promotion.needs.includes(`verify_${product}_candidate`));
+    assert.ok(promotion.needs.includes('verify_candidates'));
     assert.equal(promotion.with.retry_version, `\${{ needs.publish_${publisher}.outputs.version }}`);
   }
 
@@ -61,13 +67,14 @@ test('release workflow verifies immutable candidates before promoting preview or
   );
 });
 
-test('release resume rechecks risk-selected suites after the target branch has advanced', async () => {
+test('release resume consumes the original admitted risks after the target branch has advanced', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const workflow = YAML.parse(raw);
-  const verification = workflow.jobs.verify_cli_candidate.with;
+  const verification = workflow.jobs.verify_candidates.with;
   for (const risk of ['cli_upgrade', 'session_continuity', 'relay_upgrade']) {
     assert.match(String(verification[`risk_${risk}`]), /needs\.plan\.outputs\.risk_/);
-    assert.match(String(verification[`risk_${risk}`]), /inputs\.resume_run_id != ''/);
+    assert.doesNotMatch(String(verification[`risk_${risk}`]), /resume_run_id/);
+    assert.match(workflow.jobs.plan.outputs[`risk_${risk}`], /needs\.resolve_resume\.outputs\.verification_risks_json/);
   }
 });
 
@@ -165,7 +172,7 @@ test('release deploy planning compares deploy branches against the exact prepare
 
 test('release workflow derives validation, notes, and terminal status from the exact bound candidate', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
-  const candidateVerification = raw.slice(raw.indexOf('\n  verify_cli_candidate:'), raw.indexOf('\n  promote_server_runtime:'));
+  const candidateVerification = raw.slice(raw.indexOf('\n  verify_candidates:'), raw.indexOf('\n  promote_server_runtime:'));
   const releaseStatus = raw.slice(raw.indexOf('\n  release_status:'), raw.indexOf('\n  sync_dev:'));
 
   assert.match(
@@ -214,7 +221,7 @@ test('release workflow derives validation, notes, and terminal status from the e
   assert.doesNotMatch(raw, /supported_old_relay_compatibility/);
   assert.match(releaseStatus, /REQUEST_CLI:\s*\$\{\{[\s\S]*?needs\.plan\.outputs\.publish_cli_binaries_needed == 'true'[\s\S]*?\}\}/);
   assert.match(releaseStatus, /IMMUTABLE_VERIFICATION_RESULT:\s*\$\{\{\s*needs\.verify_release_candidates\.result\s*\}\}/);
-  assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.verify_cli_candidate\.result == 'success'\s*\}\}/);
+  assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.verify_candidates\.outputs\.cli_verified == 'true'\s*\}\}/);
   assert.match(releaseStatus, /project-release-status\.mjs/);
   assert.match(releaseStatus, /GITHUB_STEP_SUMMARY/);
   assert.match(raw, /combined_preview_production:[\s\S]*?default:\s*false/);

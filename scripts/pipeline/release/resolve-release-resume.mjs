@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { validateCandidateVersions } from './verify-release-candidate-identity.mjs';
+import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { fileSha256 } from './lib/release-files.mjs';
 import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { downloadReleaseAssetWithRetry } from '../github/lib/release-asset-transfer.mjs';
@@ -500,6 +501,15 @@ export function resolveReleaseResume(input) {
       runId: Number(originRun.id), workflowSha: inspected.workflowSha, sourceSha: statusSourceSha,
       expectedSourceSha: input.expected.sourceSha, operationId: expectedOperationId, workflowPath: inspected.workflowPath,
       channel: input.expected.channel, statusArtifactName: inspected.statusArtifactName, requested: requested.deployUi, expoAction: resumeInputs.deployUi.expoAction,
+    // Older release status artifacts omitted the admitted risks. Preserve their conservative
+    // recovery behavior; snapshots from new runs retain both true and false decisions.
+    verificationRisks: (() => {
+      const admission = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification');
+      const snapshot = admission?.identity?.verificationRisks;
+      return snapshot === undefined
+        ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
+        : parseReleaseVerificationRisks(snapshot);
+    })(),
     }),
     ...(input.expected.workflowPath === '.github/workflows/nightly-dev.yml' || (requested.deployUi && resumeInputs.deployUi.desktopMode !== 'none')
       ? { desktop: resolveDesktopArtifacts(input.artifacts, originRun, inspected.workflowSha, input.expected.channel,
@@ -606,6 +616,7 @@ export async function main(argv = process.argv.slice(2)) {
       desktop_artifacts: JSON.stringify(resolved.desktop?.artifacts ?? {}),
       desktop_finalized_artifacts: JSON.stringify(resolved.desktop?.finalizedArtifacts ?? {}),
       cli_version: resolved.versions.cli,
+      verification_risks_json: JSON.stringify(resolved.verificationRisks),
       stack_version: resolved.versions.stack,
       server_version: resolved.versions.server,
       ui_web_version: resolved.versions['ui-web'],

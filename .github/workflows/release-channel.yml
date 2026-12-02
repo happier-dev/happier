@@ -369,9 +369,10 @@ jobs:
       validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       checks_profile: ${{ needs.release_preflight.outputs.checks_profile }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
-      risk_cli_upgrade: ${{ steps.plan.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ steps.plan.outputs.risk_session_continuity }}
-      risk_relay_upgrade: ${{ steps.plan.outputs.risk_relay_upgrade }}
+      verification_risks_json: ${{ needs.resolve_resume.outputs.verification_risks_json || steps.plan.outputs.verification_risks_json }}
+      risk_cli_upgrade: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.plan.outputs.risk_cli_upgrade }}
+      risk_session_continuity: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.plan.outputs.risk_session_continuity }}
+      risk_relay_upgrade: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).relayUpgrade && 'true' || 'false') || steps.plan.outputs.risk_relay_upgrade }}
       risk_mysql_contract: ${{ steps.plan.outputs.risk_mysql_contract }}
       risk_platform_services: ${{ steps.plan.outputs.risk_platform_services }}
       risk_trust_roots: ${{ steps.plan.outputs.risk_trust_roots }}
@@ -910,8 +911,8 @@ jobs:
       ui_ota_complete: ${{ needs.resolve_resume.outputs.ui_ota_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_expo_action == inputs.ui_expo_action }}
 
   deploy_ui:
-    if: always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.resolve_resume.result == 'success' && needs.deploy_plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && needs.deploy_plan.outputs.deploy_ui_requested == 'true' && (needs.deploy_plan.outputs.deploy_ui_web != 'true' || needs.verify_ui_web_candidate.result == 'success')
-    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, prepare_ui, verify_ui_web_candidate]
+    if: always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.resolve_resume.result == 'success' && needs.deploy_plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && needs.deploy_plan.outputs.deploy_ui_requested == 'true' && (needs.deploy_plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')
+    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, prepare_ui, verify_candidates]
     permissions:
       packages: write
       contents: write
@@ -1027,34 +1028,10 @@ jobs:
       release_message: ${{ needs.prepare_release_candidate.outputs.release_notes_github_markdown }}
       publish_rolling: false
 
-  verify_cli_candidate:
-    name: Verify cli immutable candidate
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_cli_binaries.result == 'success' }}
-    needs: [plan, prepare_release_candidate, publish_cli_binaries]
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    uses: ./.github/workflows/release-verify.yml
-    with:
-      source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
-      channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
-      candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
-      verify_stack_release: false
-      validation_profile: ${{ needs.plan.outputs.validation_profile }}
-      # An earlier attempt may already have advanced the target branch, erasing its risk diff.
-      # Recheck applicable upgrade suites on resume; the registry still checks candidate inputs.
-      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' || inputs.resume_run_id != '' }}
-      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' || inputs.resume_run_id != '' }}
-      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' || inputs.resume_run_id != '' }}
-      include_validation_suites: ${{ inputs.include_validation_suites }}
-      waive_validation_suites: ${{ inputs.waive_validation_suites }}
-
-  verify_stack_candidate:
-    name: Verify stack immutable candidate
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_hstack_binaries.result == 'success' }}
-    needs: [plan, prepare_release_candidate, publish_hstack_binaries]
+  verify_candidates:
+    name: Verify selected immutable candidates once
+    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' }}
+    needs: [plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web]
     permissions:
       contents: read
       actions: read
@@ -1125,15 +1102,15 @@ jobs:
 
   verify_release_candidates:
     name: Aggregate selected candidate results
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && ((needs.publish_cli_binaries.result == 'success' && needs.verify_cli_candidate.result == 'success') || (needs.plan.outputs.publish_cli_binaries_needed != 'true' && needs.verify_cli_candidate.result == 'skipped')) && ((needs.publish_hstack_binaries.result == 'success' && needs.verify_stack_candidate.result == 'success') || (needs.plan.outputs.publish_stack != 'true' && needs.verify_stack_candidate.result == 'skipped')) && ((needs.publish_server_runtime.result == 'success' && needs.verify_server_candidate.result == 'success') || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.verify_server_candidate.result == 'skipped')) && ((needs.publish_ui_web.result == 'success' && needs.verify_ui_web_candidate.result == 'success') || (needs.plan.outputs.publish_ui_web_needed != 'true' && needs.verify_ui_web_candidate.result == 'skipped')) }}
-    needs: [plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web, verify_cli_candidate, verify_stack_candidate, verify_server_candidate, verify_ui_web_candidate]
+    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && ((needs.publish_cli_binaries.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true') || (needs.plan.outputs.publish_cli_binaries_needed != 'true' && needs.verify_candidates.outputs.cli_verified != 'true')) && ((needs.publish_hstack_binaries.result == 'success' && needs.verify_candidates.outputs.stack_verified == 'true') || (needs.plan.outputs.publish_stack != 'true' && needs.verify_candidates.outputs.stack_verified != 'true')) && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || (needs.plan.outputs.publish_server_runtime_needed != 'true' && needs.verify_candidates.outputs.server_verified != 'true')) && ((needs.publish_ui_web.result == 'success' && needs.verify_candidates.outputs.ui_web_verified == 'true') || (needs.plan.outputs.publish_ui_web_needed != 'true' && needs.verify_candidates.outputs.ui_web_verified != 'true')) }}
+    needs: [plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web, verify_candidates]
     runs-on: ubuntu-24.04
     steps:
       - run: echo "Every selected product passed its own candidate verification."
 
   promote_server_runtime:
-    if: ${{ always() && needs.resolve_resume.outputs.server_rolling_complete != 'true' && needs.verify_server_candidate.result == 'success' && needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version != '' }}
-    needs: [resolve_resume, prepare_release_candidate, verify_server_candidate, publish_server_runtime]
+    if: ${{ always() && needs.resolve_resume.outputs.server_rolling_complete != 'true' && needs.verify_candidates.outputs.server_verified == 'true' && needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version != '' }}
+    needs: [resolve_resume, prepare_release_candidate, verify_candidates, publish_server_runtime]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-server-runtime.yml
@@ -1148,8 +1125,8 @@ jobs:
       retry_version: ${{ needs.publish_server_runtime.outputs.version }}
 
   promote_ui_web:
-    if: ${{ always() && needs.resolve_resume.outputs.ui_web_rolling_complete != 'true' && needs.verify_ui_web_candidate.result == 'success' && needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version != '' }}
-    needs: [resolve_resume, prepare_release_candidate, verify_ui_web_candidate, publish_ui_web]
+    if: ${{ always() && needs.resolve_resume.outputs.ui_web_rolling_complete != 'true' && needs.verify_candidates.outputs.ui_web_verified == 'true' && needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version != '' }}
+    needs: [resolve_resume, prepare_release_candidate, verify_candidates, publish_ui_web]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-ui-web.yml
@@ -1164,8 +1141,8 @@ jobs:
       retry_version: ${{ needs.publish_ui_web.outputs.version }}
 
   promote_cli_binaries:
-    if: ${{ always() && needs.resolve_resume.outputs.cli_rolling_complete != 'true' && needs.verify_cli_candidate.result == 'success' && needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version != '' }}
-    needs: [resolve_resume, prepare_release_candidate, verify_cli_candidate, publish_cli_binaries]
+    if: ${{ always() && needs.resolve_resume.outputs.cli_rolling_complete != 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version != '' }}
+    needs: [resolve_resume, prepare_release_candidate, verify_candidates, publish_cli_binaries]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-cli-binaries.yml
@@ -1180,8 +1157,8 @@ jobs:
       retry_version: ${{ needs.publish_cli_binaries.outputs.version }}
 
   promote_hstack_binaries:
-    if: ${{ always() && needs.resolve_resume.outputs.stack_rolling_complete != 'true' && needs.verify_stack_candidate.result == 'success' && needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version != '' }}
-    needs: [resolve_resume, prepare_release_candidate, verify_stack_candidate, publish_hstack_binaries]
+    if: ${{ always() && needs.resolve_resume.outputs.stack_rolling_complete != 'true' && needs.verify_candidates.outputs.stack_verified == 'true' && needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version != '' }}
+    needs: [resolve_resume, prepare_release_candidate, verify_candidates, publish_hstack_binaries]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-hstack-binaries.yml
@@ -1196,8 +1173,8 @@ jobs:
       retry_version: ${{ needs.publish_hstack_binaries.outputs.version }}
 
   publish_docker:
-    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_docker_needed == 'true' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_cli_candidate.result == 'success') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_server_candidate.result == 'success')
-    needs: [release_preflight, resolve_resume, plan, prepare_release_candidate, publish_cli_binaries, publish_server_runtime, verify_cli_candidate, verify_server_candidate]
+    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_docker_needed == 'true' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')
+    needs: [release_preflight, resolve_resume, plan, prepare_release_candidate, publish_cli_binaries, publish_server_runtime, verify_candidates]
     permissions:
       contents: read
       packages: write
@@ -1246,8 +1223,8 @@ jobs:
       run_build: true
 
   publish_npm:
-    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.npm_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_npm_needed == 'true' && (needs.plan.outputs.npm_publish_cli_needed != 'true' || needs.verify_cli_candidate.result == 'success') && (needs.plan.outputs.npm_publish_stack_needed != 'true' || needs.verify_stack_candidate.result == 'success') && (needs.plan.outputs.npm_publish_server_needed != 'true' || needs.verify_server_candidate.result == 'success')
-    needs: [release_preflight, resolve_resume, plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, verify_cli_candidate, verify_stack_candidate, verify_server_candidate]
+    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.npm_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_npm_needed == 'true' && (needs.plan.outputs.npm_publish_cli_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.npm_publish_stack_needed != 'true' || needs.verify_candidates.outputs.stack_verified == 'true') && (needs.plan.outputs.npm_publish_server_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')
+    needs: [release_preflight, resolve_resume, plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, verify_candidates]
     permissions:
       contents: write
       id-token: write
@@ -1355,12 +1332,12 @@ jobs:
     # The desktop cask lives in homebrew/cask, where BrewTestBot's autobump owns version bumps.
     # A resumed release whose CLI promotion the origin run already verified skips
     # promote_cli_binaries; the resume owner's completion and version stand in for it.
-    needs: [resolve_resume, plan, publish_cli_binaries, promote_cli_binaries, verify_cli_candidate]
+    needs: [resolve_resume, plan, publish_cli_binaries, promote_cli_binaries, verify_candidates]
     if: >-
       always() &&
       inputs.dry_run != true &&
       needs.plan.outputs.publish_homebrew_tap_needed == 'true' &&
-      needs.verify_cli_candidate.result == 'success' &&
+      needs.verify_candidates.outputs.cli_verified == 'true' &&
       (needs.promote_cli_binaries.result == 'success' || needs.resolve_resume.outputs.cli_rolling_complete == 'true') &&
       (needs.publish_cli_binaries.outputs.version || needs.resolve_resume.outputs.cli_version) != ''
     runs-on: ubuntu-24.04
@@ -1502,7 +1479,7 @@ jobs:
   release_status:
     name: Project terminal release status
     if: ${{ always() && inputs.dry_run != true }}
-    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web, verify_release_candidates, verify_cli_candidate, verify_stack_candidate, verify_server_candidate, verify_ui_web_candidate, promote_cli_binaries, promote_hstack_binaries, promote_server_runtime, promote_ui_web, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_docker, publish_npm, release_verify, sync_dev, promote_main, promote_preview, promote_github_latest, publish_homebrew_tap]
+    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web, verify_release_candidates, verify_candidates, promote_cli_binaries, promote_hstack_binaries, promote_server_runtime, promote_ui_web, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_docker, publish_npm, release_verify, sync_dev, promote_main, promote_preview, promote_github_latest, publish_homebrew_tap]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1532,6 +1509,7 @@ jobs:
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           RELEASE_CHANNEL: ${{ inputs.environment }}
           SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha || inputs.authorized_promotion_source_sha }}
+          VERIFICATION_RISKS_JSON: ${{ needs.plan.outputs.verification_risks_json }}
           REQUEST_CLI: ${{ needs.resolve_resume.outputs.cli_requested == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' }}
           REQUEST_STACK: ${{ needs.resolve_resume.outputs.stack_requested == 'true' || needs.plan.outputs.publish_stack == 'true' }}
           REQUEST_SERVER: ${{ needs.resolve_resume.outputs.server_requested == 'true' || needs.plan.outputs.publish_server_runtime_needed == 'true' }}
@@ -1544,10 +1522,10 @@ jobs:
           STACK_VERSION: ${{ needs.publish_hstack_binaries.outputs.version }}
           SERVER_VERSION: ${{ needs.publish_server_runtime.outputs.version }}
           UI_WEB_VERSION: ${{ needs.publish_ui_web.outputs.version }}
-          CLI_RESUME_VERIFIED: ${{ needs.verify_cli_candidate.result == 'success' }}
-          HSTACK_RESUME_VERIFIED: ${{ needs.verify_stack_candidate.result == 'success' }}
-          SERVER_RESUME_VERIFIED: ${{ needs.verify_server_candidate.result == 'success' }}
-          UI_WEB_RESUME_VERIFIED: ${{ needs.verify_ui_web_candidate.result == 'success' }}
+          CLI_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.cli_verified == 'true' }}
+          HSTACK_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.stack_verified == 'true' }}
+          SERVER_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.server_verified == 'true' }}
+          UI_WEB_RESUME_VERIFIED: ${{ needs.verify_candidates.outputs.ui_web_verified == 'true' }}
           REQUEST_DEPLOY_UI: ${{ needs.resolve_resume.outputs.deploy_ui_requested == 'true' || needs.deploy_plan.outputs.deploy_ui_requested == 'true' }}
           REQUEST_DEPLOY_SERVER: ${{ needs.resolve_resume.outputs.deploy_server_requested == 'true' || needs.deploy_plan.outputs.deploy_server_requested == 'true' }}
           REQUEST_DEPLOY_WEBSITE: ${{ needs.resolve_resume.outputs.deploy_website_requested == 'true' || needs.deploy_plan.outputs.deploy_website_requested == 'true' }}
