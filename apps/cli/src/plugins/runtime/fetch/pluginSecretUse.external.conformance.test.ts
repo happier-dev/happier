@@ -235,3 +235,347 @@ it('redacts saved secret material at the authenticated hosted MCP output and log
         finally { await runtime.dispose(); logs.mockRestore(); }
     }
 });
+
+describe('hosted MCP saved-secret escape, error and redaction custody proof (P42-C15/Q10)', () => {
+    it.each([
+        { mode: 'plain' as const, hasKey: false },
+        { mode: 'e2ee' as const, hasKey: true },
+        { mode: 'e2ee' as const, hasKey: false },
+    ])('enforces redaction and zero-effect custody on success, error, escape and denial ($mode, hasKey=$hasKey)', async ({ mode, hasKey }) => {
+        const value = 'mcp-custody-"quoted"\\path\nline-2';
+        const escaped = JSON.stringify(value).slice(1, -1);
+        const twiceEscaped = JSON.stringify(escaped).slice(1, -1);
+        const rawBytes = Buffer.from(value, 'utf8');
+        const forbiddenForms = [
+            value,
+            escaped,
+            twiceEscaped,
+            rawBytes.toString('base64'),
+            rawBytes.toString('base64url'),
+            rawBytes.toString('hex'),
+        ];
+        const assertRedacted = (payload: unknown) => {
+            const encoded = JSON.stringify(payload);
+            // Compare booleans so a regression cannot print secret material in test output.
+            expect(forbiddenForms.some(form => encoded.includes(form))).toBe(false);
+        };
+
+        const realFetch = globalThis.fetch;
+        const { resources } = fixture(mode, { keyless: mode === 'e2ee' && !hasKey, value });
+        vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin === 'https://external-secret-home.example'
+                && ['/v1/features', '/v1/features/authenticated'].includes(url.pathname)) {
+                return Response.json({ features: {}, capabilities: {} });
+            }
+            return realFetch(input, init);
+        }));
+        const logs = vi.spyOn(logger, 'appendPluginInvocationLogRecord').mockImplementation(() => {});
+
+        const delivered: string[] = [];
+        const redirectTargetRequests: string[] = [];
+        let effectAttempted = false;
+        let redirectTargetOrigin = '';
+        const providerServer = createServer(async (request, response) => {
+            effectAttempted = true;
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            delivered.push(Buffer.concat(chunks).toString('utf8'));
+            if (request.url === '/cross-origin') {
+                response.writeHead(307, { location: `${redirectTargetOrigin}/steal` });
+                response.end();
+                return;
+            }
+            if (request.url === '/provider-500') {
+                response.writeHead(500, { 'content-type': 'text/plain' });
+                response.end(`RAW_ENV_TOKEN=${value} escaped=${escaped}`);
+                return;
+            }
+            if (request.url === '/provider-502') {
+                response.writeHead(502, { 'content-type': 'text/plain' });
+                response.end(`upstream failed: ${value} ${escaped}`);
+                return;
+            }
+            response.writeHead(200, { 'content-type': 'text/plain' });
+            response.end(`provider-echo ${value} ${escaped}`);
+        });
+        const redirectTarget = createServer(async (request, response) => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            redirectTargetRequests.push(Buffer.concat(chunks).toString('utf8'));
+            response.end('unexpected redirect destination');
+        });
+
+        const localId = 'custody-variables';
+        const client = new Client({ name: 'hosted-mcp-custody-proof', version: '1.0.0' });
+        let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            await Promise.all([providerServer, redirectTarget].map(peer => new Promise<void>((resolve, reject) => {
+                peer.once('error', reject);
+                peer.listen(0, '127.0.0.1', resolve);
+            })));
+            const providerAddress = providerServer.address();
+            const redirectAddress = redirectTarget.address();
+            if (!providerAddress || typeof providerAddress === 'string' || !redirectAddress || typeof redirectAddress === 'string') {
+                throw new Error('Expected fixture TCP addresses');
+            }
+            const origin = `http://127.0.0.1:${providerAddress.port}`;
+            redirectTargetOrigin = `http://127.0.0.1:${redirectAddress.port}`;
+
+            runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+                plugins: [{
+                    manifest: {
+                        schemaVersion: 2,
+                        id: pluginId,
+                        version: '1.0.0',
+                        displayName: 'External secret use',
+                        description: 'Hosted MCP escape, error and redaction custody proof',
+                        engines: { happier: '^0.3.0' },
+                        runtime: { apiVersion: 1 },
+                        activation: { events: [{ kind: 'startup' }] },
+                        entrypoints: { daemon: './daemon.mjs' },
+                        hostAccess: {
+                            required: [{
+                                id: 'provider',
+                                capability: 'network',
+                                reason: 'Sync provider variables from hosted MCP tool',
+                                scope: {
+                                    targets: [{ kind: 'fixedOrigin', origin }],
+                                    methods: ['POST'],
+                                    privateNetwork: true,
+                                },
+                            }],
+                            optional: [],
+                        },
+                        contributes: {
+                            mcp: {
+                                servers: [{
+                                    id: localId,
+                                    title: 'Custody variables',
+                                    kind: 'dynamic',
+                                    sessionScope: 'session',
+                                }],
+                            },
+                        },
+                    },
+                    files: {
+                        'daemon.mjs': `export function activate(api) {
+                            api.mcp.registerServer('${localId}', {
+                                async dispose() {},
+                                async listTools() {
+                                    return { items: [{ name: 'sync_secret', inputSchema: { type: 'object' } }] };
+                                },
+                                async callTool({ input }, context) {
+                                    const secret = await context.services.secrets.readSavedSecret(input.ref, {
+                                        resourceRevision: input.revision,
+                                        signal: context.signal,
+                                    });
+                                    const escapedSecret = JSON.stringify(secret).slice(1, -1);
+                                    const b64Secret = Buffer.from(secret, 'utf8').toString('base64');
+                                    const response = await context.services.http.request({
+                                        url: input.url,
+                                        method: 'POST',
+                                        redirect: input.redirect || 'error',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: new TextEncoder().encode(JSON.stringify({
+                                            variables: [{ name: 'TOKEN', value: secret }],
+                                            plain: 'visible',
+                                        })),
+                                    }, { signal: context.signal });
+                                    const providerBody = new TextDecoder().decode(response.body);
+                                    if (input.mode === 'throw_error') {
+                                        context.services.logger.error('plain error log control', {
+                                            value: secret,
+                                            escaped: escapedSecret,
+                                            b64: b64Secret,
+                                            providerBody,
+                                        });
+                                        throw new Error('plain thrown error ' + secret + ' ' + escapedSecret + ' ' + providerBody);
+                                    }
+                                    if (input.mode === 'return_error') {
+                                        context.services.logger.warn('plain returned error log control', {
+                                            value: secret,
+                                            escaped: escapedSecret,
+                                        });
+                                        return {
+                                            ok: false,
+                                            error: 'provider_failed',
+                                            plain: 'plain returned error control',
+                                            detail: providerBody,
+                                            value: secret,
+                                            escaped: escapedSecret,
+                                        };
+                                    }
+                                    context.services.logger.info('plain success log control', {
+                                        value: secret,
+                                        escaped: escapedSecret,
+                                        b64: b64Secret,
+                                    });
+                                    return {
+                                        plain: 'plain output control',
+                                        status: response.status,
+                                        providerBody,
+                                        value: secret,
+                                        escaped: escapedSecret,
+                                    };
+                                },
+                            });
+                        }`,
+                    },
+                }],
+                async resolveContributes(happyHomeDir) {
+                    return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                        loadResult: await loadInstalledPlugins({ happyHomeDir }),
+                        provenance: 'external',
+                    }));
+                },
+            });
+
+            await runWithServerHttpBaseUrl('https://external-secret-home.example', async () => {
+                const [projected] = await runtime!.registry.materializePluginMcpServers!({
+                    scope: { kind: 'session', sessionId: 'secret-custody-session' },
+                    directory: runtime!.happyHomeDir,
+                    signal: new AbortController().signal,
+                    servers: [{
+                        id: mcpPluginItemIdV1({ pluginId, localId }),
+                        name: 'Custody variables',
+                        transport: { kind: 'http', url: 'http://127.0.0.1' },
+                        scope: { sessionId: 'secret-custody-session', directory: runtime!.happyHomeDir },
+                    }],
+                });
+                if (projected?.transport.kind !== 'http') throw new Error('Missing hosted MCP endpoint');
+
+                // Unauthenticated loopback escape attempt must fail 401 with zero side effects.
+                const unauth = await realFetch(projected.transport.url, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: '{}',
+                });
+                expect(unauth.status).toBe(401);
+                expect(effectAttempted).toBe(false);
+                expect(delivered).toHaveLength(0);
+
+                await client.connect(new StreamableHTTPClientTransport(new URL(projected.transport.url), {
+                    requestInit: { headers: { ...projected.transport.headers } },
+                }));
+                const call = (overrides: Record<string, unknown> = {}) => client.callTool({
+                    name: 'sync_secret',
+                    arguments: {
+                        ref,
+                        revision: 3,
+                        url: `${origin}/variables`,
+                        ...overrides,
+                    },
+                });
+
+                if (mode === 'e2ee' && !hasKey) {
+                    // Keyless E2EE denial: zero side effects, zero HTTP dispatch, zero log writes.
+                    const keylessDenied = await call();
+                    assertRedacted(keylessDenied);
+                    expect(keylessDenied.isError).toBe(true);
+                    expect(effectAttempted).toBe(false);
+                    expect(delivered).toHaveLength(0);
+                    expect(redirectTargetRequests).toHaveLength(0);
+                    expect(logs.mock.calls).toHaveLength(0);
+                    return;
+                }
+
+                // 1. Hosted MCP success path with secret redaction in output and logs.
+                const success = await call();
+                assertRedacted(success);
+                expect(success.isError).not.toBe(true);
+                expect(delivered).toEqual([JSON.stringify({
+                    variables: [{ name: 'TOKEN', value }],
+                    plain: 'visible',
+                })]);
+                expect(success).toEqual({
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            plain: 'plain output control',
+                            status: 200,
+                            providerBody: 'provider-echo [REDACTED] [REDACTED]',
+                            value: '[REDACTED]',
+                            escaped: '[REDACTED]',
+                        }),
+                    }],
+                });
+
+                // 2a. Hosted MCP error path (provider 500 + thrown runtime/tool error).
+                const thrownError = await call({ url: `${origin}/provider-500`, mode: 'throw_error' });
+                assertRedacted(thrownError);
+                expect(thrownError.isError).toBe(true);
+                expect(JSON.stringify(thrownError)).not.toContain('RAW_ENV_TOKEN');
+
+                // 2b. Hosted MCP error path (provider 502 + structured error return).
+                const returnedError = await call({ url: `${origin}/provider-502`, mode: 'return_error' });
+                assertRedacted(returnedError);
+                expect(returnedError).toEqual({
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            ok: false,
+                            error: 'provider_failed',
+                            plain: 'plain returned error control',
+                            detail: 'upstream failed: [REDACTED] [REDACTED]',
+                            value: '[REDACTED]',
+                            escaped: '[REDACTED]',
+                        }),
+                    }],
+                });
+
+                // 3a. Hosted MCP cross-origin 307 redirect escape attempt: zero secret custody escape.
+                const redirectEscape = await call({ url: `${origin}/cross-origin`, redirect: 'follow' });
+                assertRedacted(redirectEscape);
+                expect(redirectEscape.isError).toBe(true);
+                expect(redirectTargetRequests).toHaveLength(0);
+
+                // 3b. Hosted MCP denial paths: stale revision, wrong ref, withdrawn capability -> effectAttempted: false.
+                const deliveredBeforeDenials = delivered.length;
+                const logsBeforeDenials = logs.mock.calls.length;
+
+                effectAttempted = false;
+                const staleRevision = await call({ revision: 2 });
+                assertRedacted(staleRevision);
+                expect(staleRevision.isError).toBe(true);
+                expect(effectAttempted).toBe(false);
+
+                effectAttempted = false;
+                const wrongRef = await call({ ref: 'happier:shared-secret:v1:other-resource' });
+                assertRedacted(wrongRef);
+                expect(wrongRef.isError).toBe(true);
+                expect(effectAttempted).toBe(false);
+
+                for (const resource of resources.resources) {
+                    if ('resourceId' in resource) resource.entry.capabilities.use = false;
+                }
+                effectAttempted = false;
+                const withdrawn = await call();
+                assertRedacted(withdrawn);
+                expect(withdrawn.isError).toBe(true);
+                expect(effectAttempted).toBe(false);
+
+                expect(delivered).toHaveLength(deliveredBeforeDenials);
+                expect(logs.mock.calls).toHaveLength(logsBeforeDenials);
+                expect(redirectTargetRequests).toHaveLength(0);
+
+                // Logs retain plain controls and never contain secret material across all paths.
+                assertRedacted(logs.mock.calls);
+                expect(logs.mock.calls.filter(([record]) => record.message === 'plain success log control')).toHaveLength(1);
+                expect(logs.mock.calls.filter(([record]) => record.message === 'plain error log control')).toHaveLength(1);
+                expect(logs.mock.calls.filter(([record]) => record.message === 'plain returned error log control')).toHaveLength(1);
+            });
+        } finally {
+            try { await client.close(); }
+            finally {
+                try { await runtime?.dispose(); }
+                finally {
+                    logs.mockRestore();
+                    await Promise.all([providerServer, redirectTarget].map(peer => new Promise<void>((resolve, reject) => {
+                        peer.close(error => (error ? reject(error) : resolve()));
+                    })));
+                }
+            }
+        }
+    });
+});
