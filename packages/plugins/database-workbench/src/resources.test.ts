@@ -106,6 +106,44 @@ describe('database connection Resource', () => {
         } finally { await write.close(); controller.abort(); await producer.dispose(); }
     });
 
+    it('opens a fresh session for the next demand once the held driver session has ended', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-demand-')); directories.push(directory);
+        const path = join(directory, 'selected.sqlite');
+        const db = openSqliteDatabaseSync(path);
+        db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('held');"); db.close();
+        const sessions: Awaited<ReturnType<typeof openManualDatabaseConnection>>[] = [];
+        const runtime = createDatabaseConnectionResourceRuntime({
+            async resolve(input) {
+                const connection = await openManualDatabaseConnection({ target, access: 'read', signal: input.signal,
+                    secretValue: await input.secrets.readSavedSecret(target.savedSecretId, { signal: input.signal }) });
+                sessions.push(connection);
+                return { descriptor, connection };
+            },
+        });
+        const controller = new AbortController();
+        const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
+            context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } },
+            requesterAccount: { accountId: 'alice' }, secrets: { async readSavedSecret() { return pathToFileURL(path).toString(); } },
+            resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+            readAction: unavailable, observeAction: unavailable };
+        const producer = await runtime.createProducer!(options);
+        const read = { operation: 'statement.run' as const, target, mode: 'read' as const,
+            statement: { sql: 'SELECT label FROM selected', parameters: [] } };
+        try {
+            expect(await producer.invoke!(read, { signal: controller.signal })).toMatchObject({ result: { ok: true } });
+            // The driver ends its session after a cancelled statement or a lost database.
+            await sessions[0]!.close();
+            expect(await producer.invoke!(read, { signal: controller.signal }))
+                .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+            expect(await producer.invoke!(read, { signal: controller.signal }))
+                .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'held' }] }] }] } });
+            expect(sessions).toHaveLength(2);
+        } finally { controller.abort(); await producer.dispose(); }
+        expect(await producer.invoke!(read, { signal: new AbortController().signal }))
+            .toMatchObject({ result: { ok: false, code: 'database_connection_unavailable' } });
+        expect(sessions).toHaveLength(2);
+    });
+
     it('resolves and acquires once, holds real SQLite reads, and publishes only the changed target', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-demand-')); directories.push(directory);
         const path = join(directory, 'selected.sqlite');
