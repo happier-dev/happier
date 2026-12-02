@@ -14,6 +14,7 @@ import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/m
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import {
   currentWorkspaceSource, runWithWorkspaceSourceDemand, selectWorkspaceSource,
   type WorkspaceSource, type WorkspaceSourcePlacement,
@@ -219,14 +220,14 @@ export async function selectManagedWorkflowWorkspaceSource(input: Readonly<{
       resolveSessionTargetWorkspace, undefined, workspace => input.restore?.(workspace, input.signal) ?? Promise.resolve(null));
   } catch (error) {
     input.signal?.throwIfAborted();
-    if (error instanceof Error && 'code' in error) {
-      switch (error.code) {
-        case 'workspace_target_unavailable':
-        case MANAGED_POWER_REQUIRED:
-        case 'admission_unavailable':
-        case 'managed_target_access_unavailable':
-          return null;
-      }
+    const code = readManagedWorkspaceFailureCode(error)
+      ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined);
+    switch (code) {
+      case 'workspace_target_unavailable':
+      case MANAGED_POWER_REQUIRED:
+      case 'admission_unavailable':
+      case 'managed_target_access_unavailable':
+        return null;
     }
     throw error;
   }
