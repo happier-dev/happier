@@ -16348,6 +16348,24 @@ change is introduced. The scoped-clean `../0.2` frontier at
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no corresponding
 `packages/protocol/src/providers/brokerRouteGrantV1.ts` contract.
 
+## Team Credential Test broker update refusal (unreleased 0.3)
+
+The private V1 resource-test redemption response can return
+`{ ok: false, reasonCode: 'update_required' }` if the selected broker loses
+protocol eligibility after Test starts. Both response variants and their nested
+objects remain closed. The new reason describes an already denied request and
+carries no authority to open the credential. The broker and Home carry the cause
+to the existing Team Credential Test result and show “Update the broker Machine
+and try again.”
+
+Use matching development Home and broker builds for the precise reason. An
+earlier 0.3 broker rejects the unfamiliar reason at its strict decoder and
+returns generic broker unavailability from the existing error handler. The Test
+remains denied. Current brokers still accept every earlier V1 result, including
+`broker_unavailable`. Released 0.2 has no corresponding redemption route or
+reader. The public Test result already accepts the update reason, and no
+migration or wire epoch change is required for this development cut.
+
 ## Prepared-guest SSH trust (unreleased 0.3)
 
 The existing `systemTask` Action operation attachment optionally carries the

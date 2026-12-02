@@ -289,7 +289,7 @@ export const TeamCredentialResourceTestAdmissionResponseV1Schema = lazyZodSchema
     reasonCode: z.enum([
       CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
       'invalid_request', 'resource_forbidden', 'resource_unavailable', 'resource_changed',
-      'operation_not_current', 'broker_unavailable', 'team_credential_usage_limit',
+      'operation_not_current', 'broker_unavailable', 'update_required', 'team_credential_usage_limit',
       'token_limit_unavailable', 'cost_limit_unavailable', 'duplicate_request',
     ]),
     usageLimit: z.optional(TeamCredentialUsageLimitDenialV1Schema),

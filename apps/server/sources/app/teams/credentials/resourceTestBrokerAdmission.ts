@@ -103,7 +103,7 @@ export async function admitTeamCredentialResourceTestRequestInTx(
         brokerMachineId,
         selection: 'established',
     });
-    if (!broker.ok) return failure(broker.error === 'update_required' ? 'broker_unavailable' : broker.error);
+    if (!broker.ok) return failure(broker.error);
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success || !pluginJsonValuesEqual(source.data, binding.source)) return failure('resource_unavailable');
     const current = await resolveTeamCredentialResourceSourceInTx(tx, {
