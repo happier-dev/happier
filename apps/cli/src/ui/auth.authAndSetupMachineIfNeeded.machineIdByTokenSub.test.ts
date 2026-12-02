@@ -170,7 +170,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     ['re-paired', 'paired-account', undefined, false],
     ['re-paired', 'paired-account', 'fresh-sign-in', false, false],
   ] as const)('binds a fresh sign-in to the existing installation only after Home confirms it (%s, %s, %s, success=%s)',
-    async (registrationResult, approvingAccount, signInId, expectedSuccess, hasInstallation = true) => {
+    async (registrationResult, approvingAccount, signInId, expectedSuccess, hasInstallation: boolean = true) => {
       const homeDir = mkdtempSync(join(tmpdir(), 'happier-machine-re-pair-'));
       process.env.HAPPIER_HOME_DIR = homeDir;
       process.env.HAPPIER_ACTIVE_SERVER_ID = 'paired-home';
