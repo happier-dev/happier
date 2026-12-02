@@ -77,6 +77,7 @@ test('binary smoke CI records its real stable production invocation for source r
   const { parse } = await import('yaml');
   const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
   const producer = workflow.jobs['binary-smoke'];
+  assert.equal(workflow.jobs['build-cli'].env.HAPPIER_EMBEDDED_POLICY_ENV, 'production', 'prepared binaries must be built under the policy the smoke proof records');
   assert.equal(producer.env.HAPPIER_EMBEDDED_POLICY_ENV, 'production');
   assert.equal(producer.outputs.source_profile, 'stable');
   assert.equal(producer.outputs.source_policy, 'production');
