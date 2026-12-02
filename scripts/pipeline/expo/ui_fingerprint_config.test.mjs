@@ -250,3 +250,19 @@ test('native autolinking fingerprints ignore dependency discovery order', () => 
     else process.env.APP_ENV = previous;
   }
 });
+
+test('store fingerprint ignores release labels and counters while retaining native configuration', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const config = require('../../../apps/ui/fingerprint.config.js');
+  const original = process.env.APP_ENV;
+  process.env.APP_ENV = 'production';
+  try {
+    const transform = (value) => config.fileHookTransform({ type: 'contents', id: 'expoConfig' }, Buffer.from(JSON.stringify(value)), true, 'utf8');
+    const baseline = { version: '0.2.25', runtimeVersion: 'runtime-a', ios: { buildNumber: '1' }, android: { versionCode: 1 }, plugins: ['native-a'] };
+    assert.equal(transform(baseline), transform({ ...baseline, version: '0.2.28', runtimeVersion: 'runtime-b', ios: { buildNumber: '2' }, android: { versionCode: 2 } }));
+    assert.notEqual(transform(baseline), transform({ ...baseline, plugins: ['native-b'] }));
+  } finally {
+    if (original === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = original;
+  }
+});

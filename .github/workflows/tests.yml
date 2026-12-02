@@ -3231,7 +3231,7 @@ jobs:
   ci_summary:
     name: CI result summary (all lanes)
     if: always()
-    needs: [process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
+    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -3406,3 +3406,40 @@ jobs:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-lane-summary
           path: ci-summary.json
           if-no-files-found: error
+
+  native-runtime-policy:
+    name: Native fingerprint requires runtime bump
+    needs: [ci_plan]
+    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_ui == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.checkout_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/install-yarn-dependencies
+      - name: Resolve comparison source
+        id: baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.baseline.outputs.sha }}
+          path: .happier-native-baseline
+          persist-credentials: false
+      - name: Install baseline native inputs independently
+        working-directory: .happier-native-baseline
+        run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
+      - name: Apply the same canonical native-input normalization to both sources
+        run: cp apps/ui/fingerprint.config.js .happier-native-baseline/apps/ui/fingerprint.config.js
+      - name: Compare canonical native fingerprints and fixed runtimes
+        run: node scripts/pipeline/expo/check-native-runtime.mjs --base-dir .happier-native-baseline

@@ -23,3 +23,19 @@ export async function generateProjectFingerprintHash({ uiDir, platform, profile,
   if (!raw.trim()) return '';
   return createCanonicalFingerprintFromExpoFingerprint(parseEasJsonCommandOutput(raw, `Expo fingerprint (${platform})`)).hash;
 }
+
+/**
+ * Native compatibility is compared once from the canonical Expo fingerprints.
+ * @param {{ baseFingerprint: string; currentFingerprint: string; baseRuntimeVersion: string; currentRuntimeVersion: string }} input
+ */
+export function compareMobileNativeRuntime({ baseFingerprint, currentFingerprint, baseRuntimeVersion, currentRuntimeVersion }) {
+  if (!baseFingerprint || !currentFingerprint || !baseRuntimeVersion || !currentRuntimeVersion) {
+    throw new Error('Native runtime comparison requires both fingerprints and fixed runtimes');
+  }
+  const nativeChanged = baseFingerprint !== currentFingerprint;
+  const runtimeBumped = baseRuntimeVersion !== currentRuntimeVersion;
+  if (nativeChanged && !runtimeBumped) {
+    throw Object.assign(new Error('Native fingerprint changed without a happierExpoRuntimeVersion bump'), { code: 'NATIVE_RUNTIME_BUMP_REQUIRED' });
+  }
+  return { nativeChanged, runtimeBumped, storeBuildRequired: nativeChanged };
+}

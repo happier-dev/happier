@@ -270,10 +270,17 @@ binaries retain their baked runtime: install the next nightly binary after this 
 Preview and production native store builds and OTA now share the fixed
 `happierExpoRuntimeVersion` from `apps/ui/package.json`, resolved by
 `scripts/pipeline/expo/mobile-release-environments.mjs` (including APK profiles).
-Existing store binaries keep their embedded fingerprint runtime and need a pinned
-OTA (`ota-update.mjs --runtime-version <id>`) until users install a new store build.
-This source correction takes effect in the next native build; it does not change
-already installed binaries.
+Stable OTA publication also targets the installed 0.2.25 Play AAB, App Store IPA,
+and GitHub APK fingerprint runtimes associated with the `0.2.14-native` compatibility
+family. A bumped native runtime targets its new family; it never sends incompatible
+JavaScript to those older binaries. The target list lives in
+`scripts/pipeline/expo/mobile-release-environments.mjs`. Remove a legacy runtime
+only after EAS shows no launches on it following a new store build. Explicit
+`ota-update.mjs --runtime-version <id>` still targets only that runtime.
+Source CI compares canonical production iOS and Android fingerprints from independent
+base/head dependency installations and refuses a native change without a fixed runtime
+bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). Both sources use the current fingerprint
+normalization so release labels and counters do not require a store build.
 
 ### Early preparation (release-control follow-up)
 
