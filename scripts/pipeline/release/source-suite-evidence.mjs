@@ -21,9 +21,15 @@ export function resolveSourceSuiteReuse(value, expected) {
 
 /** @param {unknown} summary @param {{runId: string; sourceSha: string; profile: string}} expected */
 export function projectSourceSuiteReuse(summary, expected) {
-  return Object.fromEntries(['preview', 'production'].flatMap((policy) =>
+  const reuse = Object.fromEntries(['preview', 'production'].flatMap((policy) =>
     ['release-contracts', 'binary-smoke'].map((suite) => [
       `${suite === 'release-contracts' ? 'source_contracts' : 'binary_smoke'}_${policy}`,
       resolveSourceSuiteReuse(summary, { ...expected, policy, suite }) ? 'success' : '',
     ])));
+  // The source fixture always builds preview-channel binaries, in CI and release.
+  // Its invocation is independent of the candidate's release profile or policy.
+  reuse.self_host_schtasks = resolveSourceSuiteReuse(summary, {
+    ...expected, profile: 'integrated', policy: 'preview', suite: 'self-host-schtasks',
+  }) ? 'success' : '';
+  return reuse;
 }
