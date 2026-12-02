@@ -195,7 +195,9 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const period = model && props.presentation?.day
     ? (model.weekStart === model.endDate ? dates.short(model.weekStart) : `${dates.short(model.weekStart)} – ${dates.short(model.endDate)}`)
     : usagePeriodPhrase(props.query);
-  useWidgetFrameBodyCaption(period);
+  // A longer period is folded onto one Mon–Sun week: the caption says so, never the period alone over a weekday axis.
+  const caption = model?.byWeekday ? `${period} · ${t('usage.board.charts.scoreByWeekday')}` : period;
+  useWidgetFrameBodyCaption(caption);
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, 'busy'))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
     title={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }) : t('usage.board.charts.needsDataTitle')}
     reason={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.needsCalendarReason')} />;
@@ -204,7 +206,7 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const weekdays = model.byWeekday ? usageChartWeekdays() : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.score`}>
     <UsageScore theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.scoreChart`}
-      label={`${t('usage.widgets.usage_score')} · ${period}`}
+      label={`${t('usage.widgets.usage_score')} · ${caption}`}
       labels={{ day: (index) => weekdays?.[index] ?? dates.weekday(dayDate(index)), clock: usageChartClock,
         key: { light: t('usage.board.charts.scoreLight'), medium: t('usage.board.charts.scoreMedium'), strong: t('usage.board.charts.scoreStrong'),
           presence: t('usage.board.charts.scorePresence'), presenceNote: t('usage.board.charts.scorePresenceNote') },

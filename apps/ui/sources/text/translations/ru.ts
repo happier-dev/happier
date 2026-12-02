@@ -18175,6 +18175,7 @@ settingsSession: {
             scoreStrong: "40 мин и больше времени агента за час",
             scorePresence: "Активен в этот час",
             scorePresenceNote: "Только часы, без минут",
+            scoreByWeekday: "по дням недели",
             orbitA11y: ({ metric }: { metric: string }) => `Орбита: агенты по доле показателя «${metric}»; ближайшая орбита сделала больше всех`,
             shareUnknown: ({ names }: { names: string }) => `${names} · доля неизвестна`,
             crewA11y: "Команда: каждый агент, его доля и как она измеряется",

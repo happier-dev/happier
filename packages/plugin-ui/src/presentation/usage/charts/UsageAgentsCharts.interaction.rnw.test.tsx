@@ -124,11 +124,14 @@ describe('Agent chart exact data targets', () => {
       expect(labels[0]!.x).toBe(labels[1]!.x);
     });
 
-    it('names only the leader when the two bands never have room in the same week', () => {
-      const { labels } = drawLabels(358, [
+    it('names only the leader inline when the two bands never have room in the same week, and keys every band', () => {
+      const { labels, key } = drawLabels(358, [
         [0.99, 0.01], [0.99, 0.01], [0.99, 0.01], [0.01, 0.99], [0.99, 0.01],
       ]);
       expect(labels.map(label => label.text)).toEqual(['Claude Code 99%']);
+      // USAGE-LAB-FIDELITY 1202 D6: the unlabelled Codex band still needs its name (N3: every band is named).
+      expect(key).toContain('Claude Code');
+      expect(key).toContain('Codex');
     });
 
     it.each(['share', 'amount'] as const)('rounds a half-point pair to 100%% in %s mode and keeps its exact values', encoding => {

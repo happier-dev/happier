@@ -21534,6 +21534,7 @@ const enUsage = {
       scoreStrong: "40 min or more of agent time in the hour",
       scorePresence: "Busy in that hour",
       scorePresenceNote: "Hours only, never minutes",
+      scoreByWeekday: "by weekday",
       orbitA11y: ({ metric }: { metric: string }) => `Orbit: agents by share of ${metric}; the closest orbit did the most`,
       crewA11y: "Crew: every agent, its share and how it is measured",
       coverageContextOnly: "Context only · reports context fill, not tokens",

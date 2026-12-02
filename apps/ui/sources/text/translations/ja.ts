@@ -18511,6 +18511,7 @@ settingsSession: {
             scoreStrong: "その時間にエージェント時間40分以上",
             scorePresence: "その時間に稼働",
             scorePresenceNote: "時間単位のみ、分は表示しません",
+            scoreByWeekday: "曜日別",
             orbitA11y: ({ metric }: { metric: string }) => `軌道：${metric}の割合によるエージェント。最も内側の軌道が最も多く担当`,
             shareUnknown: ({ names }: { names: string }) => `${names} · 割合不明`,
             crewA11y: "クルー：各エージェント、その割合と計測方法",

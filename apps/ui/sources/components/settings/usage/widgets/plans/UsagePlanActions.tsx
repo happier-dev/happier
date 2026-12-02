@@ -8,6 +8,7 @@ import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import type { UsageCalendarExportInput } from '@happier-dev/protocol/usage/usageCalendarExport';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { Text } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -59,8 +60,11 @@ export function UsageCalendarExportButton(props: Readonly<{ input: UsageCalendar
     finally { if (pending.current === controller) pending.current = null; }
   };
   return <View>
-    <RoundButton size="small" display="secondary" testID={props.testID} title={t('usage.board.plans.calendarExport')}
-      loading={state === 'pending'} disabled={state === 'pending'} onPress={() => { void save(); }} />
+    {/* A quiet link under the resets it saves (lab ureset): the card's figures stay the heaviest thing in it. */}
+    <View style={priceStyles.exportLink}>
+      <TextLinkButton testID={props.testID} label={t('usage.board.plans.calendarExport')}
+        disabled={state === 'pending'} onPress={() => { void save(); }} />
+    </View>
     {state === 'failed' ? <PlanNotice kind="error" testID={`${props.testID}.failed`} message={t('usage.board.plans.calendarFailed')} /> : null}
     {state === 'saved' ? <Text style={priceStyles.note}>{t('usage.board.plans.calendarSaved')}</Text> : null}
   </View>;
@@ -206,6 +210,7 @@ const priceStyles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s6 },
   // A small secondary button hugs its label at the leading edge; its reason sits beneath it.
   billing: { gap: theme.space.s6, alignItems: 'flex-start' },
+  exportLink: { alignItems: 'flex-start' },
   line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: theme.space.s12 },
   amount: { width: 160 },
   currency: { width: 96 },

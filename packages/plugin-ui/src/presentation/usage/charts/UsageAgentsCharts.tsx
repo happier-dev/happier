@@ -454,7 +454,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             }
             return placement;
           })();
-        return { unnamed: placement === null, node: <><Svg width={width} height={height}>
+        // Any band left without an inline label is named in the key (N3: every band is named).
+        return { unnamed: placement === null || placement.labels.length < bands.length, node: <><Svg width={width} height={height}>
           {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
           {(() => {
             if (!placement) return null;

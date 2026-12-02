@@ -1011,3 +1011,35 @@ it('names the only account in the Limits headline beside other widgets, where no
   expect(screen.getTextContent()).toMatch(/70%\s*left on \S/);
   expect(screen.findHostByTestId('capacity.cell.solo')).toBeNull();
 });
+
+it('names the window of a cell figure whenever its caption names another window (USAGE-LAB-FIDELITY 1202 D4)', async () => {
+  const query = normalizeUsageQuery({});
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const now = Date.now();
+  const meter = (meterId: string, label: string, remaining: number, windowDurationMs: number) => ({ meterId, label, unit: 'unknown',
+    used: 100 - remaining, limit: 100, remaining, utilizationPct: 100 - remaining, usedPct: 100 - remaining, status: 'ok',
+    resetsAt: now + windowDurationMs / 2, resetAtMs: now + windowDurationMs / 2, windowDurationMs });
+  const quota = [['personal', 64, 38], ['work', 22, 81]].map(([accountId, weekly, session]) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId as string, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed',
+        state: 'loaded_data', planLabel: null, meters: [
+          meter('weekly', 'Weekly', weekly as number, 7 * 86_400_000), meter('session', '5-hour', session as number, 5 * 3_600_000)] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+      model={{ refresh: async () => {} }} />
+  </InjectedAuthProvider>);
+  const amount = (left: number) => t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(left), limit: '100' });
+  const text = screen.getTextContent();
+  expect(text).toContain(`5-hour · ${amount(38)}`);
+  expect(text).toContain(`Weekly · ${amount(64)}`);
+  expect(text).toContain(`Weekly · ${amount(22)}`);
+});

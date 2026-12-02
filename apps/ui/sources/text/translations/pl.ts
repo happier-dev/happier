@@ -17260,6 +17260,7 @@ settingsSession: {
       scoreStrong: "Co najmniej 40 min czasu agenta w godzinie",
       scorePresence: "Pracował w tej godzinie",
       scorePresenceNote: "Tylko godziny, bez minut",
+      scoreByWeekday: "według dnia tygodnia",
       orbitA11y: ({ metric }: { metric: string }) => `Orbita: agenci według udziału w ${metric}; najbliższa orbita zrobiła najwięcej`,
       shareUnknown: ({ names }: { names: string }) => `${names} · udział nieznany`,
       crewA11y: "Załoga: każdy agent, jego udział i sposób pomiaru",

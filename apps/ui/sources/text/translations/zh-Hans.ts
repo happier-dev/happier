@@ -17872,6 +17872,7 @@ settingsSession: {
             scoreStrong: "该小时智能体时间 40 分钟及以上",
             scorePresence: "该小时忙碌",
             scorePresenceNote: "只按小时，不显示分钟",
+            scoreByWeekday: "按星期几",
             orbitA11y: ({ metric }: { metric: string }) => `轨道：按${metric}占比排列的智能体；最内侧的轨道贡献最多`,
             shareUnknown: ({ names }: { names: string }) => `${names} · 占比未知`,
             crewA11y: "成员：每个智能体、它的占比以及计量方式",

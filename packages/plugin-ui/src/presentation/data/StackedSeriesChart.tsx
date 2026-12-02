@@ -564,14 +564,19 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
 
   const thresholdPaths: ReactNode[] = [];
   const paths = props.variant === 'bar' || plotWidth <= 0 ? null : props.series.flatMap((entry, seriesIndex) => {
-    // Missing points break the ribbon/stroke rather than silently becoming zero or bridging a gap.
+    // Missing points break the ribbon/stroke rather than silently becoming zero or bridging a gap. A stacked area
+    // breaks at the buckets the bars mark not recorded (`showsGap`); one unread series inside a recorded bucket
+    // already stacks as nothing, so its own ribbon thins to nothing there instead of splitting into specks.
+    const stackedArea = props.variant === 'area' && !entry.overlay && props.series.filter(other => !other.overlay).length > 1;
     const runs: number[][] = [];
     let run: number[] = [];
     geometry.buckets.forEach((bucket, index) => {
-      if (bucket.values[seriesIndex]!.value === null || (props.normalized && !bucket.values.some((value) => value.value !== null && value.value > 0))) { if (run.length) runs.push(run); run = []; }
+      const missing = stackedArea ? showsGap(bucket) || bucket.values.every(value => value.value === null) : bucket.values[seriesIndex]!.value === null;
+      if (missing || (props.normalized && !bucket.values.some((value) => value.value !== null && value.value > 0))) { if (run.length) runs.push(run); run = []; }
       else run.push(index);
     });
     if (run.length) runs.push(run);
+    if (stackedArea) runs.splice(0, runs.length, ...runs.filter(indexes => indexes.some(index => geometry.buckets[index]!.values[seriesIndex]!.value !== null)));
     // A gap is a plain break: nothing is drawn across it and nothing marks it, so the line and its wash simply stop
     // where the samples stop and resume where they resume.
     const variant = entry.overlay ? 'line' : props.variant;

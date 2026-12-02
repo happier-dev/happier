@@ -18228,6 +18228,7 @@ settingsSession: {
             scoreStrong: "40 min o más de tiempo de agente en la hora",
             scorePresence: "Activo en esa hora",
             scorePresenceNote: "Solo horas, nunca minutos",
+            scoreByWeekday: "por día de la semana",
             orbitA11y: ({ metric }: { metric: string }) => `Órbita: agentes según su parte de ${metric}; la órbita más cercana hizo más`,
             shareUnknown: ({ names }: { names: string }) => `${names} · parte desconocida`,
             crewA11y: "Equipo: cada agente, su parte y cómo se mide",

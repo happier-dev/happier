@@ -16320,6 +16320,7 @@ settingsSession: {
           scoreStrong: "40 min o més de temps d’agent en una hora",
           scorePresence: "Ocupat durant aquella hora",
           scorePresenceNote: "Només hores, mai minuts",
+          scoreByWeekday: "per dia de la setmana",
           orbitA11y: ({ metric }: { metric: string }) => `Òrbita: agents per proporció de ${metric}; l’òrbita més propera és la que ha fet més feina`,
           shareUnknown: ({ names }: { names: string }) => `${names} · proporció desconeguda`,
           crewA11y: "Equip: tots els agents, la seva proporció i com es mesura",

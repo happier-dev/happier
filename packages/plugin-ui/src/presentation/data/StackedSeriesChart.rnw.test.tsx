@@ -515,6 +515,27 @@ describe('neutral series dataset', () => {
       expect(filled).toHaveLength(2);
     } finally { view.unmount(); }
   });
+  it('breaks a stacked area only at the buckets the bars mark not recorded, never at one unread series in a recorded bucket', () => {
+    // USAGE-LAB-FIDELITY 1202 D1: a Codex-only day split the Claude band into a dot and a stroke beside the daily bars.
+    const filled = (container: HTMLElement) => [...container.querySelectorAll('path')]
+      .filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none');
+    const draw = (base: (number | null)[], top: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: base.map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: top.map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} variant="area" size="tile" testID="day" />);
+    const recorded = draw([5, null, 5, 5, 5, 5], [2, 3, 2, 2, 2, 2]);
+    const unrecorded = draw([5, 5, 5, 5, null, 5, 5, 5, 5], [2, 2, 2, 2, null, 2, 2, 2, 2]);
+    try {
+      expect(recorded.container.querySelectorAll('circle')).toHaveLength(0);
+      expect(recorded.container.querySelectorAll('[data-testid^="day-short-run-"]')).toHaveLength(0);
+      expect(filled(recorded.container)).toHaveLength(2);
+      expect(filled(unrecorded.container)).toHaveLength(4);
+      // The exact reading still names the unread series as unknown, not zero.
+      expect(find(recorded.container, 'day-bucket-1').getAttribute('aria-label')).not.toMatch(/Base 0\b/u);
+    } finally { recorded.unmount(); unrecorded.unmount(); }
+  });
   it('keeps a lone sample stacked on other series in the stack, never a speck floating above it', () => {
     // USAGE-ACCEPT 1121 #11: Usage flow's lone "Other" days were grey specks hovering over the curve.
     const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"

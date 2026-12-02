@@ -695,6 +695,8 @@ it('keeps the typed cause with the mounted Score hour through settlement', async
   const chart = screen.findAllByType(UsageScore)[0]!;
   const displayed = chart.props.model.rows.find((row: { agentId: string }) => row.agentId === 'muse');
   expect(chart.props.model.byWeekday).toBe(true);
+  // A period folded onto a Mon–Sun axis says so (USAGE-LAB-FIDELITY 1202 D7).
+  expect(chart.props.label).toContain(t('usage.board.charts.scoreByWeekday'));
   const pageMs = displayed.hours[6][15] * 60_000;
   expect(displayed.hours[6][16]).toBeNull();
   expect(pageMs).toBeCloseTo(495_019, 5);

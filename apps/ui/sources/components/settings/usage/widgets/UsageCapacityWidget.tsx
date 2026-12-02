@@ -702,6 +702,9 @@ function CapacityCell(
   // A percent-only reading (a percentage and a reset, no absolute used or limit) says what it is: "92% left".
   const percentLeft = remaining === null ? null : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(remaining) });
   const value = figure?.amount ?? percentLeft ?? t('usage.board.plans.cellUnknown');
+  // A figure beside a caption that names another window names its own the same way ("Weekly · 64 of 100 left"):
+  // a bare figure over "5-hour · 38 of 100 left" reads as the 5-hour's.
+  const shownValue = figure && !props.lone && secondaryAmounts.length > 0 ? `${figure.window.label} · ${value}` : value;
   const valueInk = (
     <Text
       style={[
@@ -712,7 +715,7 @@ function CapacityCell(
       ]}
       numberOfLines={1}
     >
-      {value}
+      {shownValue}
     </Text>
   );
   const valueText = remaining === null || !window ? valueInk : <ChartDatum testID={`${props.testID}.datum`}

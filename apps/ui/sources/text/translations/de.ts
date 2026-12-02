@@ -18380,6 +18380,7 @@ settingsSession: {
             scoreStrong: "40 Min. oder mehr Agent-Zeit in der Stunde",
             scorePresence: "In dieser Stunde aktiv",
             scorePresenceNote: "Nur Stunden, nie Minuten",
+            scoreByWeekday: "nach Wochentag",
             orbitA11y: ({ metric }: { metric: string }) => `Umlaufbahn: Agents nach Anteil an ${metric}; die innerste Bahn hat am meisten geleistet`,
             shareUnknown: ({ names }: { names: string }) => `${names} · Anteil unbekannt`,
             crewA11y: "Crew: jeder Agent, sein Anteil und wie er gemessen wird",
