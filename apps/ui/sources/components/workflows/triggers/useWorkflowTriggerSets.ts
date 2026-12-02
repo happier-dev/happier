@@ -7,7 +7,8 @@ import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelecto
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { accountChangeKindsAffectWorkflowTriggers } from '@/sync/runtime/orchestration/changesPlanner';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 
@@ -45,7 +46,10 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
         sharedAttachedPagesByLifetime.set(lifetime, byQuery);
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
-            if (event.workflowTriggersAffect === false) return;
+            if (isArtifactWakeAwaitingClassifiedFeed(event)
+                || event.workflowTriggersAffect === false
+                || (event.workflowTriggersAffect === undefined && event.changeKinds !== undefined
+                    && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))) return;
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (!entries) return;
             for (const entry of entries.values()) entry.stale = true;
@@ -142,11 +146,12 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         : () => EMPTY_SETS, [focused, health, queryKey, workflow]);
     const sets = getStorage()(selector);
     const changeSelector = React.useMemo<(state: AutomationsDomain) => object | number>(() => {
+        if (!readDemanded) return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         if (retainFocusedSettlement) return getStorage().getState().selectFocusedAccountTriggerRevision;
         if (selected || health || !focused || queryKey === '') return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         return createWorkflowTriggerChangeSelector(sessionId, workflow, requestedScope,
             readRequest && 'managedTarget' in readRequest ? readRequest.managedTarget : undefined);
-    }, [retainFocusedSettlement, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
+    }, [readDemanded, retainFocusedSettlement, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
     const changeSignal = getStorage()(changeSelector);
     // Start from the held rows while any refresh required by the query owner runs.
     const [state, setState] = React.useState<{ identity: object; status: 'loading' | 'ready' | 'failed'; failure?: unknown }>(
@@ -214,7 +219,10 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, accountLifetime.scope.serverId)) return;
             // Consume the producer's admitted source/definition decision, including mixed pages.
-            if (event.workflowTriggersAffect === false) return;
+            if (isArtifactWakeAwaitingClassifiedFeed(event)
+                || event.workflowTriggersAffect === false
+                || (event.workflowTriggersAffect === undefined && event.changeKinds !== undefined
+                    && !accountChangeKindsAffectWorkflowTriggers(event.changeKinds))) return;
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
         const retirement = accountLifetime.onRetire(unsubscribe);
@@ -340,10 +348,19 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         return () => {
             controller.abort(); retirement.dispose();
             if (joinedInFlight) {
-                joinedInFlight.subscribers -= 1;
-                if (joinedInFlight.subscribers <= 0) {
-                    joinedInFlight.controller.abort();
-                    if (sharedEntry?.inFlight === joinedInFlight) sharedEntry.inFlight = null;
+                const releasing = joinedInFlight;
+                releasing.subscribers -= 1;
+                if (releasing.subscribers <= 0) {
+                    // Defer the last-subscriber abort by one microtask so a synchronous React
+                    // effect re-run (same query & lifetime) re-joins the in-flight walk instead
+                    // of aborting and restarting from page 1. Real unmounts still abort on the
+                    // deferred tick.
+                    queueMicrotask(() => {
+                        if (releasing.subscribers <= 0) {
+                            releasing.controller.abort();
+                            if (sharedEntry?.inFlight === releasing) sharedEntry.inFlight = null;
+                        }
+                    });
                 }
             }
             if (pendingRead.current === pending) pendingRead.current = null;

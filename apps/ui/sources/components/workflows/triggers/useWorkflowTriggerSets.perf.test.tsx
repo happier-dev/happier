@@ -9,7 +9,13 @@ const mocks = vi.hoisted(() => ({
     listWorkflowTriggerPage: vi.fn(),
     settledFocusedRead: false,
     activeLifetime: null as ServerAccountScopeLifetime | null,
-    homeAccountChangeListeners: new Set<(event: { serverId: string; workflowTriggersAffect?: boolean }) => void>(),
+    homeAccountChangeListeners: new Set<(event: {
+        serverId: string;
+        source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
+        changesCatchUp?: true;
+        changeKinds?: readonly string[];
+        workflowTriggersAffect?: boolean;
+    }) => void>(),
 }));
 
 vi.mock('@/sync/domains/workflows/workflowTriggerActions', () => ({
@@ -300,5 +306,97 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         activeLifetime.retire();
         joinerBinding.retire();
         expect(mocks.homeAccountChangeListeners.size).toBe(0);
+    });
+
+    it('keeps a single in-flight walk alive without aborting when a single subscriber effect re-runs synchronously (W8-FIN-02)', async () => {
+        const activeLifetime = createLifetime('home-1', 'acc-1');
+        const firstBinding = createLifetime('home-1', 'acc-1');
+        const secondBinding = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = activeLifetime;
+        mocks.settledFocusedRead = false;
+        let resolveFetch!: (value: unknown) => void;
+        let firstSignal: AbortSignal | undefined;
+        mocks.listWorkflowTriggerPage.mockImplementation((_req: unknown, opts?: { signal?: AbortSignal }) => {
+            firstSignal ??= opts?.signal;
+            return new Promise((resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                resolveFetch = resolve;
+            });
+        });
+
+        const hook = await renderHook(
+            ({ binding }: { binding: ServerAccountScopeLifetime }) =>
+                useWorkflowTriggerSets({ scope: 'account_all' }, binding, { demanded: true }),
+            { initialProps: { binding: firstBinding } },
+        );
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(firstSignal?.aborted).toBe(false);
+
+        // Effect re-runs for the sole subscriber (1 -> 0 -> 1 in the same commit):
+        // must re-join the existing walk on the deferred release without aborting or restarting.
+        await hook.rerender({ binding: secondBinding });
+        await flushHookEffects({ cycles: 2 });
+        expect(firstSignal?.aborted).toBe(false);
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+        expect(hook.getCurrent().status).toBe('ready');
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        await hook.unmount();
+        activeLifetime.retire();
+        firstBinding.retire();
+        secondBinding.retire();
+    });
+
+    it('still aborts an in-flight walk on the deferred tick when the last subscriber genuinely unmounts (W8-FIN-02)', async () => {
+        const activeLifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = activeLifetime;
+        mocks.settledFocusedRead = false;
+        let capturedSignal: AbortSignal | undefined;
+        mocks.listWorkflowTriggerPage.mockImplementation((_req: unknown, opts?: { signal?: AbortSignal }) => {
+            capturedSignal = opts?.signal;
+            return new Promise((_resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+            });
+        });
+
+        const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(capturedSignal?.aborted).toBe(false);
+
+        await hook.unmount();
+        await flushHookEffects({ cycles: 2 });
+        expect(capturedSignal?.aborted).toBe(true);
+
+        activeLifetime.retire();
+    });
+
+    it('does not mark warm attachedPage stale on pre-feed Artifact pushes or classified non-trigger changeKinds (W8-FIN-02)', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.listWorkflowTriggerPage.mockResolvedValue({ sets: [], attached: [], nextCursor: null, skippedNotSharedCount: 1 });
+
+        const subject = { kind: 'session' as const, serverId: 'home-1', sessionId: 'sess-classified-wake' };
+        const first = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        await first.unmount();
+
+        // Pre-feed Artifact push (awaiting classified feed) and non-trigger classified kinds must not stale the entry.
+        for (const listener of [...mocks.homeAccountChangeListeners]) {
+            listener({ serverId: 'home-1', source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
+            listener({ serverId: 'home-1', changeKinds: ['session'] });
+            listener({ serverId: 'home-1', changeKinds: ['machine'] });
+        }
+
+        const second = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        await second.unmount();
+        lifetime.retire();
     });
 });

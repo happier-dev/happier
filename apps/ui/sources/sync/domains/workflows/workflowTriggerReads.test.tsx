@@ -765,4 +765,42 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await hook.unmount();
         }
     });
+
+    it('keeps focused account_all settlement across pre-feed Artifact pushes and non-trigger classified feeds while still invalidating on gap/recovery and trigger changes (W8-FIN-02)', async () => {
+        home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }));
+        const reads = () => home.requests.filter(request => request.path.startsWith('/v3/automations')).length;
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        const baseline = reads();
+        expect(storage.getState().hasSettledFocusedAccountTriggerRead(lifetime)).toBe(true);
+        try {
+            // Pre-feed Artifact socket push (awaiting classified feed) and non-trigger classified feeds must not invalidate focused settlement.
+            await act(async () => {
+                publishHomeAccountChange(serverId, ['art-pre-feed'], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
+                publishHomeAccountChange(serverId, ['sess-1'], { feedPageConsumed: true, changeKinds: ['session'] });
+                publishHomeAccountChange(serverId, ['mach-1'], { feedPageConsumed: true, changeKinds: ['machine'] });
+                publishHomeAccountChange(serverId, ['kv-1'], { feedPageConsumed: true, changeKinds: ['kv'] });
+            });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(storage.getState().hasSettledFocusedAccountTriggerRead(lifetime)).toBe(true);
+            expect(reads()).toBe(baseline);
+
+            // Gap/recovery wakes (snapshot & unscoped catch-up-pending) and classified trigger changes must still re-walk.
+            for (const details of [
+                { source: 'snapshot' as const },
+                { source: 'catch-up-pending' as const },
+                { feedPageConsumed: true as const, changeKinds: ['automation' as const] },
+            ]) {
+                const before = reads();
+                await act(async () => publishHomeAccountChange(serverId, details.feedPageConsumed ? ['trigger-a'] : undefined, details));
+                await waitForHomeGovernance(() => expect(reads()).toBe(before + 1));
+                await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+            }
+        } finally {
+            await hook.unmount();
+        }
+    });
 });
