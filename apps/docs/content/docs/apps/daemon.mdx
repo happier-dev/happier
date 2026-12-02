@@ -88,14 +88,13 @@ happier daemon logs
 The daemon follows the CLI/runtime lane you installed on that machine:
 
 - `stable` CLI install -> stable daemon/runtime
-- `preview` CLI install -> preview daemon/runtime
+- Existing `preview` CLI installs keep their preview daemon/runtime until you switch channels; preview receives no updates.
 - `dev` CLI install -> dev daemon/runtime
 
 That means the public lane commands are:
 
 ```bash
 happier daemon install
-hprev daemon install
 hdev daemon install
 ```
 
@@ -145,7 +144,7 @@ unattended interruption risk.
 
 ### Side-by-side installs (stable vs preview vs dev)
 
-You can install all three public lanes side-by-side (`happier`, `hprev`, `hdev`) without them overwriting each other.
+Stable and dev install side by side (`happier`, `hdev`); existing retired preview installations (`hprev`) remain separate.
 
 The unsuffixed `happier` command belongs to the lane you installed first, or the one you last picked with the
 installer's `--channel`. Installing or updating another lane — including a desktop app of another lane — adds only

@@ -7,20 +7,20 @@ This page explains how to deploy **your own Happier Server** with Docker. It foc
 
 Use `/apps/server/.env.example` as your base env template and load the same values in Docker/Compose.
 
-Preview no longer receives independent releases. The `:preview` Docker tag follows stable as a compatibility alias; use `:latest` for new deployments. Immutable preview tags retain their historical images.
+Preview no longer receives independent releases. After the next stable publication, the `:preview` Docker tag follows stable as a compatibility alias; use `:latest` for new deployments. Immutable preview tags retain their historical images.
 
 ## Prebuilt images (recommended)
 
 We publish preview Docker images on Docker Hub (recommended):
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 ```
 
 We also publish the same images to GitHub Container Registry (GHCR):
 
 ```bash
-docker pull ghcr.io/happier-dev/relay-server:preview
+docker pull ghcr.io/happier-dev/relay-server:latest
 ```
 
 Published images:
@@ -45,7 +45,7 @@ Tags:
 Docker images do **not** update themselves. To upgrade, pull a newer tag and restart/recreate your container:
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 docker compose up -d --force-recreate
 ```
 
@@ -58,7 +58,7 @@ The `relay-server` image defaults to the **light flavor + SQLite**, with all dat
 ```bash
 docker run --rm -p 3005:3005 \
   -v happier-server-data:/data \
-  happierdev/relay-server:preview
+  happierdev/relay-server:latest
 ```
 
 Configuration docs:
@@ -633,7 +633,7 @@ Run the published `relay-server` image with the plain manifests in [the server d
 
 You need a namespace, `kubectl`, a reachable Postgres database, a provisioned S3 bucket, and a TLS ingress or Gateway that supports WebSocket upgrades. Managed Postgres, CloudNativePG, or your existing database deployment can supply the database. Keep its backups and lifecycle independent of the API pods.
 
-Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:preview` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
+Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:latest` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
 
 The image declares a named non-root user. Set numeric `runAsUser: 1000` and `runAsGroup: 1000`, as the examples do, so `runAsNonRoot` can be checked by Kubernetes. Verify the UID for your chosen image before deploying it:
 
