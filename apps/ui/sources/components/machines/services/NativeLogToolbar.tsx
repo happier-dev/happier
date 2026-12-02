@@ -121,26 +121,28 @@ export function NativeLogToolbar(
             onPress={props.follow.toggle}
           />
         ) : null}
-        <IconButton
-          testID={partTestID('copy')}
-          variant="plain"
-          size={30}
-          iconSize={16}
-          iconName="copy"
-          accessibilityLabel={t('machineServices.logs.copyLog')}
-          disabled={props.copyDisabled}
-          onPress={props.onCopy}
-        />
-        <IconButton
-          testID={partTestID('save')}
-          variant="plain"
-          size={30}
-          iconSize={16}
-          iconName="download"
-          accessibilityLabel={t('machineServices.logs.saveLog')}
-          disabled={props.saveDisabled}
-          onPress={props.onSave}
-        />
+        <View style={styles.fileActions}>
+          <IconButton
+            testID={partTestID('copy')}
+            variant="plain"
+            size={30}
+            iconSize={16}
+            iconName="copy"
+            accessibilityLabel={t('machineServices.logs.copyLog')}
+            disabled={props.copyDisabled}
+            onPress={props.onCopy}
+          />
+          <IconButton
+            testID={partTestID('save')}
+            variant="plain"
+            size={30}
+            iconSize={16}
+            iconName="download"
+            accessibilityLabel={t('machineServices.logs.saveLog')}
+            disabled={props.saveDisabled}
+            onPress={props.onSave}
+          />
+        </View>
       </View>
       {props.context ? (
         <NativeLogContextControls context={props.context} partTestID={partTestID} inputFocused={props.inputFocused} />
@@ -171,7 +173,7 @@ function NativeLogContextControls({ context, partTestID, inputFocused }: Readonl
       {apply ? (
         <>
           <View style={styles.contextField}>
-            <Text variant="meta">{label}</Text>
+            <Text variant="meta" style={styles.contextLabel}>{label}</Text>
             <TextInput
               testID={partTestID('context-lines')}
               accessibilityLabel={label}
@@ -204,12 +206,14 @@ function NativeLogContextControls({ context, partTestID, inputFocused }: Readonl
 }
 
 const styles = StyleSheet.create((theme) => ({
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  fileActions: { flexDirection: 'row', gap: theme.space.s8, marginStart: 'auto' },
   contextRow: {
     marginTop: theme.space.s8, flexDirection: 'row', flexWrap: 'wrap',
     alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8,
   },
   contextField: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+  contextLabel: { color: theme.colors.text.secondary },
   contextInput: {
     width: theme.space.s48, minHeight: FIELD_BOX_METRICS.minHeightPx,
     borderRadius: FIELD_BOX_METRICS.radiusPx, borderWidth: StyleSheet.hairlineWidth,
