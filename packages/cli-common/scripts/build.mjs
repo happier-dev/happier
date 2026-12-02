@@ -138,7 +138,7 @@ function resolveDefaultPackageDir() {
 
 export async function buildPackageDistAtomically(options = {}) {
   const scope = resolvePackageDistBuildScope(options);
-  const { commandEnv, workspaceOutputDir, packageDir, packageJson, buildPlan,
+  const { commandEnv, workspaceOutputDir, packageDir, buildPlan,
     lockPath, lockTimeoutMs, lockPollMs } = scope;
   // The outer workspace publisher owns the joint package/admission scope for a
   // supplied stage. Injected compilers replace the genuine process boundary in
@@ -157,8 +157,10 @@ export async function buildPackageDistAtomically(options = {}) {
   const result = await runWorkspaceBuildAdmission({
     repoDir,
     command: process.execPath,
+    // The worker reads package.json from packageDir. The exports map alone
+    // can push a serialized manifest past the Windows command-line limit.
     args: [scriptPath, `--workspace-build-worker=${JSON.stringify({
-      packageDir, packageJson, buildPlan, lockPath, lockTimeoutMs, lockPollMs,
+      packageDir, buildPlan, lockPath, lockTimeoutMs, lockPollMs,
     })}`],
     locks: [{ path: lockPath, kind: 'workspace', timeoutMs: lockTimeoutMs,
       pollIntervalMs: lockPollMs, staleAfterMs: lockTimeoutMs }],

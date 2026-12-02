@@ -1,12 +1,49 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { collectPolicyReport, resolvePolicyExitCode, runTestPolicy } from './validateTestPolicy.ts';
+
+test('the terminal cleanup step of test:policy runs without ripgrep', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-policy-no-ripgrep-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const fence = 'packages/tests/src/testkit/terminal/cleanupFence.ts';
+  for (const file of [fence, 'scripts/testing/migrations/lib/collectFileInventory.ts']) {
+    mkdirSync(dirname(join(rootDir, file)), { recursive: true });
+    copyFileSync(new URL(`../../${file}`, import.meta.url), join(rootDir, file));
+  }
+  const emptyPath = join(rootDir, 'bin');
+  mkdirSync(emptyPath);
+  const ignoredOutput = join(rootDir, 'packages/plugins/fixture/dist');
+  mkdirSync(ignoredOutput, { recursive: true });
+  writeFileSync(join(ignoredOutput, 'index.js'), 'ctx.terminal;\n');
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
+  const run = () => spawnSync(process.execPath, ['--experimental-strip-types', join(rootDir, fence)], {
+    cwd: rootDir,
+    env: { ...env, PATH: emptyPath },
+    encoding: 'utf8',
+  });
+  const result = run();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+
+  const explicitSource = join(rootDir, 'packages/protocol/src/index.ts');
+  mkdirSync(dirname(explicitSource), { recursive: true });
+  writeFileSync(explicitSource, 'export const terminalPty = 1;\n');
+  const sdkSource = join(rootDir, 'packages/plugin-sdk/src/ui/build/index.ts');
+  mkdirSync(dirname(sdkSource), { recursive: true });
+  writeFileSync(sdkSource, 'ctx.terminal;\n');
+  const rejected = run();
+  assert.ifError(rejected.error);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /packages\/protocol\/src\/index\.ts:1 \[duplicate-owner\]/);
+  assert.match(rejected.stderr, /packages\/plugin-sdk\/src\/ui\/build\/index\.ts:1 \[plugin-transport-exposure\]/);
+});
 
 test('CLI rejects a new internal-module mock and reports its package, count and file', (t) => {
   const rootDir = mkdtempSync(join(tmpdir(), 'happier-internal-mock-policy-'));

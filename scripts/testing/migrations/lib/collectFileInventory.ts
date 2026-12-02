@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
 
-import { type InventoryFile } from './migrationTypes.ts';
+import type { InventoryFile } from './migrationTypes.ts';
 
 const DEFAULT_IGNORED_DIRS = new Set([
   '.git',
@@ -33,23 +33,27 @@ export interface CollectFileInventoryOptions {
   rootDir?: string;
   searchRoots?: readonly string[];
   include: RegExp;
+  ignoreDirectory?: (relativePath: string) => boolean;
 }
 
 function normalizePath(filePath: string): string {
   return filePath.split('\\').join('/');
 }
 
-function walk(rootDir: string, absoluteDir: string, include: RegExp, output: InventoryFile[]): void {
+function walk(rootDir: string, absoluteDir: string, options: CollectFileInventoryOptions, output: InventoryFile[]): void {
   for (const entry of readdirSync(absoluteDir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
       const absoluteEntryPath = join(absoluteDir, entry.name);
-      if (!shouldIgnoreDirectory(rootDir, absoluteEntryPath, entry.name)) {
-        walk(rootDir, absoluteEntryPath, include, output);
+      const ignored = options.ignoreDirectory
+        ? options.ignoreDirectory(normalizePath(relative(rootDir, absoluteEntryPath)))
+        : shouldIgnoreDirectory(rootDir, absoluteEntryPath, entry.name);
+      if (!ignored) {
+        walk(rootDir, absoluteEntryPath, options, output);
       }
       continue;
     }
 
-    if (!entry.isFile() || !include.test(entry.name)) {
+    if (!entry.isFile() || !options.include.test(entry.name)) {
       continue;
     }
 
@@ -86,11 +90,15 @@ export function collectFileInventory(options: CollectFileInventoryOptions): Inve
 
   for (const searchRoot of searchRoots) {
     const absoluteRoot = join(rootDir, searchRoot);
-    if (!existsSync(absoluteRoot)) {
-      continue;
+    const root = lstatSync(absoluteRoot, { throwIfNoEntry: false });
+    if (root?.isDirectory()) {
+      walk(rootDir, absoluteRoot, options, output);
+    } else if (root?.isFile() && options.include.test(basename(absoluteRoot))) {
+      output.push({
+        filePath: normalizePath(relative(rootDir, absoluteRoot)),
+        content: readFileSync(absoluteRoot, 'utf8'),
+      });
     }
-
-    walk(rootDir, absoluteRoot, options.include, output);
   }
 
   return output.sort((left, right) => left.filePath.localeCompare(right.filePath));
