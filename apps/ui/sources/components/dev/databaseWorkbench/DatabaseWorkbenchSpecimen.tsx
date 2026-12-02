@@ -97,7 +97,7 @@ export type DatabaseWorkbenchSpecimenState = Readonly<{
  */
 export const DATABASE_WORKBENCH_REVIEW_STATES = [
   'unverified', 'mysql', 'read-setup', 'read-setup-mysql', 'read-setup-refused', 'read-setup-binding', 'read-setup-failed',
-  'read-setup-writer', 'service-stopped',
+  'read-setup-writer', 'service-stopped', 'target-unavailable',
 ] as const;
 type DatabaseWorkbenchReadSetupState = typeof DATABASE_WORKBENCH_REVIEW_STATES[number];
 
@@ -134,6 +134,11 @@ function stoppedServicePath(): string {
   const target = { ...BILLING_SCOPE, source: { kind: 'service', serviceId: 'project-service:billing-web', variable: 'DATABASE_URL' } };
   const display = { engine: 'postgresql', label: 'web · DATABASE_URL', origin: 'web' };
   return 'target/' + encodeBase64(new TextEncoder().encode(JSON.stringify({ target, display })), 'base64url');
+}
+/** The lab's billing database, addressed with its display facts, that refuses its connection (`?review=target-unavailable`). */
+function unansweringDatabasePath(): string {
+  const display = { engine: BILLING_DEV.engine, label: BILLING_DEV.label, origin: BILLING_DEV.origin.label };
+  return 'target/' + encodeBase64(new TextEncoder().encode(JSON.stringify({ target: BILLING_DEV.target, display })), 'base64url');
 }
 const CREATE_READ_ACCESS = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
 const READ_ACCESS = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
@@ -331,8 +336,9 @@ export function DatabaseWorkbenchSpecimen(
   const { rows: rowsState, console: consoleState, stats: statsState, review } = props.state;
   const needsReadSetup = review?.startsWith('read-setup') === true;
   const serviceStopped = review === 'service-stopped';
+  const unanswering = review === 'target-unavailable';
   const subPath = needsReadSetup ? railwayPath(review === 'read-setup-mysql' ? 'mysql' : 'postgresql')
-    : serviceStopped ? stoppedServicePath() : props.subPath;
+    : serviceStopped ? stoppedServicePath() : unanswering ? unansweringDatabasePath() : props.subPath;
   const descriptor = props.state.review === 'unverified' ? UNVERIFIED_BILLING : props.state.review === 'mysql' ? MYSQL_BILLING : BILLING_DEV;
   const environment = usePluginSurfaceEnvironment(
     resolveLocalServicePreviewPlatform(),
@@ -412,6 +418,7 @@ export function DatabaseWorkbenchSpecimen(
       watchResource: (async () => {
         if (needsReadSetup) throw new PluginError({ code: 'read_role_setup_required' });
         if (serviceStopped) throw new PluginError({ code: 'database_service_stopped' });
+        if (unanswering) throw new PluginError({ code: 'database_target_unavailable' });
         return { subscriptionId: 'dev-database-workbench', dispose() {} };
       }) as unknown as PluginUiHostApi['watchResource'],
       replacePageLocation: (async () =>
@@ -433,7 +440,7 @@ export function DatabaseWorkbenchSpecimen(
       actionControl: actionControls.actionControl,
       presentActionFailure: async failure => presentActionExecutionFailure(failure),
     };
-  }, [actionControls, context, descriptor, execute, needsReadSetup, serviceStopped]);
+  }, [actionControls, context, descriptor, execute, needsReadSetup, serviceStopped, unanswering]);
   const module = React.useMemo(
     () => ({
       renderSurface:

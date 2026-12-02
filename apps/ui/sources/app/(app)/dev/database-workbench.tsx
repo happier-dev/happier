@@ -13,7 +13,7 @@ import {
  * `?width=` the content column the surface gets (default: the whole screen), `?state=loading|empty|failed` the rows'
  * answer, `?console=error|cancelled` what Run answers, `?stats=off` statement statistics off (Insights setup),
  * `?review=unverified` a writable database with the trust notice in its staged changes review,
- * `?review=service-stopped` a deep link to a stopped dev server's database,
+ * `?review=service-stopped` a deep link to a stopped dev server's database, `?review=target-unavailable` one that refuses its connection,
  * `?review=read-setup|read-setup-mysql` a Railway database that needs a read-only login, `read-setup-refused` with editing
  * off, `read-setup-binding` a login created but not yet in use, `read-setup-failed` a refusal with details.
  */

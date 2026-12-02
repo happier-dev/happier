@@ -641,6 +641,60 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each(['unavailable', 'stopped'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
+    const stopped = state === 'stopped';
+    const target = stopped
+      ? { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const
+      : descriptor.target;
+    const display = { engine: 'postgres', label: 'billing_dev', origin: 'web' };
+    const watchResource = vi.fn(async (): Promise<{ digest: string }> => {
+      throw stopped
+        ? new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' })
+        : new PluginError({ code: 'database_target_unavailable', message: 'Database is offline.' });
+    });
+    const replacePageLocation = vi.fn<NonNullable<PluginUiTestkitHostHandlers['replacePageLocation']>>(async ({ subPath }) => subPath);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `rail-beside-${state}`, mountNonce: `rail-beside-${state}` },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+          databaseWorkbench: {
+            activityResource: () => { throw new Error('Unexpected Activity demand'); },
+            lastLook: () => { throw new Error('Unexpected Activity counters'); },
+            useWorktreeTargetChanges: () => {},
+            renderWorktreeServiceStart: () => <Button title="Start" onPress={() => {}} />,
+          } }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target, display),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation },
+    });
+    const recovery = stopped ? 'Start' : 'Try again';
+    const railRows = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .filter(row => ['Overview', 'Console', 'Insights'].includes(row.textContent ?? ''));
+    try {
+      await fixture.findByRole('button', { name: recovery });
+      // The rail names the database it is beside and keeps its places, with one Tab stop for its rows.
+      expect(document.body.textContent).toContain('billing_devpostgres · web');
+      expect(railRows().map(row => row.textContent)).toEqual(['Overview', 'Console', 'Insights']);
+      expect(railRows().filter(row => row.tabIndex === 0)).toHaveLength(1);
+      const reads = watchResource.mock.calls.length;
+      // The place rows are named by their text, which the semantic snapshot does not carry: press the row itself.
+      await act(async () => { railRows()[1]!.click(); });
+      expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: expect.stringMatching(/^target\/[^/]+\/console$/) }));
+      await fixture.updatePageLocation(replacePageLocation.mock.calls[0]![0].subPath);
+      // The place changes inside the same database: its state and recovery stay, and nothing is read again.
+      await fixture.findByRole('button', { name: recovery });
+      expect(railRows()).toHaveLength(3);
+      expect(watchResource).toHaveBeenCalledTimes(reads);
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['postgresql', 'mysql'])('keeps a running dev server’s refused %s connection local to its database and retries the producer', async scheme => {
     const socket = createServer();
     const port = await new Promise<number>((resolve, reject) => {

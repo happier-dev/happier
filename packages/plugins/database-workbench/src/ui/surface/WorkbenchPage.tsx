@@ -36,7 +36,8 @@ import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { DatabaseForget } from './DatabaseConnection.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 import { TableDirectory } from './TableDirectory.js';
-import { WorkbenchRail } from './WorkbenchRail.js';
+import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
+import { replaceWorkbenchPageLocation } from './hostClient.js';
 import {
   databaseTargetKey,
   readWorkbenchLaunchInput,
@@ -47,7 +48,7 @@ import {
   WORKBENCH_DISPLAY_PAGE_ROWS,
 } from './mount.js';
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
-import { databaseEngineName } from './engines.js';
+import { databaseEngineName, databaseFacts } from './engines.js';
 
 function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope']; onForgot?: () => void }>) {
   const translate = usePluginTranslation();
@@ -171,24 +172,30 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   host?.useWorktreeTargetChanges?.(serviceScope, reopenWhenRunning);
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
+    // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
+    // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
+    // no page address for the rail to open.
+    const beside = (state: UnreachedState) => filePreview ? state(false)
+      : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
     if (stopped && target.kind === 'worktree' && target.source.kind === 'service') {
       // The database lives only while its dev server runs: say so once, and offer that service's own Start. A
       // worktree target's address carries no display name, so the state names the dev server by its role.
       const source = target.source;
-      return <SurfaceState kind="unavailable" icon="database" size="page"
+      return beside(() => <SurfaceState kind="unavailable" icon="database" size="page"
         title={t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
         description={t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
         body={host?.renderWorktreeServiceStart
           ? <Stack align="center">{host.renderWorktreeServiceStart({ ...target, source })}</Stack>
-          : undefined} />;
+          : undefined} />);
     }
     if (isPluginError(linked.error) && linked.error.code === 'database_target_unavailable') {
       // A short title names the state; the description says the next step (lab dbFind/offline).
-      return <SurfaceState kind="unavailable" icon="database" size="page"
+      return beside(railNamesIt => <SurfaceState kind="unavailable" icon="database" size="page"
         title={t('plugins.database.targetUnavailable.title', 'The database isn’t answering')}
         description={t('plugins.database.targetUnavailable.body', 'Check that it’s running and reachable, then try again.')}
-        note={display?.label}
-        action={{ label: t('plugins.database.retry', 'Try again'), onPress: linked.retry }} />;
+        // Beside the rail, the rail names the database; alone (a phone, a file preview), the state does.
+        note={railNamesIt ? undefined : display?.label}
+        action={{ label: t('plugins.database.retry', 'Try again'), onPress: linked.retry }} />);
     }
     if (isPluginError(linked.error) && linked.error.code === 'read_role_setup_required') {
       if (target.kind === 'managed_deployment') {
@@ -201,7 +208,7 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
           note={display?.label || target.database} body={<Stack align="center">{setup}</Stack>} />;
       }
     }
-    return <CatalogueReadFailure error={linked.error} refresh={linked.retry} />;
+    return beside(() => <CatalogueReadFailure error={linked.error} refresh={linked.retry} />);
   }
   // Reading through the Account relay without a held connection changes nothing the person can act on, so the page
   // says nothing about it.
@@ -280,6 +287,54 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   );
 }
 
+/** An unreached database's state; told whether the rail beside it already names the database. */
+type UnreachedState = (railNamesIt: boolean) => React.ReactNode;
+
+function UnreachedDetail({ state }: Readonly<{ state: UnreachedState }>) {
+  return <>{state(useHappierCollectionLayout()?.mode === 'split')}</>;
+}
+
+/** The rail and what it opens share one split, whether the database answered or not. */
+const WORKBENCH_SPLIT = { minListWidth: 232, minDetailWidth: 360, preferredListRatio: 0.24 } as const;
+
+/**
+ * A database the page could not reach: its rail from the address, beside the state. A phone shows the state, which
+ * carries the recovery; the rail's places would only open the same state (lab dbFind/offline).
+ */
+function UnreachedWorkbenchLayout({ context, target, display, place, state }: Readonly<{
+  context: RenderContext;
+  target: DatabaseTargetV1;
+  display?: WorkbenchTargetDisplay;
+  /** Nothing is open at the database's root (lab dbFind/offline). */
+  place: WorkbenchPlace | undefined;
+  state: UnreachedState;
+}>) {
+  const translate = usePluginTranslation();
+  const { hostApi } = context;
+  const open = React.useCallback((intent: RailIntent) => {
+    const next: WorkbenchPlace = intent.mode === 'data' || intent.mode === 'structure'
+      ? { mode: intent.mode, relation: intent.relation } : { mode: intent.mode };
+    // A place picked now opens once the database answers; one the host cannot open leaves the page where it is.
+    void replaceWorkbenchPageLocation(hostApi, next, target, display).catch(() => undefined);
+  }, [hostApi, target, display]);
+  return (
+    <ListDetailLayout
+      {...WORKBENCH_SPLIT}
+      stackedPane="detail"
+      list={() => (
+        <UnreachedWorkbenchRail
+          // A worktree target's address carries no display facts: the rail names it by its role, as the state does.
+          name={display?.label ?? translate('plugins.database.rail.unnamed', 'This database')}
+          facts={display ? databaseFacts({ engine: display.engine, origin: { label: display.origin } }) : ''}
+          mode={place?.mode}
+          onOpen={open}
+        />
+      )}
+      detail={<UnreachedDetail state={state} />}
+    />
+  );
+}
+
 type WorkbenchLayoutScope = Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>;
 
 function FileWorkbenchLayout(props: WorkbenchLayoutScope) {
@@ -315,9 +370,7 @@ function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean;
   }
   return (
     <ListDetailLayout
-      minListWidth={232}
-      minDetailWidth={360}
-      preferredListRatio={0.24}
+      {...WORKBENCH_SPLIT}
       // A phone opens on the rail (lab tablesp) and pushes the page it picks; the host's Back returns to the rail.
       stackedPane={props.root ? 'list' : 'detail'}
       list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} />}

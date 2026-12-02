@@ -19,7 +19,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import { encodeWorkbenchSubPath, type WorkbenchTargetDisplay } from './subPath.js';
+import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import { databaseOperationActions } from '../../operationActions.js';
@@ -45,6 +45,21 @@ export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<
       return result as unknown as DatabaseTargetsListResultV1;
     },
   };
+}
+
+/** Opens one place of a database page; every place goes back to the database's root, which a phone shows as the rail (lab tablesp). */
+export function replaceWorkbenchPageLocation(
+  hostApi: PluginUiHostApi,
+  place: WorkbenchPlace,
+  target?: DatabaseTargetV1,
+  display?: WorkbenchTargetDisplay,
+  signal?: AbortSignal,
+) {
+  return hostApi.replacePageLocation(encodeWorkbenchSubPath(place, target, display), {
+    backLocation: encodeWorkbenchSubPath(undefined, target, display),
+    preserveUnsavedChanges: true,
+    ...(signal ? { signal } : {}),
+  });
 }
 
 /**
@@ -200,14 +215,8 @@ export function createHostWorkbenchClient(
     },
     async navigate(location, signal) {
       if (!options.pageLocation) return;
-      const next = encodeWorkbenchSubPath(location, options.pageTarget, options.pageDisplay);
-      if (next === subPath) return;
-      ({ subPath } = await hostApi.replacePageLocation(next, {
-        // Every place goes back to the database's root, which a phone shows as the rail (lab tablesp).
-        backLocation: encodeWorkbenchSubPath(undefined, options.pageTarget, options.pageDisplay),
-        preserveUnsavedChanges: true,
-        ...(signal ? { signal } : {}),
-      }));
+      if (encodeWorkbenchSubPath(location, options.pageTarget, options.pageDisplay) === subPath) return;
+      ({ subPath } = await replaceWorkbenchPageLocation(hostApi, location, options.pageTarget, options.pageDisplay, signal));
     },
     async openRoot() {
       if (!options.pageLocation) return;

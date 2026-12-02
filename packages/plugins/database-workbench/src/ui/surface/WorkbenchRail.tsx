@@ -192,25 +192,9 @@ export function DatabaseIdentity(
   const translate = usePluginTranslation();
   const access = props.descriptor.access;
   return (
-    // It takes the column's width and no more, so a long name or facts line ellipsizes inside the rail.
-    <Row gap="small" align="flex-start" grow>
-      {/* The database's mark leads its name; the facts and access stand under the name (lab dbRail). */}
-      <Icon name="database" tone="secondary" />
-      <Stack gap="xsmall" grow>
-      {props.nameInChrome ? null : (
-        <Text
-          variant="heading"
-          value={props.descriptor.label}
-          numberOfLines={1}
-        />
-      )}
-      <Text
-        variant="meta"
-        tone="secondary"
-        value={databaseFacts(props.descriptor)}
-        numberOfLines={1}
-      />
-      {props.accessAsText ? (
+    <DatabaseIdentityLines name={props.descriptor.label} facts={databaseFacts(props.descriptor)}
+      nameInChrome={props.nameInChrome}
+      access={props.accessAsText ? (
         access ? (
           <Text
             variant="meta"
@@ -224,7 +208,21 @@ export function DatabaseIdentity(
         ) : null
       ) : (
         <AccessWord descriptor={props.descriptor} />
-      )}
+      )} />
+  );
+}
+
+/** The identity's layout: the database's mark, then its name, its facts line and (once read) its access. */
+function DatabaseIdentityLines(props: Readonly<{ name: string; facts: string; nameInChrome?: boolean; access?: React.ReactNode }>) {
+  return (
+    // It takes the column's width and no more, so a long name or facts line ellipsizes inside the rail.
+    <Row gap="small" align="flex-start" grow>
+      {/* The database's mark leads its name; the facts and access stand under the name (lab dbRail). */}
+      <Icon name="database" tone="secondary" />
+      <Stack gap="xsmall" grow>
+        {props.nameInChrome ? null : <Text variant="heading" value={props.name} numberOfLines={1} />}
+        {props.facts ? <Text variant="meta" tone="secondary" value={props.facts} numberOfLines={1} /> : null}
+        {props.access}
       </Stack>
     </Row>
   );
@@ -353,6 +351,56 @@ function RelationSearchResults(props: RelationNavigation & { targetKey: string; 
   });
 }
 
+/** The database's own pages, first in its rail. */
+function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined; onOpen: (intent: RailIntent) => void; showOverview: boolean }>) {
+  const translate = usePluginTranslation();
+  const { mode } = props;
+  return (
+    <NavigationList.Group first>
+      {props.showOverview ? (
+        <NavigationList.Row
+          title={translate('plugins.database.rail.overview', 'Overview')}
+          icon="file"
+          selected={mode === 'overview'}
+          onPress={() => props.onOpen({ mode: 'overview' })}
+        />
+      ) : null}
+      <NavigationList.Row
+        title={translate('plugins.database.rail.console', 'Console')}
+        icon="terminal"
+        selected={mode === 'console'}
+        onPress={() => props.onOpen({ mode: 'console' })}
+      />
+      {props.showOverview ? (
+        <NavigationList.Row
+          title={translate('plugins.database.rail.insights', 'Insights')}
+          icon="chart"
+          selected={mode === 'insights'}
+          onPress={() => props.onOpen({ mode: 'insights' })}
+        />
+      ) : null}
+    </NavigationList.Group>
+  );
+}
+
+/**
+ * The rail of a database the page could not reach (stopped, refused, its Machine away): its identity from the page's
+ * address and its own pages, beside the state that says why. Its catalogue (Find a table, schemas) needs a reachable
+ * database, so it is not offered until the database answers (lab dbFind/offline).
+ */
+export function UnreachedWorkbenchRail(props: Readonly<{
+  name: string;
+  facts: string;
+  mode: RailIntent['mode'] | undefined;
+  onOpen: (intent: RailIntent) => void;
+}>) {
+  return (
+    <NavigationList rovingFocus titleControl={<DatabaseIdentityLines name={props.name} facts={props.facts} />}>
+      <WorkbenchPlaces mode={props.mode} onOpen={props.onOpen} showOverview />
+    </NavigationList>
+  );
+}
+
 /**
  * The workbench list column: the database's identity (`header`), Find a table, the database's own pages, then its
  * schemas, each folding its tables. The page and the Session rail mount this one column (the shell's navigation
@@ -419,30 +467,7 @@ export function WorkbenchRailList(
         label: translate('plugins.database.rail.find', 'Find a table'),
       }}
     >
-      <NavigationList.Group first>
-        {props.showOverview ? (
-          <NavigationList.Row
-            title={translate('plugins.database.rail.overview', 'Overview')}
-            icon="file"
-            selected={mode === 'overview'}
-            onPress={() => props.onOpen({ mode: 'overview' })}
-          />
-        ) : null}
-        <NavigationList.Row
-          title={translate('plugins.database.rail.console', 'Console')}
-          icon="terminal"
-          selected={mode === 'console'}
-          onPress={() => props.onOpen({ mode: 'console' })}
-        />
-        {props.showOverview ? (
-          <NavigationList.Row
-            title={translate('plugins.database.rail.insights', 'Insights')}
-            icon="chart"
-            selected={mode === 'insights'}
-            onPress={() => props.onOpen({ mode: 'insights' })}
-          />
-        ) : null}
-      </NavigationList.Group>
+      <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} />
       {search ? (
         search === submittedSearch
           ? <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
