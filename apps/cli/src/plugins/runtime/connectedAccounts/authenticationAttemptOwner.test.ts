@@ -922,18 +922,17 @@ describe('provider-discovered OAuth configuration', () => {
         const admittedMode = { ...originalMode, descriptor: PluginConnectedAccountAuthenticationModeV2Schema.parse({
             ...originalMode.descriptor, postAuthenticationFieldIds: ['accountId'],
         }) };
-        let record: ConnectedAccountConfigurationRecord | null = {
-            revision: 'configuration-1', values: { tenant: 'acme' }, secretRefs: {},
-        };
+        let configurationRevision = 0;
+        const store = createConnectedAccountAttemptConfigurationStore({
+            createRevision: () => `configuration-${++configurationRevision}`, transactions,
+        });
         const configuration = createConnectedAccountConfigurationOwner({
-            // Persistent configuration and transaction transport are the only substituted boundaries.
-            read: async () => record,
+            read: async target => target.kind === 'attempt' ? store.read(target) : null,
             replace: async input => {
-                if ((record?.revision ?? null) !== input.expectedRevision) return { status: 'conflict' };
-                record = { ...input.replacement, revision: 'configuration-2' };
-                return { status: 'committed', record };
+                if (input.target.kind !== 'attempt') throw new Error('Expected attempt configuration');
+                return store.replace({ ...input, target: input.target });
             },
-            destroyAttempt: async () => { record = null; },
+            destroyAttempt: store.destroy,
             secrets: { admit: async () => {}, has: async () => false, read: async () => null },
             isRuntimeCurrent: () => true,
         });
@@ -970,21 +969,35 @@ describe('provider-discovered OAuth configuration', () => {
                 return { status: 'rejected', diagnostic: { code: 'unexpected_operation' } };
             },
         });
-        const begin = async (h: ReturnType<typeof makeHost>) => {
-            await h.owner.beginConnect({ service, modeId: 'oauth' });
+        const start = async (h: ReturnType<typeof makeHost>) => {
+            await expect(h.owner.beginConnect({ service, modeId: 'oauth' })).resolves.toMatchObject({
+                status: 'configurationRequired', missingFieldIds: ['tenant'],
+            });
+            const control = await h.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
+            expect(control).not.toBeNull();
+            await expect(configuration.replaceForControl({ ...control!, expectedRevision: null,
+                values: { tenant: 'acme' }, secretValues: {} })).resolves.toMatchObject({ status: 'committed' });
+            await expect(h.owner.continueConnect({ attemptId: 'attempt-1', expectedConfigurationRevision: 'configuration-1' }))
+                .resolves.toMatchObject({ status: 'starting' });
             await waitForAttemptStatus(h.owner, 'attempt-1', 'awaitingOAuth');
+        };
+        const complete = async (h: ReturnType<typeof makeHost>) => {
             const transaction = await transactions.oauth.read!('attempt-1');
             return h.owner.completeOAuth({ attemptId: 'attempt-1', completion: {
                 code: 'one-use-code', state: transaction!.request.state, callbackUrl: transaction!.request.callbackUrl,
             } });
         };
+        const begin = async (h: ReturnType<typeof makeHost>) => {
+            await start(h);
+            return complete(h);
+        };
         const select = async (h: ReturnType<typeof makeHost>, accountId: string) => {
             const control = await h.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
             expect(control).not.toBeNull();
-            return configuration.replaceForControl({ ...control!, expectedRevision: record!.revision,
+            return configuration.replaceForControl({ ...control!, expectedRevision: 'configuration-1',
                 values: { tenant: 'acme', accountId }, secretValues: {} });
         };
-        return { api, transactions, configuration, fields, makeHost, begin, select, staged: () => staged,
+        return { api, transactions, configuration, fields, makeHost, start, complete, begin, select, staged: () => staged,
             advanceClock: () => { now = 5_000; } };
     }
 
@@ -1045,13 +1058,14 @@ describe('provider-discovered OAuth configuration', () => {
     it('keeps the configuration form unpublished when its staged OAuth transaction cannot be persisted', async () => {
         const flow = deferredOAuth();
         const h = flow.makeHost();
-        const replace = flow.api.replace.bind(flow.api);
-        vi.spyOn(flow.api, 'replace').mockImplementation(async input => {
-            if (input.scope.phase === 'configurationRequired') throw new Error('storage unavailable');
-            return replace(input);
-        });
         try {
-            await expect(flow.begin(h)).resolves.toMatchObject({ status: 'unavailable',
+            await flow.start(h);
+            const replace = flow.api.replace.bind(flow.api);
+            vi.spyOn(flow.api, 'replace').mockImplementation(async input => {
+                if (input.scope.phase === 'configurationRequired') throw new Error('storage unavailable');
+                return replace(input);
+            });
+            await expect(flow.complete(h)).resolves.toMatchObject({ status: 'unavailable',
                 code: 'connected_account_oauth_transaction_unavailable' });
             await expect(flow.staged()!.get('accessToken')).resolves.toBeNull();
             expect(flow.api.records.size).toBe(0);
