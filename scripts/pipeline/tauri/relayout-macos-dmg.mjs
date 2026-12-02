@@ -26,6 +26,8 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+import { runCodesignWithRetry } from '../release/notarize-standalone-binary.mjs';
+
 export const DMG_ICON_SIZE = 88;
 export const DMG_TEXT_SIZE = 12;
 
@@ -270,7 +272,16 @@ function main() {
 
   const identity = String(process.env.APPLE_SIGNING_IDENTITY ?? '').trim();
   if (identity && identity !== '-') {
-    run(opts, 'codesign', ['--force', '--sign', identity, '--timestamp', dmgPath]);
+    const signCommand = ['--force', '--sign', identity, '--timestamp', dmgPath];
+    if (opts.dryRun) {
+      run(opts, 'codesign', signCommand);
+    } else {
+      runCodesignWithRetry(['codesign', signCommand], {
+        attempts: 2,
+        retryDelayMs: 0,
+        missingTimestampOnly: true,
+      });
+    }
     run(opts, 'codesign', ['--verify', '--strict', '--verbose=2', dmgPath], { stdio: ['ignore', 'inherit', 'inherit'] });
   } else {
     console.log('No APPLE_SIGNING_IDENTITY: DMG left unsigned (Tauri did not sign it either).');
