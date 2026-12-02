@@ -1,8 +1,6 @@
 import { CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
-import { minimalCodeEditorEdit } from '../codeEditorDocumentEdit';
-import { codeMirrorDocumentOffset } from './codeMirrorDocumentOffsets';
 import { formatCodeEditorBlameMarkCss, formatCodeEditorChangeMarkCss, formatCodeEditorDiagnosticCss, formatCodeEditorNextEditCss, type CodeEditorTheme } from '../editorTheme';
-import { CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS, CODEMIRROR_WEBVIEW_BUNDLE_JS } from './codemirrorWebViewBundle.generated';
+import { CODEMIRROR_DOCUMENT_HELPERS_JS, CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS, CODEMIRROR_WEBVIEW_BUNDLE_JS } from './codemirrorWebViewBundle.generated';
 
 export type CodeMirrorWebViewTheme = Omit<CodeEditorTheme, 'monacoThemeName'>;
 
@@ -104,6 +102,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
   <body>
     <div id="root"></div>
     ${hasEmbeddedBundle ? `<script>${embeddedBundle}</script>` : `<script>${CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS}</script>`}
+    <script>${CODEMIRROR_DOCUMENT_HELPERS_JS}</script>
     <script type="module">
       const MAX_CHUNK_BYTES = ${maxChunkBytes};
       const CHANGE_DEBOUNCE_MS = ${changeDebounceMs};
@@ -274,8 +273,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
       // Lines and text positions the host draws over (Track's caret and wash); answered as they move.
       let geometryWatch = [];
       let geometryFrame = 0;
-      const minimalDocumentEdit = ${minimalCodeEditorEdit.toString()};
-      const documentOffset = ${codeMirrorDocumentOffset.toString()};
+      // Compiled by the bundle generator: Hermes keeps no function source to serialize here.
+      const { minimalCodeEditorEdit: minimalDocumentEdit, codeMirrorDocumentOffset: documentOffset } = globalThis.HAPPIER_CODEMIRROR_DOCUMENT_HELPERS;
 
       function detectLineSeparator(doc) {
         const match = doc.match(/\\r\\n|\\r|\\n/);

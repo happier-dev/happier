@@ -16,7 +16,8 @@ import type { CodeEditorHandle } from '../codeEditorTypes';
 import { useFileEditorNavigationAnchor } from '@/components/workspaces/files/details/workspaceFileDetails/useFileEditorNavigationAnchor';
 
 const boundary = vi.hoisted(() => ({ props: null as null | { source: { html: string }; onMessage: (event: { nativeEvent: { data: string } }) => void } }));
-vi.mock('../bridge/codemirrorWebViewBundle.generated', () => ({ CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */' }));
+vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(), CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */' }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Platform: { OS: 'ios', select: (options: Record<string, unknown>) => options.ios ?? options.default }, PixelRatio: { getFontScale: () => 1 } });

@@ -32,7 +32,8 @@ const boundary = vi.hoisted(() => ({
     onMessage: (event: { nativeEvent: { data: string } }) => void;
   },
 }));
-vi.mock('../bridge/codemirrorWebViewBundle.generated', () => ({
+vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
   CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */',
 }));
 vi.mock('react-native', async () => {

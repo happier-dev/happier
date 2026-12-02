@@ -40,11 +40,23 @@ vi.mock('react-native-webview', () => ({
 }));
 
 // Load the installed CodeMirror modules through the WebView's embedded-bundle ABI.
-vi.mock('./codemirrorWebViewBundle.generated', () => ({ CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed modules supplied by test */' }));
+vi.mock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed modules supplied by test */',
+}));
 
 type Envelope = { v: number; type: string; payload: { doc?: string; requestId?: string; message?: string; status?: unknown } };
 
-function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100) {
+/** Hermes keeps no function source: `toString()` answers a stub whose body is not the function. */
+function withHermesFunctionSource<T>(build: () => T): T {
+    const original = Function.prototype.toString;
+    Function.prototype.toString = function hermesToString(this: Function) {
+        return `function ${this.name}(${Array.from({ length: this.length }, (_, index) => `a${index}`).join(', ')}) { [bytecode] }`;
+    };
+    try { return build(); } finally { Function.prototype.toString = original; }
+}
+
+function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, runtime: 'v8' | 'hermes' = 'v8') {
     const messages: Envelope[] = [];
     document.body.innerHTML = '<div id="root"></div>';
     vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, createCodeMirrorDecorations, createCodeMirrorLanguageIntelligence, createCodeMirrorInlineSuggestions });
@@ -52,7 +64,7 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100) {
         configurable: true,
         value: { postMessage: (raw: string) => { messages.push(JSON.parse(raw)); onMessage?.(raw); } },
     });
-    const html = buildCodeMirrorWebViewHtml({
+    const html = (runtime === 'hermes' ? withHermesFunctionSource : <T,>(build: () => T) => build())(() => buildCodeMirrorWebViewHtml({
         theme: {
             backgroundColor: '#000', widgetBackgroundColor: '#000', stickyBackgroundColor: '#000', textColor: '#fff', dividerColor: '#333', lineNumberColor: '#777',
             activeLineColor: '#111', selectionColor: '#555', isDark: true, changeAddedColor: '#32d74b', changeDeletedColor: '#8e8e93',
@@ -65,7 +77,9 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100) {
         showLineNumbers: true,
         changeDebounceMs,
         maxChunkBytes: 64_000,
-    });
+    }));
+    // The WebView runs every classic script the page carries before its bridge module.
+    for (const classic of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(classic[1]!)();
     const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
     if (!script) throw new Error('WebView bridge script missing');
     const documentListeners = vi.spyOn(document, 'addEventListener');
@@ -122,6 +136,18 @@ describe('native CodeMirror WebView line endings', () => {
         expect(bridge.messages.filter(message => message.type === 'docChanged')).toEqual([
             { v: 1, type: 'docChanged', payload: { doc: 'editseed' } },
         ]);
+    });
+
+    it('publishes an edit and its selection when the app runtime keeps no function source (Hermes)', () => {
+        const bridge = bootBridge(undefined, 0, 'hermes');
+        cleanup = bridge.cleanup;
+        bridge.send('init', { doc: 'select 1', language: 'sql' });
+        bridge.messages.length = 0;
+        bridge.getView().dispatch({ changes: { from: 8, insert: ';' }, selection: { anchor: 9 } });
+        expect(bridge.messages.filter(message => message.type === 'docChanged')).toEqual([
+            { v: 1, type: 'docChanged', payload: { doc: 'select 1;' } },
+        ]);
+        expect(bridge.messages.find(message => message.type === 'selection')?.payload).toMatchObject({ range: { start: 9, end: 9 } });
     });
 
     it('publishes buffered typing before a public flush even when inline context already advanced the native mirror', async () => {
