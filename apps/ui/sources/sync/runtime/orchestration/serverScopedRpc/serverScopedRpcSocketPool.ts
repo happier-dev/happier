@@ -6,6 +6,7 @@ import { ConnectedServiceIdSchema, CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveSocketIoTransports } from '@/sync/runtime/socketIoTransports';
 import { applyUiClientUpgradeRequired } from '@/sync/runtime/clientCompatibility/uiClientUpgradeRequired';
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import {
     startServerReachabilitySupervisor,
     subscribeServerReachabilityNetworkAllowed,
@@ -80,11 +81,7 @@ function getOrCreateTokenCacheKey(token: string): string {
         return key;
     }
 
-    const cryptoAny = (globalThis as any).crypto as { randomUUID?: () => string } | undefined;
-    key =
-        typeof cryptoAny?.randomUUID === 'function'
-            ? cryptoAny.randomUUID()
-            : `tk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    key = createOpaqueTokenCacheKey();
     tokenCacheKeyByToken.set(token, key);
 
     while (tokenCacheKeyByToken.size > GLOBAL_TOKEN_CACHE_KEY_MAX_ENTRIES) {
