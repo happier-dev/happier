@@ -15,11 +15,11 @@ const repoRoot = resolve(here, '..', '..');
 test('non-production Android entry points preserve the EAS profile release status', () => {
   for (const [subcommand, args] of [
     ['expo-submit', ['--id', '123e4567-e89b-12d3-a456-426614174000']],
-    ['ui-mobile-release', ['--action', 'native_submit', '--profile', 'preview', '--native-build-mode', 'local']],
+    ['ui-mobile-release', ['--action', 'native_submit', '--profile', 'dev', '--native-build-mode', 'local']],
   ]) {
     const result = spawnSync(process.execPath, [
       path.join(repoRoot, 'scripts/pipeline/run.mjs'), subcommand,
-      '--environment', 'preview', '--platform', 'android', '--dry-run', '--secrets-source', 'env', ...args,
+      '--environment', 'dev', '--platform', 'android', '--dry-run', '--secrets-source', 'env', ...args,
     ], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, env: { ...process.env, EXPO_TOKEN: 'test-token' } });
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stdout, /set .*android\.releaseStatus=/);

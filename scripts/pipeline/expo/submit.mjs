@@ -18,6 +18,7 @@ import {
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
   normalizeMobileReleaseProfile,
   resolveMobileAppEnvironmentConfig,
   supportsMobileNativeSubmit,
@@ -255,6 +256,7 @@ async function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES)} (got: ${requestedEnvironment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(environment);
   const platformRaw = String(values.platform ?? '').trim();
   if (!platformRaw) fail('--platform is required');
   if (platformRaw !== 'ios' && platformRaw !== 'android' && platformRaw !== 'all') {

@@ -4633,7 +4633,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             options: {
               confirm: { type: 'string' },
               repository: { type: 'string' },
-              'deploy-environment': { type: 'string', default: 'preview' },
+              'deploy-environment': { type: 'string', default: 'production' },
               'deploy-targets': { type: 'string', default: 'ui,server,website,docs' },
               'plugin-versions': { type: 'string', default: '{}' },
               'release-profile': { type: 'string', default: '' },

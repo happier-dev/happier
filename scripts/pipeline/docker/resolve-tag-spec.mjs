@@ -1,5 +1,6 @@
 // @ts-check
 
+import { assertReleaseRingActive, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 import { assertDockerChannel } from './docker-channels.mjs';
 
 /**
@@ -14,6 +15,8 @@ import { assertDockerChannel } from './docker-channels.mjs';
  */
 export function resolveDockerTagSpec(rawChannel) {
   const channel = assertDockerChannel(rawChannel);
+  const ring = normalizePublicReleaseChannel(channel);
+  if (ring) assertReleaseRingActive(ring);
   if (channel === 'stable') {
     return { channelTag: 'stable', floatTag: 'latest', policyEnv: 'production' };
   }

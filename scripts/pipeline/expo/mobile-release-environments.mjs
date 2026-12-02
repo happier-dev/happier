@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { assertReleaseRingActive } from '../release/lib/public-release-rings.mjs';
 
 const require = createRequire(import.meta.url);
 // Keep this module dependency-free so it can run in GitHub Actions before `pnpm install`.
@@ -312,4 +313,9 @@ export function resolveMobileImmutableReleaseMetadata({ environment, appVersion 
     generateNotes: true,
     notes: '',
   };
+}
+
+/** @param {MobileReleaseEnvironment} environment */
+export function assertMobileReleaseEnvironmentActive(environment) {
+  assertReleaseRingActive(environment === 'production' ? 'stable' : environment);
 }

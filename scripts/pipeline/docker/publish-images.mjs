@@ -1,5 +1,7 @@
 // @ts-check
 
+import { listRetiredReleaseChannelAliases } from '../release/lib/public-release-rings.mjs';
+
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -576,7 +578,7 @@ async function main() {
    * @returns {string[]}
    */
   const buildTagsForBase = (base) => {
-    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`];
+    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`, ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`)];
     if (pushLatest) tags.push(`${base}:${floatTag}`);
     return uniq(tags);
   };
@@ -819,6 +821,7 @@ async function main() {
 
   const buildHostedChannelTags = (base) => [
     `${base}:${channelTag}`,
+    ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`),
     ...(channel === 'alpha' ? [`${base}:${channelTag}-${shortSha}`] : []),
     ...(pushLatest ? [`${base}:${floatTag}`] : []),
   ];

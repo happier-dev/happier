@@ -17,9 +17,9 @@ function valid(overrides = {}) {
     attemptId: 'attempt_1',
     releaseNotesId: '2026.08.11-preview',
     bump: 'none',
-    confirm: 'release dev to preview',
+    confirm: 'release dev to main',
     deployTargets: 'ui,server,cli',
-    environment: 'preview',
+    environment: 'production',
     dryRun: false,
     eventName: 'workflow_dispatch',
     refName: 'dev',
@@ -32,12 +32,12 @@ function valid(overrides = {}) {
   };
 }
 
-test('validates a materialized preview release and resolves planning facts', () => {
+test('validates a materialized stable release and resolves planning facts', () => {
   assert.deepEqual(validateReleaseDispatch(valid()), {
-    mode: 'preview_release',
+    mode: 'promote_main_from_dev_fast_forward',
     sourceRef: 'v0.3',
-    baseRef: 'preview',
-    compareLabel: 'preview..v0.3',
+    baseRef: 'main',
+    compareLabel: 'main..v0.3',
     deployTargets: ['ui', 'server', 'cli'],
     overrides: { waiveCi: false, includeValidationSuiteIds: [], waiveValidationSuiteIds: [], reason: '' },
     publicSdkReleaseApproval: {

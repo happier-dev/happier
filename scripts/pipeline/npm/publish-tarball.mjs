@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { admitNpmPublication } from '../release/admit-release.mjs';
-import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel, resolveNpmDistTagForChannel } from '../release/lib/public-release-rings.mjs';
+import { assertReleaseRingActive, formatPublicReleaseChannelChoices, normalizePublicReleaseChannel, resolveNpmDistTagForChannel } from '../release/lib/public-release-rings.mjs';
 import { assertCliManagedRuntimeTarballPublication } from './cli-managed-runtime-tarball.mjs';
 
 const CLI_PACKAGE_NAME = '@happier-dev/cli';
@@ -348,6 +348,7 @@ function main() {
 
   const overrideTag = String(values.tag ?? '').trim();
   const distTag = overrideTag || defaultDistTagForChannel(channel);
+  if (distTag === 'next') assertReleaseRingActive('preview');
 
   const tarballRaw = String(values.tarball ?? '').trim();
   const tarballDirRaw = String(values['tarball-dir'] ?? '').trim();
