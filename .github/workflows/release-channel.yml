@@ -1041,62 +1041,16 @@ jobs:
       source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
       channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
       candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_stack_version: ${{ needs.publish_hstack_binaries.outputs.version }}
-      verify_stack_release: true
-      validation_profile: ${{ needs.plan.outputs.validation_profile }}
-      # An earlier attempt may already have advanced the target branch, erasing its risk diff.
-      # Recheck applicable upgrade suites on resume; the registry still checks candidate inputs.
-      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' || inputs.resume_run_id != '' }}
-      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' || inputs.resume_run_id != '' }}
-      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' || inputs.resume_run_id != '' }}
-      include_validation_suites: ${{ inputs.include_validation_suites }}
-      waive_validation_suites: ${{ inputs.waive_validation_suites }}
-
-  verify_server_candidate:
-    name: Verify server immutable candidate
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_server_runtime.result == 'success' }}
-    needs: [plan, prepare_release_candidate, publish_server_runtime]
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    uses: ./.github/workflows/release-verify.yml
-    with:
-      source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
-      channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
-      candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_server_version: ${{ needs.publish_server_runtime.outputs.version }}
+      candidate_cli_version: ${{ needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version || '' }}
+      candidate_stack_version: ${{ needs.publish_hstack_binaries.result == 'success' && needs.publish_hstack_binaries.outputs.version || '' }}
+      candidate_server_version: ${{ needs.publish_server_runtime.result == 'success' && needs.publish_server_runtime.outputs.version || '' }}
+      candidate_ui_web_version: ${{ needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version || '' }}
       verify_stack_release: false
       validation_profile: ${{ needs.plan.outputs.validation_profile }}
-      # An earlier attempt may already have advanced the target branch, erasing its risk diff.
-      # Recheck applicable upgrade suites on resume; the registry still checks candidate inputs.
-      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' || inputs.resume_run_id != '' }}
-      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' || inputs.resume_run_id != '' }}
-      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' || inputs.resume_run_id != '' }}
-      include_validation_suites: ${{ inputs.include_validation_suites }}
-      waive_validation_suites: ${{ inputs.waive_validation_suites }}
-
-  verify_ui_web_candidate:
-    name: Verify ui_web immutable candidate
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_ui_web.result == 'success' }}
-    needs: [plan, prepare_release_candidate, publish_ui_web]
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    uses: ./.github/workflows/release-verify.yml
-    with:
-      source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
-      channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
-      candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_ui_web_version: ${{ needs.publish_ui_web.outputs.version }}
-      verify_stack_release: false
-      validation_profile: ${{ needs.plan.outputs.validation_profile }}
-      # An earlier attempt may already have advanced the target branch, erasing its risk diff.
-      # Recheck applicable upgrade suites on resume; the registry still checks candidate inputs.
-      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' || inputs.resume_run_id != '' }}
-      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' || inputs.resume_run_id != '' }}
-      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' || inputs.resume_run_id != '' }}
+      # The plan consumes the original admitted risk snapshot on resume.
+      risk_cli_upgrade: ${{ needs.plan.outputs.risk_cli_upgrade == 'true' }}
+      risk_session_continuity: ${{ needs.plan.outputs.risk_session_continuity == 'true' }}
+      risk_relay_upgrade: ${{ needs.plan.outputs.risk_relay_upgrade == 'true' }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
