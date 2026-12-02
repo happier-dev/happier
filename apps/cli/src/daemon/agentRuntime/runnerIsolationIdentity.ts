@@ -40,7 +40,9 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   };
   // The one shared qualification read. Each launch still owns its fresh currentness checks below.
   const readIdentity = () => identity ??= (async (): Promise<HostRequesterExecutionIdentity> => {
-    runtime = input.tracked.requesterSessionRuntimeContext ?? await input.resolveRuntime?.(input.signal) ?? null;
+    const borrowed = input.tracked.requesterSessionRuntimeContext;
+    const owned = borrowed ? null : await input.resolveRuntime?.(input.signal) ?? null;
+    runtime = borrowed ?? owned;
     try {
       const context = {
         happyHomeDir: configuration.happyHomeDir, serverId: input.serverId,
@@ -55,7 +57,9 @@ export function createRunnerIsolationIdentity(input: Readonly<{
       if (!ordinaryCustody) return { kind: 'unknown', reason: 'session_requester_unavailable' };
       return selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: context.hostHomeServerIdentityId,
         hostAccountAgent: { ...ordinaryCustody.attribution, custodianAccountId: ordinaryCustody.attribution.accountId } });
-    } finally { await input.releaseRuntime(runtime ?? null); }
+    } finally {
+      if (owned) await input.releaseRuntime(owned);
+    }
   })();
   const resolve = async (launchSignal?: AbortSignal): Promise<HostRequesterExecutionIdentity> => {
     const signal = launchSignal ? AbortSignal.any([input.signal, launchSignal]) : input.signal;
@@ -63,7 +67,8 @@ export function createRunnerIsolationIdentity(input: Readonly<{
     const resolved = await waitForObservation(readIdentity(), signal);
     signal.throwIfAborted();
     if (!await isCurrent(signal) || runtime && (input.tracked.requesterSessionRuntimeContext !== runtime
-      || !await waitForObservation(runtime.isCurrent(signal), signal))) return { kind: 'unknown', reason: 'session_requester_unavailable' };
+      || !await waitForObservation(runtime.isCurrent(signal), signal)
+      || input.tracked.requesterSessionRuntimeContext !== runtime)) return { kind: 'unknown', reason: 'session_requester_unavailable' };
     if (!runtime && resolved.kind === 'isolated') {
       try {
         if (!ordinaryCustody || !await waitForObservation(ordinaryCustody.isCurrent(), signal)
