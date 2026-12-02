@@ -2023,11 +2023,12 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
           {handoff && props.lifetime ? (
             // The Environment page's own deploy card, on its own sheet as the page draws it; a canceled or unconfirmed deploy
-            // is the unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside, unless a canceled
-            // redeploy leaves the earlier deploy serving: its receipt keeps the sheet (R8 D2).
+            // is the unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside; a canceled redeploy's
+            // card brings the earlier serving deploy's receipt on its own sheet (R8 D2). The phase alone decides, so the
+            // card's topology never flips while its reads settle.
             <View style={draftStep === 'deploying' ? null : styles.hiddenStep}>
               <ItemGroup testID="project-deployments.draft.handoff.card"
-                {...((handoffPhase?.phase === 'cancelled' && !handoffPhase.address) || handoffPhase?.phase === 'unconfirmed'
+                {...(handoffPhase?.phase === 'cancelled' || handoffPhase?.phase === 'unconfirmed'
                   ? { surface: 'none' as const, header: 'none' as const } : {})}>
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}

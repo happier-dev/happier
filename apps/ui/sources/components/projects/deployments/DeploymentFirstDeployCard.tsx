@@ -6,6 +6,7 @@ import { readOpenedDeploymentHistoryReceiptFactsV1 } from '@happier-dev/deployme
 
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
 import {
   DeploymentServingReceipt,
@@ -255,5 +256,6 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       onOpenReceipt={props.onOpenEnvironment}
     />
   );
-  return cancelledLine ? <>{cancelledLine}{receiptCard}</> : receiptCard;
+  // The hand-off unboxes a canceled card (its stop line); the receipt that still serves keeps a sheet of its own.
+  return cancelledLine ? <>{cancelledLine}<ItemGroup header="none">{receiptCard}</ItemGroup></> : receiptCard;
 }
