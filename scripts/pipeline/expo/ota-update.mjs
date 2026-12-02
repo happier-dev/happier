@@ -19,6 +19,7 @@ import {
   normalizeMobileReleaseEnvironment,
   assertMobileReleaseEnvironmentActive,
   resolveMobileRuntimeVersion,
+  resolveMobileOtaRuntimeVersions,
   usesMobileFingerprintRuntime,
   resolveMobileBuildNodeEnvironment,
   resolveMobileAppEnvironmentConfig,
@@ -384,7 +385,9 @@ async function main() {
     const candidateEnv = { ...easCommandEnv, EXPO_TOKEN: '' };
     run(opts, 'yarn', ['tsx', 'sources/scripts/parseChangelog.ts'], { cwd: uiDir, env: candidateEnv });
     run(opts, 'yarn', ['tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
-    run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
+    if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
+      run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
+    }
     run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir], { cwd: uiDir, env: candidateEnv });
     if (!dryRun && phase === 'prepare') {
       writePreparedUpdateMetadata({ inputDir, sourceSha: preparedSourceSha, environment: normalizedEnvironment, platform, runtimeVersion, updateLane, easCliVersion });
@@ -428,27 +431,32 @@ async function main() {
     inputDir,
   ];
 
-  for (let attempt = 0; attempt <= retrySettings.maxRetries; attempt += 1) {
-    try {
-      const stdout = run(opts, 'npx', updateArgs, {
-        cwd: uiDir,
-        env: easCommandEnv,
-        // In non-interactive mode we can capture output and pattern-match transient failures.
-        stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
-      });
-      if (interactivity.nonInteractive && stdout) {
-        // Preserve useful CLI output when we run with stdio=pipe.
-        process.stdout.write(stdout);
-      }
-      break;
-    } catch (error) {
-      if (!interactivity.nonInteractive || !isTransientEasUpdateFailure(error) || attempt >= retrySettings.maxRetries) {
-        throw error;
-      }
+  const runtimeVersions = resolveMobileOtaRuntimeVersions(normalizedEnvironment, platform, explicitRuntimeVersion);
+  for (const targetRuntime of runtimeVersions) {
+    const targetEnv = { ...easCommandEnv, HAPPIER_EXPO_RUNTIME_VERSION: targetRuntime || runtimeVersion };
+    console.log(`[pipeline] publishing OTA runtime=${targetRuntime || runtimeVersion}`);
+    for (let attempt = 0; attempt <= retrySettings.maxRetries; attempt += 1) {
+      try {
+        const stdout = run(opts, 'npx', updateArgs, {
+          cwd: uiDir,
+          env: targetEnv,
+          // In non-interactive mode we can capture output and pattern-match transient failures.
+          stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
+        });
+        if (interactivity.nonInteractive && stdout) {
+          // Preserve useful CLI output when we run with stdio=pipe.
+          process.stdout.write(stdout);
+        }
+        break;
+      } catch (error) {
+        if (!interactivity.nonInteractive || !isTransientEasUpdateFailure(error) || attempt >= retrySettings.maxRetries) {
+          throw error;
+        }
 
-      const delayMs = retrySettings.baseDelayMs * (2 ** attempt);
-      console.error(`[pipeline] eas update failed with a transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${retrySettings.maxRetries})`);
-      sleepMs(delayMs);
+        const delayMs = retrySettings.baseDelayMs * (2 ** attempt);
+        console.error(`[pipeline] eas update failed with a transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${retrySettings.maxRetries})`);
+        sleepMs(delayMs);
+      }
     }
   }
 

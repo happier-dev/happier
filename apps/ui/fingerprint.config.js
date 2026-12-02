@@ -235,15 +235,13 @@ const config = {
         const parsed = parseJsonBuffer(full);
         // Autolinking discovers dependencies concurrently; insertion order is not native ABI.
         if (contentsId !== 'expoConfig') return stableStringify(parsed);
-        if (appEnv === 'publicdev') {
-          // Store release labels and counters do not change native compatibility.
-          delete parsed.version;
-          delete parsed.ios?.buildNumber;
-          delete parsed.android?.versionCode;
-          delete parsed.runtimeVersion;
-          delete parsed.ios?.runtimeVersion;
-          delete parsed.android?.runtimeVersion;
-        }
+        // Release labels, counters and the compatibility label do not change native inputs.
+        delete parsed.version;
+        delete parsed.ios?.buildNumber;
+        delete parsed.android?.versionCode;
+        delete parsed.runtimeVersion;
+        delete parsed.ios?.runtimeVersion;
+        delete parsed.android?.runtimeVersion;
         const extra = parsed?.extra;
         const app = extra?.app;
         if (app && typeof app === 'object') {
