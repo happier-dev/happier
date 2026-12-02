@@ -3,7 +3,7 @@ import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/mach
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-import { HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir } from 'node:fs/promises';
@@ -788,6 +788,31 @@ export async function setActiveServerProfileHomeConnectionDescriptor(
   descriptorInput: HomeConnectionDescriptorV1,
 ): Promise<ServerProfile> {
   return (await reconcileActiveServerProfileHomeConnectionDescriptor(descriptorInput)).profile;
+}
+
+/** A URL selection can retain the active credential scope through its exact Home binding. */
+export async function selectServerProfileByUrl(
+  opts: Parameters<typeof upsertServerProfileByUrl>[0],
+): Promise<ServerProfile> {
+  const activeId = configuration.activeServerId;
+  const servers = (await readSettings()).servers ?? {};
+  const active = coerceProfile(servers[activeId]);
+  // An explicit local override has its own route, so the canonical URL alone
+  // cannot authorize reuse of the active credential there.
+  if (active?.homeConnectionDescriptor && (!opts.localServerUrl || opts.localServerUrl === opts.serverUrl)) {
+    const homeId = resolveSavedServerProfileHomeIdentityId(servers, activeId);
+    const destination = createHomeCredentialDestinationV1(active.homeConnectionDescriptor);
+    if (homeId && destination.canonicalServerUrl === opts.serverUrl
+      && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
+      const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: opts.serverUrl });
+      if (areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
+        return opts.use ? await useServerProfile(activeId) : active;
+      }
+    }
+  }
+  return await upsertServerProfileByUrl(opts);
 }
 
 export async function upsertServerProfileByUrl(opts: Readonly<{

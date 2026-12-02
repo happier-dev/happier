@@ -1,6 +1,6 @@
 import { reloadConfiguration, configuration } from '@/configuration';
 import { deriveServerIdFromUrl } from '@/server/serverId';
-import { getServerProfile, upsertServerProfileByUrl, useServerProfile } from '@/server/serverProfiles';
+import { getServerProfile, selectServerProfileByUrl, useServerProfile } from '@/server/serverProfiles';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -400,7 +400,7 @@ export async function applyResolvedServerSelection(selection: ResolvedServerSele
       activeServerId = (await useServerProfile(application.selector)).id;
       break;
     case 'upsertServerProfile':
-      activeServerId = (await upsertServerProfileByUrl({
+      activeServerId = (await selectServerProfileByUrl({
         name: application.name,
         serverUrl: selection.serverUrl,
         ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl
@@ -433,7 +433,7 @@ export async function applyResolvedServerSelectionNonFocusing(
   if (application.kind === 'useServerProfile') {
     profileId = (await getServerProfile(application.selector)).id;
   } else if (application.kind === 'upsertServerProfile') {
-    profileId = (await upsertServerProfileByUrl({
+    profileId = (await selectServerProfileByUrl({
       name: application.name,
       serverUrl: selection.serverUrl,
       ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl

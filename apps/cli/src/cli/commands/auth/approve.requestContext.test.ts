@@ -3,7 +3,11 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { openTerminalProvisioningV3Response } from '@happier-dev/protocol';
+import {
+  openTerminalProvisioningV3Response,
+  parseTerminalConnectLinkV4Parameters,
+  sealTerminalProvisioningV3TokenOnlyPayload,
+} from '@happier-dev/protocol';
 import {
   computeHomeQrBindingProofV2,
   createHomeQrReverseInviteV2,
@@ -46,8 +50,14 @@ describe('auth approve request pairing context', () => {
     'HAPPIER_HOME_DIR',
     'HAPPIER_SERVER_URL',
     'HAPPIER_PUBLIC_SERVER_URL',
+    'HAPPIER_LOCAL_SERVER_URL',
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_HOME_CARRIER_POLICY',
+    'HAPPIER_ACTIVE_SERVER_ID',
+    'HAPPIER_AUTH_METHOD',
+    'HAPPIER_AUTH_POLL_INTERVAL_MS',
+    'HAPPIER_NO_BROWSER_OPEN',
+    'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL',
   ] as const;
 
   let localHomeDir = '';
@@ -88,6 +98,129 @@ describe('auth approve request pairing context', () => {
     };
     return { terminalKeypair, pairingSecret, createdAtMs, expiresAtMs, envelope };
   }
+
+  it.each([
+    'status', 'approve', 'other CLI directory', 'other port', 'other origin', 'other Home at the same origin',
+  ] as const)('scopes a browser-paired credential for %s after URL selection', async (scenario) => {
+    const app = fastify({ logger: false });
+    const remoteCliDir = scenario === 'other CLI directory' ? await createTempDir('happier-cli-unpaired-') : null;
+    const { envelope } = buildRequestEnvelope();
+    const envelopePath = join(localHomeDir, 'remote-auth-request.json');
+    await writeFile(envelopePath, JSON.stringify(envelope));
+    const token = 'browser-paired-fixture-token';
+    let advertisedHomeId = 'srv_browser_paired_home';
+    let authenticatedRequests = 0;
+    let approvals = 0;
+    const consoleOutput = vi.spyOn(console, 'log').mockImplementation(() => {});
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.headers.authorization === undefined) return;
+      authenticatedRequests += 1;
+      if (request.headers.authorization !== `Bearer ${token}`) await reply.code(401).send();
+    });
+    app.get('/v1/features', async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId: advertisedHomeId } } }));
+    app.get('/v1/features/authenticated', async () => ({
+      features: {},
+      capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+      homeConnectionDescriptor: home,
+    }));
+    app.post('/v1/auth/request', async () => ({ state: 'requested' }));
+    app.get('/v1/auth/request/status', async () => ({ status: 'authorized' }));
+    app.post<{ Body: { publicKey: string } }>('/v1/auth/request/claim', async (request) => {
+      const link = consoleOutput.mock.calls.flat().find((value): value is string =>
+        typeof value === 'string' && value.startsWith(`${origin}/terminal/connect#`));
+      if (!link) throw new Error('Expected the browser pairing link');
+      const parameters = new URLSearchParams(new URL(link).hash.slice(1));
+      const pairing = parseTerminalConnectLinkV4Parameters(parameters)?.pairing ?? {
+        secretB64Url: parameters.get('pairingSecret') ?? '',
+        createdAtMs: Number(parameters.get('createdAt')),
+        expiresAtMs: Number(parameters.get('expiresAt')),
+      };
+      const response = sealTerminalProvisioningV3TokenOnlyPayload({
+        terminalEphemeralPublicKey: Buffer.from(request.body.publicKey, 'base64'),
+        pairingSecret: Buffer.from(pairing.secretB64Url, 'base64url'),
+        createdAtMs: pairing.createdAtMs,
+        expiresAtMs: pairing.expiresAtMs,
+        randomBytes: tweetnacl.randomBytes,
+      });
+      return { state: 'authorized', token, response: Buffer.from(response).toString('base64'),
+        serverIdentityId: home.homeServerIdentityId };
+    });
+    app.get('/v1/account/profile', async () => ({ id: 'paired-account', username: 'paired-user' }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    app.post('/v1/auth/response', async () => {
+      approvals += 1;
+      return { success: true };
+    });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const home = {
+      v: 1 as const, homeServerIdentityId: advertisedHomeId, canonicalServerUrl: origin,
+      revision: 1, endpoints: [{ kind: 'https' as const, url: origin }],
+    };
+
+    try {
+      envScope.patch({
+        HAPPIER_HOME_DIR: localHomeDir, HAPPIER_SERVER_URL: origin,
+        HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin,
+        HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_HOME_CARRIER_POLICY: 'standard_only', HAPPIER_AUTH_METHOD: 'web',
+        HAPPIER_NO_BROWSER_OPEN: '1', HAPPIER_AUTH_POLL_INTERVAL_MS: '1', HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0',
+      });
+      vi.resetModules();
+      const runtime = await import('@/configuration');
+      const { applyServerSelectionFromArgs } = await import('@/server/serverSelection');
+      const { doAuth } = await import('@/ui/auth');
+      const { handleAuthCommand } = await import('../auth');
+      const { handleAuthApprove } = await import('./approve');
+      await applyServerSelectionFromArgs(['--server-url', origin, '--persist']);
+      await expect(doAuth()).resolves.toMatchObject({ token });
+      envScope.patch({ HAPPIER_ACTIVE_SERVER_ID: undefined });
+      runtime.reloadConfiguration();
+      const pairedProfileId = runtime.configuration.activeServerId;
+      if (remoteCliDir) {
+        envScope.patch({ HAPPIER_HOME_DIR: remoteCliDir });
+        runtime.reloadConfiguration();
+      }
+      if (scenario === 'other Home at the same origin') advertisedHomeId = 'srv_replacement_home';
+
+      const selection = new URL(origin);
+      if (scenario === 'other port') selection.port = selection.port === '1' ? '2' : '1';
+      if (scenario === 'other origin') selection.hostname = 'localhost';
+      const flags = ['--json', '--server-url', selection.href, '--persist'];
+      const approvalFlags = [...flags, '--public-key', envelope.publicKey, '--request-json-file', envelopePath];
+      const output = captureStdoutJsonOutput();
+      const previousExitCode = process.exitCode;
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(process, 'exit').mockImplementation((code): never => { throw new Error(`process.exit:${code}`); });
+      try {
+        if (scenario === 'approve') {
+          await handleAuthApprove(approvalFlags);
+          expect(output.json()).toEqual({ success: true });
+          expect(approvals).toBe(1);
+          expect(runtime.configuration.activeServerId).toBe(pairedProfileId);
+        } else {
+          const before = authenticatedRequests;
+          await handleAuthCommand(['status', ...flags]);
+          if (scenario === 'status') {
+            expect(output.json()).toMatchObject({
+              ok: true, data: { serverId: pairedProfileId, credentialState: 'valid', authenticated: true },
+            });
+          } else {
+            expect(output.json()).toMatchObject({ ok: false, error: { code: 'not_authenticated', credentialState: 'missing' } });
+            await expect(handleAuthApprove(approvalFlags)).rejects.toThrow('process.exit:1');
+            expect(stderr).toHaveBeenCalledWith(expect.stringContaining('Not authenticated'));
+            expect(authenticatedRequests).toBe(before);
+            expect(approvals).toBe(0);
+          }
+        }
+      } finally {
+        process.exitCode = previousExitCode;
+        output.restore();
+      }
+    } finally {
+      await app.close();
+      if (remoteCliDir) await removeTempDir(remoteCliDir);
+    }
+  });
 
   it.each(['interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'other Account', 'wrong Home', 'decline', 'non-interactive'] as const)(
     'handles a requester-displayed app invite with %s',
