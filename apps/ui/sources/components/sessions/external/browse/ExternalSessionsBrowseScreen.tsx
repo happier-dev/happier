@@ -70,7 +70,8 @@ import {
 } from './externalSessionBrowseErrorPresentation';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { PhoneDestinationBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -990,11 +991,13 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 // The band has no title; the dialog keeps its name.
                 accessibilityLabel={t('externalSessions.browseHeaderTitle')}
             >
-                <PhoneDestinationBackLine control={phoneBack} />
-                {/* A phone destination has no tab strip to name it: the page names itself under its Back, as a
-                    pushed phone page does (lab abrowse P1). Wide hosts keep the tab's title or the dialog's name. */}
+                {/* A phone destination has no tab strip to name it: the page header names it and places its one Back,
+                    in the destination's bar when that bar shows the title (even on a deep link with no history), else on
+                    the header's own line (lab abrowse P1). Wide hosts keep the tab's title or the dialog's name. */}
                 {phoneBack ? (
-                    <PageHeader testID="external-sessions-browse:title" title={t('externalSessions.browseHeaderTitle')} />
+                    <NavigationBackChromeProvider control={phoneBack}>
+                        <PageHeader testID="external-sessions-browse:title" title={t('externalSessions.browseHeaderTitle')} alwaysShowBack />
+                    </NavigationBackChromeProvider>
                 ) : null}
                 <ExternalSessionBrowseCandidatesList
                     candidates={candidates}

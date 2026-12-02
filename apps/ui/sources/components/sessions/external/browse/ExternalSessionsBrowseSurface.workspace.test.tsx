@@ -71,6 +71,19 @@ describe('Browse surface workspace host', () => {
         expect(wideScreen.findByTestId('external-sessions-browse:title')).toBeNull();
     });
 
+    // The phone shell draws the destination's bar (its title and Back): the page adds no second Back under it.
+    it('keeps one Back on a phone destination whose bar shows the title', async () => {
+        deviceState.type = 'phone';
+        const screen = await renderScreen(<DestinationInstanceHost tabId="browse" phone
+            ref={{ kind: 'browseExistingSessions', params: {} }} pathname="/external/browse" focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+            <ExternalSessionsBrowseSurface lockScope={null} onRequestClose={() => {}} />
+        </DestinationInstanceHost>);
+        deviceState.type = 'tablet';
+        expect(screen.findHostByTestId('workspace-destination-header')).not.toBeNull();
+        expect(screen.findAllByTestId('external-sessions-browse:back').filter(node => typeof node.type === 'string')).toHaveLength(1);
+    });
+
     // A navigator screen (the native modal route, the new-session picker) has a header whose close or Back is the way out.
     it('draws no Back of its own on a phone navigator screen, whose header already closes it', async () => {
         deviceState.type = 'phone';
