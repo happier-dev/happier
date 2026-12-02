@@ -257,6 +257,7 @@ export function ServiceOccurrenceLogs(props: Readonly<{
       <NativeLogToolbar
         findOpen={findOpen}
         viewer={viewer}
+        context={logs.context}
         partTestID={(part) => `machine-service-logs-${part}`}
         inputFocused={inputFocused}
         follow={{ on: logs.follow, toggle: () => logs.setFollow((value) => !value) }}

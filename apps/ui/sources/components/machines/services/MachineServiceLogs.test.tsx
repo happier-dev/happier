@@ -297,7 +297,9 @@ describe('Machine service shared log viewer', () => {
         const actionId = 'machines.services.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
         const first: ManagedServiceNativeLogResultV1 = { kind: 'page', page: {
-            sourceRevision: 'native-source', text: 'first [REDACTED]\n', nextCursor: null, truncated: true,
+            sourceRevision: 'native-source',
+            text: 'first [REDACTED]\ncontext-before\nselected-hit\ncontext-after\ncontext-outside\n',
+            nextCursor: null, truncated: true,
         } };
         let current: ManagedServiceNativeLogResultV1 = first;
         let resourceFailure = false;
@@ -392,6 +394,21 @@ describe('Machine service shared log viewer', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('first [REDACTED]'));
             await vi.waitFor(() => expect(watchOpens).toBe(1));
             expect(firstReads).toBe(1);
+            const readsBeforeContext = { firstReads, resourceReads, watchOpens };
+            const toolbar = 'machine-service-logs';
+            await screen.pressByTestIdAsync(`${toolbar}-find`);
+            await act(async () => screen.changeTextByTestId(`${toolbar}-findbar.input`, 'selected-hit'));
+            await screen.pressByTestIdAsync(`${toolbar}-context`);
+            expect(screen.getTextContent()).toMatch(/context-before.*selected-hit.*context-after/);
+            expect(screen.getTextContent()).not.toContain('context-outside');
+            await act(async () => screen.changeTextByTestId(`${toolbar}-context-lines`, '0'));
+            await screen.pressByTestIdAsync(`${toolbar}-context`);
+            expect(screen.getTextContent()).toContain('selected-hit');
+            expect(screen.getTextContent()).not.toMatch(/context-before|context-after/);
+            await screen.pressByTestIdAsync(`${toolbar}-context-clear`);
+            expect(screen.getTextContent()).toContain('context-outside');
+            expect(screen.findByTestId(`${toolbar}-context-lines`)).toBeNull();
+            expect({ firstReads, resourceReads, watchOpens }).toEqual(readsBeforeContext);
             current = { kind: 'page', page: { ...first.page, text: 'first [REDACTED]\ncontinued 🌍\n' } };
             await emit();
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('continued 🌍'));

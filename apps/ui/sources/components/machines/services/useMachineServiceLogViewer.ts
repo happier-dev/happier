@@ -111,9 +111,9 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     const sameSource = viewport.sourceKey === sourceKey && viewport.accountLifetime === accountLifetime
         && viewport.logId === index?.logId;
     const atLatest = !sameSource || viewport.atLatest;
-    const latest = React.useRef({ sourceKey, index, accountLifetime, viewer, view: input.view,
+    const latest = React.useRef({ sourceKey, index, accountLifetime, viewer, view: input.view, sameSource,
         active: input.active, fileName: input.fileName });
-    latest.current = { sourceKey, index, accountLifetime, viewer, view: input.view,
+    latest.current = { sourceKey, index, accountLifetime, viewer, view: input.view, sameSource,
         active: input.active, fileName: input.fileName };
     const setAtLatest = React.useCallback((next: boolean) => {
         const current = latest.current;
@@ -124,13 +124,17 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
                 logId: current.index?.logId, atLatest: next, seenLines: current.index?.lines.length ?? 0 };
         });
     }, []);
+    const clearContext = React.useCallback(() => {
+        const { view } = latest.current;
+        if (view.getSnapshot()?.selection.kind === 'excerpt')
+            view.invoke({ kind: 'setSelection', selection: { kind: 'all' } });
+    }, []);
     React.useEffect(() => {
         if (sameSource) return;
         setAtLatest(true);
         // Excerpts belong to the admitted source, just like the unseen-line baseline.
-        if (input.view.getSnapshot()?.selection.kind !== 'all')
-            input.view.invoke({ kind: 'setSelection', selection: { kind: 'all' } });
-    }, [sameSource, setAtLatest, input.view]);
+        clearContext();
+    }, [sameSource, setAtLatest, clearContext]);
     const jumpToLatest = React.useCallback(() => {
         const current = latest.current;
         const tail = current.index?.lines.at(-1);
@@ -141,28 +145,39 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         setAtLatest(true);
         current.viewer.revealLine(tail.number);
     }, [setAtLatest]);
-    const showContext = React.useCallback(({ before, after }: Readonly<{ before: number; after: number }>) => {
+    const showContext = React.useCallback((operand: unknown) => {
         const current = latest.current;
         const snapshot = current.viewer?.find.getSnapshot();
-        const match = snapshot?.status.kind === 'results' && snapshot.status.current !== null
-            ? snapshot.matches[snapshot.status.current - 1]?.line : null;
+        const viewState = current.view.getSnapshot();
+        const match = currentFindHit(snapshot);
+        // The context command closes Find. Its revealed line is still the anchor while resizing the excerpt.
+        const anchor = match?.number ?? (
+            !snapshot?.isOpen && current.sameSource && viewState?.selection.kind === 'excerpt'
+                ? viewState.revealedLine : null);
         const firstLine = current.index?.lines[0];
         const lastLine = current.index?.lines.at(-1);
-        if (!current.active || !match || !firstLine || !lastLine || !current.viewer) return false;
+        const parsed = logContextInput.safeParse(operand);
+        if (!parsed.success) return { ok: false as const, code: 'invalid_request' as const };
+        if (!current.active || anchor === null || !firstLine || !lastLine || !current.viewer) return false;
+        const { before, after } = parsed.data;
         current.view.invoke({ kind: 'setSelection', selection: { kind: 'excerpt',
-            startLine: Math.max(firstLine.number, match.number - before),
-            endLine: Math.min(lastLine.number, match.number + after) } });
+            startLine: Math.max(firstLine.number, anchor - before),
+            endLine: Math.min(lastLine.number, anchor + after) } });
         setAtLatest(false);
-        current.viewer.find.close();
-        current.viewer.revealLine(match.number);
+        if (match) current.viewer.find.close();
+        current.viewer.revealLine(anchor);
         return true;
     }, [setAtLatest]);
-    const findStatus = viewer?.findSnapshot.status;
-    const contextTarget = findStatus?.kind === 'results' && findStatus.current !== null
-        ? viewer?.findSnapshot.matches[findStatus.current - 1]?.line ?? null : null;
+    const contextTarget = currentFindHit(viewer?.findSnapshot);
     const selection = viewer?.viewState?.selection;
     const contextWindow = sameSource && selection?.kind === 'excerpt'
         ? { startLine: selection.startLine, endLine: selection.endLine } : null;
+    const findOpen = viewer?.findSnapshot.isOpen === true;
+    const canApplyContext = findOpen ? contextTarget !== null : contextWindow !== null;
+    const context = input.active && viewer?.available && (canApplyContext || contextWindow) ? {
+        apply: canApplyContext ? showContext : null,
+        clear: contextWindow ? clearContext : null,
+    } : null;
     const navigation = { atLatest, following: atLatest && follow && followable,
         newLineCount: atLatest ? 0 : Math.max(0, (index?.lines.length ?? 0) - viewport.seenLines),
         jumpTarget: index?.lines.at(-1) ?? null, contextTarget, contextWindow,
@@ -171,10 +186,8 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         ...(followable ? [{ key: 'follow', title: t(follow ? 'machineServices.logs.stopFollowing' : 'machineServices.logs.follow'),
             invoke: () => setFollow(value => !value) }] : []),
         { key: 'latest', title: t('settingsSession.transcript.jumpToBottomButtonLabel'), invoke: jumpToLatest },
-        ...(contextTarget ? [{ key: 'context', title: t('common.details'), description: 'Input: {"before":1,"after":1}; nonnegative integer line counts around the selected Find result.', invoke: (value: unknown) => {
-            const parsed = logContextInput.safeParse(value);
-            return parsed.success ? showContext(parsed.data) : { ok: false as const, code: 'invalid_request' as const };
-        } }] : []),
+        ...(contextTarget ? [{ key: 'context', title: t('common.details'), description: 'Input: {"before":1,"after":1}; nonnegative integer line counts around the selected Find result.',
+            invoke: showContext }] : []),
     ] : [], { contextKey: input.surfaceId });
     const copyLoaded = React.useCallback(() => {
         const current = latest.current;
@@ -206,5 +219,10 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         ? { ...firstState, value: authorityWithdrawal } : firstState;
     const followedRead = authorityWithdrawal && followed ? { ...followed, lastGoodPage: undefined } : followed;
     return { first: firstRead, readAgain, follow, setFollow, followed: followedRead, followUnavailable, stale,
-        projection, index, viewer, navigation, copyLoaded, exportLoaded };
+        projection, index, viewer, navigation, context, copyLoaded, exportLoaded };
+}
+
+function currentFindHit(snapshot: NonNullable<ReturnType<typeof useLogViewerV1>>['findSnapshot'] | undefined) {
+    return snapshot?.status.kind === 'results' && snapshot.status.current !== null
+        ? snapshot.matches[snapshot.status.current - 1]?.line ?? null : null;
 }

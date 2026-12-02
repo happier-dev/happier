@@ -55,7 +55,7 @@ export function DeploymentRuntimeLogs(props: Readonly<{
   const unreadable = !followOnly && (error || projection?.kind === 'unavailable' || projection?.kind === 'sourceChanged');
   return (
     <View ref={root} style={styles.logs} testID="deployment-runtime-logs">
-      <NativeLogToolbar testID="deployment-runtime-logs-toolbar" viewer={viewer}
+      <NativeLogToolbar testID="deployment-runtime-logs-toolbar" viewer={viewer} context={logs.context}
         findOpen={viewer?.findSnapshot.isOpen === true && props.active}
         partTestID={(part) => `deployment-runtime-logs-${part}`} inputFocused={inputFocused}
         follow={props.followable === false ? undefined : { on: logs.follow, toggle: () => logs.setFollow(value => !value) }}

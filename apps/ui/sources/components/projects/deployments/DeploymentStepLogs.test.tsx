@@ -39,6 +39,49 @@ afterEach(() => {
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentStepLogs } = await import('./DeploymentStepLogs');
+const { NativeLogLines } = await import('@/components/machines/services/MachineServiceLogs');
+
+it('shows and resizes Find-hit context in a completed deployment step without another log read', async () => {
+  const serverId = await homes.addHome({ name: 'Step context', serverUrl: 'https://step-context.test',
+    accountId: 'alice', serverIdentityId: `srv_${'c'.repeat(32)}`, currentAccount: true });
+  const receipt = createDeploymentReceiptDetailV1();
+  const step = { id: 'build', label: 'Build', state: 'failed' as const };
+  const reference = { kind: 'build' as const, ref: step.id, environmentId: receipt.deployment.environmentId,
+    deploymentId: receipt.deployment.id, targetLinkId: receipt.deployment.targetLinkId };
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), logs: [],
+    steps: [{ ...step, logs: [], stageLogs: [{ ref: step.id, range: { start: 0, end: null }, reference }] }] };
+  const lines = ['outside before', 'previous', 'selected hit', 'next', 'outside after'];
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']>>(async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'step-context-page', text: lines.join('\n'), truncated: false, nextCursor: null,
+    } },
+  }));
+  const screen = await renderScreen(<DeploymentStepLogs testID="step-context" title="Deploy"
+    machineName="—" machineNames={{}} machineId={undefined} steps={[step]} facts={facts}
+    running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" />);
+  const visibleLines = () => (screen.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>)
+    .lines.map(line => line.plainText);
+  try {
+    await vi.waitFor(() => expect(visibleLines()).toEqual(lines));
+    expect(readLogs.mock.calls.map(([input]) => input.ref)).toEqual([step.id]);
+    expect(screen.findByTestId('step-context.follow')).toBeNull();
+    await screen.pressByTestIdAsync('step-context.find');
+    await act(async () => screen.changeTextByTestId('step-context.findbar.input', 'selected hit'));
+    await screen.pressByTestIdAsync('step-context.context');
+    expect(visibleLines()).toEqual(['previous', 'selected hit', 'next']);
+    await act(async () => screen.changeTextByTestId('step-context.context-lines', '2'));
+    expect(visibleLines()).toEqual(['previous', 'selected hit', 'next']);
+    await screen.pressByTestIdAsync('step-context.context');
+    expect(visibleLines()).toEqual(lines);
+    await screen.pressByTestIdAsync('step-context.context-clear');
+    expect(screen.findByTestId('step-context.context-lines')).toBeNull();
+    expect(visibleLines()).toEqual(lines);
+    expect(readLogs).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
+});
 
 it('shows a failed first deploy from opened History without demanding its exact receipt', async () => {
   const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');

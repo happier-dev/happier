@@ -362,6 +362,7 @@ export function DeploymentStepLogs(
         <NativeLogToolbar
           findOpen={findOpen}
           viewer={viewer}
+          context={logs.context}
           testID={`${props.testID}.toolbar`}
           partTestID={(part) => `${props.testID}.${part === 'save' ? 'download' : part}`}
           inputFocused={inputFocused}
