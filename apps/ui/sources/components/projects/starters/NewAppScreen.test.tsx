@@ -93,7 +93,7 @@ it('reads starters only when the gallery opens and keeps the deep-linked starter
   const fixture = await starterHome('https://new-app-starter-demand.test', undefined, reads);
   const screen = await renderScreen(<NewAppScreen onClose={() => {}} startOn="describe" starterId="static-website" />);
   try {
-    expect(screen.findByTestId('newApp.auto.description')).toBeTruthy();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
     await flushHookEffects({ cycles: 8 });
     expect(reads).not.toHaveBeenCalled();
 
@@ -205,40 +205,6 @@ it('keeps the selected starter and writing while adding a Machine, including can
     expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
     await screen.pressByTestIdAsync('newApp.back');
     expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
-  } finally {
-    await standardCleanup();
-    await fixture.dispose();
-  }
-});
-
-it('keeps the draft through GitHub setup and rechecks the SCM owner on return', async () => {
-  const fixture = await starterHome('https://new-app-starter-connect.test');
-  try {
-    const { storage } = await import('@/sync/domains/state/storageStore');
-    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-    const { machineScmHostingRepositoryDescribePublishTargets: describeTargets } = await import('@/sync/ops/scm/machineScm');
-    const { ScmHostingRepositoryDescribePublishTargetsResponseSchema } = await import('@happier-dev/protocol/scm');
-    const { Modal } = await import('@/modal');
-    const scope = storage.getState().settingsScope;
-    if (!scope) throw new Error('Expected admitted Home Account');
-    vi.mocked(describeTargets).mockResolvedValue(ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
-      success: true, auth: { state: 'authentication_required', profileKind: 'connected_account' },
-      defaultRepositoryName: 'rye-orders', targets: [],
-    }));
-    await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
-    const onClose = vi.fn();
-    const screen = await describeApp(onClose);
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.connectGithub')).toBeTruthy());
-    await screen.pressByTestIdAsync('newApp.connectGithub');
-    expect(onClose).not.toHaveBeenCalled();
-    await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.chrome).toMatchObject({ testID: 'connect-sheet' }));
-    const setup = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
-    vi.mocked(describeTargets).mockClear();
-    await act(async () => setup?.onRequestClose?.());
-    await waitForHomeGovernance(() => expect(describeTargets).toHaveBeenCalled());
-    expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
-    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
   } finally {
     await standardCleanup();
     await fixture.dispose();

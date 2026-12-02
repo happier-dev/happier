@@ -65,7 +65,7 @@ it('runs an app that already exists: Already built continues to Where it runs in
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
     expect(onClose).not.toHaveBeenCalled();
     expect(routerMock.spies.push).not.toHaveBeenCalled();
-    await screen.pressByTestIdAsync('newApp.deploy.changeSource');
+    await screen.pressByTestIdAsync('newApp.back');
     // Browse all apps opens the Store's Add dialog in choose mode over this dialog (owner 11-28); nothing leaves.
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.show).mockClear();
@@ -80,9 +80,9 @@ it('runs an app that already exists: Already built continues to Where it runs in
     await act(async () => onChoose({ kind: 'app', sourceId: 'store-apps', itemId: 'plausible', title: 'Plausible Analytics' }));
     expect(screen.findByTestId('newApp.catalog.plausible')).toBeTruthy();
     expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
-    // Continue takes the chosen app into this dialog's deploy steps, where its catalog listing is read.
+    // Continue takes the chosen app into this dialog's Where step.
     await screen.pressByTestIdAsync('newApp.continue');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.deploy.changeSource')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.deploy')).toBeTruthy());
     expect(onClose).not.toHaveBeenCalled();
     await screen.unmount();
   } finally {

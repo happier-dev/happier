@@ -250,6 +250,7 @@ it('consumes a mounted Describe Suggest failure in place without admitting it to
 
     await screen.pressByTestIdAsync('newApp.describeApp');
     await screen.pressByTestIdAsync('newApp.continue');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'Studio invoices'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
 
@@ -329,6 +330,7 @@ it('admits an unconsumed Describe Suggest failure after navigation away with its
   try {
     await screen.pressByTestIdAsync('newApp.describeApp');
     await screen.pressByTestIdAsync('newApp.continue');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'Studio invoices'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(startedRun).toBe(true));

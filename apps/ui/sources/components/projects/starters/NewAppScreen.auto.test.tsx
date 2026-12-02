@@ -213,6 +213,13 @@ async function openDescribe(
   return { fixture, screen, onClose };
 }
 
+async function enterAutoDescription(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  await screen.pressByTestIdAsync('newApp.describeApp');
+  await screen.pressByTestIdAsync('newApp.continue');
+  // The step loads on demand. Wait for its real input before typing into it.
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
+}
+
 /** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
 async function searchStarter(screen: Awaited<ReturnType<typeof renderScreen>>, term = 'website') {
   await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });
@@ -257,8 +264,7 @@ it('loads platform plans only when the checked cards are shown', async () => {
     if (!scope) throw new Error('Expected admitted Home Account');
     await act(async () => replacePluginAccountAvailabilityProjection({ scope,
       snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } }));
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('app-shell-question-purpose-text')).toBeTruthy());
@@ -355,8 +361,7 @@ it('a starter picked by hand after Use this setup is not the suggestion: the ste
   const { fixture, screen } = await openDescribe('auto-hand-pick');
   try {
     const { t } = await import('@/text');
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A small landing page for my bakery'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() =>
@@ -409,8 +414,7 @@ it('Stop ends the accepted run once and returns to the description, kept (journe
   });
   const { fixture, screen } = await openDescribe('auto-stop');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A booking page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() =>
@@ -460,8 +464,7 @@ it('a refused Stop keeps the run on screen with the refusal and Retry; it never 
   });
   const { fixture, screen } = await openDescribe('auto-stop-refused');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A booking page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(calls('execution.run.start')).toHaveLength(1));
@@ -512,8 +515,7 @@ it.each(['after a timed-out wait', 'before Start acknowledges'] as const)
   }
   const { fixture, screen } = await openDescribe('auto-stop-refused-after-timeout');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A booking page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(calls('execution.run.start')).toHaveLength(1));
@@ -592,8 +594,7 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
   const { fixture, screen, onClose } = await openDescribe('auto-catalog-where');
   try {
     routerMock.spies.push.mockClear();
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A self-hosted analytics dashboard'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
@@ -707,35 +708,28 @@ it('shows why a picked catalog app cannot run on repository platforms and uses i
     expect(reads).toContainEqual(expect.objectContaining({ kind: 'app', sourceId: 'app', itemId: 'umami' }));
     expect(onClose, 'the dialog stays: Where runs inside it').not.toHaveBeenCalled();
     expect(routerMock.spies.push, 'no detour through the Store listing').not.toHaveBeenCalled();
-    // Read the Source row itself so the catalog name must be visible in the summary (DESIGN-ACCEPT W1).
+    // Where names the chosen app and puts the reason on each unavailable place.
     const { t } = await import('@/text');
     await waitForHomeGovernance(() => {
-      const sourceRow = screen.findHostByTestId('newApp.deploy.summary.source');
-      expect(sourceRow).not.toBeNull();
-      const sourceText = sourceRow?.findAll(node => typeof node.type === 'string')
-        .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
-      expect(sourceText).toContain(summary.title);
-      expect(sourceText).toContain(t('newApp.deploy.catalogSourceNote'));
+      expect(screen.getTextContent()).toContain(t('newApp.deploy.whereTitle', { name: summary.title }));
+      expect(screen.getTextContent()).toContain(t('projects.deployments.recommendation.catalogRequiresRepository'));
+      for (const id of ['pages', 'workers']) {
+        const card = screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/${id}`);
+        expect(card?.props.accessibilityState?.disabled).toBe(true);
+      }
     });
-    await waitForHomeGovernance(() => expect(screen.findHostByTestId('project-deployments.draft.cantRun')).not.toBeNull());
-    const refusal = screen.findHostByTestId('project-deployments.draft.cantRun');
-    const refusalText = refusal?.findAll(node => typeof node.type === 'string')
-      .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
-    expect(refusalText).toContain('Cloudflare Pages');
-    expect(refusalText).toMatch(/require a repository.*choose an online Machine to run this catalog template/i);
-    expect(refusalText).toContain(t('newApp.deploy.cantRun', { name: 'Umami' }));
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.continue')?.props.disabled).toBe(false));
     const readCount = reads.length;
     await screen.pressByTestIdAsync('project-deployments.draft.continue');
     expect(screen.findByTestId('project-deployments.draft.domain.public')).not.toBeNull();
-    expect(screen.findByTestId('project-deployments.draft.review')?.props.disabled).toBe(true);
+    expect(screen.findByTestId('project-deployments.draft.deploy')?.props.disabled).toBe(true);
     for (const invalidAddress of ['not a host', 'invalid_host.example.test']) {
       await act(async () => screen.changeTextByTestId('project-deployments.draft.domain.public', invalidAddress));
-      expect(screen.findByTestId('project-deployments.draft.review')?.props.disabled).toBe(true);
+      expect(screen.findByTestId('project-deployments.draft.deploy')?.props.disabled).toBe(true);
       expect(screen.findByTestId('project-deployments.draft.domain.public.error')).not.toBeNull();
     }
     await act(async () => screen.changeTextByTestId('project-deployments.draft.domain.public', 'app.example.test'));
-    expect(screen.findByTestId('project-deployments.draft.review')?.props.disabled).toBe(false);
+    expect(screen.findByTestId('project-deployments.draft.deploy')?.props.disabled).toBe(false);
     expect(screen.findByTestId('project-deployments.draft.domain.public.error')).toBeNull();
     expect(reads).toHaveLength(readCount);
     await screen.unmount();
@@ -764,8 +758,7 @@ it('says why no agent can suggest, per Machine, starting no run; Choose a starte
   });
   const { fixture, screen } = await openDescribe('auto-no-agent');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'An invoice app'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() =>
@@ -804,8 +797,7 @@ it('returns from machine setup to Describe without losing the draft', async () =
     (view) => renderScreen(<Dialog screen={view} />),
   );
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     const description = 'An invoice app for independent bookshops';
     await act(async () => screen.changeTextByTestId('newApp.auto.description', description));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
@@ -835,8 +827,7 @@ it('a Machine whose name is still loading is never titled with the placeholder i
   });
   const { fixture, screen } = await openDescribe('auto-name-pending');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'An invoice app'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(row(screen, 'newApp.auto.noAgent.loading')).toBeTruthy());
@@ -854,8 +845,7 @@ it('a failed suggestion says so and keeps the owner’s code under Details, neve
   suggestionBoundary({ deploymentSuggestionTargets: async () => { throw new Error('targets unavailable'); } });
   const { fixture, screen } = await openDescribe('auto-failed');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
@@ -879,8 +869,7 @@ async function failedSuggestionReason(name: string, overrides: Ports) {
   suggestionBoundary(overrides);
   const { fixture, screen } = await openDescribe(name);
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
@@ -995,9 +984,7 @@ it('uses the exact Team route on one retry without changing the Account preferen
   });
   const { fixture, screen } = await openDescribe('auto-one-time-recovery-runner');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).toBeTruthy());
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
@@ -1036,8 +1023,7 @@ it('when every suggestion is dropped it says it couldn’t suggest, and Try agai
   });
   const { fixture, screen } = await openDescribe('auto-nothing');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'Something'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() =>
@@ -1069,8 +1055,7 @@ it('asks a single-choice question whose bounds only restate single choice', asyn
     result: terminal({ recommendations: [], questions }) }) });
   const { fixture, screen } = await openDescribe('auto-bounded-question');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.questions')
@@ -1113,8 +1098,7 @@ it('the Describe step keeps the owed registry sources read, and the suggestion s
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, undefined, undefined, () => pending);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     expect(reads(screen), 'the Describe step reads the owed sources').toBe(1);
@@ -1144,8 +1128,7 @@ it.each([false, true])('answers a question in the step and starts one more run (
   } });
   const { fixture, screen } = await openDescribe('auto-questions');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('app-shell-question-purpose-text')).toBeTruthy());
@@ -1174,8 +1157,7 @@ it('a result with cards and a question asks the question first; Skip shows those
     result: terminal({ recommendations: [recommendation], questions }) }) });
   const { fixture, screen } = await openDescribe('auto-questions-first');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('app-shell-question-purpose-text')).toBeTruthy());
@@ -1197,8 +1179,7 @@ it('Adjust changes one fact through the validator and asks again with a note, fr
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }) });
   const { fixture, screen } = await openDescribe('auto-adjust');
   try {
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.adjust')).toBeTruthy());
@@ -1311,6 +1292,48 @@ it('F2: canonical answers and adjustment notes each start one checked run with z
   } finally { await screen.unmount(); await fixture.dispose(); }
 });
 
+it('keeps the draft through GitHub setup and rechecks the SCM owner on return', async () => {
+  suggestionBoundary({});
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { machineScmHostingRepositoryDescribePublishTargets: describeTargets } = await import('@/sync/ops/scm/machineScm');
+  const { ScmHostingRepositoryDescribePublishTargetsResponseSchema } = await import('@happier-dev/protocol/scm');
+  const { Modal } = await import('@/modal');
+  const { fixture, screen, onClose } = await openDescribe('new-app-starter-connect');
+  try {
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Expected admitted Home Account');
+    vi.mocked(describeTargets).mockResolvedValueOnce(ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
+      success: true, auth: { state: 'authentication_required', profileKind: 'connected_account' },
+      defaultRepositoryName: 'rye-orders', targets: [],
+    }));
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
+    await searchStarter(screen);
+    await screen.pressByTestIdAsync('newApp.starter:website');
+    await screen.pressByTestIdAsync('newApp.continue');
+    await act(async () => {
+      screen.changeTextByTestId('newApp.description', 'An order page for my bakery.');
+      screen.changeTextByTestId('newApp.nameField', 'Rye orders');
+    });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.connectGithub')).toBeTruthy());
+    await screen.pressByTestIdAsync('newApp.connectGithub');
+    expect(onClose).not.toHaveBeenCalled();
+    await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.chrome).toMatchObject({ testID: 'connect-sheet' }));
+    const setup = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+    vi.mocked(describeTargets).mockClear();
+    await act(async () => setup?.onRequestClose?.());
+    await waitForHomeGovernance(() => expect(describeTargets).toHaveBeenCalled());
+    expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
+    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
+  } finally {
+    await screen.unmount();
+    vi.mocked(describeTargets).mockClear();
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('keeps the manual forge inventory refusal and retries that read', async () => {
   const readForges = vi.fn<NonNullable<Ports['deploymentSuggestionForges']>>()
     .mockRejectedValueOnce(Object.assign(new Error('Forge inventory unavailable'), { code: 'server_target_mismatch' }))
@@ -1402,8 +1425,7 @@ it('F5: Code lives on offers only forges that pair with the target, describes ea
     const scope = storage.getState().settingsScope;
     if (!scope) throw new Error('Expected admitted Home Account');
     await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
-    await screen.pressByTestIdAsync('newApp.describeApp');
-    await screen.pressByTestIdAsync('newApp.continue');
+    await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
