@@ -683,3 +683,114 @@ describe('hosted Studio parity', () => {
             expect.objectContaining({ target, parentMessageRef, sessionId: 'design-session' }), expect.anything());
     });
 });
+
+describe('Studio tools on a brand-new Work', () => {
+    /** A blank `Untitled design` (no pages, frames or viewports) behind scene Actions that write a head the editor reopens. */
+    async function mountBlank(extra: Partial<Parameters<typeof mountDesignEditor>[0]> = {}) {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const pricing = createPricingWork();
+        const blank = { ...pricing, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [] } as typeof pricing;
+        let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: blank };
+        const calls: Array<[string, Record<string, unknown>]> = [];
+        const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: head.revision, header: { title: 'Untitled design' }, work: head.work };
+            calls.push([id, input]);
+            const bodyVersion = head.revision.bodyVersion + 1;
+            if (id === DESIGN_ACTION_IDS.pages) head = { revision: { headerVersion: 1, bodyVersion },
+                work: { ...head.work, roots: input.roots as string[], nodes: input.nodes as typeof pricing.nodes } };
+            if (id === DESIGN_ACTION_IDS.frame) {
+                const frame = input.frame as typeof pricing.frames[string];
+                const parent = head.work.nodes[input.parentId as string]!;
+                head = { revision: { headerVersion: 1, bodyVersion }, work: { ...head.work,
+                    nodes: { ...head.work.nodes, [input.parentId as string]: { ...parent, children: [...parent.children, frame.frameId] },
+                        [frame.frameId]: { kind: 'frame', title: input.title as string, children: [] } },
+                    frames: { ...head.work.frames, [frame.frameId]: { ...frame, frameRevision: bodyVersion } } } };
+            }
+            return { revision: head.revision };
+        });
+        const opened = { artifactId: 'work', revision: head.revision, title: 'Untitled design', work: blank, canEdit: true };
+        const reopen = vi.fn(async () => ({ ...opened, revision: head.revision, work: head.work }));
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened, reopen, onStatus: message => { host.dataset.status = message; }, ...extra,
+        }); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const button = (label: string) => [...host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        const pressCanvas = () => {
+            const canvas = host.querySelector('.dce-canvas')!;
+            for (const type of ['pointerdown', 'pointerup'] as const) {
+                const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: 300, clientY: 300, button: 0 });
+                Object.defineProperty(event, 'pointerId', { value: 1 });
+                canvas.dispatchEvent(event);
+            }
+        };
+        const tool = () => host.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
+        return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
+    }
+
+    it('Share opens a styled menu with Share Work and Publish frozen preview, and no native dialog exists', async () => {
+        const openWorkShare = vi.fn(async () => undefined);
+        const openShare = vi.fn(async () => undefined);
+        const studio = await mountBlank({ openWorkShare, openShare });
+        studio.executeAction.mockImplementation(async (id: string) => id === DESIGN_ACTION_IDS.previewPublish
+            ? { ref: { serverId: 'home', artifactId: 'frozen' }, revision: { headerVersion: 1, bodyVersion: 1 } } : emptyDiscussions);
+        await act(async () => studio.button('Share').click());
+        expect(document.querySelectorAll('dialog')).toHaveLength(0);
+        const menu = studio.host.querySelector('[role=menu][aria-label=Share]')!;
+        expect([...menu.querySelectorAll('[role=menuitem] b')].map(item => item.textContent)).toEqual(['Share Work', 'Publish frozen preview']);
+        await act(async () => [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')][0]!.click());
+        expect(openWorkShare).toHaveBeenCalledOnce();
+        await act(async () => studio.button('Share').click());
+        await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('[role=menu][aria-label=Share] [role=menuitem]')][1]!.click());
+        await studio.settle();
+        expect(openShare).toHaveBeenCalledExactlyOnceWith('frozen');
+        expect(document.querySelectorAll('dialog')).toHaveLength(0);
+    });
+
+    it('+ adds a page through pages/update, lists it and opens it', async () => {
+        const studio = await mountBlank();
+        await act(async () => studio.button('New page').click());
+        await studio.settle();
+        expect(studio.calls.map(([id]) => id), studio.host.dataset.status).toEqual([DESIGN_ACTION_IDS.pages]);
+        expect([...studio.host.querySelectorAll('.dce-pg .t')].map(page => page.textContent)).toEqual(['Page 1']);
+        await act(async () => studio.button('New page').click());
+        await studio.settle();
+        expect([...studio.host.querySelectorAll('.dce-pg .t')].map(page => page.textContent)).toEqual(['Page 1', 'Page 2']);
+        expect(studio.host.querySelector('.dce-pg.on .t')?.textContent).toBe('Page 2');
+    });
+
+    it('Frame tool + a canvas press makes the first page and a visible frame, then hands back Select', async () => {
+        const studio = await mountBlank();
+        await act(async () => studio.button('Frame').click());
+        await act(async () => studio.pressCanvas());
+        await studio.settle();
+        expect(studio.calls.map(([id]) => id), studio.host.dataset.status).toEqual([DESIGN_ACTION_IDS.pages, DESIGN_ACTION_IDS.frame]);
+        expect(studio.host.querySelectorAll('[data-dce-placement]').length).toBeGreaterThan(0);
+        expect(studio.host.querySelector('.dce-canvas-empty')).toBeNull();
+        expect(studio.tool()).toBe('Select');
+    });
+
+    it('Text tool + a canvas press makes the first frame with a text layer, selects it and opens it for typing', async () => {
+        const studio = await mountBlank();
+        await act(async () => studio.button('Text').click());
+        await act(async () => studio.pressCanvas());
+        await studio.settle();
+        expect(studio.calls.map(([id]) => id), studio.host.dataset.status).toEqual([DESIGN_ACTION_IDS.pages, DESIGN_ACTION_IDS.frame]);
+        const frame = studio.calls[1]![1].frame as { layerTree: { roots: string[]; nodes: Record<string, { kind: string; text?: string }> } };
+        expect(Object.values(frame.layerTree.nodes).some(node => node.kind === 'text' && node.text === 'Text')).toBe(true);
+        const layerId = frame.layerTree.roots[0]!;
+        const drawn = [...studio.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`)).find(Boolean);
+        expect(drawn?.textContent).toBe('Text');
+        expect(drawn?.getAttribute('contenteditable')).toBe('plaintext-only');
+        expect(studio.host.querySelector('[role=treeitem][aria-selected=true]')?.textContent).toContain('Text');
+        expect(studio.tool()).toBe('Select');
+    });
+});

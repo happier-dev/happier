@@ -25,6 +25,7 @@ import {
 
 import type {
   DesignLayerEditV1,
+  DesignLayerTreeV1,
   DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
 import {
@@ -47,6 +48,7 @@ import {
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { DesignMenu } from './DesignMenu.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
@@ -56,6 +58,8 @@ import {
   DesignMarkupBar,
   DesignMarkupLayer,
   DesignMixBar,
+  DesignPencilPill,
+  DEFAULT_DESIGN_MARKUP_STYLE,
   DesignOtherStylesSection,
   DesignSelectionColorsSection,
   DesignSheet,
@@ -65,6 +69,7 @@ import {
   DesignTouchTopBar,
   isColor,
   type DesignMarkupStroke,
+  type DesignMarkupStrokeStyle,
   type DesignTouchSheet,
 } from './designEditorParts.js';
 import {
@@ -163,11 +168,15 @@ export type DesignCanvasEditorProps = Readonly<{
   onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
   /** The app's appearance: the work opens in its matching mode when it has one. */
   appearance?: 'light' | 'dark';
-  /** Make a frame on a page; `null` when the work has no page yet (the owner makes the page first). */
-  onCreateFrame?: (pageId: string | null) => void;
+  /**
+   * Make a frame on a page; `null` when the work has no page yet (the owner makes the page first). `layerTree` seeds
+   * the new frame's layers (a Text press on an empty page). Resolves with the new frame once the Work shows it.
+   */
+  onCreateFrame?: (pageId: string | null, layerTree?: DesignLayerTreeV1) => void | Promise<string | undefined>;
   /** Draw a linked frame at one more viewport. */
   onAddViewport?: (frameId: string) => void;
-  onCreatePage?: () => void;
+  /** Add a page; resolves with the new page once the Work shows it, so the editor opens it. */
+  onCreatePage?: () => void | Promise<string | undefined>;
   /** Resolve a comment thread (its Discussion closes). */
   onResolveThread?: (threadId: string) => void;
   onBack?: () => void;
@@ -190,12 +199,62 @@ export type DesignCanvasEditorProps = Readonly<{
   onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
   onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
   onExpandToStudio?: () => void;
-  onShare?: () => void;
+  /** How this Work can be shared: one choice shares at once; several open the Share menu. */
+  share?: readonly DesignShareChoice[];
   onImportFigma?: (file: File) => void;
   /** The selection's code and Work tokens are read through the Design Export Actions. */
   readCode: (frameId: string, format: DesignEditorExportFormat, modeId?: string, viewportId?: string, nodeId?: string) => Promise<string>;
   exportRevision?: number;
 }>;
+
+/** One way to share the Work (the live Work, a frozen preview), chosen from the Share menu. */
+export type DesignShareChoice = Readonly<{
+  id: string;
+  label: string;
+  description: string;
+  icon: DesignIconName;
+  onSelect: () => void;
+}>;
+
+/** What the canvas offers the editor's commands (keyboard zoom, the level bar's Fit, a Text press's inline edit). */
+type CanvasCommands = {
+  zoomBy: (factor: number) => void;
+  fit: () => void;
+  editText: (frameId: string, layerId: string) => void;
+};
+const NO_COMMANDS: CanvasCommands = { zoomBy: () => undefined, fit: () => undefined, editText: () => undefined };
+/** A press on the canvas with a tool it does not own; `hit` is the frame under it, in that frame's design pixels. */
+type CanvasPress = Readonly<{
+  tool: string;
+  frameId: string | null;
+  layerId: string | null;
+  at?: { x: number; y: number };
+  hit?: Readonly<{ frameId: string; x: number; y: number }> | null;
+}>;
+
+/** A new text layer at a point of its frame (design pixels): one paragraph, absolutely placed, ready to type into. */
+function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: string; layerTree: DesignLayerTreeV1 } {
+  const layerId = globalThis.crypto.randomUUID();
+  const textId = globalThis.crypto.randomUUID();
+  return {
+    layerId,
+    layerTree: {
+      roots: [layerId],
+      nodes: {
+        [layerId]: {
+          kind: 'element', namespace: 'html', tag: 'p', children: [textId], attributes: {},
+          styles: {
+            position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px`, margin: '0',
+            'font-size': '24px', 'line-height': '32px', 'font-weight': '500', color: '#1C1C1E', 'white-space': 'pre',
+          },
+        },
+        [textId]: { kind: 'text', text: 'Text' },
+      },
+    },
+  };
+}
+/** Where a Text press lands when it misses every frame. */
+const TEXT_INSET = { x: 40, y: 40 } as const;
 
 const RAIL = { left: 248, right: 284, min: 200, max: 400 } as const;
 const TOOLS: ReadonlyArray<
@@ -205,7 +264,7 @@ const TOOLS: ReadonlyArray<
   ['hand', 'hand', 'Hand', 'H'],
   ['frame', 'frame', 'Frame', 'F'],
   ['text', 'text', 'Text', 'T'],
-  ['draw', 'draw', 'Draw', 'D'],
+  ['draw', 'draw', 'Draw', 'P'],
   ['comment', 'comment', 'Comment', 'C'],
 ];
 const DETAILS_TOOLS = new Set<DesignCanvasTool>([
@@ -308,19 +367,17 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
   // A page that is gone (or a fresh work's first page) falls back to the work's first page.
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
-  const requestedPage = useRef<readonly string[] | null>(null);
-  useEffect(() => {
-    const before = requestedPage.current;
-    const added = before ? work.roots.find((root) => !before.includes(root)) : undefined;
-    if (added) {
-      requestedPage.current = null;
-      setPageId(added);
-    }
-  }, [work.roots]);
+  // The owner resolves with the page it added once the Work shows it: the editor opens that page.
   const createPage = props.onCreatePage && live ? () => {
-    requestedPage.current = work.roots;
-    props.onCreatePage?.();
+    void Promise.resolve(props.onCreatePage?.()).then((added) => {
+      if (added) setPageId(added);
+    });
   } : undefined;
+  const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
+  // Frame and Text presses: assigned once `select` exists below, read when a press arrives.
+  const createFrame = useRef<() => void>(() => undefined);
+  const addText = useRef<(hit: CanvasPress['hit']) => void>(() => undefined);
+  const [strokeStyle, setStrokeStyle] = useState<DesignMarkupStrokeStyle>(DEFAULT_DESIGN_MARKUP_STYLE);
   const [modeId, setModeId] = useState(() => designDefaultModeId(work, props.appearance));
   const [prefs, setPrefsState] = useState(() => readPrefs(props.preferences));
   const setPrefs = useCallback(
@@ -414,9 +471,17 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }, [work]);
   const variantIndexOf = useCallback((frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index
     ?? Math.max(1, placements.findIndex((placement) => placement.frameId === frameId) + 1), [nav, placements]);
-  const onPress = useCallback((press: { tool: string; frameId: string | null; layerId: string | null; at?: { x: number; y: number } }) => {
+  const onPress = useCallback((press: CanvasPress) => {
     if (press.tool === 'comment' && press.frameId && press.layerId && press.at && live) {
       openThread(null, press.frameId, press.layerId, press.at);
+      return;
+    }
+    if (press.tool === 'frame') {
+      createFrame.current();
+      return;
+    }
+    if (press.tool === 'text') {
+      addText.current(press.hit);
       return;
     }
     if (press.tool === 'mix' && press.frameId && press.layerId) {
@@ -471,19 +536,69 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     [store, chrome],
   );
 
-  // ⌘. focus, tool keys and space-to-pan.
+  // Frame and Text make what they name, select it, and hand the canvas back to Select.
+  const putToolDown = () => {
+    store.setTool('select');
+    setFrameMenu(false);
+  };
+  const framePage = work.nodes[pageId] ? pageId : null;
+  createFrame.current = () => {
+    putToolDown();
+    if (!live || !props.onCreateFrame) return;
+    void Promise.resolve(props.onCreateFrame(framePage)).then((frameId) => {
+      if (frameId) select(frameId, []);
+    });
+  };
+  addText.current = (hit) => {
+    putToolDown();
+    if (!live) return;
+    const inView = activeFrameRef.current !== null && placements.some((placement) => placement.frameId === activeFrameRef.current)
+      ? activeFrameRef.current
+      : (placements[0]?.frameId ?? null);
+    const target = hit ?? (inView ? { frameId: inView, ...TEXT_INSET } : null);
+    if (target) {
+      const { layerId, layerTree } = designTextLayer(target);
+      onEdit(target.frameId, [{ op: 'insert_layers', parentId: null, layerTree }]);
+      select(target.frameId, [layerId]);
+      canvasCommands.current.editText(target.frameId, layerId);
+      return;
+    }
+    // An empty page: the first frame arrives with the text already in it.
+    if (!props.onCreateFrame) return;
+    const { layerId, layerTree } = designTextLayer(TEXT_INSET);
+    void Promise.resolve(props.onCreateFrame(framePage, layerTree)).then((frameId) => {
+      if (!frameId) return;
+      select(frameId, [layerId]);
+      canvasCommands.current.editText(frameId, layerId);
+    });
+  };
+
+  // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
   useEffect(() => {
     let spaceTool: DesignCanvasTool | null = null;
     const onKey = (event: KeyboardEvent) => {
-      const editing = (event.target as HTMLElement | null)?.closest?.(
-        'input,textarea,[contenteditable]',
-      );
+      // The innermost target: an inline text edit sits in a frame's shadow root, retargeted to its host out here.
+      const origin = event.composedPath()[0] ?? event.target;
+      const editing = origin instanceof Element && origin.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])');
       if (event.key === '.' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setPrefs((current) => ({ ...current, focus: !current.focus }));
         return;
       }
-      if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (editing) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+        const zoom = event.key === '=' || event.key === '+' ? DESIGN_ZOOM_STEP
+          : event.key === '-' || event.key === '_' ? 1 / DESIGN_ZOOM_STEP : null;
+        if (zoom !== null) {
+          event.preventDefault();
+          canvasCommands.current.zoomBy(zoom);
+        } else if (event.key === '0') {
+          event.preventDefault();
+          canvasCommands.current.fit();
+        }
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === ' ' && spaceTool === null && store.tool() !== 'hand') {
         spaceTool = store.tool();
         store.setTool('hand');
@@ -492,13 +607,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       }
       if (event.key === 'Escape') {
         setFrameMenu(false);
-        store.setSelection([]);
+        // Escape puts the tool down first (Mix keeps its own Cancel), then clears the selection.
+        const current = store.tool();
+        if (current !== 'select' && current !== 'mix') store.setTool('select');
+        else store.setSelection([]);
         return;
       }
       const match = TOOLS.find(
         ([, , , key]) => key.toLowerCase() === event.key.toLowerCase(),
       );
-      if (match && (!tools || tools.has(match[0]))) store.setTool(match[0]);
+      if (match && (!tools || tools.has(match[0]))) {
+        store.setTool(match[0]);
+        setFrameMenu(false);
+      }
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === ' ' && spaceTool !== null) {
@@ -672,7 +793,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     />
   ) : null;
   const markupLayer = (
-    <DesignMarkupLayer store={store} active={tool === 'draw'} strokes={strokes} onStroke={addStroke} />
+    <>
+      <DesignMarkupLayer store={store} active={tool === 'draw'} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
+      {tool === 'draw' ? <DesignPencilPill style={strokeStyle} onStyle={setStrokeStyle} onDone={() => store.setTool('select')} /> : null}
+    </>
   );
   const sendMarkup = props.onSendMarkup;
   const markupBar = strokes.length ? (
@@ -705,9 +829,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) : null;
 
   const addViewport = live && props.onAddViewport ? props.onAddViewport : undefined;
-  const newFrame = live && props.onCreateFrame
-    ? () => props.onCreateFrame?.(work.nodes[pageId] ? pageId : null)
-    : undefined;
+  const newFrame = live && props.onCreateFrame ? () => createFrame.current() : undefined;
+  const share = props.share?.length ? props.share : undefined;
+  const shareNow = share?.length === 1 ? share[0]!.onSelect : share ? () => setSheet('share') : undefined;
   const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
   // What floats over the canvas (Details drawers, unpinned panels): frames fit, and the selection pans, clear of it.
   const floating = studio && !focus;
@@ -728,7 +852,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const threadOpen = Boolean(thread) && !sheet;
     const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
-    const openMore = canExport || props.history || props.onShare || props.onRegenerate || figmaInput ? () => setSheet('more') : undefined;
+    const openMore = canExport || props.history || share || props.onRegenerate || figmaInput ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
       openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
@@ -750,6 +874,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
           paintRequestRef={canvasPaintRef}
+          commandsRef={canvasCommands}
           frameMenu={false}
           onFrameMenu={setFrameMenu}
           onSelect={select}
@@ -771,7 +896,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {strokes.length && !sheet ? markupBar : null}
         </Canvas>
-        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={props.onShare} onMore={quickBar || sheet || threadOpen ? undefined : openMore} />
+        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore} />
         {quickBar ? (
           <DesignTouchQuickBar
             agentName={agent?.name ?? 'agent'}
@@ -794,10 +919,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         )}
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('export'); setSheet('inspector'); }}>Export / Code</button> : null}
-          {props.onShare ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onShare?.(); }}>Share</button> : null}
+          {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
           {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
+        </DesignSheet> : null}
+        {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
+          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
           <DesignWorkHistory actions={props.history} onRestored={() => setSheet(null)} />
@@ -858,8 +986,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           )}
           {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
-          {props.onShare ? (
-            <button type="button" className="dce-btn ghost" onClick={props.onShare}>
+          {share && share.length > 1 ? (
+            <DesignMenu
+              label="Share"
+              trigger={<><DesignIcon name="share" />Share</>}
+              triggerClassName="dce-btn ghost"
+              menuClassName="dce-sharemenu"
+              align="end"
+            >
+              {(close) => <DesignShareChoices choices={share} onChosen={close} />}
+            </DesignMenu>
+          ) : shareNow ? (
+            <button type="button" className="dce-btn ghost" onClick={shareNow}>
               <DesignIcon name="share" />
               Share
             </button>
@@ -960,7 +1098,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
                   <DesignIcon name="plus" />Add frame
                 </button>
               ) : null}
-              <DesignZoomControl store={store} />
+              <DesignZoomControl store={store} onFit={() => canvasCommands.current.fit()} />
             </>
           }
         />
@@ -1005,6 +1143,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
           paintRequestRef={canvasPaintRef}
+          commandsRef={canvasCommands}
           frameMenu={frameMenu}
           onFrameMenu={setFrameMenu}
           onSelect={select}
@@ -1238,9 +1377,38 @@ function FloatingPanel(props: {
   );
 }
 
-/** − Z% + for Details: the readout follows the camera outside React, so a pinch or wheel commits nothing. */
-function DesignZoomControl({ store }: { store: DesignCanvasStore }) {
-  const label = useRef<HTMLOutputElement>(null);
+/** The Share menu's rows (Studio popover, phone sheet): each names what it shares and how. */
+function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignShareChoice[]; onChosen: () => void }) {
+  return (
+    <>
+      {choices.map((choice) => (
+        <button
+          key={choice.id}
+          type="button"
+          className="dce-mi"
+          role="menuitem"
+          onClick={() => {
+            onChosen();
+            choice.onSelect();
+          }}
+        >
+          <span className="g"><DesignIcon name={choice.icon} /></span>
+          <span className="t">
+            <b>{choice.label}</b>
+            <em>{choice.description}</em>
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
+/**
+ * − Z% + (Studio pill and Details): the readout follows the camera outside React, so a pinch or wheel commits nothing;
+ * pressing the readout fits the page to the view.
+ */
+function DesignZoomControl({ store, onFit }: { store: DesignCanvasStore; onFit: () => void }) {
+  const label = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const paint = () => {
       const text = designZoomText(store.camera().zoom);
@@ -1256,7 +1424,7 @@ function DesignZoomControl({ store }: { store: DesignCanvasStore }) {
   return (
     <div className="dce-zoomctl" role="group" aria-label="Zoom">
       <button type="button" className="dce-ib" aria-label="Zoom out" onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
-      <output ref={label} />
+      <button ref={label} type="button" className="fit" aria-label="Zoom to fit" title="Zoom to fit  ⌘0" onClick={onFit} />
       <button type="button" className="dce-ib" aria-label="Zoom in" onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
     </div>
   );
@@ -1316,7 +1484,9 @@ type CanvasProps = {
   onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string) => void;
   onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
   mixParts: readonly DesignMixPart[];
-  onPress: (press: { tool: string; frameId: string | null; layerId: string | null; at?: { x: number; y: number } }) => void;
+  onPress: (press: CanvasPress) => void;
+  /** Set to the canvas's own commands while it runs (keyboard zoom, Fit, a Text press's inline edit). */
+  commandsRef: React.MutableRefObject<CanvasCommands>;
   comments: readonly DesignCommentThread[];
   openThreadId: string | null;
   onOpenThread: (threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => void;
@@ -1345,7 +1515,6 @@ function Canvas(props: CanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const zoomRef = useRef<HTMLSpanElement>(null);
   const renderers = useRef(
     new Map<
       string,
@@ -1358,6 +1527,9 @@ function Canvas(props: CanvasProps) {
   const latest = useRef(props);
   latest.current = props;
   const paintRef = useRef<() => void>(() => undefined);
+  const fitRef = useRef<() => void>(() => undefined);
+  const pendingEdit = useRef<{ frameId: string; layerId: string } | null>(null);
+  const beginPendingEdit = useRef<() => void>(() => undefined);
 
   // Frames: one renderer per placement, created once per key and redrawn when the Work or the mode changes.
   // A stable ref callback per placement key, so React re-renders never detach a frame.
@@ -1411,6 +1583,7 @@ function Canvas(props: CanvasProps) {
       );
     }
     paintRef.current();
+    beginPendingEdit.current();
   }, [work, tokens, placements, props.fonts]);
 
   // The canvas: gestures, world transform, overlays and the zoom readout, all outside React.
@@ -1440,7 +1613,6 @@ function Canvas(props: CanvasProps) {
     let badges: { part: DesignMixPart; outline: HTMLElement; badge: HTMLElement }[] = [];
     let comments: readonly DesignCommentThread[] | undefined;
     let mixParts: readonly DesignMixPart[] | undefined;
-    const zoomLabel = document.createTextNode('');
     overlay.append(pinLayer);
     overlay.append(selBoxes[0]!, selBoxes[1]!, marquee, ring, hand, mixLayer);
 
@@ -1628,9 +1800,6 @@ function Canvas(props: CanvasProps) {
         ring.style.display = 'none';
         hand.style.display = 'none';
       }
-      if (zoomRef.current && zoomLabel.parentNode !== zoomRef.current) zoomRef.current.replaceChildren(zoomLabel);
-      const zoomText = designZoomText(store.camera().zoom);
-      if (zoomLabel.data !== zoomText) zoomLabel.data = zoomText;
     };
     paintRef.current = paint;
     latest.current.paintRequestRef.current = paint;
@@ -1722,26 +1891,33 @@ function Canvas(props: CanvasProps) {
         );
       },
       onCommit: commit,
-      onToolPress: ({ tool, layerId }) => {
+      onToolPress: ({ tool, layerId, x, y }) => {
         const pressed = layerId ? activeEntry()?.renderer.layerElement(layerId) : null;
         const pressedBox = pressed ? boxOf(pressed) : null;
         if (tool === 'comment' && layerId && pressedBox) {
           latest.current.onPress({ tool, frameId: activeEntry()?.placement.frameId ?? null, layerId, at: { x: pressedBox.x + pressedBox.width, y: pressedBox.y } });
           return;
         }
-        if (tool === 'frame') latest.current.onFrameMenu(true);
-        latest.current.onPress({ tool, frameId: activeEntry()?.placement.frameId ?? null, layerId });
+        // The frame under the press (in its own design pixels), so Text lands where it was pressed.
+        const under = latest.current.placements.find((placement) => x >= placement.x && x <= placement.x + placement.viewport.width
+          && y >= placement.y && y <= placement.y + placement.viewport.height);
+        latest.current.onPress({
+          tool, frameId: activeEntry()?.placement.frameId ?? null, layerId,
+          hit: under ? { frameId: under.frameId, x: x - under.x, y: y - under.y } : null,
+        });
       },
     });
 
-    // Double-click a text layer to type into it; the renderer leaves it alone until the edit ends.
+    // Double-click a text layer (or place one with Text) to type into it; the renderer leaves it alone until it ends.
     let inlineEdit: { finish: () => void; detach: () => void } | undefined;
     const onDoubleClick = (event: MouseEvent) => {
-      if (latest.current.readOnly) return;
       const key = placementOf(event);
+      const layerId = entry(key)?.renderer.layerIdAt(event);
+      if (key && layerId) beginTextEdit(key, layerId, false);
+    };
+    const beginTextEdit = (key: string, layerId: string, selectAll: boolean) => {
       const current = entry(key);
-      const layerId = current?.renderer.layerIdAt(event);
-      if (!current || !key || !layerId) return;
+      if (latest.current.readOnly || !current) return false;
       const frame = latest.current.work.frames[current.placement.frameId];
       const layer = frame?.layerTree.nodes[layerId];
       if (
@@ -1749,13 +1925,16 @@ function Canvas(props: CanvasProps) {
         layer.children.length !== 1 ||
         frame?.layerTree.nodes[layer.children[0]!]?.kind !== 'text'
       )
-        return;
-      if (editing.current?.placementKey === key && editing.current.layerId === layerId) return;
+        return false;
+      const node = current.renderer.layerElement(layerId) as HTMLElement | null;
+      if (!node) return false;
+      if (editing.current?.placementKey === key && editing.current.layerId === layerId) return true;
       inlineEdit?.finish();
-      const node = current.renderer.layerElement(layerId) as HTMLElement;
+      const before = node.textContent ?? '';
       editing.current = { placementKey: key, layerId };
       node.setAttribute('contenteditable', 'plaintext-only');
       node.focus();
+      if (selectAll) node.ownerDocument.getSelection()?.selectAllChildren(node);
       const detach = () => {
         node.removeEventListener('blur', finish);
         node.removeAttribute('contenteditable');
@@ -1765,13 +1944,41 @@ function Canvas(props: CanvasProps) {
       const finish = () => {
         const text = node.textContent ?? '';
         detach();
+        if (text === before) return;
         latest.current.onEdit(current.placement.frameId, [
           { op: 'set_text', nodeId: layer.children[0]!, text },
         ]);
       };
       inlineEdit = { detach, finish };
       node.addEventListener('blur', finish);
+      return true;
     };
+    // A Text press asks for an edit before its layer is drawn: it starts on the first paint that has the layer.
+    beginPendingEdit.current = () => {
+      const pending = pendingEdit.current;
+      if (!pending) return;
+      const host = preferredEntry(pending.frameId);
+      if (host && beginTextEdit(host.placement.key, pending.layerId, true)) pendingEdit.current = null;
+    };
+    const commands: CanvasCommands = {
+      zoomBy: (factor) => {
+        const box = viewportBox();
+        store.zoomAt(box.width / 2, box.height / 2, factor);
+      },
+      fit: () => fitRef.current(),
+      editText: (frameId, layerId) => {
+        pendingEdit.current = { frameId, layerId };
+        beginPendingEdit.current();
+      },
+    };
+    latest.current.commandsRef.current = commands;
+    // A press on the bare canvas takes keyboard focus, so V / F / T / P / C / Esc and ⌘± reach the editor in the frame.
+    const takeFocus = (event: PointerEvent) => {
+      if (event.composedPath().some((target) => target instanceof Element && target.matches('.dce-flt, input, textarea, [contenteditable]'))) return;
+      const active = viewport.ownerDocument.activeElement;
+      if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
+    };
+    viewport.addEventListener('pointerdown', takeFocus);
     viewport.addEventListener('dblclick', onDoubleClick);
     paint();
     return () => {
@@ -1779,11 +1986,13 @@ function Canvas(props: CanvasProps) {
       pinLayer.removeEventListener('pointerdown', stopPinGesture);
       pinLayer.removeEventListener('click', openPin);
       viewport.removeEventListener('dblclick', onDoubleClick);
+      viewport.removeEventListener('pointerdown', takeFocus);
+      beginPendingEdit.current = () => undefined;
+      if (latest.current.commandsRef.current === commands) latest.current.commandsRef.current = NO_COMMANDS;
       detachGestures();
       unbindWorld();
       for (const unsubscribe of unsubscribers) unsubscribe();
       overlay.replaceChildren();
-      zoomLabel.remove();
       paintRef.current = () => undefined;
       if (latest.current.paintRequestRef.current === paint) latest.current.paintRequestRef.current = () => undefined;
     };
@@ -1850,6 +2059,7 @@ function Canvas(props: CanvasProps) {
     revealSelection();
     fitted.current = { pageKey, width: box.width, height: box.height, camera: store.camera() };
   };
+  fitRef.current = fit;
   const untouched = () => {
     const camera = store.camera();
     const last = fitted.current?.camera;
@@ -2010,8 +2220,10 @@ function Canvas(props: CanvasProps) {
               aria-pressed={props.tool === id}
               title={`${label}  ${key}`}
               onClick={() => {
-                store.setTool(id);
-                props.onFrameMenu(id === 'frame' ? !props.frameMenu : false);
+                // Pressing the tool in hand again puts it down (Frame closes its menu with it).
+                const next = props.tool === id && id !== 'select' ? 'select' : id;
+                store.setTool(next);
+                props.onFrameMenu(next === 'frame' ? !props.frameMenu : false);
               }}
             >
               <DesignIcon name={icon} />
@@ -2021,9 +2233,7 @@ function Canvas(props: CanvasProps) {
         {props.compact ? null : (
           <>
             <i className="dce-dv" />
-            <span className="zm" role="button" aria-label="Zoom">
-              <span ref={zoomRef} /> <DesignIcon name="chevD" />
-            </span>
+            <DesignZoomControl store={store} onFit={fit} />
           </>
         )}
         {props.frameMenu && (props.onNewFrame || (onAddViewport && viewportTarget)) ? (
@@ -2101,17 +2311,52 @@ type LayersBodyProps = {
 /** Pages over Layers (or Comments): one body, placed as a rail, a floating panel or a drawer. */
 function LayersBody(props: LayersBodyProps) {
   const { work } = props;
-  const pages = designPages(work);
+  // Find: `null` while closed; otherwise pages, frames and layers narrow to the names that contain it.
+  const [query, setQuery] = useState<string | null>(null);
+  const needle = query?.trim().toLowerCase() ?? '';
+  const pages = designPages(work).filter((page) => !needle || page.title.toLowerCase().includes(needle));
+  const findToggle = (
+    <button
+      type="button"
+      className={`dce-ib${query !== null ? ' on' : ''}`}
+      aria-label="Find a layer"
+      title="Find a layer"
+      aria-pressed={query !== null}
+      onClick={() => setQuery((current) => (current === null ? '' : null))}
+    >
+      <DesignIcon name="search" />
+    </button>
+  );
+  const findField = query !== null ? (
+    <div className="dce-find" role="search">
+      <DesignIcon name="search" size={14} />
+      <input
+        autoFocus
+        value={query}
+        aria-label="Find pages, frames and layers"
+        placeholder="Find pages, frames and layers"
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery(null);
+        }}
+      />
+      {query ? <button type="button" className="dce-ib" aria-label="Clear search" onClick={() => setQuery('')}><DesignIcon name="x" size={12} /></button> : null}
+    </div>
+  ) : null;
   if (props.variant === 'sheet') {
-    const page = pages.find((candidate) => candidate.id === props.pageId);
+    const page = designPages(work).find((candidate) => candidate.id === props.pageId);
     return (
       <>
         <div className="dce-sheethead">
           <b>Layers</b>
           <button type="button" className="dce-pagepick" aria-label="Page"><DesignIcon name="pages" size={14} />{page?.title ?? 'Page'}<DesignIcon name="chevD" size={12} /></button>
-          <button type="button" className="dce-ib" aria-label="Find a layer"><DesignIcon name="search" /></button>
+          {findToggle}
         </div>
-        <LayerRows {...props} />
+        {findField}
+        <LayerRows {...props} query={needle} />
       </>
     );
   }
@@ -2148,6 +2393,7 @@ function LayersBody(props: LayersBodyProps) {
         <DesignCommentsList threads={props.comments} onOpen={props.onOpenThread} />
       ) : (
         <>
+          {findField}
           <div className="dce-sh">
             <span>Pages</span>
             {props.onCreatePage ? (
@@ -2174,14 +2420,13 @@ function LayersBody(props: LayersBodyProps) {
               </span>
             </button>
           ))}
+          {needle && !pages.length ? <div className="dce-empty">No pages match</div> : null}
           <div className="dce-hr" />
           <div className="dce-sh">
             <span>Layers</span>
-            <button type="button" className="dce-ib" aria-label="Find a layer">
-              <DesignIcon name="search" />
-            </button>
+            {findToggle}
           </div>
-          <LayerRows {...props} />
+          <LayerRows {...props} query={needle} />
         </>
       )}
     </>
@@ -2189,7 +2434,7 @@ function LayersBody(props: LayersBodyProps) {
 }
 
 /** Frames of the page and the open frame's layers, virtualized at fixed row height. */
-function LayerRows(props: LayersBodyProps) {
+function LayerRows(props: LayersBodyProps & { query: string }) {
   const rowHeight = props.variant === 'sheet' ? 30 : ROW_HEIGHT;
   const { work, store } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -2211,11 +2456,27 @@ function LayerRows(props: LayersBodyProps) {
       expanded: boolean;
     }> = [];
     const opened = new Set<string>();
+    const { query } = props;
+    const matches = (name: string) => name.toLowerCase().includes(query);
     for (const placement of designFramePlacements(work, props.pageId)) {
       const { frameId } = placement;
       const frame = work.frames[frameId];
       if (!frame) continue;
       const rowKey = `frame:${placement.key}`;
+      if (query) {
+        // Searching: every layer of every frame is a candidate, folded or not; a frame shows when it or a layer matches.
+        const everyLayer = new Set(Object.keys(frame.layerTree.nodes));
+        const found = designLayerRows(frame, everyLayer, props.stylesOf(frameId)).filter((row) => matches(row.name));
+        const name = `${placement.title} · ${placement.viewport.name}`;
+        if (!found.length && !matches(name)) continue;
+        out.push({ key: rowKey, frameId, viewportId: placement.viewport.id, id: null, depth: 0, name, icon: 'frame',
+          expandable: found.length > 0, expanded: found.length > 0 });
+        for (const row of found) {
+          out.push({ key: `${placement.key}:${row.id}`, frameId, viewportId: placement.viewport.id, id: row.id, depth: 1,
+            name: row.name, icon: GLYPH_ICON[row.glyph], expandable: false, expanded: false });
+        }
+        continue;
+      }
       // The selected frame opens once, at its first viewport; its twins stay folded unless opened.
       const open = props.expanded.has(rowKey) || (frameId === props.frameId && !opened.has(frameId) && !props.expanded.has(`closed:${placement.key}`));
       if (open) opened.add(frameId);
@@ -2246,7 +2507,7 @@ function LayerRows(props: LayersBodyProps) {
       }
     }
     return out;
-  }, [work, props.pageId, props.expanded, props.frameId]);
+  }, [work, props.pageId, props.expanded, props.frameId, props.query]);
 
   const onScroll = () => {
     const element = scrollRef.current;

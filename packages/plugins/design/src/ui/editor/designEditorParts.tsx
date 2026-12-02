@@ -355,7 +355,7 @@ export function DesignTouchQuickBar(props: {
   );
 }
 
-export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | null;
+export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | 'share' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', 'Select'],
   ['comment', 'comment', 'Comment'],
@@ -820,7 +820,25 @@ export function DesignOtherStylesSection(props: {
 export type DesignMarkupStroke = Readonly<{
   points: readonly (readonly [number, number])[];
   width: number;
+  /** The ink the person picked in the Pencil pill; absent strokes draw in the default markup red. */
+  color?: string;
 }>;
+
+/** What the next Pencil stroke draws with: a colour and a width in screen pixels (kept as drawn when zoomed). */
+export type DesignMarkupStrokeStyle = Readonly<{ color: string; width: number }>;
+export const DESIGN_MARKUP_COLORS: ReadonlyArray<Readonly<{ name: string; value: string }>> = [
+  { name: 'Red', value: '#FF3B30' },
+  { name: 'Orange', value: '#FF9500' },
+  { name: 'Green', value: '#34C759' },
+  { name: 'Blue', value: '#0A84FF' },
+  { name: 'Ink', value: '#1C1C1E' },
+];
+export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; value: number }>> = [
+  { name: 'Thin', value: 2 },
+  { name: 'Medium', value: 4 },
+  { name: 'Thick', value: 8 },
+];
+export const DEFAULT_DESIGN_MARKUP_STYLE: DesignMarkupStrokeStyle = { color: DESIGN_MARKUP_COLORS[0]!.value, width: DESIGN_MARKUP_WIDTHS[1]!.value };
 
 /**
  * Marks drawn in design space: they stay on the design while the canvas pans and zooms. The live stroke paints on
@@ -830,8 +848,11 @@ export function DesignMarkupLayer(props: {
   store: DesignCanvasStore;
   active: boolean;
   strokes: readonly DesignMarkupStroke[];
+  strokeStyle?: DesignMarkupStrokeStyle;
   onStroke: (stroke: DesignMarkupStroke) => void;
 }) {
+  const strokeStyle = useRef(props.strokeStyle ?? DEFAULT_DESIGN_MARKUP_STYLE);
+  strokeStyle.current = props.strokeStyle ?? DEFAULT_DESIGN_MARKUP_STYLE;
   const svgRef = useRef<SVGSVGElement>(null);
   const groupRef = useRef<SVGGElement>(null);
   useLayoutEffect(() => {
@@ -853,6 +874,7 @@ export function DesignMarkupLayer(props: {
       halo: SVGPathElement;
       line: SVGPathElement;
       width: number;
+      color: string;
     } | null = null;
     const toWorld = (event: PointerEvent): [number, number] => {
       const rect = svg.getBoundingClientRect();
@@ -872,7 +894,10 @@ export function DesignMarkupLayer(props: {
     const down = (event: PointerEvent) => {
       if (event.button !== 0) return;
       event.preventDefault();
-      const width = 3 / props.store.camera().zoom;
+      // The markup owns this press: the canvas gestures under it would capture the pointer and starve the stroke.
+      event.stopPropagation();
+      const { color, width: screenWidth } = strokeStyle.current;
+      const width = screenWidth / props.store.camera().zoom;
       const halo = document.createElementNS(
         'http://www.w3.org/2000/svg',
         'path',
@@ -885,8 +910,9 @@ export function DesignMarkupLayer(props: {
       line.setAttribute('class', 'mark');
       halo.setAttribute('stroke-width', String(width * 2.4));
       line.setAttribute('stroke-width', String(width));
+      line.setAttribute('stroke', color);
       groupRef.current?.append(halo, line);
-      live = { points: [toWorld(event)], halo, line, width };
+      live = { points: [toWorld(event)], halo, line, width, color };
       try {
         svg.setPointerCapture(event.pointerId);
       } catch {
@@ -907,7 +933,7 @@ export function DesignMarkupLayer(props: {
       done.halo.remove();
       done.line.remove();
       if (done.points.length > 1)
-        props.onStroke({ points: done.points, width: done.width });
+        props.onStroke({ points: done.points, width: done.width, color: done.color });
     };
     svg.addEventListener('pointerdown', down);
     svg.addEventListener('pointermove', move);
@@ -939,11 +965,11 @@ export function DesignMarkupLayer(props: {
                 d={path}
                 strokeWidth={stroke.width * 2.4}
               />
-              <path className="mark" d={path} strokeWidth={stroke.width} />
+              <path className="mark" d={path} strokeWidth={stroke.width} stroke={stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color} />
               <g
                 transform={`translate(${sx} ${sy}) scale(${stroke.width / 3})`}
               >
-                <circle className="step" r={10} cx={-14} cy={-14} />
+                <circle className="step" r={10} cx={-14} cy={-14} fill={stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color} />
                 <text className="stepn" x={-14} y={-10}>
                   {index + 1}
                 </text>
@@ -987,7 +1013,61 @@ export function DesignMarkupBar(props: {
   );
 }
 
+/** While Pencil is the tool: the ink and width of the next stroke, and Done to put the pencil down (Esc does too). */
+export function DesignPencilPill(props: {
+  style: DesignMarkupStrokeStyle;
+  onStyle: (style: DesignMarkupStrokeStyle) => void;
+  onDone: () => void;
+}) {
+  const { style } = props;
+  return (
+    <div className="dce-flt dce-penpill" role="toolbar" aria-label="Pencil">
+      <span className="lbl"><DesignIcon name="draw" size={14} />Drawing</span>
+      <i className="dce-dv" />
+      {DESIGN_MARKUP_COLORS.map((color) => (
+        <button
+          key={color.value}
+          type="button"
+          className={`sw${style.color === color.value ? ' on' : ''}`}
+          aria-label={`${color.name} ink`}
+          aria-pressed={style.color === color.value}
+          title={color.name}
+          onClick={() => props.onStyle({ ...style, color: color.value })}
+        >
+          <i style={{ background: color.value }} />
+        </button>
+      ))}
+      <i className="dce-dv" />
+      {DESIGN_MARKUP_WIDTHS.map((width) => (
+        <button
+          key={width.value}
+          type="button"
+          className={`wd${style.width === width.value ? ' on' : ''}`}
+          aria-label={`${width.name} stroke`}
+          aria-pressed={style.width === width.value}
+          title={width.name}
+          onClick={() => props.onStyle({ ...style, width: width.value })}
+        >
+          <i style={{ width: width.value + 4, height: width.value + 4, background: style.color }} />
+        </button>
+      ))}
+      <i className="dce-dv" />
+      <button type="button" className="dce-btn primary done" title="Done  Esc" onClick={props.onDone}>Done</button>
+    </div>
+  );
+}
+
 export const DESIGN_EDITOR_PARTS_CSS = `
+.dce-penpill{left:50%;top:12px;transform:translateX(-50%);height:40px;border-radius:20px;display:flex;align-items:center;gap:2px;padding:0 4px 0 12px;white-space:nowrap}
+.dce-penpill .lbl{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);color:var(--dce-text2);margin-right:2px}
+.dce-penpill .dce-dv{margin:0 6px;height:18px}
+.dce-penpill .sw,.dce-penpill .wd{width:28px;height:28px;border-radius:14px;display:grid;place-items:center}
+.dce-penpill .sw i{width:16px;height:16px;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent)}
+.dce-penpill .wd i{border-radius:50%}
+.dce-penpill .sw:hover:not(.on),.dce-penpill .wd:hover:not(.on){background:var(--dce-row-sel)}
+.dce-penpill .sw.on{box-shadow:0 0 0 2px var(--dce-sel)}
+.dce-penpill .wd.on{background:var(--dce-row-sel)}
+.dce-penpill .done{height:32px;border-radius:16px;margin-left:2px}
 .dce [hidden]{display:none!important}
 .dce-count{margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;display:inline-grid;place-items:center;font-style:normal;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);color:var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 14%,transparent)}
 .dce-levels{display:flex;align-items:center;gap:4px;min-height:44px;padding:0 10px 0 8px;border-bottom:1px solid var(--dce-divider);flex:none;flex-wrap:wrap}
@@ -1110,8 +1190,8 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-markup{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:8;overflow:visible}
 .dce-markup.on{pointer-events:auto;cursor:crosshair;touch-action:none}
 .dce-markup .halo{fill:none;stroke:#fff;stroke-linecap:round;stroke-linejoin:round;opacity:.9}
-.dce-markup .mark{fill:none;stroke:#FF3B30;stroke-linecap:round;stroke-linejoin:round}
-.dce-markup .step{fill:#FF3B30;stroke:#fff;stroke-width:2}
+.dce-markup .mark{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.dce-markup .step{stroke:#fff;stroke-width:2}
 .dce-markup .stepn{fill:#fff;font:600 11px/1 var(--dce-font);text-anchor:middle}
 .dce-markbar{left:50%;bottom:76px;transform:translateX(-50%);width:min(560px,calc(100% - 32px));height:48px;border-radius:24px;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px}
 .dce-markbar .cnt{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-semi);white-space:nowrap}

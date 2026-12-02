@@ -413,6 +413,8 @@ export function attachDesignCanvasGestures(
   }
 
   function onWheel(event: WheelEvent) {
+    // A wheel over a floating panel scrolls that panel; only the bare canvas pans and zooms.
+    if (options.isChrome?.(event)) return;
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       const point = local(event);
@@ -426,13 +428,34 @@ export function attachDesignCanvasGestures(
     } else store.panBy(-event.deltaX, -event.deltaY);
   }
 
+  // WebKit (Safari, and the macOS desktop app's WKWebView) reports a trackpad pinch as gesture events with a running
+  // `scale`, not as ctrl-wheel; without these the pinch zooms the whole page instead of the canvas.
+  let gestureScale = 1;
+  function onGestureStart(event: Event) {
+    event.preventDefault();
+    gestureScale = 1;
+  }
+  function onGestureChange(event: Event) {
+    event.preventDefault();
+    const { scale, clientX, clientY } = event as Event & { scale?: number; clientX?: number; clientY?: number };
+    if (typeof scale !== 'number' || !(scale > 0)) return;
+    const rect = viewport.getBoundingClientRect();
+    store.zoomAt((clientX ?? rect.left + rect.width / 2) - rect.left, (clientY ?? rect.top + rect.height / 2) - rect.top,
+      scale / gestureScale);
+    gestureScale = scale;
+  }
+
   viewport.addEventListener('pointerdown', onPointerDown);
   viewport.addEventListener('pointermove', onPointerMove);
   viewport.addEventListener('pointerup', onPointerUp);
   viewport.addEventListener('pointercancel', onPointerCancel);
   viewport.addEventListener('pointerleave', onPointerLeave);
   viewport.addEventListener('wheel', onWheel, { passive: false });
+  viewport.addEventListener('gesturestart', onGestureStart);
+  viewport.addEventListener('gesturechange', onGestureChange);
   return () => {
+    viewport.removeEventListener('gesturestart', onGestureStart);
+    viewport.removeEventListener('gesturechange', onGestureChange);
     restorePreview();
     gesture = null;
     viewport.removeEventListener('pointerdown', onPointerDown);

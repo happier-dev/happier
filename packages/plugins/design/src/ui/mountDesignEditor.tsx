@@ -29,6 +29,7 @@ import {
   DesignWorkV1Schema,
   editDesignWorkLayers,
   type DesignLayerEditV1,
+  type DesignLayerTreeV1,
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
@@ -36,6 +37,7 @@ import { DEFAULT_DESIGN_RENDER_MODE } from '../render/resolveDesignRenderScene.j
 import {
   DesignCanvasEditor,
   type DesignEditorChrome,
+  type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
@@ -410,37 +412,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (root && !input.signal.aborted) await input.openShare?.(result.ref.artifactId);
   }
 
-  let shareChooser: HTMLDialogElement | undefined;
-  function share() {
-    const report = (operation: () => Promise<void>) => {
-      void operation().catch(error => {
-        if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Sharing could not be opened.');
-      });
-    };
-    if (!input.openWorkShare || !input.openShare) {
-      report(input.openWorkShare ?? publishPreview);
-      return;
-    }
-    if (shareChooser?.open) return;
-    const chooser = document.createElement('dialog');
-    shareChooser = chooser;
-    chooser.setAttribute('aria-label', 'Share Design');
-    function choice(label: string, operation?: () => Promise<void>) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.onclick = () => {
-        chooser.close();
-        if (operation) report(operation);
-      };
-      chooser.append(button);
-    }
-    choice('Share Work', input.openWorkShare);
-    choice('Publish frozen preview', publishPreview);
-    choice('Cancel');
-    chooser.addEventListener('close', () => { chooser.remove(); shareChooser = undefined; }, { once: true });
-    input.element.append(chooser);
-    chooser.showModal();
+  /** How this viewer can share: decided once from what the page offers, drawn by the editor's Share menu. */
+  const reportShare = (operation: () => Promise<void>) => () => {
+    void operation().catch(error => {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Sharing could not be opened.');
+    });
+  };
+  const shareChoices: DesignShareChoice[] = [
+    ...(input.openWorkShare ? [{ id: 'work', label: 'Share Work', icon: 'users' as const,
+      description: 'Invite people to view or edit this live Work.', onSelect: reportShare(input.openWorkShare) }] : []),
+    ...(input.openShare ? [{ id: 'preview', label: 'Publish frozen preview', icon: 'link' as const,
+      description: 'A read-only link pinned to this version.', onSelect: reportShare(publishPreview) }] : []),
+  ];
+
+  /** A scene write that waits for approval is not a failure: say so, and the reopened Work shows what landed. */
+  function awaitingApproval(result: unknown, what: string) {
+    if (!isPluginActionApprovalRequestCreated(result)) return false;
+    input.onStatus(`Approve the request to finish adding the ${what}.`);
+    return true;
   }
 
   async function createPage(snapshot: DesignWorkV1) {
@@ -449,20 +438,33 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ref, expectedRevision: revision, roots: [...snapshot.roots, pageId],
       nodes: { ...snapshot.nodes, [pageId]: { kind: 'screen', title: `Page ${snapshot.roots.length + 1}`, children: [] } },
     }, options);
+    if (awaitingApproval(result, 'page')) return null;
     revision = readRevision(result);
     return pageId;
   }
 
-  function createFrame(pageId: string | null) {
-    enqueue(async snapshot => {
-      const parentId = pageId ?? await createPage(snapshot);
-      const frameId = globalThis.crypto.randomUUID();
-      await input.executeAction(DESIGN_ACTION_IDS.frame, {
-        ref, expectedRevision: revision, frame: { frameId, layerTree: { roots: [], nodes: {} }, stylesheet: '', styles: {} },
-        title: `Frame ${Object.keys(snapshot.frames).length + 1}`, parentId,
-      }, options);
+  /** One page through the write queue; resolves with it once the reopened Work shows it (the editor opens it). */
+  function addPage() {
+    let pageId: string | undefined;
+    return enqueue(async snapshot => {
+      pageId = await createPage(snapshot) ?? undefined;
       await reopen();
-    });
+    }).then(() => (pageId && work.nodes[pageId] ? pageId : undefined));
+  }
+
+  /** A frame on a page (the Work's first page is made first when it has none), optionally seeded with layers. */
+  function createFrame(pageId: string | null, layerTree?: DesignLayerTreeV1) {
+    const frameId = globalThis.crypto.randomUUID();
+    return enqueue(async snapshot => {
+      const parentId = pageId !== null && snapshot.nodes[pageId] ? pageId : await createPage(snapshot);
+      if (parentId === null) return reopen();
+      const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
+        ref, expectedRevision: revision, frame: { frameId, layerTree: layerTree ?? { roots: [], nodes: {} }, stylesheet: '', styles: {} },
+        title: `Frame ${Object.keys(snapshot.frames).length + 1}`, parentId,
+      } as unknown as JsonValue, options);
+      awaitingApproval(result, 'frame');
+      await reopen();
+    }).then(() => (work.frames[frameId] ? frameId : undefined));
   }
 
   function addViewport() {
@@ -588,13 +590,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             {...(input.frozenPreview ? { frozenPreview: { revision: revision.bodyVersion } } : {})}
             comments={projected.comments}
             proposals={projected.proposals}
-            {...(input.openShare || input.openWorkShare ? { onShare: share } : {})}
+            {...(shareChoices.length ? { share: shareChoices } : {})}
             canEdit={canEdit && !input.readOnly}
             {...(canEdit && !input.readOnly ? {
               history,
               onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
                 decideProposal(proposal.ref, decision),
-              onCreatePage: () => enqueue(async snapshot => { await createPage(snapshot); await reopen(); }),
+              onCreatePage: addPage,
               onCreateFrame: createFrame,
               onAddViewport: addViewport,
               onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async () => {
@@ -741,7 +743,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.mountedRender?.retire();
     root?.unmount();
     root = null;
-    shareChooser?.remove();
     releaseImages();
   };
 }

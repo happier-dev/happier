@@ -232,8 +232,9 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-tools .tb svg{width:18px;height:18px}
 .dce-tools .tb.on{background:var(--dce-text);color:var(--dce-base)}
 .dce-tools .dce-dv{margin:0 6px;height:20px}
-.dce-tools .zm{display:inline-flex;align-items:center;gap:2px;padding:0 8px 0 6px;height:36px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);font-variant-numeric:tabular-nums}
-.dce-tools .zm svg{width:12px;height:12px;color:var(--dce-text3)}
+.dce-tools .dce-zoomctl{margin:0 2px 0 0}
+.dce-tools .dce-zoomctl .dce-ib{width:30px;height:30px;border-radius:15px}
+.dce-tools .dce-zoomctl .fit{height:30px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);color:var(--dce-text)}
 .dce-tools.compact{height:40px;border-radius:20px;bottom:12px}
 .dce-tools.compact .tb{width:32px;height:32px}
 .dce-tools.compact .tb svg{width:16px;height:16px}
@@ -333,7 +334,15 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-edits{display:inline-flex;align-items:center;gap:5px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);white-space:nowrap}
 .dce-edits svg{color:var(--dce-text3)}
 .dce-zoomctl{display:inline-flex;align-items:center;gap:2px;margin-left:4px}
-.dce-zoomctl output{min-width:38px;text-align:center;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dce-zoomctl .fit{min-width:44px;height:24px;padding:0 4px;border-radius:8px;text-align:center;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dce-zoomctl .fit:hover{background:var(--dce-row-sel);color:var(--dce-text)}
+.dce-find{display:flex;align-items:center;gap:6px;height:30px;margin:0 2px 8px;padding:0 4px 0 8px;border-radius:8px;background:var(--dce-field);color:var(--dce-text3)}
+.dce-find:focus-within{box-shadow:inset 0 0 0 1px var(--dce-sel)}
+.dce-find input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;color:var(--dce-text);font:inherit;font-size:var(--dce-body-size);user-select:text}
+.dce-find input::placeholder{color:var(--dce-text3)}
+.dce-find .dce-ib{width:20px;height:20px}
+.dce-sharemenu{width:296px}
+.dce-sharemenu .dce-mi em{white-space:normal}
 .dce-zoomctl .dce-ib{width:24px;height:24px}
 .dce-zoomctl .dce-ib svg{width:14px;height:14px}
 `;
