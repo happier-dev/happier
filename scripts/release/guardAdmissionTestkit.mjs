@@ -36,3 +36,18 @@ export function everyTruthyPathRequires(expression, requiredAtom) {
   }
   return requiredAtom(text);
 }
+
+// Expected GitHub-owned admission contexts. The contracts prove every listed
+// caller path requires its own actor admission before reaching the child.
+export function inheritedCallerAdmission(file, workflows = {}) {
+  const callers = {
+    'build-tauri.yml': ['release.yml', 'promote-ui.yml'],
+    'build-ui-mobile-local.yml': ['release.yml', 'promote-ui.yml'],
+    'publish-docker.yml': ['release.yml', 'promote-ui.yml', 'promote-server.yml'],
+    'publish-server-runtime.yml': ['release.yml', 'promote-server.yml'],
+    'deploy.yml': ['deploy-on-deploy-branch.yml'],
+    'tests.yml': ['release.yml', ...['providers-contracts.yml', 'tests-dispatch.yml'].filter(caller => workflows[caller]?.jobs?.release_actor_guard)],
+  }[file] ?? ['release.yml'];
+  return callers.map(caller => `github.event_name == '${caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch'}' && github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref)`)
+    .map(clause => callers.length > 1 ? `(${clause})` : clause).join(' || ');
+}
