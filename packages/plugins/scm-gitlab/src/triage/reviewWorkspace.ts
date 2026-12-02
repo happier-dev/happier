@@ -10,13 +10,7 @@
  */
 
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginError } from '@happier-dev/plugin-sdk';
-import type {
-  ActionsService,
-  PluginActionInputById,
-  PluginActionResultById,
-} from '@happier-dev/plugin-sdk/actions';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type {
   TriagePrepareReviewWorkspaceInputV1,
   TriagePrepareReviewWorkspaceResultV1,
@@ -24,7 +18,7 @@ import type {
   TriageVerifyReviewWorkspaceInputV1,
   TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { admitForgeRequestUrl, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
+import { admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 
 import { admitGitlabItemInvocation } from './admission.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
@@ -180,36 +174,6 @@ type GitlabAuthorizedReviewWorkspace =
     failure?: TriageSourceFailureV1;
   }>;
 
-/**
- * One cancellation and transport-failure boundary for both SCM preparation
- * and verification. Action transport failures mean the canonical SCM owner is
- * unavailable; an abort remains cancellation and is never projected as a
- * retryable source result.
- */
-async function executeGitlabReviewWorkspaceScmAction(input: Readonly<{
-  actions: Pick<ActionsService, 'execute'>;
-  request: PluginActionInputById['scm.reviewWorkspace.materializePrepared'];
-  signal: AbortSignal;
-}>): Promise<PluginActionResultById['scm.reviewWorkspace.materializePrepared'] | null> {
-  try {
-    const result = await input.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      input.request,
-      { signal: input.signal },
-    );
-    input.signal.throwIfAborted();
-    // A policy deferral means the canonical SCM owner never ran; it joins the
-    // same typed source-unavailable result as a transport failure.
-    if (isPluginActionApprovalRequestCreated(result)) return null;
-    return result;
-  } catch (error) {
-    input.signal.throwIfAborted();
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    if (isPluginError(error)) throw error;
-    return null;
-  }
-}
-
 function projectAdmissionFailure(
   failure: TriageSourceFailureV1,
 ): Exclude<GitlabAuthorizedReviewWorkspace, Readonly<{ kind: 'authorized' }>> {
@@ -313,7 +277,7 @@ export async function prepareGitlabReviewWorkspace(
   if (authorized.kind !== 'authorized') return authorized;
   const { sourceTip, pullRequest } = authorized;
 
-  const materialized = await executeGitlabReviewWorkspaceScmAction({
+  const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: context.services.actions,
     request: {
       cwd: input.workspace.rootPath,
@@ -373,7 +337,7 @@ export async function verifyGitlabReviewWorkspace(
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
 
-  const verified = await executeGitlabReviewWorkspaceScmAction({
+  const verified = await executeTriageReviewWorkspaceActionV1({
     actions: context.services.actions,
     request: {
       cwd: input.workspace.rootPath,

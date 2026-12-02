@@ -79,6 +79,7 @@ export {
 export { publishTriageAttentionV1 } from './observations/attention.js';
 export { publishTriageIssueTransitionV1 } from './observations/issueTransition.js';
 export { shouldCompleteTriagePostMutation, completeTriagePostMutationIfNeeded } from './invocation/postMutation.js';
+export { executeTriageReviewWorkspaceActionV1 } from './invocation/reviewWorkspace.js';
 export {
   projectTriageSourceInvocationFailureV1,
   projectTriageSourceReadFailureV1,

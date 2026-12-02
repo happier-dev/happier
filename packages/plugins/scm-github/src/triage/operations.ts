@@ -1,11 +1,8 @@
 import type { GithubTriageInvocationContext } from './invocation.js';
-import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
-import {
-  isExternalActionResultWithinResponseEnvelopeLimitV1,
-  isPluginActionApprovalRequestCreated,
-} from '@happier-dev/plugin-sdk/actions';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { deriveTriageConfiguredSourceInstanceDigestV1, admitForgeRequestUrl } from '@happier-dev/triage-sources/runtime';
+import { deriveTriageConfiguredSourceInstanceDigestV1, admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1 } from '@happier-dev/triage-sources/runtime';
 import {
   TriageSourceCredentialInputsV1,
   TriageSourceCredentialBindingV1Schema,
@@ -102,14 +99,6 @@ function readScmWorkspaceVerification(value: unknown): Readonly<{
     ? Object.freeze({ targetPath: record.targetPath, sourceHeadSha: record.sourceHeadSha })
     : null;
 }
-
-/** Preserve cancellation and typed host Action failures for both workspace roles. */
-function rethrowGithubReviewWorkspaceActionError(error: unknown, signal: AbortSignal): void {
-  signal.throwIfAborted();
-  if (error instanceof Error && error.name === 'AbortError') throw error;
-  if (isPluginError(error)) throw error;
-}
-
 
 export type GithubResolvedTriageInstanceV1 =
   | Readonly<{ ok: true; configuration: GithubTriageConfigurationV1 }>
@@ -617,25 +606,16 @@ export async function prepareGithubTriageReviewWorkspace(
   const authorized = await authorizeGithubReviewWorkspace(preparation, context, dependencies);
   if (authorized.kind !== 'authorized') return authorized;
 
-  let materialized;
-  try {
-    materialized = await context.services.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      {
-        cwd: preparation.workspace.rootPath,
-        displayName: authorized.sourceTip.branch,
-        sourceTip: authorized.sourceTip,
-      },
-      { signal: context.signal },
-    );
-  } catch (error) {
-    rethrowGithubReviewWorkspaceActionError(error, context.signal);
-    return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
-  }
-  context.signal.throwIfAborted();
-  // A policy deferral means the canonical SCM owner never materialized a
-  // workspace, so this preparation is unavailable rather than prepared.
-  if (isPluginActionApprovalRequestCreated(materialized)) {
+  const materialized = await executeTriageReviewWorkspaceActionV1({
+    actions: context.services.actions,
+    signal: context.signal,
+    request: {
+      cwd: preparation.workspace.rootPath,
+      displayName: authorized.sourceTip.branch,
+      sourceTip: authorized.sourceTip,
+    },
+  });
+  if (materialized === null) {
     return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
   }
   if (!materialized.success) {
@@ -685,26 +665,17 @@ export async function verifyGithubTriageReviewWorkspace(
     return Object.freeze({ kind: 'refused' as const, reason: 'pullRequestMoved' as const });
   }
 
-  let localResult;
-  try {
-    localResult = await context.services.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      {
-        cwd: verification.workspace.rootPath,
-        displayName: authorized.sourceTip.branch,
-        sourceTip: authorized.sourceTip,
-        verification: { targetPath: verification.prepared.repositoryPath },
-      },
-      { signal: context.signal },
-    );
-  } catch (error) {
-    rethrowGithubReviewWorkspaceActionError(error, context.signal);
-    return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
-  }
-  context.signal.throwIfAborted();
-  // A policy deferral means the canonical SCM owner never reverified the
-  // prepared workspace; it stays unavailable rather than claiming a result.
-  if (isPluginActionApprovalRequestCreated(localResult)) {
+  const localResult = await executeTriageReviewWorkspaceActionV1({
+    actions: context.services.actions,
+    signal: context.signal,
+    request: {
+      cwd: verification.workspace.rootPath,
+      displayName: authorized.sourceTip.branch,
+      sourceTip: authorized.sourceTip,
+      verification: { targetPath: verification.prepared.repositoryPath },
+    },
+  });
+  if (localResult === null) {
     return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
   }
   if (!localResult.success) {

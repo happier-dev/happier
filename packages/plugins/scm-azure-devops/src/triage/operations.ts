@@ -6,12 +6,9 @@ import type {
   ConnectedAccountMaterialization,
   ConnectedAccountMetadataList,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { isPluginError } from '@happier-dev/plugin-sdk';
 import type {
   ActionsService,
   PluginActionInputById,
-  PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -35,6 +32,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import {
+  executeTriageReviewWorkspaceActionV1,
   readTriageSourceAccountListingV1,
   projectTriageSourceInvocationFailureV1,
   type TriageSourceAccountListingOutcomeV1,
@@ -942,7 +940,7 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
   });
   if (proof.kind !== 'current') return proof;
 
-  const materialized = await executeAzureReviewWorkspaceScmAction({
+  const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: input.services.actions,
     request: {
       cwd: request.workspace.rootPath,
@@ -1085,7 +1083,7 @@ export async function runAzureTriageVerifyReviewWorkspace(input: Readonly<{
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
 
-  const verified = await executeAzureReviewWorkspaceScmAction({
+  const verified = await executeTriageReviewWorkspaceActionV1({
     actions: input.services.actions,
     request: {
       cwd: request.workspace.rootPath,
@@ -1134,33 +1132,6 @@ function sameAzureRevision(current: string | null, observed: string): boolean {
 type AzurePreparedSourceTip = PluginActionInputById[
   'scm.reviewWorkspace.materializePrepared'
 ]['sourceTip'];
-
-/**
- * The one failure/cancellation boundary for the generic SCM Action used by both preparation and
- * final verification. Typed host failures retain their owning diagnostics; unknown transport
- * rejections become source unavailability. Cancellation keeps the caller's abort reason.
- */
-async function executeAzureReviewWorkspaceScmAction(input: Readonly<{
-  actions: Pick<ActionsService, 'execute'>;
-  request: PluginActionInputById['scm.reviewWorkspace.materializePrepared'];
-  signal: AbortSignal;
-}>): Promise<PluginActionResultById['scm.reviewWorkspace.materializePrepared'] | null> {
-  try {
-    const result = await input.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      input.request,
-      { signal: input.signal },
-    );
-    input.signal.throwIfAborted();
-    if (isPluginActionApprovalRequestCreated(result)) return null;
-    return result;
-  } catch (error) {
-    input.signal.throwIfAborted();
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    if (isPluginError(error)) throw error;
-    return null;
-  }
-}
 
 function readAzurePreparedSourceTip(row: AzurePullRequestRow): AzurePreparedSourceTip | null {
   const cloneUrl = row.sourceRepositoryCloneUrl;
