@@ -148,6 +148,7 @@ import { deploymentMoveToRepositoryReviewedChildrenV1 } from '@happier-dev/proto
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentPreviewStatusForHost } from './readPreviewStatusForHost';
 import { createPlatformVariablesForHost } from './targets/platformVariablesForHost';
@@ -459,7 +460,19 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected'
                 ? getDeploymentTargetLinkLineageV1(selected, resolvedMetadata.targetLinks)
                 : new Set(selected ? [selected.id] : []);
-            const openedEnvironment = open(resolvedMetadata.environment.contentArtifactId, context);
+            const openedEnvironment = openEnvironmentArtifactWithCustodianFallback({
+                artifactId: resolvedMetadata.environment.contentArtifactId,
+                serverId: host.serverId,
+                serverHttpBaseUrl: host.serverHttpBaseUrl,
+                context,
+                openAsRequester: () => open(resolvedMetadata.environment.contentArtifactId, context),
+                assertRequesterCurrent: () => assertCurrent(context),
+                custodian: {
+                    credentials: host.installedCredentials ?? host.credentials,
+                    serverIdentityId: host.serverId,
+                },
+                onAuthorityChanged: () => refuse('authorityChanged'),
+            }).then(opened => opened.document);
             const [detailOutcome, linksOutcome] = await Promise.allSettled([
                 readDeploymentEnvironmentForHost({ environmentId, context }, {
                     readMetadata: async () => resolvedMetadata,

@@ -172,8 +172,11 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
     });
 }
 
-/** Mutations and new reads resolve Source authority; accepted finite reads consume their scoped admission. */
-export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, serverId: string, environmentId: string,
+async function loadDeploymentEnvironmentWithRowInTx(
+    tx: Tx,
+    actorAccountId: string,
+    serverId: string,
+    environmentId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: Readonly<{ environmentId: string }>,
     knownSourceAdmission?: Readonly<{ projectSourceId: string; admission: DeploymentSourceAdmission }>,
@@ -181,22 +184,37 @@ export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const row = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId },
         include: { principals: deploymentEnvironmentPrincipalSelect,
             previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } });
-    if (!row) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
+    if (!row) {
+        return { result: deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' }), row: null } as const;
+    }
     if (acceptedRead?.environmentId === row.id) {
         const custody = await readProjectSourceCustodyInTx(tx, row.projectSourceId);
-        if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load.source_custody', causeKind: 'binding_missing' });
-        return { ok: true as const, row, admission: { ...custody,
-            canManage: false, canDeployMember: false, effectivePrincipals: [] } satisfies DeploymentSourceAdmission };
+        if (!custody) {
+            return { result: deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load.source_custody', causeKind: 'binding_missing' }), row } as const;
+        }
+        return { result: { ok: true as const, row, admission: { ...custody,
+            canManage: false, canDeployMember: false, effectivePrincipals: [] } satisfies DeploymentSourceAdmission }, row } as const;
     }
     if (knownSourceAdmission && row.projectSourceId === knownSourceAdmission.projectSourceId) {
         if (await readCurrentServerIdentityId(process.env, tx) !== serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
+            return { result: deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' }), row } as const;
         }
-        return { ok: true as const, row, admission: knownSourceAdmission.admission };
+        return { result: { ok: true as const, row, admission: knownSourceAdmission.admission }, row } as const;
     }
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { serverId, projectSourceId: row.projectSourceId }, authentication);
-    if (!source.ok) return source;
-    return { ok: true as const, row, admission: source.admission };
+    if (!source.ok) return { result: source, row } as const;
+    return { result: { ok: true as const, row, admission: source.admission }, row } as const;
+}
+
+/** Mutations and new reads resolve Source authority; accepted finite reads consume their scoped admission. */
+export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, serverId: string, environmentId: string,
+    authentication: DeploymentAuthentication = {},
+    acceptedRead?: Readonly<{ environmentId: string }>,
+    knownSourceAdmission?: Readonly<{ projectSourceId: string; admission: DeploymentSourceAdmission }>,
+) {
+    return (await loadDeploymentEnvironmentWithRowInTx(
+        tx, actorAccountId, serverId, environmentId, authentication, acceptedRead, knownSourceAdmission,
+    )).result;
 }
 
 export type DeploymentLinkGrantReadScope =
@@ -219,24 +237,16 @@ export async function loadDeploymentEnvironmentForReadInTx(
         linkGrant?: DeploymentLinkGrantReadScope;
     }>,
 ) {
-    const loaded = await loadDeploymentEnvironmentInTx(
+    const { result: loaded, row } = await loadDeploymentEnvironmentWithRowInTx(
         tx, actorAccountId, serverId, environmentId, authentication, options?.acceptedRead,
     );
     if (loaded.ok) {
         return { ...loaded, linkGrantOnly: false as const, grantedLinkIds: undefined };
     }
-    if (!options?.linkGrant) return loaded;
+    if (!options?.linkGrant || !row) return loaded;
     if (await readCurrentServerIdentityId(process.env, tx) !== serverId) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
     }
-    const row = await tx.deploymentEnvironment.findUnique({
-        where: { id: environmentId },
-        include: {
-            principals: deploymentEnvironmentPrincipalSelect,
-            previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
-        },
-    });
-    if (!row) return loaded;
     let grantedLinkIds: ReadonlySet<string>;
     if (options.linkGrant.kind === 'link') {
         const link = await tx.deploymentTargetLink.findFirst({

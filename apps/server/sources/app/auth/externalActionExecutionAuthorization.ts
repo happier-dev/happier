@@ -3886,6 +3886,21 @@ function readDeclaredDeploymentReadActionId(verified: VerifiedSignedChildRequest
         : isAccountActionHttpOperation(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, proof) ? DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 : undefined;
 }
 
+/** Q020 M1: a Link-only Guest's signed projection never reads environment.contentArtifactId. */
+async function mayReadDeploymentEnvironmentArtifactInTx(
+    verified: VerifiedSignedChildRequest,
+    scope: Readonly<{ environment: Readonly<{ projectSourceId: string; contentArtifactId: string }> }>,
+    content: Readonly<{ contentArtifactId: string }>,
+): Promise<boolean> {
+    if (content.contentArtifactId !== scope.environment.contentArtifactId) return true;
+    const { resolveProjectSourceAccessInTx } = await import('@/app/projects/sources/projectSourceService');
+    const sourceAccess = await resolveProjectSourceAccessInTx(db, verified.binding.accountId, scope.environment.projectSourceId, {
+        authenticationAuthority: verified.effectiveAuthority,
+        authenticationEvidence: verified.principal.authenticationEvidence,
+    }, { includeDeleted: true });
+    return sourceAccess.ok;
+}
+
 /** Finite reads consume their signed scope; open logs retain current access admission. */
 async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, exactTransportPurpose: boolean): Promise<Pick<VerifiedExternalActionExecutionRequest,
@@ -3917,7 +3932,8 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     if (!('deploymentId' in admission)) return false;
     const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
     const content = scope?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-    return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
+    if (!content || !await mayReadDeploymentEnvironmentArtifactInTx(verified, scope!, content)) return false;
+    return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
 }
 
 /** Query retains one signed finite read admission, including its exact installed secret acquisition. */
@@ -4010,7 +4026,8 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
     if (!artifact) return false;
     const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
     const content = scope?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-    return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
+    if (!content || !await mayReadDeploymentEnvironmentArtifactInTx(verified, scope!, content)) return false;
+    return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
 }
 
 /** Backup and restore spend finite native admission; resource readers retain their own content boundary. */

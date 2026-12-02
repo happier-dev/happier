@@ -218,9 +218,11 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const targetLinks = targetRows.map(projectDeploymentTargetHeader);
     // Registry admission already selected this Environment. Its Artifact GET
     // consumes the current reference through the existing mode/envelope reader.
+    // A standalone Link-only Guest never gets decrypt access to the Environment
+    // artifact; admit only their granted TargetLink artifacts.
     const failures = registryEnvironment || acceptedRead?.contentCustody && acceptedEnvironment
         ? [] : await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
-        { reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read', pendingDeploy: pending.pendingDeploy },
+        ...(loaded.linkGrantOnly ? [] : [{ reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const, pendingDeploy: pending.pendingDeploy }]),
         ...targetLinks.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
     ]);
     const contentFailure = failures.find(failure => failure !== null);
@@ -491,11 +493,50 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             }
             return true;
         });
-        const headers = new Map((await readArtifactHeadersForCallerInTx(tx, {
-            actorAccountId, artifactIds: [...new Set(admitted.map(row => row.contentArtifactId))].filter(id => !admittedArtifactIds?.has(id)),
-        })).map(item => [item.artifactId, item.read.ok]));
+        const sourceArtifactIds: string[] = [];
+        const linkOnlyGrantedIds = new Set<string>();
+        for (const row of admitted) {
+            if (admittedArtifactIds?.has(row.contentArtifactId)) continue;
+            const grantedLinkIds = grantedLinkIdsByEnvironment.get(row.id);
+            if (grantedLinkIds) {
+                for (const linkId of grantedLinkIds) linkOnlyGrantedIds.add(linkId);
+            } else {
+                sourceArtifactIds.push(row.contentArtifactId);
+            }
+        }
+        const linkArtifactIdsByEnvironment = new Map<string, string[]>();
+        const linkArtifactIds: string[] = [];
+        if (linkOnlyGrantedIds.size > 0) {
+            for (const ids of portableQueryChunks({ values: [...linkOnlyGrantedIds], bindingsPerValue: 1 })) {
+                const links = await tx.deploymentTargetLink.findMany({
+                    where: { id: { in: [...ids] } },
+                    select: { id: true, environmentId: true, contentArtifactId: true },
+                });
+                for (const link of links) {
+                    const granted = grantedLinkIdsByEnvironment.get(link.environmentId);
+                    if (!granted?.has(link.id)) continue;
+                    const list = linkArtifactIdsByEnvironment.get(link.environmentId);
+                    if (list) list.push(link.contentArtifactId);
+                    else linkArtifactIdsByEnvironment.set(link.environmentId, [link.contentArtifactId]);
+                    linkArtifactIds.push(link.contentArtifactId);
+                }
+            }
+        }
+        const artifactIdsToCheck = [...new Set([...sourceArtifactIds, ...linkArtifactIds])];
+        const headers = artifactIdsToCheck.length > 0
+            ? new Map((await readArtifactHeadersForCallerInTx(tx, {
+                actorAccountId, artifactIds: artifactIdsToCheck,
+            })).map(item => [item.artifactId, item.read.ok]))
+            : new Map<string, boolean>();
         return admitted.filter(row => {
-            if (!admittedArtifactIds?.has(row.contentArtifactId) && !headers.get(row.contentArtifactId)) return false;
+            if (!admittedArtifactIds?.has(row.contentArtifactId)) {
+                if (grantedLinkIdsByEnvironment.has(row.id)) {
+                    const linkArtifacts = linkArtifactIdsByEnvironment.get(row.id) ?? [];
+                    if (!linkArtifacts.some(artifactId => headers.get(artifactId) === true)) return false;
+                } else if (!headers.get(row.contentArtifactId)) {
+                    return false;
+                }
+            }
             if (!input.previewRepository) return true;
             const selector = admissionForRow(row)!.source.repository;
             const repository = selector && normalizeScmHostingRepositoryIdentity({ kind: selector.provider.kind,

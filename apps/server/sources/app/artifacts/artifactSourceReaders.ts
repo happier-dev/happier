@@ -1,6 +1,6 @@
 import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
@@ -276,7 +276,7 @@ export async function readReceiptLinkGranteesInTx(tx: Tx,
     return (await readReceiptLinkGranteesWithEnvironmentsInTx(tx, input, actorAccountId, authentication)).byLink;
 }
 
-/** Batch Environment-scoped Link grantees for Environment artifact and list admission. */
+/** Batch Environment-scoped Link grantees for Environment list admission (never for Environment artifact decrypt access). */
 export async function readEnvironmentReceiptLinkGranteesInTx(tx: Tx,
     environmentIds: readonly string[], actorAccountId?: string,
     authentication?: Partial<TeamOperationAuthenticationContext>,
@@ -366,12 +366,6 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         const linkGrantees = linkIds.length
             ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId, linkAuthentication)
             : new Map<string, ReadonlySet<string>>();
-        const environmentIds = [...new Set(references.flatMap(reference =>
-            reference.expectedStoredKind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && reference.environmentId
-                ? [reference.environmentId] : []))];
-        const envLinkGrantees = environmentIds.length
-            ? await readEnvironmentReceiptLinkGranteesInTx(tx, environmentIds, actorAccountId, linkAuthentication)
-            : new Map<string, Map<string, ReadonlySet<string>>>();
         const accountControlled = new Map<string, Set<string>>();
         const controlledIds = [...new Set(references.filter(reference => {
             const source = sources.get(reference.projectSourceId);
@@ -402,10 +396,6 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
                 for (const accountId of linkGrantees.get(reference.receiptTargetLinkId) ?? []) candidateAccountIds.add(accountId);
             } else if (reference.expectedStoredKind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && reference.targetLinkId) {
                 for (const accountId of linkGrantees.get(reference.targetLinkId) ?? []) candidateAccountIds.add(accountId);
-            } else if (reference.expectedStoredKind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && reference.environmentId) {
-                for (const accounts of envLinkGrantees.get(reference.environmentId)?.values() ?? []) {
-                    for (const accountId of accounts) candidateAccountIds.add(accountId);
-                }
             }
             const readers = projectArtifactSourceReadersFromFacts({
                 artifact: { ...artifact, grants: [...artifact.grants,

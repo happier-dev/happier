@@ -82,7 +82,7 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     admission: Readonly<{ environmentId: string; deploymentId: string; targetLinkId?: string }>
         | Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }>,
 ): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string;
-    environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string }> }> | null> {
+    environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string; contentArtifactId: string }> }> | null> {
     const select = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
     const environmentSelect = { ...select, id: true, deletedAt: true, projectSourceId: true } as const;
     const databaseTarget = 'databaseTarget' in admission ? admission.databaseTarget : undefined;
@@ -200,7 +200,9 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     machineId: binding.machineId, installationId: binding.installationId,
                 }, undefined, binding);
                 if (selected?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication)) return null;
-                return selected?.ok ? { ...selected, deploymentDatabaseAccess } : selected;
+                return selected?.ok ? { ...selected,
+                    artifactIds: stripLinkOnlyEnvironmentArtifactId(selected.artifactIds, loaded),
+                    deploymentDatabaseAccess } : selected;
             }
         }
         if (loaded.row.controllerMachineId !== binding.machineId) return null;
@@ -213,8 +215,9 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission);
         const scopeTargetLinkId = scope?.receiptTargetLinkId ?? ('databaseTarget' in admission ? admission.targetLinkId : undefined);
         return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication))
-            ? { ok: true, artifactIds: scope.artifactContents.map(reference => reference.contentArtifactId),
-            ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}) } : null;
+            ? { ok: true,
+                artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded),
+                ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}) } : null;
     }
     if (admission.actionId !== binding.actionId || binding.target.kind !== 'machine'
         || binding.target.machineId !== binding.machineId
@@ -269,8 +272,21 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if (!loaded.ok) return null;
     const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
     const effectiveLinkId = target?.ok ? (target.receiptTargetLinkId ?? targetLinkId) : undefined;
-    return target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)
-        ? null : target;
+    if (target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)) {
+        return null;
+    }
+    return target?.ok
+        ? { ...target, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded) }
+        : target;
+}
+
+function stripLinkOnlyEnvironmentArtifactId(
+    artifactIds: readonly string[],
+    loaded: Readonly<{ linkGrantOnly: boolean; row: Readonly<{ contentArtifactId: string }> }>,
+): readonly string[] {
+    return loaded.linkGrantOnly
+        ? artifactIds.filter(id => id !== loaded.row.contentArtifactId)
+        : artifactIds;
 }
 
 async function mayReadReceiptLinkInTx(tx: Tx, accountId: string, fullHistory: boolean, linkId?: string, authentication?: DeploymentAuthentication): Promise<boolean> {

@@ -77,8 +77,16 @@ const setupUnavailable = (code: string, reason: string): DatabaseFailureV1 => ({
 const refuse = (code: string): never => { throw new PluginError({ code }); };
 type EnvironmentScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'environment' }>;
 
-function managedDatabaseOrigin(origin: DatabaseDescriptorV1['origin'], providerLabel: string): DatabaseDescriptorV1['origin'] {
-    return { ...origin, label: providerLabel, environmentName: origin.label };
+function managedDatabaseOrigin(
+    origin: DatabaseDescriptorV1['origin'],
+    providerLabel: string,
+    custodianOpenedEnvironmentContent?: boolean,
+): DatabaseDescriptorV1['origin'] {
+    return {
+        ...origin,
+        label: providerLabel,
+        ...(custodianOpenedEnvironmentContent ? {} : { environmentName: origin.label }),
+    };
 }
 
 /** Captures actual invocation custody; operands select a Link, never a caller or credential. */
@@ -103,7 +111,8 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const environment = detail.environment.protection === 'production' ? 'production'
             : detail.environment.previewTemplateEnvironmentId ? 'preview' : undefined;
         const origin: DatabaseDescriptorV1['origin'] = {
-            label: detail.content.name,
+            // Q020 M1: never project custodian-opened Environment content (including `content.name`) back to a Link-only Guest.
+            label: detail.custodianOpenedEnvironmentContent ? 'Database' : detail.content.name,
             ...(environment ? { environment } : {}),
         };
         return { host, detail, context: captured, placement, origin };
@@ -455,7 +464,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                             if (descriptor.target.kind !== 'managed_deployment') return refuse('target_mismatch');
                             const target: DatabaseManagedDeploymentTargetV1 = { ...selected.target, database: descriptor.target.database };
                             return { ...descriptor, target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
-                                access: summary, origin: managedDatabaseOrigin(admission.origin, descriptor.origin.label), placement: bound.placement };
+                                access: summary, origin: managedDatabaseOrigin(admission.origin, descriptor.origin.label, admission.detail.custodianOpenedEnvironmentContent), placement: bound.placement };
                         });
                         return { targets, completeness: result.completeness };
                     } finally { bound.dispose(); }
@@ -555,7 +564,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         placement: bound.placement }, bound.invocation);
                 const close = async () => { try { await resolved.connection.close(); } finally { bound.dispose(); } };
                 return { descriptor: { ...resolved.descriptor, target,
-                    origin: managedDatabaseOrigin(admission.origin, resolved.descriptor.origin.label),
+                    origin: managedDatabaseOrigin(admission.origin, resolved.descriptor.origin.label, admission.detail.custodianOpenedEnvironmentContent),
                     automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target), access: summary, placement: bound.placement },
                     connection: { engine: resolved.connection.engine,
                         ...(resolved.connection.normalizeStatementShape

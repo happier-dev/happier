@@ -6,11 +6,16 @@ import {
     DeploymentReceiptGetResultV1Schema,
     DeploymentTargetLinkResultV1Schema,
     computeExternalActionRequestEnvelopeDigestV1,
+    encodeExternalActionResolvedTargetV1,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
     openEncryptedDataKeyEnvelopeV1,
     openSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1,
     sealSessionDataKeyBundleV0,
+    signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import {
@@ -29,7 +34,11 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
-import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import {
+    resolveExternalActionExecutionMachineAdmissionInTx,
+    verifyExternalActionDomainExecutionRequest,
+} from '@/app/auth/externalActionExecutionAuthorization';
+import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -170,7 +179,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 },
             });
         }
-        return { id: machineId, installationId };
+        return { id: machineId, installationId, signingSecretKey: keyPair.secretKey };
     }
 
     it('admits a standalone Link View grant without Project Source audience or Machine share, while refusing writes and sibling Links', async () => {
@@ -326,13 +335,13 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             artifactsRoutes(app);
             registerDeploymentRoutes(app);
         }, async app => {
-            // Wake repair seals E2EE keys for Guest on Environment, Link A, and Receipt A — never Sibling Link B or Sibling Env.
+            // Q020 M1: Wake repair seals E2EE keys for Guest on Link A and Receipt A ONLY — NEVER on Environment, Sibling Link B, or Sibling Env.
             await createWake(app, owner)();
 
             const readArtifact = (artifactId: string, accountId: string) =>
                 app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
 
-            for (const item of [envContent, linkAContent, receiptAContent]) {
+            for (const item of [linkAContent, receiptAContent]) {
                 const res = await readArtifact(item.id, guest.id);
                 expect(res.statusCode, `${item.document.label}: ${res.body}`).toBe(200);
                 const dataKey = openEncryptedDataKeyEnvelopeV1({
@@ -343,12 +352,43 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(res.json().body), dataKey))
                     .toEqual({ status: 'authenticated', value: item.document });
             }
+            expect((await readArtifact(envContent.id, guest.id)).statusCode).toBe(404);
             expect((await readArtifact(linkBContent.id, guest.id)).statusCode).toBe(404);
             expect((await readArtifact(receiptBContent.id, guest.id)).statusCode).toBe(404);
             expect((await readArtifact(siblingEnvContent.id, guest.id)).statusCode).toBe(404);
 
             // Environment read succeeds for Guest, read-only capabilities, ONLY Link A visible (Sibling Link B hidden),
             // and Environment-wide / ungranted-Link metadata redacted (MEDIUM #3).
+            // DS-02: loadDeploymentEnvironmentForReadInTx executes exactly 1 deploymentEnvironment.findUnique on a Link-only Guest read.
+            const guestLoadCount = await inTx(async tx => {
+                let findUniqueCalls = 0;
+                const origFindUnique = tx.deploymentEnvironment.findUnique.bind(tx.deploymentEnvironment);
+                const countedTx = new Proxy(tx, {
+                    get(target, prop, receiver) {
+                        if (prop === 'deploymentEnvironment') {
+                            return new Proxy(target.deploymentEnvironment, {
+                                get(modelTarget, modelProp, modelReceiver) {
+                                    if (modelProp === 'findUnique') {
+                                        return (...args: Parameters<typeof origFindUnique>) => {
+                                            findUniqueCalls += 1;
+                                            return origFindUnique(...args);
+                                        };
+                                    }
+                                    return Reflect.get(modelTarget, modelProp, modelReceiver);
+                                },
+                            });
+                        }
+                        return Reflect.get(target, prop, receiver);
+                    },
+                });
+                const loaded = await loadDeploymentEnvironmentForReadInTx(countedTx, guest.id, serverId, environment.id, {}, {
+                    linkGrant: { kind: 'environment' },
+                });
+                assert(loaded.ok && loaded.linkGrantOnly);
+                return findUniqueCalls;
+            });
+            expect(guestLoadCount).toBe(1);
+
             const envRead = await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }));
             assert(envRead.ok);
             expect(envRead.environment.capabilities).toMatchObject({
@@ -475,6 +515,74 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 canWrite: false,
                 reason: 'database_not_an_editor',
             });
+
+            // Q020 M1: readDeploymentReadAuthorizationInTx succeeds for Link A WITHOUT envContent.id in artifactIds,
+            // and Guest's signed projection CANNOT fetch envContent.id via deploymentChildArtifactRead (data query OR native read).
+            const readAuth = await inTx(tx => readDeploymentReadAuthorizationInTx(
+                tx,
+                mintedRead.binding,
+                mintedRead.binding.deploymentReadAdmission!,
+                { authenticationAuthority: 'present_user' },
+            ));
+            assert(readAuth && readAuth.ok);
+            expect(readAuth.artifactIds).not.toContain(envContent.id);
+            expect(readAuth.artifactIds).toContain(linkAContent.id);
+            expect(readAuth.artifactIds).toContain(receiptAContent.id);
+
+            const verifySignedArtifactGet = (
+                minted: typeof mintedRead,
+                artifactId: string,
+                effectActionId = minted.binding.actionId,
+            ) => {
+                const method = 'GET';
+                const path = `/v1/artifacts/${artifactId}`;
+                const machineSignature = signExternalActionMachineRequestV1({
+                    authorizationToken: minted.token,
+                    effectActionId,
+                    target: minted.binding.target,
+                    installationId: minted.binding.installationId,
+                    requestId: minted.binding.requestId,
+                    method,
+                    path,
+                    privateKey: machine.signingSecretKey,
+                });
+                return verifyExternalActionDomainExecutionRequest({
+                    authorizationToken: minted.token,
+                    effectActionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(minted.binding.target),
+                    machineSignature,
+                    method,
+                    path,
+                    body: undefined,
+                });
+            };
+            expect(await verifySignedArtifactGet(mintedRead, envContent.id)).toBeNull();
+            expect((await verifySignedArtifactGet(mintedRead, linkAContent.id))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: linkAContent.id },
+                requesterAccountId: guest.id,
+            });
+            expect((await verifySignedArtifactGet(mintedRead, receiptAContent.id))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: receiptAContent.id },
+                requesterAccountId: guest.id,
+            });
+
+            // Same refusal for native read (`deployments.logs.read` / `readDeploymentNativeReadHttpPurpose`).
+            const logsInput = { kind: 'runtime' as const, serverId, environmentId: environment.id, deploymentId: receiptA.id, targetLinkId: linkA.id, machineId: machine.id, installationId: machine.installationId };
+            const logsEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: logsInput };
+            const mintedLogs = await auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'deployments.logs.read',
+                machineId: machine.id,
+                target,
+                requestId: logsEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(logsEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('deployments.logs.read', logsInput),
+            });
+            expect(await verifySignedArtifactGet(mintedLogs, envContent.id)).toBeNull();
+            expect(await verifySignedArtifactGet(mintedLogs, linkAContent.id)).not.toBeNull();
+            expect(await verifySignedArtifactGet(mintedLogs, receiptAContent.id)).not.toBeNull();
 
             // Environment database listing (`databaseEnvironment`) succeeds for Guest, refused for Outsider.
             const listInput = { action: listAction, input: { scope: { kind: 'environment', environment: { serverId, projectSourceId: sourceId, environmentId: environment.id } } } };
@@ -1319,4 +1427,370 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             }))).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, machineId: machine.id });
         });
     });
+
+    it('Q020 M1 (plain mode): refuses environment.contentArtifactId directly and via signed deploymentChildArtifactRead while admitting Link and Receipt reads', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ownerTeam = await db.team.create({ data: { name: 'Plain M1 Owners' } });
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+        const machine = await createMachine(owner.id, `inst-plain-m1-${crypto.randomUUID()}`);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'plain-m1-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+        const createPlainDeploymentArtifact = async (kind: string, storedKind: string, label: string) => {
+            const header = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 1, kind, title: label }));
+            const body = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, kind, label }) }));
+            const artifact = await db.artifact.create({
+                data: {
+                    id: crypto.randomUUID(),
+                    accountId: owner.id,
+                    kind: storedKind,
+                    header: new Uint8Array(header),
+                    body: new Uint8Array(body),
+                    dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
+                    headerVersion: 1,
+                    bodyVersion: 1,
+                },
+            });
+            await db.artifactGrant.create({
+                data: {
+                    principalKind: 'team',
+                    artifactId: artifact.id,
+                    teamId: ownerTeam.id,
+                    accessLevel: 'admin',
+                    createdByAccountId: owner.id,
+                },
+            });
+            return {
+                id: artifact.id,
+                ref: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
+            };
+        };
+
+        const envContent = await createPlainDeploymentArtifact(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'plain-env');
+        const linkAContent = await createPlainDeploymentArtifact(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'plain-link-a');
+        const receiptAContent = await createPlainDeploymentArtifact(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'plain-receipt-a');
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                dataEditorMode: 'chosen',
+                dataAgentAccess: 'read',
+                ...envContent.ref,
+            },
+        });
+        const linkA = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkAContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const receiptA = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: linkA.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receiptAContent.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: linkA.id } });
+        await db.deploymentTargetLink.update({ where: { id: linkA.id }, data: { activeDeploymentId: receiptA.id } });
+
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'account',
+                artifactId: linkAContent.id,
+                accountId: guest.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const readArtifact = (artifactId: string, accountId: string) =>
+                app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+
+            // Plain-mode Guest gets 404 on Environment artifact, 200 on Link A and Receipt A.
+            expect((await readArtifact(envContent.id, guest.id)).statusCode).toBe(404);
+            expect((await readArtifact(linkAContent.id, guest.id)).statusCode).toBe(200);
+            expect((await readArtifact(receiptAContent.id, guest.id)).statusCode).toBe(200);
+
+            // Environment read and inventory list still succeed for Plain-mode Link-only Guest.
+            const envRead = await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }));
+            assert(envRead.ok);
+            expect(envRead.targetLinks.map(l => l.id)).toEqual([linkA.id]);
+            const envList = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, { serverId }));
+            assert(envList.ok);
+            expect(envList.items.map(item => item.id)).toEqual([environment.id]);
+
+            // Signed projection for Plain-mode Guest cannot fetch envContent.id via deploymentChildArtifactRead
+            // in either readDeploymentDataQueryHttpPurpose (action.invoke) or readDeploymentNativeReadHttpPurpose (deployments.data.size / deployments.logs.read).
+            const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const readInput = {
+                action: statementAction,
+                input: {
+                    operation: 'statement.run',
+                    mode: 'read',
+                    target: {
+                        kind: 'deployment_service' as const,
+                        environment: { serverId, projectSourceId: sourceId, environmentId: environment.id },
+                        deploymentId: receiptA.id,
+                        targetLinkId: linkA.id,
+                        serviceId: 'postgres',
+                        database: 'app',
+                    },
+                    statement: { sql: 'SELECT 1', parameters: [] },
+                },
+            };
+            const readEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: readInput };
+            const mintedRead = await auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: readEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(readEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', readInput),
+            });
+            const signGet = (artifactId: string) => {
+                const method = 'GET';
+                const path = `/v1/artifacts/${artifactId}`;
+                const machineSignature = signExternalActionMachineRequestV1({
+                    authorizationToken: mintedRead.token,
+                    effectActionId: mintedRead.binding.actionId,
+                    target,
+                    installationId: mintedRead.binding.installationId,
+                    requestId: mintedRead.binding.requestId,
+                    method,
+                    path,
+                    privateKey: machine.signingSecretKey,
+                });
+                return verifyExternalActionDomainExecutionRequest({
+                    authorizationToken: mintedRead.token,
+                    effectActionId: mintedRead.binding.actionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(target),
+                    machineSignature,
+                    method,
+                    path,
+                    body: undefined,
+                });
+            };
+            expect(await signGet(envContent.id)).toBeNull();
+            expect((await signGet(linkAContent.id))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: linkAContent.id },
+                requesterAccountId: guest.id,
+            });
+            expect((await signGet(receiptAContent.id))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: receiptAContent.id },
+                requesterAccountId: guest.id,
+            });
+        });
+    });
+
+    it('N-2 preview-filter regression (L-1): Link-only Guest cannot probe preview filters when granted a Link other than previewTargetLinkId', async () => {
+        const owner = await e2eeAccount();
+        const guest = await e2eeAccount();
+        const ownerTeam = await db.team.create({ data: { name: 'Preview Filter Owners' } });
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+        const machine = await createMachine(owner.id, `inst-preview-filter-${crypto.randomUUID()}`);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'preview-filter-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        const templateEnvContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'template-env');
+        const templateEnv = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...templateEnvContent.ref,
+            },
+        });
+
+        const previewEnvContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'preview-env');
+        const linkAContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'preview-link-a');
+        const linkBContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'preview-link-b');
+        const previewRepositoryId = sourceId;
+        const previewPullRequestId = '42';
+
+        const previewEnv = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...previewEnvContent.ref,
+            },
+        });
+        const linkA = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: previewEnv.id,
+                role: 'data',
+                sourceKind: 'plugin',
+                pluginId: 'happier.neon',
+                contributionLocalId: 'database',
+                targetKind: 'managed',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkAContent.ref,
+            },
+        });
+        const linkB = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: previewEnv.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkBContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        await db.deploymentEnvironment.update({
+            where: { id: previewEnv.id },
+            data: {
+                purpose: 'preview',
+                previewTemplateEnvironmentId: templateEnv.id,
+                previewRepositoryId,
+                previewPullRequestId,
+                runtimeTargetLinkId: linkB.id,
+                previewTargetLinkId: linkB.id,
+            },
+        });
+
+        // Grant ONLY Link A (not previewTargetLinkId Link B) to Guest.
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'account',
+                artifactId: linkAContent.id,
+                accountId: guest.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            await createWake(app, owner)();
+
+            // Control (N1): unfiltered list returns previewEnv with its preview relation redacted for Link-A-only Guest.
+            const unfiltered = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+                serverId,
+                includeTotal: true,
+            }));
+            assert(unfiltered.ok);
+            expect(unfiltered.items.map(item => item.id)).toEqual([previewEnv.id]);
+            expect(unfiltered.totalCount).toBe(1);
+            expect(unfiltered.items[0]).toMatchObject({
+                id: previewEnv.id,
+                purpose: 'standard',
+            });
+            expect(unfiltered.items[0]!.previewTemplateEnvironmentId).toBeUndefined();
+            expect(unfiltered.items[0]!.previewRepositoryId).toBeUndefined();
+            expect(unfiltered.items[0]!.previewPullRequestId).toBeUndefined();
+            expect(unfiltered.items[0]!.previewTargetLinkId).toBeUndefined();
+
+            // Guest granted Link A (not previewTargetLinkId Link B): omitted from preview-filtered list AND excluded from includeTotal!
+            const byTemplate = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+                serverId,
+                previewTemplateEnvironmentId: templateEnv.id,
+                includeTotal: true,
+            }));
+            assert(byTemplate.ok);
+            expect(byTemplate.items).toEqual([]);
+            expect(byTemplate.totalCount).toBe(0);
+
+            const byRepoAndPr = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+                serverId,
+                previewRepositoryId,
+                previewPullRequestIds: [previewPullRequestId],
+                includeTotal: true,
+            }));
+            assert(byRepoAndPr.ok);
+            expect(byRepoAndPr.items).toEqual([]);
+            expect(byRepoAndPr.totalCount).toBe(0);
+
+            // Grant Link B (the previewTargetLinkId) to the same Guest and seal its E2EE key.
+            await db.artifactGrant.create({
+                data: {
+                    principalKind: 'account',
+                    artifactId: linkBContent.id,
+                    accountId: guest.id,
+                    accessLevel: 'view',
+                    createdByAccountId: owner.id,
+                },
+            });
+            await createWake(app, owner)();
+
+            // Same Guest granted Link B now sees the preview Environment in both filters and includeTotal.
+            const byTemplateAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+                serverId,
+                previewTemplateEnvironmentId: templateEnv.id,
+                includeTotal: true,
+            }));
+            assert(byTemplateAfter.ok);
+            expect(byTemplateAfter.items.map(item => item.id)).toEqual([previewEnv.id]);
+            expect(byTemplateAfter.totalCount).toBe(1);
+
+            const byRepoAndPrAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+                serverId,
+                previewRepositoryId,
+                previewPullRequestIds: [previewPullRequestId],
+                includeTotal: true,
+            }));
+            assert(byRepoAndPrAfter.ok);
+            expect(byRepoAndPrAfter.items.map(item => item.id)).toEqual([previewEnv.id]);
+            expect(byRepoAndPrAfter.totalCount).toBe(1);
+        });
+    });
+
 });

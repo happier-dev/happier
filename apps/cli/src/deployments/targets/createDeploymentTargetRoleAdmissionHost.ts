@@ -17,6 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliDeploymentActionDeps } from '../createCliDeploymentActionDeps';
+import { openEnvironmentArtifactWithCustodianFallback } from '../openEnvironmentArtifactForHost';
 import { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readDeploymentReceiptForHost } from '../readReceiptForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
@@ -37,7 +38,7 @@ const refuse = (code: string, phase = 'deployment.target.admission.host_read', f
     throw new PluginError({ code, failureCause: failure.failureCause });
 };
 
-/** Exact read composition for direct Actions. Shared ingress never borrows daemon custody. */
+/** Exact read composition for direct Actions. Shared ingress never borrows daemon custody, except the narrow Q020 M1 custodian fallback to resolve Link-scoped database definitions for Link-only Guests without exposing Environment content. */
 export async function createDeploymentTargetRoleAdmissionHost(context: ActionExecutorContext, config: Readonly<{
     resolveRequesterIdentity: import('../readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
     accountExecution?: Readonly<{
@@ -176,6 +177,23 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                     && targetLink.source.kind === 'plugin' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
                 return targetLink.id === request.targetLinkId || dataDiscovery;
             };
+            let custodianOpenedEnvironmentContent = false;
+            const openEnvironmentArtifact = async (artifactId: string, current: ActionExecutorContext) => {
+                const opened = await openEnvironmentArtifactWithCustodianFallback({
+                    artifactId,
+                    serverId,
+                    serverHttpBaseUrl,
+                    context: current,
+                    openAsRequester: () => open(artifactId, current),
+                    assertRequesterCurrent: () => assertCurrent(current),
+                    custodian: captured
+                        ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
+                        : undefined,
+                    onAuthorityChanged: () => refuse('authorityChanged'),
+                });
+                custodianOpenedEnvironmentContent = opened.custodianOpened;
+                return opened.document;
+            };
             const detail = await readDeploymentEnvironmentForHost(request, {
                 assertCurrent,
                 async readMetadata(current) {
@@ -191,7 +209,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                         ? metadata.targetLinks.filter(targetLink => isNeededTargetLink(metadata!.environment, targetLink))
                         : [];
                     const [environmentResult, ...linkResults] = await Promise.allSettled([
-                        open(artifactId, current),
+                        openEnvironmentArtifact(artifactId, current),
                         ...needed.map(targetLink => open(targetLink.contentArtifactId, current)),
                     ]);
                     needed.forEach((targetLink, index) => {
@@ -210,6 +228,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 return { targetLink, content: content.content };
             });
             return { environment: detail.environment, content: detail.content, targetLinks,
+                ...(custodianOpenedEnvironmentContent ? { custodianOpenedEnvironmentContent: true } : {}),
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) };
         },
         readReceipt: request => readDeploymentReceiptForHost(request, { open, assertCurrent,

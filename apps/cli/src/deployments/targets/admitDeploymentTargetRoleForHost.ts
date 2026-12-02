@@ -32,6 +32,8 @@ type RetainInvocationCleanup = NonNullable<import('@/plugins/runtime/invocation/
 
 export type DeploymentTargetRoleEnvironment = Pick<DeploymentEnvironmentDetailV1, 'environment' | 'targetLinks'> & Readonly<{
     savedSecretRevisions?: readonly Readonly<{ resourceId: string; revision: number }>[];
+    /** True when the serving host opened Environment content under its own custodian custody (Q020 M1); callers must never project Environment content fields back to the requester. */
+    custodianOpenedEnvironmentContent?: boolean;
 }>;
 
 export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1> = Readonly<{
