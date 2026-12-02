@@ -1034,7 +1034,7 @@ jobs:
 
   verify_candidates:
     name: Verify selected immutable candidates once
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && (needs.publish_cli_binaries.result == 'success' || needs.publish_hstack_binaries.result == 'success' || needs.publish_server_runtime.result == 'success' || needs.publish_ui_web.result == 'success') }}
     needs: [plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_ui_web]
     permissions:
       contents: read
