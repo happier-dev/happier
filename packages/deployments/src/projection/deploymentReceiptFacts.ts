@@ -128,6 +128,12 @@ export function projectDeploymentReceiptHistoryEntryV1({ content, deployment }: 
 const openedHistoryReceipts = new WeakMap<object, DeploymentReceiptDetailV1>();
 const openedHistoryFacts = new WeakMap<object, DeploymentReceiptFactsV1>();
 
+/** Preserve the admitted private receipt when structural retention merges its History row. */
+export function retainOpenedDeploymentHistoryReceiptV1(incoming: object, retained: object): void {
+    const detail = openedHistoryReceipts.get(incoming);
+    if (detail) openedHistoryReceipts.set(retained, detail);
+}
+
 /** Lazily projects full receipt facts from an already-opened history item without a second Home read. */
 export function readOpenedDeploymentHistoryReceiptFactsV1(
     item: DeploymentReceiptHistoryV1['items'][number] | null | undefined,

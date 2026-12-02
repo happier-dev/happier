@@ -1,4 +1,5 @@
 import type { DeploymentReadSnapshotV1 } from '../controller/deploymentReadControllerTypes.js';
+import { retainOpenedDeploymentHistoryReceiptV1 } from './deploymentReceiptFacts.js';
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -56,7 +57,9 @@ function retain(previous: unknown, incoming: unknown): unknown {
         value[key] = retain(previous[key], incoming[key]);
         if (value[key] !== previous[key]) equal = false;
     }
-    return equal ? previous : value;
+    if (equal) return previous;
+    retainOpenedDeploymentHistoryReceiptV1(incoming, value);
+    return value;
 }
 
 /** One exact resource projection; the controller owns its demand and lifetime. */
