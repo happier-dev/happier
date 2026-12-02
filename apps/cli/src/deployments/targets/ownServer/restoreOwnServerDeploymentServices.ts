@@ -65,7 +65,9 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         serviceId: `${identity.environmentInstanceId}/${composeService}` });
     const existingHandles = projection.services.map(service => input.owner.resolveEnvironmentService(identity.homeServerIdentityId,
         serviceIdentity(service)));
-    if (existingHandles.every(handle => handle?.deploymentId === receipt.deployment.id)) return [];
+    // A partial recovery can be requested again while the healthy services still own their relays.
+    const pendingServices = new Set(projection.services.filter((_, index) => existingHandles[index]?.deploymentId !== receipt.deployment.id));
+    if (!pendingServices.size) return [];
     const assertCurrent = async () => {
         input.signal.throwIfAborted();
         if (!input.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Service observation is unavailable' });
@@ -184,7 +186,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         const servicesBySource = new Map<string, string[]>();
         for (const [index, service] of projection.services.entries()) {
             const target = targets[index];
-            if (!target) continue;
+            if (!target || !pendingServices.has(service)) continue;
             const services = servicesBySource.get(target.sourcePath) ?? [];
             services.push(service);
             servicesBySource.set(target.sourcePath, services);
@@ -266,7 +268,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
             forwardCleanup = retainServiceReferenceForwardCleanup(consumers.map(consumer => consumer.retirementSignal), keys, closeReferences);
         }
     } catch (error) {
-        unavailable(projection.services.filter(service => !consumers.some(handle => handle.composeService === service)
+        unavailable([...pendingServices].filter(service => !consumers.some(handle => handle.composeService === service)
             && !failures.some(row => row.identity?.kind === 'deployment' && row.identity.composeService === service)), error);
     } finally { await release(); }
     const restored = consumers.filter(handle => !existingHandles.includes(handle));

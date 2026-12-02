@@ -130,11 +130,13 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName,
         '--project-directory', source.rootPath, '--file', join(source.rootPath, 'compose.yaml'), 'up', '--detach', '--no-build', '--pull', 'never']);
     let servingSource = retained;
+    let workerSourcePath: string | undefined;
     if (sourceCase === 'mixed-service-sources') {
         const nextAdmission = { ...admission, deploymentId: servingDeploymentId, restorationForDeploymentId: undefined };
         const nextSource = await createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]),
             async admit() { return nextAdmission; } }).materialize({ environmentId: identity.environmentId, deploymentId: servingDeploymentId });
         servingSource = await captureOwnServerDeploymentSource({ source: nextSource, admission: nextAdmission });
+        workerSourcePath = nextSource.rootPath;
         await nextSource.commit();
         // Docker boundary: Compose retained app from A while worker was created
         // from B. Recovery must prove each service's own retained source.
@@ -476,7 +478,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                 owner: fixture.registry.projectManagedServices, homeServerIdentityId: identity.homeServerIdentityId,
                 installationId: installation.installationId, privateKey: installationKeys.secretKey });
         },
-        sourcePath: source.rootPath, sourceDeploymentId, openedReceiptArtifacts, environmentRevision: environment.revision,
+        sourcePath: source.rootPath, workerSourcePath, sourceDeploymentId, openedReceiptArtifacts, environmentRevision: environment.revision,
         listMachine: (readable = true) => runtime.execute({ actionId: 'machines.services.list', input: target, context,
             canReadEnvironments: async ids => new Set(readable ? ids : []) }),
         get inventoryReads() { return inventoryReads; },
@@ -544,7 +546,9 @@ describe('retained Environment service recovery on first use', () => {
         }
     });
 
-    it.skipIf(process.platform !== 'linux').each(['running', 'stopped'] as const)('restores the retained Compose exporter when it is %s at daemon start', async nativeState => {
+    it.skipIf(process.platform !== 'linux').each([
+        ['running', undefined], ['stopped', undefined], ['stopped', 'mixed-service-sources'],
+    ] as const)('restores the retained Compose exporter when it is %s at daemon start (%s)', async (nativeState, sourceCase) => {
         const receiver = createServer((request, response) => {
             if (request.url === '/flush') response.statusCode = 200;
             response.end('collector after restart');
@@ -564,13 +568,18 @@ describe('retained Environment service recovery on first use', () => {
                 recovery.resolve();
             },
         });
-        const fixture = await createRestartedEnvironmentFixture(nativeState, 'e2ee', undefined, true, false,
+        const fixture = await createRestartedEnvironmentFixture(nativeState, 'e2ee', sourceCase, true, false,
             'app', [], false, false, undefined, false, collector.readEndpoint);
         try {
+            if (fixture.workerSourcePath) await rm(fixture.workerSourcePath, { recursive: true });
             const exporter = new URL((await fixture.docker.readRuntimeEnvironment('app')).OTEL_EXPORTER_OTLP_ENDPOINT!);
             await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
             collector.bind(lifetime.signal).exposeEndpoint(() => `http://127.0.0.1:${address.port}`);
-            await recovery.promise;
+            if (fixture.workerSourcePath) {
+                await expect(recovery.promise).rejects.toMatchObject({ errorCode: 'ENOENT' });
+            } else {
+                await recovery.promise;
+            }
             if (nativeState === 'stopped') {
                 await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
                 await fixture.startExporter();
@@ -588,8 +597,17 @@ describe('retained Environment service recovery on first use', () => {
             }
             const socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
             expect(await readRelayHttpBody(socketPath)).toBe('collector after restart');
-            await fixture.runtime.ensureEnvironmentServices();
-            expect(fixture.inventoryReads).toBe(1);
+            if (fixture.workerSourcePath) {
+                expect(await fixture.listMachine()).toMatchObject({ kind: 'snapshot', services: expect.arrayContaining([
+                    expect.objectContaining({ serviceId: fixture.service.serviceId, state: 'healthy' }),
+                    expect.objectContaining({ serviceId: fixture.serviceFor('worker').serviceId,
+                        failureCause: expect.objectContaining({ errorCode: 'ENOENT' }) }),
+                ]) });
+                expect(await readRelayHttpBody(await fixture.docker.readPrivateRelaySocketPath(exporter.hostname))).toBe('collector after restart');
+            } else {
+                await fixture.runtime.ensureEnvironmentServices();
+                expect(fixture.inventoryReads).toBe(1);
+            }
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
             const handle = fixture.readHandle();
             if (!handle?.readNativeEffectKeys) throw new Error('Expected a recovered native service observation');
