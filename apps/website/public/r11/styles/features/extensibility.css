@@ -896,3 +896,23 @@
     transition: none;
   }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #surface-map: tap a region of the app to see what a plugin adds there. The map, the regions (one swipeable row) and each
+   region's sentence and code stay (a long sample scrolls in its own box); its bullet list and the key chips (the code
+   names them) return on wider screens.
+   #families: what a plugin can contribute, family by family. Each card keeps its name and key, two to a row; its sentence
+   returns on wider screens.
+   #spectrum: four ways to extend Happier, from a Markdown file to a full plugin. Each rung keeps its effort and sentence;
+   the code samples (cut off at this width) and the CLI line under them return on wider screens; the three links stay. */
+@media (max-width: 720px) {
+  .ed--extensibility .xm__rail-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
+  .ed--extensibility .xm__rail-tabs::-webkit-scrollbar { display: none; }
+  .ed--extensibility .xm__chip { flex: none; scroll-snap-align: start; }
+  .ed--extensibility .xm__adds, .ed--extensibility .xm__keys { display: none; }
+  .ed--extensibility .xm__code pre { max-height: 220px; overflow: auto; }
+  .ed--extensibility .xf__card p { display: none; }
+  .ed--extensibility .xf__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .ed--extensibility .xf__card { gap: 6px; padding: 12px; }
+  .ed--extensibility .xs__code, .ed--extensibility .xs__foot > p:not(.xs__links) { display: none; }
+}

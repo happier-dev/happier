@@ -397,3 +397,14 @@
     transition: none;
   }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #try: choose what is public and watch your page change. The layout choice, the public switches and the live page stay;
+   the always-private rows return on wider screens, and the page window shows its first screenful (it still scrolls).
+   #cards: badges and a card for your README, copied in one go. The README, the syntax choice and the snippet stay; the
+   separate list of five badges and the README's opening paragraph return on wider screens. */
+@media (max-width: 720px) {
+  .ed--profiles .pp-try__side .aui-group:nth-last-child(1 of .aui-group) { display: none; }
+  .ed--profiles .pp-try__scroll { max-height: 400px; }
+  .ed--profiles .pp-emb__side > .pp-try__h:first-child, .ed--profiles .pp-emb__badges, .ed--profiles .pp-readme__badges + .pp-readme__p { display: none; }
+}

@@ -413,3 +413,26 @@
 @media (max-width: 700px) {
   .ed--usage .usg-wy { grid-template-columns: minmax(0, 1fr); gap: 28px; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #pools hot-swap: the session moves to a fresh account mid-turn, before the limit. The session, its request bar and both
+   accounts stay (an account's name never wraps, so a longer badge cannot grow its card mid-walkthrough); the session log
+   keeps its first line, and the four steps keep only their progress bars (the line under them reads each step, and keeps its longest
+   line count so nothing moves), and their numbers and labels return on wider screens, as does the "Automatic fallback on"
+   chip (the walkthrough shows it happening).
+   #pools strategies: choose how Happier picks the next account. The strategy choice, its sentence and the Claude pool
+   (its order changes with the choice) stay; the summary line, the Codex and Antigravity pools and the notes under them
+   return on wider screens. */
+@media (max-width: 720px) {
+  .ed--usage .usg-sw__steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ed--usage .usg-sw__steps li { padding-top: 3px; font-size: 0; }
+  .ed--usage .usg-sw__steps span { display: none; }
+  .ed--usage .usg-sw__read { min-height: 4.5em; }
+  .ed--usage .usg-sw__auto, .ed--usage .usg-sw__log li:nth-child(2) { display: none; }
+  .ed--usage .usg-sw__atop b { flex: none; }
+  .ed--usage .usg-sw__atop small { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ed--usage .usg-pools__sum, .ed--usage .usg-pools__notes, .ed--usage .usg-pools__grid > :nth-child(n + 2) { display: none; }
+}
+@media (max-width: 380px) {
+  .ed--usage .usg-sw__read { min-height: 6em; }
+}

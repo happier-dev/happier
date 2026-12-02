@@ -495,6 +495,7 @@ function mountCatalog(sec) {
   const browse = () => {
     if (S.browsing) return apply();
     S.browsing = true;
+    root.toggleAttribute('data-browsing', true);
     status.textContent = `Loading all ${fmt(TOTAL)} Actions…`;
     loadAll().then(apply, () => {
       status.textContent =

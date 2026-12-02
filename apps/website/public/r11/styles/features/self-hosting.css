@@ -904,3 +904,10 @@
   gap: 14px 24px;
   margin-top: 26px;
 }
+
+/* R19 · #enterprise-identity on phones: your identity provider signs people in, your Home governs them, and their E2EE
+   keys never leave their devices. The three stages and the boundary stay; the provider's protocol line, the Teams row
+   and the narration under the figure (the highlights already carry each step) return on wider screens. */
+@media (max-width: 720px) {
+  .ed--self-hosting .idf__node--idp .idf__sub, .ed--self-hosting .idf__rows > .idf__row:nth-child(2), .ed--self-hosting .idf__story { display: none; }
+}

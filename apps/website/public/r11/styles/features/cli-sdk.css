@@ -496,3 +496,10 @@
   .ed--cli-sdk .cs-sheet .aui-row { flex-wrap: wrap; row-gap: 6px; }
   .ed--cli-sdk .cs-sheet .aui-row:has(> .ed-seg) > .aui-row__t { flex: 1 0 100%; }
 }
+
+/* R19 · #console on phones: start, steer and script sessions from any shell. Each surface keeps its sentence, link and
+   terminal; the surface tiles' sub-lines, the three point bullets and the note under each snippet return on wider
+   screens. The terminal keeps its tallest snippet's height, so switching snippets never moves the page. */
+@media (max-width: 720px) {
+  .ed--cli-sdk .cs__pts, .ed--cli-sdk .cs__note, .ed--cli-sdk .cs__tabtext small { display: none; }
+}

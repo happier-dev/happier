@@ -2712,3 +2712,38 @@ html.light .ed--actions {
   .ed--actions .ac-ap__trail { display: none; }
   .ed--actions .ac-prof__tx small, .ed--actions .ac-ap__at small { white-space: normal; overflow: visible; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #catalog: every Action, and whether an agent must ask first. The headline counts, the tone split, search, area chips
+   and the first two areas of highlights (all three tones) stay; the MCP and CLI counts (#everywhere covers them), the
+   column head and each row's sentence return on wider screens. Once the person searches, picks an area or browses
+   (data-browsing), every match shows as before.
+   #everywhere: the same Action, started eight ways, each under its own rule. The ways sit two to a row with their verdict
+   under the name (only the two "You" ways keep their line, to tell them apart), and the way's own mock stands without a
+   second card around it (a form keeps the fields filled in for this run). The column labels, the optional fields left at
+   their default, the narration under the mock, the rule's settings path and the three links
+   return on wider screens.
+   #approvals: a profile changes which Actions ask first. The profiles and the first two Action families stay; the page
+   and section descriptions, New profile, the search field and the last two families return on wider screens. An Action's
+   pushed page keeps who may use it and the Try it result; its sentence, the profile note, the change count and the
+   "got this profile because" switch return on wider screens.
+   #shortcuts: hold the modifier and every shortcut shows; the full list sits under it. The demo, the count, the filter
+   and the first six App shortcuts stay until the person opens or filters the list; the platform switch and the fine print
+   return on wider screens. */
+@media (max-width: 720px) {
+  .ed--actions .ac-stat:nth-child(n + 3), .ed--actions .ac-list__head, .ed--actions .ac-row__d,
+  .ed--actions .ac-cat:not([data-browsing]) .ac-list > :nth-child(n + 8),
+  .ed--actions .ac-cat:not([data-browsing]) .ac-cat__status { display: none; }
+  .ed--actions .ac-ev__who { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ed--actions .ac-ev__who button { grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 2px 8px; padding: 8px 10px; }
+  .ed--actions .ac-ev__who .ac-ev__v { grid-column: 2; }
+  .ed--actions .ac-ev__who li:nth-child(n + 3) .ac-ev__wt small, .ed--actions .ac-ev__say, .ed--actions .ac-ev > .ac-ev__links,
+  .ed--actions .ac-ev__lab, .ed--actions .ac-ev__ctt small, .ed--actions .ac-ev__f:has(> b.is-dim) { display: none; }
+  .ed--actions .ac-ev__step.is-start { padding: 0; background: none; box-shadow: none; }
+  .ed--actions .ac-ap__pd, .ed--actions .ac-ap__sd, .ed--actions .ac-ap__new, .ed--actions .ac-ap__search,
+  .ed--actions .ac-ap__fam:nth-of-type(n + 3), .ed--actions .ac-ap__group:nth-of-type(n + 3),
+  .ed--actions .ac-ap__dd, .ed--actions .ac-ap__pdesc, .ed--actions .ac-ap__note, .ed--actions .ac-ap__src { display: none; }
+  .ed--actions .ac-kb__platform, .ed--actions .ac-kb__fine,
+  .ed--actions .ac-cs__cols[data-collapsed] .ac-cs__g:nth-child(n + 2),
+  .ed--actions .ac-cs__cols[data-collapsed] .ac-cs__g li:nth-child(n + 7) { display: none; }
+}

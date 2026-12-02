@@ -2616,3 +2616,32 @@
 .ed--sessions .sx-org .sx-card__foot { padding: 10px 8px 0; }
 .ed--sessions .sx-org .sx-tag::before { content: none; display: none; }
 @media (max-width: 620px) { .ed--sessions .sx-org .sx-row__main { flex-wrap: wrap; row-gap: 0; } .ed--sessions .sx-org .sx-row__main b { flex: 1 1 100%; } }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #controls tabs: each tab keeps its name; the sub-line under it returns on wider screens.
+   #controls Queue: keep talking while the agent works. The three modes sit in one row with the chosen mode's line under
+   them (the row reserves two lines, so picking a mode never moves the page), and the live session with its Pending queue
+   stays; the lede that lists the same three modes, the settings note and the session's tool-call lines return on wider
+   screens, and the thread is shorter (it still scrolls).
+   #controls Fork: branch from any turn, then jump to it. The lede and the live Navigate demo stay; the three hints return
+   on wider screens.
+   #controls Tool detail: choose how much of each tool call you see. The level switch and the session stay; the settings
+   line under it and the session list (the "Organize" spotlight further down shows it) return on wider screens.
+   #rich-transcript: each visual's title takes the first line of its header, so a long word can never run under Pin to
+   Board; the kind label and the pin sit under it.
+   #side-questions: ask a side question mid-turn without touching the main chat. The steps, the session and its side
+   question stay; the four facts under it return on wider screens. */
+@media (max-width: 720px) {
+  .ed--sessions #ssx-p-queue .sx-note, .ed--sessions #ssx-p-queue .sx-tools-h, .ed--sessions #ssx-p-queue .sx-tool { display: none; }
+  .ed--sessions .sx-modes { position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-bottom: calc(2.8 * 13px + 10px); border-top: 0; }
+  .ed--sessions .sx-mode { position: static; padding: 9px 6px; border-bottom: 0; border-radius: 10px; text-align: center; }
+  .ed--sessions .sx-mode::before, .ed--sessions .sx-mode span { display: none; }
+  .ed--sessions .sx-mode[aria-checked='true'] { border-radius: 10px; }
+  .ed--sessions .sx-mode[aria-checked='true'] span { display: block; position: absolute; left: 0; right: 0; bottom: 0; text-align: left; }
+  .ed--sessions .ssx__tab small, .ed--sessions #ssx-p-queue .ssx__info > h3 + p, .ed--sessions #ssx-p-fork .sx-hints,
+  .ed--sessions .ssx__panel--organize .sx-card__foot, .ed--sessions .ssx__panel--organize .sx-org { display: none; }
+  .ed--sessions #ssx-p-queue .sx-feed { height: 190px; }
+  .ed--sessions .sbtw__facts { display: none; }
+  .ed--sessions .srt__vh b { order: -1; flex: 1 0 100%; }
+  .ed--sessions .srt__pin { margin-left: auto; }
+}
