@@ -5,7 +5,7 @@ import { DESKTOP_SETTINGS } from './desktopSettings';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromePolicy';
 import type { DesktopWindowChromePolicy } from '@/utils/platform/desktopWindowBridge';
-import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { t } from '@/text';
 
 export function DesktopWindowChromeSetting() {
@@ -14,9 +14,8 @@ export function DesktopWindowChromeSetting() {
 }
 
 function NativeTitleBarSetting({ policy }: Readonly<{ policy: DesktopWindowChromePolicy }>) {
-    const write = useSettingActionWriter();
+    const { setSetting } = useSettingActionFeedback();
     const [writing, setWriting] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
 
     return (
         <ItemGroup>
@@ -25,11 +24,9 @@ function NativeTitleBarSetting({ policy }: Readonly<{ policy: DesktopWindowChrom
             setting={DESKTOP_SETTINGS.settings.nativeTitleBar}
             subtitle={t(policy.nativeTitleBarPersistenceError
                 ? 'settingsDesktop.nativeTitleBarPersistenceFailed'
-                : failed
-                    ? 'settingsDesktop.nativeTitleBarChangeFailed'
-                    : policy.nativeTitleBarRestartRequired
-                        ? 'settingsDesktop.nativeTitleBarRestartRequired'
-                        : 'settingsDesktop.nativeTitleBarSubtitle')}
+                : policy.nativeTitleBarRestartRequired
+                    ? 'settingsDesktop.nativeTitleBarRestartRequired'
+                    : 'settingsDesktop.nativeTitleBarSubtitle')}
             rightElement={(
                 <Switch
                     accessibilityLabel={t('settingsDesktop.nativeTitleBarTitle')}
@@ -37,12 +34,9 @@ function NativeTitleBarSetting({ policy }: Readonly<{ policy: DesktopWindowChrom
                     disabled={writing}
                     onValueChange={async (enabled) => {
                         setWriting(true);
-                        setFailed(false);
                         try {
-                            const result = await write(DESKTOP_SETTINGS.settings.nativeTitleBar, enabled);
-                            if (!result.ok) setFailed(true);
+                            await setSetting(DESKTOP_SETTINGS.settings.nativeTitleBar, enabled);
                         }
-                        catch { setFailed(true); }
                         finally { setWriting(false); }
                     }}
                 />

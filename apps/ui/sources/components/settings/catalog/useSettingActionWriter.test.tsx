@@ -28,6 +28,7 @@ import { DEFAULT_THEME_PROFILES_LOCAL_STATE } from '@/theme/profiles/themeProfil
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
+import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -86,6 +87,68 @@ beforeEach(() => { previousAuth = getCurrentAuth(); });
 afterEach(() => { standardCleanup(); setCurrentAuth(previousAuth); storage.setState(originalState, true); routeParams.current = {}; native.os = 'web'; });
 
 describe('declared setting Action writer', () => {
+    it.each(['greeting', 'memory'] as const)('keeps the %s Settings author quiet after confirmation Cancel', async control => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
+        }) });
+        try {
+            const { VoiceGreetingItem } = await import('@/voice/settings/panels/VoiceGreetingItem');
+            const { AccountMemoryDefaultsSection } = await import('@/components/settings/prompts/context/AccountMemoryDefaultsSection');
+            const screen = await renderScreen(control === 'greeting' ? <VoiceGreetingItem value="off" /> : <AccountMemoryDefaultsSection />);
+            vi.mocked(Modal.alert).mockClear();
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValue(false);
+            await act(async () => {
+                if (control === 'greeting') {
+                    await screen.tree.findAll(node => node.props?.testIDPrefix === 'settings.voice.greeting'
+                        && typeof node.props.onChange === 'function')[0]!.props.onChange('immediate');
+                } else {
+                    await screen.findByTestId('context.memoryDefaults.sessions.switch')!.props.onValueChange(true);
+                }
+            });
+            expect(Modal.confirm).toHaveBeenCalled();
+            expect(Modal.alert).not.toHaveBeenCalled();
+            expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('keeps a cancelled Local voice confirmation quiet and leaves the preference Off', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            voice: { providerId: null },
+            actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
+        }) });
+        try {
+            const hook = await renderHook(() => ({ voice: useVoiceSettingsMutable(), write: useSettingActionWriter() }));
+            vi.mocked(Modal.alert).mockClear();
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValue(false);
+            await act(async () => {
+                const [voice, setVoice] = hook.getCurrent().voice;
+                setVoice({ ...voice, providerId: 'local_conversation' });
+                await flushHookEffects({ cycles: 2, turns: 2 });
+            });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+            expect(Modal.alert).not.toHaveBeenCalled();
+            expect(account.persistedSettings.voice.providerId).toBeNull();
+            expect(storage.getState().settings.voice.providerId).toBeNull();
+            expect(account.settingsWrites).toEqual([]);
+            // The declared writer must preserve the same typed person refusal.
+            await act(async () => {
+                expect(await hook.getCurrent().write(PROMPTS_CONTEXT_SETTINGS.settings.memoryUseInNewSessions, true))
+                    .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            });
+            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+            })); });
+            account.setRejectSettingsWrites(true);
+            await act(async () => {
+                const [voice, setVoice] = hook.getCurrent().voice;
+                setVoice({ ...voice, providerId: 'local_conversation' });
+                await flushHookEffects({ cycles: 2, turns: 2 });
+            });
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+            expect(account.persistedSettings.voice.providerId).toBeNull();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
     it('reflects an agent’s selected public Services column and scoped reset in the mounted list', async () => {
         const sibling = { orderedIds: ['state'], placements: {} };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({

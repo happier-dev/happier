@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { VoiceGreetingItem } from '@/voice/settings/panels/VoiceGreetingItem';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -207,12 +208,12 @@ export function RealtimeProviderFields(props: Readonly<{
     try {
       const result = await writeSetting(setting, parsed.value, { signal: fieldLifetime.controller.signal });
       if (!result.ok || result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) {
-        if (!fieldLifetime.controller.signal.aborted) Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.operationFailed'));
+        if (!fieldLifetime.controller.signal.aborted) presentSettingWriteFailure(result);
         return false;
       }
       return true;
-    } catch {
-      if (!fieldLifetime.controller.signal.aborted) Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.operationFailed'));
+    } catch (error) {
+      if (!fieldLifetime.controller.signal.aborted) presentSettingWriteFailure(error);
       return false;
     }
   }, [fieldLifetime, settingRef, writeSetting]);

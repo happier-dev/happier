@@ -12,6 +12,8 @@ import { renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storage';
+import { Modal } from '@/modal';
+import { act } from 'react-test-renderer';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -33,6 +35,9 @@ describe('DesktopAppSettingsScreen', () => {
         const secureStorage = createDesktopSecureStorageBoundary();
         let callbackId = 0;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_get_window_chrome_policy') return Promise.resolve({
+                strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: true,
+            });
             if (command === 'desktop_host_get_availability') return Promise.resolve({
                 activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
             });
@@ -54,6 +59,24 @@ describe('DesktopAppSettingsScreen', () => {
     const render = () => renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>
         <DesktopAppSettingsScreen />
     </InjectedAuthProvider>);
+
+    it('keeps native title-bar confirmation Cancel quiet with the saved value intact', async () => {
+        account.replaceSettings(settingsParse({ actionsSettingsV1: { v: 1,
+            actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } },
+        } }));
+        const screen = await render();
+        await vi.waitFor(() => expect(screen.findRow('settings-desktop-native-title-bar')).toBeTruthy());
+        vi.mocked(Modal.alert).mockClear();
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValue(false);
+        await act(async () => {
+            await screen.findRow('settings-desktop-native-title-bar')!.props.rightElement.props.onValueChange(false);
+        });
+        expect(Modal.confirm).toHaveBeenCalled();
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(screen.findRow('settings-desktop-native-title-bar')!.props.subtitle).toBe('settingsDesktop.nativeTitleBarSubtitle');
+        expect(screen.findRow('settings-desktop-native-title-bar')!.props.rightElement.props.value).toBe(true);
+    });
 
     it('keeps capture and startup settings beside the enabled Notch controls', async () => {
         const screen = await render();

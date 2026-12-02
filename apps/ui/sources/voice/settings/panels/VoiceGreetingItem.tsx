@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
-import { Modal } from '@/modal';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { t } from '@/text';
 import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
@@ -22,9 +22,9 @@ export function VoiceGreetingItem(props: Readonly<{
     try {
       const result = await writeSetting(VOICE_CONVERSATIONS_SETTINGS.settings.greeting, next);
       if (!result.ok || result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) {
-        Modal.alert(t('common.error'), t('common.saveError'));
+        presentSettingWriteFailure(result);
       }
-    } catch { Modal.alert(t('common.error'), t('common.saveError')); }
+    } catch (error) { presentSettingWriteFailure(error); }
   };
   const describe = (id: VoiceWelcomeSelection, description: string) => (
     props.explanation && id === props.value ? props.explanation : description

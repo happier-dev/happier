@@ -1,5 +1,6 @@
 import { updateVoiceRoleModelChoice } from '@/voice/settings/roleModelChoice';
 import * as React from 'react';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -486,7 +487,7 @@ export function LocalConversationSection(props: {
                 }
                 setOpenMenu(null);
               })(), { tag: 'Voice imported Chat Agent selection', logError: false,
-                onError: () => { if (legacyChatActions.isCurrent()) Modal.alert(t('common.error'), t('common.saveError')); } });
+                onError: error => { if (legacyChatActions.isCurrent()) presentSettingWriteFailure(error); } });
             }}
           />
           </SettingAnchor>
