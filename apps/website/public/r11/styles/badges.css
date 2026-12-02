@@ -110,3 +110,22 @@
 .spec dd { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--fg); }
 .spec code { font-size: 13px; }
 @media (max-width: 620px) { .spec { padding: 2px 16px; } .spec > div { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+
+/* R19 · Phones keep one idea per sheet; the full sheets return on wider screens.
+   Each direction: the mark at the sizes people meet it (beside a name in both themes, the profile, the wall, your plan chip).
+   The shareable card and the wallet pass (deferred and after launch), and the profile's copy note (the same on every
+   direction), return on wider screens.
+   The loupe: the pixels a person gets at 16 px. The four directions sit two by two on the dark page; the paper page returns on
+   wider screens (each direction's own sheet shows it beside a name in both themes). */
+@media (max-width: 720px) {
+  .sizes > .c-card, .sizes > .c-wallet, .c-profile > .note { display: none; }
+  .sizes > .cell { padding: 16px; }
+  .cell > h3 { margin-bottom: 10px; }
+  .loupes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loupe { padding: 14px 12px; }
+  .loupe + .loupe { border-left: 1px solid var(--line); border-top: 0; }
+  .loupe:nth-child(odd) { border-left: 0; }
+  .loupe:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .loupe__pair { grid-template-columns: minmax(0, 1fr); }
+  .loupe__view + .loupe__view { display: none; }
+}
