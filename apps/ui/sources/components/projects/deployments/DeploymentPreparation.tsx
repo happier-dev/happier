@@ -75,13 +75,17 @@ export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime |
     const [read, setRead] = React.useState<(RecognizedRepositoryRead & Readonly<{ workspaceId: string }>) | null>(null);
     const [retry, setRetry] = React.useState(0);
     const workspaceId = enabled ? workspace?.id ?? null : null;
+    // The read is about the checkout (its id, Machine and folder), not the ref object: a republished refs list hands a
+    // new object for the same checkout, and keying on it restarted the read on every render (DESIGN-ACCEPT-OWNED-1202 Q8).
+    const workspaceServerId = workspace?.serverId ?? null;
+    const workspaceMachineId = workspace?.machineId ?? null;
+    const workspaceRootPath = workspace?.rootPath ?? null;
     React.useEffect(() => {
-        if (!lifetime || !workspace || !workspaceId || !workspace.machineId) return;
-        const machineId = workspace.machineId;
+        if (!lifetime || !workspaceId || !workspaceServerId || !workspaceMachineId || workspaceRootPath === null) return;
         const cancellation = new AbortController();
-        setRead(previous => previous?.workspaceId === workspaceId && previous.status === 'ready' ? previous : { status: 'loading', workspaceId });
-        readDeploymentPreparationFacts(lifetime, { configure: { name: '' }, workspace: { serverId: workspace.serverId, workspaceId,
-            machineId, rootPath: workspace.rootPath } }, { signal: cancellation.signal })
+        setRead(previous => previous?.workspaceId === workspaceId && previous.status !== 'failed' ? previous : { status: 'loading', workspaceId });
+        readDeploymentPreparationFacts(lifetime, { configure: { name: '' }, workspace: { serverId: workspaceServerId, workspaceId,
+            machineId: workspaceMachineId, rootPath: workspaceRootPath } }, { signal: cancellation.signal })
             .then(result => {
                 if (cancellation.signal.aborted) return;
                 setRead(!result.ok ? { status: 'failed', code: result.errorCode, workspaceId }
@@ -92,7 +96,7 @@ export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime |
             })
             .catch((error: unknown) => { if (!cancellation.signal.aborted) setRead({ status: 'failed', code: failureCode(error), workspaceId }); });
         return () => cancellation.abort();
-    }, [lifetime, workspace, workspaceId, retry]);
+    }, [lifetime, workspaceId, workspaceServerId, workspaceMachineId, workspaceRootPath, retry]);
     return { read: read?.workspaceId === workspaceId ? read : null, retry: () => setRetry(value => value + 1) };
 }
 

@@ -1617,6 +1617,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={railpackBuilder?.id ?? null}
                 onSelectMachine={machine => setRailpackBuilderId(machine.id)} disabled={saving} />
               <DeploymentRailpackAuthorFields lifetime={props.lifetime} sourceId={sourceId ?? ''}
+                repository={source?.repository?.repository.nameWithOwner ?? null}
                 value={railpackFields} hint={props.prepareRailpack?.recognized ?? null}
                 onChange={setRailpackFields} disabled={saving} invalidField={railpackDraft.invalidField} />
               {railpackBuilder && props.lifetime ? <Item title={t('projects.deployments.preparation.railpack.reviewSetup')}
@@ -2151,7 +2152,9 @@ const styles = StyleSheet.create((theme) => ({
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
-  map: { flexDirection: 'row', alignItems: 'stretch', paddingTop: Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) },
+  // Each card is as tall as what it holds: a short Machine card beside a long code card is not stretched into an
+  // empty box (DESIGN-ACCEPT-OWNED-1202 §2 Q8).
+  map: { flexDirection: 'row', alignItems: 'flex-start', paddingTop: Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) },
   mapSide: { flex: 1, flexBasis: 0, minWidth: 0 },
   mapSideSheet: { flexGrow: 1 },
   // A card's rows a clear step apart, the label close to its own field (lab dt12: 12 between rows, 4 under a label).
@@ -2160,7 +2163,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16, minHeight: theme.space.s24 },
   mapField: { paddingHorizontal: theme.space.s16 },
   // The bridge is the gap between the cards (lab dt12: 56): hairline, chevron, hairline across it, at the cards' centre.
-  bridge: { width: theme.space.s48 + theme.space.s8, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  // It joins the cards' header lines (card inset above a header line, centred), so it reads the same at any card height.
+  bridge: { width: theme.space.s48 + theme.space.s8, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4,
+    height: (theme.space.s12 + theme.space.s12) * 2 },
   bridgeLine: { flex: 1, height: StyleSheet.hairlineWidth },
   // The next card's section spacing sits below the bridge; pulling it up centres the bridge in the gap.
   bridgeDown: { alignItems: 'center', gap: theme.space.s2, marginTop: theme.space.s4, marginBottom: -theme.space.s16 },

@@ -100,7 +100,8 @@ import {
   deploymentEnvironmentHealthPresentation,
   deploymentHealthFact,
   deploymentEnvironmentAttention,
-  deploymentEnvironmentVerificationLabel,
+  deploymentEnvironmentHealthKind,
+  deploymentNoHealthCheckDetail,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
@@ -178,7 +179,7 @@ import { EnvironmentPageNavigation } from './EnvironmentNavigationViews';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { deploymentOverviewArrival } from './deploymentOverviewArrival';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
-import { Collection, ListSelectionActionBar, useHappierCollection, useListMultiSelectionController, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Collection, ListSelectionActionBar, useHappierCollection, useListMultiSelectionController, type CollectionAnatomy, type CollectionField, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
@@ -346,6 +347,12 @@ export const DeploymentEnvironmentDetail = React.memo(
       || !!props.readLogs || !!props.disposition || !!props.deploy || runtime?.source.kind === 'plugin'
       || (!!props.promote && detail?.environment.protection === 'nonProduction');
     const receipt = useReceiptRead(needsReceipt ? props.controller : null, props.environmentId, activeId, props.demand);
+    // A first deploy that failed has served nothing, but it ran: its receipt names the services it tried, so What runs
+    // and the facts keep showing which one did not start (lab siaR3 q8c, DESIGN-ACCEPT-OWNED-1202 §1 b).
+    const newestAttempt = history.result.items[0] ?? null;
+    const failedFirstId = overview && activeId === null && newestAttempt?.state === 'failed' ? newestAttempt.id : null;
+    const failedFirst = useReceiptRead(failedFirstId ? props.controller : null, props.environmentId, failedFirstId, props.demand)
+      .snapshot.value;
     const active = useDeploymentReceiptWithContext(receipt, environment, history);
     const backupSummary = projectEnvironmentBackupSummary(receipt, Boolean(activeId));
     const machineIds = React.useMemo(
@@ -491,7 +498,10 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
-    const services = React.useMemo(() => activeReceipt ? deploymentServices(activeReceipt.content) : NO_SERVICES, [activeReceipt]);
+    const failedFirstContent = !activeReceipt && failedFirst?.content && failedFirst.deployment.id === failedFirstId
+      ? failedFirst.content : null;
+    const services = React.useMemo(() => activeReceipt ? deploymentServices(activeReceipt.content)
+      : failedFirstContent ? deploymentServices(failedFirstContent) : NO_SERVICES, [activeReceipt, failedFirstContent]);
     // Decouple Wave-1-ready data subscriptions from the visual arrival.body / arrival.tail layout-stability gates
     // so they overlap Wave 2 (activeReceipt, projectSource, platform targets) instead of serializing into Wave 3.
     const singleHostMachineId = machineIds.length === 1 && runtime?.source.kind === 'host' ? machineIds[0]! : null;
@@ -1341,17 +1351,6 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
           );
         }
-        case 'runningUnverified': {
-          const servingNotice = deploymentStateNotice('running_unverified');
-          return servingNotice ? (
-            <AttentionBanner
-              testID="project-deployments.environment.serving.notice.running_unverified"
-              tone={servingNotice.tone}
-              title={deploymentEnvironmentVerificationLabel(runtime)}
-              description={servingNotice.text}
-            />
-          ) : null;
-        }
       }
     })();
 
@@ -1471,16 +1470,17 @@ export const DeploymentEnvironmentDetail = React.memo(
                       onOpenReceipt={openServingReceipt} />
                   </ItemGroup>
                   {/* The headline facts stay plain cells on the page under the card (dEnvOv KEEP item 3), not a second card.
-                      They describe what serves, so an Environment that has never served (a failed first deploy) has none:
-                      no strip of placeholder dashes waiting for a receipt that will not come. */}
-                  {activeReceipt || activeId ? (
+                      They describe what serves; a failed first deploy keeps them from its own receipt (lab siaR3 q8c), and
+                      an Environment with no receipt at all has none: no strip of dashes waiting for one that will not come. */}
+                  {activeReceipt || activeId || failedFirstContent ? (
                     <ItemGroup header="none" surface="none" style={styles.factsGroup}>
                       <FactStrip
                         testID="project-deployments.environment.facts"
                         layout="columns" narrow={props.phone}
-                        facts={activeReceipt
-                          ? overviewFacts(detail, services.length, activeReceipt.facts.retainedPreviousCount ?? null, latest?.state)
-                          : overviewPendingFacts(detail, latest?.state)}
+                        facts={activeReceipt || failedFirstContent
+                          ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
+                            deploymentNoHealthCheckDetail(runtime))
+                          : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime))}
                       />
                     </ItemGroup>
                   ) : null}
@@ -1545,6 +1545,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 >
                   <EnvironmentServiceRows
                     services={services}
+                    neverStarted={failedFirstContent !== null}
                     serverId={props.serverId}
                     environmentId={props.environmentId}
                     // Row operations act on one Machine's live rows; several servers keep the rows as facts.
@@ -2118,6 +2119,7 @@ const styles = StyleSheet.create((theme) => ({
   // The facts strip stands a section apart from the deploy card, on the page's one rhythm (DR4 D7).
   factsGroup: { marginTop: PAGE_LIST_METRICS.sectionGapPx },
   cellQuiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+  cellDanger: { color: theme.colors.state.danger.textForeground },
   serviceByline: { minWidth: 0, maxWidth: '100%', alignSelf: 'stretch' },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
   rowMetaText: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
@@ -2149,8 +2151,9 @@ function deploymentServices(content: DeploymentContentV1): readonly DeploymentSe
  * The same strip while the serving receipt reads: what the Environment read knows, and a quiet "—" in the cells the
  * receipt fills (its services, what is kept), so a phone's two-per-row strip keeps its rows when the receipt answers.
  */
-function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState?: DeploymentReceiptHeaderV1['state']): FactStripFact[] {
-  const facts = overviewFacts(detail, 0, null, latestState);
+function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState: DeploymentReceiptHeaderV1['state'] | undefined,
+  noCheckDetail: string | null): FactStripFact[] {
+  const facts = overviewFacts(detail, 0, null, latestState, noCheckDetail);
   const pending = (key: string, label: string): FactStripFact => ({ key, label, value: '—' });
   return [facts[0]!, pending('services', t('projects.deployments.servicesTitle')), ...facts.slice(1),
     ...(detail.content.retainPreviousDeployments > 0 ? [pending('kept', t('projects.deployments.keptForRollback'))] : [])];
@@ -2158,13 +2161,16 @@ function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState
 
 /** The four headline facts under the serving version (lab `fc-facts`): health, services, rollout, rollback. */
 function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: number, kept: number | null,
-  latestState?: DeploymentReceiptHeaderV1['state']): FactStripFact[] {
+  latestState: DeploymentReceiptHeaderV1['state'] | undefined, noCheckDetail: string | null): FactStripFact[] {
   const health = detail.healthAggregate;
+  // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
+  const unchecked = noCheckDetail !== null && deploymentEnvironmentHealthKind(health) === 'unchecked';
   const facts: FactStripFact[] = [{
     key: 'health',
     testID: 'project-deployments.environment.facts.health',
     label: t('projects.deployments.healthTitle'),
     ...deploymentHealthFact(health, latestState),
+    ...(unchecked ? { detail: noCheckDetail } : {}),
   }];
   if (serviceCount > 0) {
     facts.push({ key: 'services', label: t('projects.deployments.servicesTitle'),
@@ -2722,6 +2728,8 @@ const serviceRowOf = (item: EnvironmentServiceItem) => item.row;
 function EnvironmentServiceRows(
   props: Readonly<{
     services: readonly DeploymentService[];
+    /** The services are a failed first deploy's: one without a live row on its Machine did not start. */
+    neverStarted: boolean;
     serverId: string;
     environmentId: string;
     machineId: string | null;
@@ -2808,26 +2816,53 @@ function EnvironmentServiceRows(
           : <Text variant="meta" style={styles.cellQuiet}>—</Text> },
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
       ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),
-      machineServiceStateField<EnvironmentServiceItem>(serviceRowOf),
+      neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf), props.neverStarted),
     ],
-    action: (item) => (
-      <EnvironmentServiceMenu item={item} serverId={props.serverId} environmentId={props.environmentId} machineId={props.machineId}
-        machineName={props.machineName} place={props.place}
-        onRestart={!bulkRestarting && canRestart(item) ? () => { void restartService(item); } : null}
-        onOpenLogs={props.onOpenLogs} openOnMachine={openOnMachine(item)} />
-    ),
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [bulkRestarting, canRestart, restartService, openOnMachine, props.environmentId, props.machineId, props.machineName, props.onOpenLogs,
-    props.place, props.serverId, theme.colors.text.secondary]);
+  }), [props.neverStarted, theme.colors.text.secondary]);
+  // Each row's one ⋯ (DESIGN-ACCEPT-OWNED-1202 §1 e): its operations join the list's own row menu, beside Select,
+  // instead of a second menu of the row's own.
+  const menuFor = React.useCallback((item: EnvironmentServiceItem): CollectionRowActions => {
+    const { row, service } = item;
+    const generation = row?.generation ?? null;
+    const { machineId } = props;
+    const machine = openOnMachine(item);
+    // The row's admitted exec capability decides, the same fact the Machine service page reads.
+    const command = row !== null && row.capabilities.exec === true && generation !== null && machineId !== null
+      ? { row, generation, machineId } : null;
+    const secondaryActions = [
+      ...(props.onOpenLogs ? [{ id: 'logs', label: t('projects.deployments.overviewStatus.logsTitle') }] : []),
+      ...(!bulkRestarting && canRestart(item) ? [{ id: 'restart', label: t('machineServices.control.restart') }] : []),
+      ...(command ? [{ id: 'command', label: t('machineServices.control.runCommand') }] : []),
+      ...(machine ? [{ id: 'machine', label: t('projects.deployments.overviewStatus.openOnMachine', { machine: props.machineName }) }] : []),
+    ];
+    if (secondaryActions.length === 0) return NO_SERVICE_ROW_ACTIONS;
+    return { secondaryActions, onSecondaryAction: (id: string) => {
+      if (id === 'logs') props.onOpenLogs?.(service.name);
+      else if (id === 'restart') void restartService(item);
+      else if (id === 'machine') machine?.();
+      else if (id === 'command' && command) void (async () => {
+        const { showServiceCommandSheet } = await import('@/components/machines/services/command/ServiceCommandSheet');
+        showServiceCommandSheet({ serverId: props.serverId, machineId: command.machineId, machineName: props.machineName,
+          serviceName: service.name, place: props.place,
+          target: { kind: 'current', serviceId: command.row.serviceId, expectedGeneration: command.generation } });
+      })();
+    } };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulkRestarting, canRestart, restartService, openOnMachine, props.onOpenLogs, props.machineId, props.machineName, props.serverId,
+    props.place]);
   return (
     <>
       <CoreCollectionScope>
+        <EnvironmentServiceMenuContext.Provider value={menuFor}>
           <Collection<EnvironmentServiceItem>
             testID="project-deployments.environment.services.table"
             model={model}
             anatomy={anatomy}
+            useRowActions={useEnvironmentServiceRowActions}
+            rowActionsAtRest
             accessibilityLabel={t('projects.deployments.overviewStatus.whatRunsTitle')}
             presentation="list"
             detail="none"
@@ -2854,6 +2889,7 @@ function EnvironmentServiceRows(
                 })();
               }} />}
           />
+        </EnvironmentServiceMenuContext.Provider>
       </CoreCollectionScope>
       {[...feedback].filter(([, result]) => result.state !== 'running').map(([service, { state, code }]) => (
         <SurfaceStateCard
@@ -2875,6 +2911,21 @@ function EnvironmentServiceRows(
 }
 
 const serviceItemKey = (item: EnvironmentServiceItem) => item.service.name;
+
+/** The rows' menu, read by each row's one stable hook (Collection calls `useRowActions` inside the row). */
+const EnvironmentServiceMenuContext = React.createContext<((item: EnvironmentServiceItem) => CollectionRowActions) | null>(null);
+const NO_SERVICE_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+function useEnvironmentServiceRowActions(item: EnvironmentServiceItem): CollectionRowActions {
+  const menuFor = React.useContext(EnvironmentServiceMenuContext);
+  return React.useMemo(() => menuFor?.(item) ?? NO_SERVICE_ROW_ACTIONS, [menuFor, item]);
+}
+
+/** The service owner's State; a failed first deploy's service with no row on its Machine says it did not start. */
+function neverStartedStateField(field: CollectionField<EnvironmentServiceItem>, neverStarted: boolean): CollectionField<EnvironmentServiceItem> {
+  if (!neverStarted) return field;
+  return { ...field, render: (item) => item.row ? field.render(item)
+    : <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text> };
+}
 
 /** A service's declared Domains and volume mounts; Environment-level edges stay on their own cards. */
 function serviceConnections(connections: readonly DeploymentConnection[], service: string): Pick<EnvironmentServiceItem, 'serves' | 'stores'> {
@@ -2899,77 +2950,4 @@ function EnvironmentServiceByline(props: Readonly<{ item: EnvironmentServiceItem
         variant="meta" style={styles.cellQuiet} numberOfLines={1}>{connections}</Text> : null}
     </View>
   );
-}
-
-function EnvironmentServiceMenu(
-  props: Readonly<{
-    item: EnvironmentServiceItem;
-    serverId: string;
-    environmentId: string;
-    machineId: string | null;
-    machineName: string;
-    place: string;
-    onRestart: (() => void) | null;
-    onOpenLogs: ((service: string) => void) | null;
-    openOnMachine: (() => void) | null;
-  }>,
-) {
-  const { theme } = useUnistyles();
-  const [open, setOpen] = React.useState(false);
-  const { machineId } = props;
-  const { row, service } = props.item;
-  const generation = row?.generation ?? null;
-  const pressRestart = props.onRestart;
-  // The row's admitted exec capability decides, the same fact the Machine service page reads.
-  const runCommand = row?.capabilities.exec === true && generation && machineId ? async () => {
-    const { showServiceCommandSheet } = await import('@/components/machines/services/command/ServiceCommandSheet');
-    showServiceCommandSheet({
-      serverId: props.serverId, machineId, machineName: props.machineName, serviceName: service.name, place: props.place,
-      target: { kind: 'current', serviceId: row.serviceId, expectedGeneration: generation },
-    });
-  } : null;
-  const openOnMachine = props.openOnMachine;
-  const openLogs = props.onOpenLogs ? () => props.onOpenLogs?.(service.name) : null;
-  const items = React.useMemo((): readonly DropdownMenuItem[] => {
-    const icon = (name: 'arrow-clockwise' | 'terminal' | 'hard-drives' | 'list') =>
-      <Icon name={name} size={16} color={theme.colors.text.secondary} />;
-    return [
-      ...(openLogs ? [{ id: 'logs', testID: `project-deployments.environment.services.${service.name}.logs`,
-        title: t('projects.deployments.overviewStatus.logsTitle'), icon: icon('list') }] : []),
-      ...(pressRestart ? [{ id: 'restart', testID: `project-deployments.environment.services.${service.name}.restart`,
-        title: t('machineServices.control.restart'), icon: icon('arrow-clockwise') }] : []),
-      ...(runCommand ? [{ id: 'command', testID: `project-deployments.environment.services.${service.name}.command`,
-        title: t('machineServices.control.runCommand'), subtitle: t('machineServices.control.runCommandDetail'), icon: icon('terminal') }] : []),
-      ...(openOnMachine ? [{ id: 'machine', testID: `project-deployments.environment.services.${service.name}.machine`,
-        title: t('projects.deployments.overviewStatus.openOnMachine', { machine: props.machineName }),
-        subtitle: t('projects.deployments.overviewStatus.openOnMachineDetail'), icon: icon('hard-drives') }] : []),
-    ];
-    // The menu's rows follow which operations exist, not the callbacks' identities.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [Boolean(openLogs), Boolean(pressRestart), Boolean(runCommand), Boolean(openOnMachine), props.machineName, service.name, theme.colors.text.secondary]);
-  return items.length > 0 ? (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={t('common.more')}
-      onSelect={(id) => {
-        if (id === 'logs') openLogs?.();
-        else if (id === 'restart') pressRestart?.();
-        else if (id === 'command') runCommand?.();
-        else if (id === 'machine') openOnMachine?.();
-      }}
-      trigger={({ toggle }) => (
-        <IconButton
-          testID={`project-deployments.environment.services.${service.name}.menu`}
-          iconName="dots-three"
-          variant="plain"
-          accessibilityLabel={t('common.more')}
-          onPress={toggle}
-        />
-      )}
-    />
-  ) : null;
 }

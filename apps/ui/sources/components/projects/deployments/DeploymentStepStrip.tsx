@@ -144,7 +144,7 @@ function DeploymentStepTracks(
             <View style={[styles.bar, { backgroundColor: fill }]} />
             <View style={styles.trackLabel}>
               <WorkStatusGlyph status={status} testIDSuffix={`deployment-strip-${step.id}`} />
-              <Text numberOfLines={2} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
+              <Text numberOfLines={3} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
                 {step.label}
               </Text>
               {!props.narrow && step.durationMs !== undefined ? (
@@ -171,7 +171,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border.default,
   },
   // Equal tracks across the card's width (lab siaR3 `r3-strip`): the bar on top, the step's name and time beneath.
-  // A name never truncates (DESIGN-ACCEPT-OWNED-1202 §1 c): it wraps to two lines, and a track keeps the width a
+  // A name never truncates (DESIGN-ACCEPT-OWNED-1202 §1 c): it wraps (three lines at most), and a track keeps the width a
   // two-word name needs, so six steps on a phone sit as two rows of three instead of "Ac… Cr… St…".
   tracksBlock: {
     gap: theme.space.s8,

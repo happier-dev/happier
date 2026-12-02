@@ -135,6 +135,19 @@ function answerAction(
 }
 
 /** The daemon's Resource wire for one services snapshot; the production Resource store owns demand. */
+type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
+type RowMenu = Readonly<{ secondaryActions: readonly Readonly<{ id: string }>[]; onSecondaryAction: (id: string) => void }>;
+/** A service row's one ⋯ menu: the list row's own, its operations beside Select (DESIGN-ACCEPT-OWNED-1202 §1 e). */
+function serviceRowMenu(screen: RenderedScreen, service: string): RowMenu | null {
+  const node = screen.findAll((candidate) => candidate.props.testID === `project-deployments.environment.services.${service}`
+    && Array.isArray(candidate.props.secondaryActions))[0];
+  return node ? node.props as RowMenu : null;
+}
+async function pressServiceRowAction(screen: RenderedScreen, service: string, id: string) {
+  await waitForHomeGovernance(() => expect(serviceRowMenu(screen, service)?.secondaryActions.map(action => action.id)).toContain(id));
+  await act(async () => serviceRowMenu(screen, service)!.onSecondaryAction(id));
+}
+
 function answerServices(value: unknown, forInput?: (input: unknown) => unknown) {
   const bytes = Buffer.from(JSON.stringify(value));
   const content = {
@@ -293,7 +306,9 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       onOpenReceipt={() => {}} lifetime={lifetime} restart={createDeploymentActions(lifetime, 'source-app').restart} /></ModalProvider>);
     try {
       const { Collection } = await import('@happier-dev/plugin-ui');
-      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.services.app.menu')).not.toBeNull());
+      await waitForHomeGovernance(() => expect(serviceRowMenu(screen, 'app')).not.toBeNull());
+      // One ⋯ per row: no second menu of the row's own beside the list's.
+      expect(screen.findByTestId('project-deployments.environment.services.app.menu')).toBeNull();
       const collection = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table')!;
       const store = collection.props.selection?.multiple?.store;
       expect(store, 'Services opts into shared selection').toBeDefined();
@@ -412,22 +427,8 @@ describe('Environment service row ⋯ (P1 §3)', () => {
         restart={createDeploymentActions(lifetime, 'source-app').restart}
       /></ModalProvider>,
     );
-    const menu = `project-deployments.environment.services.${service}.menu`;
     try {
-      await waitForHomeGovernance(() =>
-        expect(screen.findByTestId(menu)).not.toBeNull(),
-      );
-      await screen.pressByTestIdAsync(menu);
-      await waitForHomeGovernance(() =>
-        expect(
-          screen.findByTestId(
-            `project-deployments.environment.services.${service}.restart`,
-          ),
-        ).not.toBeNull(),
-      );
-      await screen.pressByTestIdAsync(
-        `project-deployments.environment.services.${service}.restart`,
-      );
+      await pressServiceRowAction(screen, service, 'restart');
       const restartCalls = () => [...restarts, ...machineTransport.rpc.mock.calls.map(([call]) => call)
         .filter(call => JSON.stringify(call).includes('deployments.restart'))];
       await waitForHomeGovernance(() => expect(restartCalls(), screen.getTextContent()).toHaveLength(1));
@@ -436,17 +437,7 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       for (const operand of [detail.environment.id, serving.deployment.id, String(detail.environment.runtimeTargetLinkId),
         machineId, 'installation-a', row.deployment!.service.serviceId, 'generation-7']) expect(sent).toContain(operand);
 
-      await screen.pressByTestIdAsync(menu);
-      await waitForHomeGovernance(() =>
-        expect(
-          screen.findByTestId(
-            `project-deployments.environment.services.${service}.command`,
-          ),
-        ).not.toBeNull(),
-      );
-      await screen.pressByTestIdAsync(
-        `project-deployments.environment.services.${service}.command`,
-      );
+      await pressServiceRowAction(screen, service, 'command');
       // The shared sheet, at the generation the row shows: one press runs machines.services.exec there.
       await waitForHomeGovernance(() =>
         expect(screen.findByTestId('service-command.input')).not.toBeNull(),
@@ -540,12 +531,8 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
       serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
       onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
-    const menu = `project-deployments.environment.services.${service}.menu`;
     try {
-      await waitForHomeGovernance(() => expect(screen.findByTestId(menu)).not.toBeNull());
-      await screen.pressByTestIdAsync(menu);
-      await waitForHomeGovernance(() => expect(screen.findByTestId(`project-deployments.environment.services.${service}.logs`)).not.toBeNull());
-      await screen.pressByTestIdAsync(`project-deployments.environment.services.${service}.logs`);
+      await pressServiceRowAction(screen, service, 'logs');
       await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.runtime')).not.toBeNull());
       expect(screen.findByTestId('environment-logs.empty')).toBeNull();
     } finally { await act(async () => { controller.retire(); }); }
@@ -568,14 +555,10 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
       serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
       onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
-    const menu = `project-deployments.environment.services.${service}.menu`;
     try {
       // Nothing reads or renders logs until the companion is open.
       expect(screen.findByTestId('environment-logs.runtime')).toBeNull();
-      await waitForHomeGovernance(() => expect(screen.findByTestId(menu)).not.toBeNull());
-      await screen.pressByTestIdAsync(menu);
-      await waitForHomeGovernance(() => expect(screen.findByTestId(`project-deployments.environment.services.${service}.logs`)).not.toBeNull());
-      await screen.pressByTestIdAsync(`project-deployments.environment.services.${service}.logs`);
+      await pressServiceRowAction(screen, service, 'logs');
       // The row's service opens on Runtime.
       await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.runtime')).not.toBeNull());
       await screen.pressByTestIdAsync('environment-logs.view:build');

@@ -2904,7 +2904,7 @@ describe('Project deployments page', () => {
       } finally { controller.retire(); }
     });
 
-    it('stays on the failure and its recovery when the first deploy fails', async () => {
+    it('stays on the failure and its recovery when the first deploy fails, with what it tried to run', async () => {
       const base = environmentDetailForHome();
       const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(link => ({
         ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
@@ -2921,8 +2921,12 @@ describe('Project deployments page', () => {
         expect(screen.findByTestId('project-deployments.environment.attention.latestFailed')).toBeNull();
         expect(screen.findByTestId('project-deployments.environment.run.receipt')).not.toBeNull();
         expect(await openButton(screen)).toBeUndefined();
-        // Nothing has ever served, so no serving facts will arrive: no strip of placeholder dashes under the failure.
-        expect(screen.findByTestId('project-deployments.environment.facts')).toBeNull();
+        // Nothing has ever served, but the failed deploy ran: its receipt keeps the facts and What runs under the card,
+        // naming the service that did not start (lab siaR3 q8c, DESIGN-ACCEPT-OWNED-1202 §1 b).
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.facts')).not.toBeNull());
+        expect(screen.findByTestId('project-deployments.environment.services')).not.toBeNull();
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.serviceDidntStart'));
       } finally { controller.retire(); }
     });
   });
@@ -4613,7 +4617,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it('keeps the Health fact when the serving version also has a health notice', async () => {
+  it('says a missing health check in the Health fact, with where to add one, and no banner above the deploy card', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
     const serving = createDeploymentReceiptDetailV1({
@@ -4628,8 +4632,12 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } }, receipt: serving });
     const screen = await render(controller, detail);
     try {
-      await waitForContent(screen, 'project-deployments.environment.serving.notice.running_unverified');
-      expect(screen.findByTestId('project-deployments.environment.facts.health')).not.toBeNull();
+      await waitForContent(screen, 'project-deployments.environment.facts.health');
+      expect(screen.findByTestId('project-deployments.environment.serving.notice.running_unverified')).toBeNull();
+      const { t } = await import('@/text');
+      const health = screen.getTextContent();
+      expect(health).toContain(t('projects.deployments.review.noHealthCheck'));
+      expect(health).toContain(t('projects.deployments.overviewStatus.noHealthCheckDetail'));
     } finally { await screen.unmount(); controller.retire(); }
   });
 

@@ -225,6 +225,44 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
   }
 });
 
+// DESIGN-ACCEPT-OWNED-1202 §1 (a): a running deploy's step log may not be readable yet; the card's band says the deploy
+// is at work, not a rose "Couldn't read logs" for the whole run. Once the deploy settles, a failed read is said.
+it('keeps a running band at work while its log cannot be read yet, and says the failure once the deploy settles', async () => {
+  const { DeploymentLogBand } = await import('./DeploymentStepLogs');
+  const serverId = await homes.addHome({ name: 'Band unread', serverUrl: 'https://deploy-band-unread.test',
+    accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const machine = createMachineFixture({ id: 'band-machine', installationId: 'band-installation',
+    active: true, activeAt: Date.now(), storageMode: 'plain' });
+  const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+  receipt.content.machines = [machine.id];
+  receipt.content.steps = [];
+  const reference = { kind: 'build' as const, ref: 'pull', environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
+  const facts = projectDeploymentReceiptFactsV1(receipt);
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
+    ...input, ok: false, error: 'deployment_log_unavailable' }) as never);
+  const renderBand = (running: boolean) => <DeploymentLogBand testID="band" serverId={serverId} running={running}
+    facts={{ ...facts, placement: 'machine', steps: [{ id: 'pull', label: 'Acquire images', state: running ? 'running' : 'failed',
+      logs: [], stageLogs: [{ ref: 'pull', range: { start: 0, end: null }, reference }] }] }}
+    readLogs={readLogs} lines={6} active />;
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+    screen = await renderScreen(renderBand(true));
+    await vi.waitFor(() => expect(readLogs).toHaveBeenCalled());
+    await vi.waitFor(() => expect(screen!.findByTestId('band.log.working')).not.toBeNull());
+    expect(screen.findByTestId('band.log.error')).toBeNull();
+    await screen.update(renderBand(false));
+    await vi.waitFor(() => expect(screen!.findByTestId('band.log.error')).not.toBeNull());
+    expect(screen.findByTestId('band.log.working')).toBeNull();
+  } finally {
+    await screen?.unmount();
+    account.dispose();
+    await homes.reset();
+  }
+});
+
 it.each(['already settled', 'following'] as const)('leads a failed Build band with the error that stopped it (%s)', async initial => {
   const { DeploymentLogBand } = await import('./DeploymentStepLogs');
   const serverId = await homes.addHome({ name: 'Band failure', serverUrl: 'https://deploy-band-failure.test',

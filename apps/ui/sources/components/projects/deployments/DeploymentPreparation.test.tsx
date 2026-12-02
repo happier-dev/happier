@@ -158,6 +158,49 @@ describe('deployment preparation entry', () => {
         read: { kind: 'applications' } });
     } finally { await screen.unmount(); account.dispose(); }
   });
+  // DESIGN-ACCEPT-OWNED-1202 §2 Q8: the draft's checkout ref is a new object whenever workspace refs publish; the read is
+  // about that checkout, so it settles once instead of restarting (133 projects.inspect in a minute, "Loading" forever).
+  it('reads a checkout once and settles while its ref object is republished with the same checkout', async () => {
+    const { serverId, account } = await fixture();
+    const { useRecognizedApplications } = await import('./DeploymentPreparation');
+    const { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit');
+    const machine = createPlainMachineRowFixture({ id: 'workspace-machine', accountId: 'owner' });
+    homes.answer(serverId, '/v1/machines', { body: [machine] });
+    homes.answer(serverId, 'GET /v1/machines/workspace-machine', { body: { machine } });
+    const inspected: unknown[] = [];
+    homes.answer(serverId, '/v1/actions/projects.inspect', { select: body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      inspected.push(envelope.input);
+      return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId,
+        execution: { ok: true, result: {
+          definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
+          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
+            rootFiles: { dockerfile: 'present', compose: 'present' }, applications: [] },
+          importCandidates: [] } } }) };
+    } });
+    const statuses: string[] = [];
+    let bump!: () => void;
+    function Reader() {
+      const [tick, setTick] = React.useState(0);
+      bump = () => setTick(value => value + 1);
+      // A fresh object per render, as a republished workspace refs list hands the draft.
+      const workspace = { id: 'checkout', serverId, machineId: 'workspace-machine', rootPath: '/app', label: `App ${tick}`,
+        createdAtMs: 1, source: { sourceId: 'project', revision: 3 } };
+      const { read } = useRecognizedApplications(account.accountLifetime, workspace as never, true);
+      statuses.push(read?.status ?? 'none');
+      return null;
+    }
+    const screen = await renderAccountScreen(<Reader />);
+    try {
+      for (let index = 0; index < 3; index += 1) await act(async () => { bump(); });
+      await waitForTestEvent(screen.subscribe, () => { expect(statuses.at(-1)).toBe('ready'); });
+      for (let index = 0; index < 3; index += 1) await act(async () => { bump(); });
+      expect(statuses.at(-1)).toBe('ready');
+      expect(inspected).toHaveLength(1);
+    } finally { await screen.unmount(); account.dispose(); }
+  });
   it('retains a refused child Session cause through real HTTP preparation and the existing disclosure', async () => {
     const { serverId, account } = await fixture();
     const { DeploymentPreparationEntry } = await import('./DeploymentPreparation');

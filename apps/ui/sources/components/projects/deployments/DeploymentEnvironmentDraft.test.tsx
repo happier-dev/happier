@@ -84,6 +84,9 @@ describe('Environment draft Machine Home', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId(`${draft}.compose`)).not.toBeNull());
         await screen.pressByTestIdAsync(`${draft}.buildStrategy:railpack`);
         expect(screen.findByTestId(`${draft}.compose`)).toBeNull();
+        // A setting opens its field when the person changes it; until then Railpack decides it.
+        await screen.pressByTestIdAsync(`${draft}.railpack.start.change`);
+        await screen.pressByTestIdAsync(`${draft}.railpack.port.change`);
         await act(async () => {
           header().props.titleEditor.onChangeText('App');
           screen.changeTextByTestId(`${draft}.railpack.start`, 'npm run serve');

@@ -1184,6 +1184,7 @@ function RailpackPrepareSpecimen({ state }: Readonly<{ state: string }>) {
     <ItemGroup title={t('projects.deployments.preparation.railpack.buildStrategy')}>
       <Item title="Railpack" mode="info" showChevron={false} />
       <DeploymentRailpackFields value={value} onChange={setValue} testID="project-deployments.draft.railpack"
+        repository="acme/invoices"
         recognized={loading ? { status: 'loading' } : { status: 'ready', facts: { partial,
           applications: [{ file: 'apps/web/package.json', framework: 'next', runtime: { name: 'node', version: '22' },
             port: partial ? null : 3000, build: null, start: null }],

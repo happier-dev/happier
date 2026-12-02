@@ -4,12 +4,15 @@ import { RAILPACK_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/mac
 import { useOpenStoreListing } from '@/components/store/StoreListing';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { describeDetectedApplicationStack } from '@/components/projects/sources/detectedApplicationStack';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 import type { RecognizedRepositoryRead } from './DeploymentPreparationRecognized';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
+import { deploymentActionRefusalRemedy } from './deploymentPresentation';
 
 export const EMPTY_RAILPACK_FIELDS = { root: '', framework: '', start: '', port: '' };
 type DeploymentRailpackFieldValues = typeof EMPTY_RAILPACK_FIELDS;
@@ -52,29 +55,76 @@ export function DeploymentRailpackFields(props: Readonly<{
   onChange: React.Dispatch<React.SetStateAction<DeploymentRailpackFieldValues>>;
   testID: string;
   recognized?: RecognizedRepositoryRead | null;
+  /** The repository the facts come from ("acme/invoices"), for the line that leads them. */
+  repository?: string | null;
   focus?: 'start' | 'port';
   disabled?: boolean;
   invalidField?: DeploymentRailpackInvalidField;
 }>) {
+  // Which fields the person opened to change; a typed value or a refused field stays open.
+  const [opened, setOpened] = React.useState<ReadonlySet<string>>(NO_OPENED);
   const applications = props.recognized?.status === 'ready' ? props.recognized.facts.applications : [];
   const containingFolder = (file: string) => file.split('/').slice(0, -1).join('/') || '.';
   const root = props.value.root.trim().replace(/\/$/u, '');
   const candidates = root ? applications.filter(app => containingFolder(app.file) === root) : applications;
   const app = candidates.length === 1 ? candidates[0] : null;
-  const hints = { root: app ? containingFolder(app.file) : null, framework: app?.framework,
+  const hints = { root: app ? containingFolder(app.file) : null, framework: app?.framework ? describeDetectedApplicationStack({ framework: app.framework, runtime: null }) : null,
     start: app?.start?.target, port: app?.port };
-  const unknown = props.recognized?.status === 'loading' ? t('common.loading') : t('common.unknown');
-  return (props.focus ? [props.focus] : FIELDS).map(key => {
+  const input = (key: (typeof FIELDS)[number], title: string) => <FieldTextInput testID={`${props.testID}.${key}`} accessibilityLabel={title}
+    value={props.value[key]} onChangeText={text => props.onChange(current => ({ ...current, [key]: text }))}
+    editable={!props.disabled} autoFocus={props.focus === key || opened.has(key)} monospace={key !== 'framework'} autoCapitalize="none"
+    autoComplete="off" keyboardType={key === 'port' ? 'number-pad' : 'default'} />;
+  // A recovery asks for its one field directly (Railpack refused without it).
+  if (props.focus) {
+    const key = props.focus;
     const title = t(FIELD_LABELS[key]);
-    const hint = hints[key];
     return <Item key={key} title={title} accessoryLayout="stacked" showChevron={false}
-      subtitle={props.invalidField === key ? t('errors.invalidFormat')
-        : props.recognized === undefined ? undefined : hint == null ? unknown : `${t(`${COPY}.railpack.foundInRepo`)} · ${hint}`}
-      rightElement={<FieldTextInput testID={`${props.testID}.${key}`} accessibilityLabel={title}
-        value={props.value[key]} onChangeText={text => props.onChange(current => ({ ...current, [key]: text }))}
-        editable={!props.disabled} autoFocus={props.focus === key} monospace={key !== 'framework'} autoCapitalize="none"
-        autoComplete="off" keyboardType={key === 'port' ? 'number-pad' : 'default'} />} />;
-  });
+      subtitle={props.invalidField === key ? t('errors.invalidFormat') : undefined} rightElement={input(key, title)} />;
+  }
+  // What the repository's own files show leads (lab siaR3 q8 "What we found"); each setting then says its found value
+  // or that Railpack decides it, and opens a field only when the person changes it.
+  return <>
+    {/* No read (no checkout to inspect yet) says nothing rather than "Loading" that never ends. */}
+    {props.recognized == null ? null : <Item testID={`${props.testID}.found`} mode="info" showChevron={false}
+      title={props.repository ? t(`${COPY}.railpack.whatWeFound`, { repo: props.repository }) : t(`${COPY}.railpack.whatWeFoundHere`)}
+      subtitle={recognizedSummary(props.recognized, app !== null) ?? undefined} subtitleLines={0} />}
+    {FIELDS.map(key => {
+      const title = t(FIELD_LABELS[key]);
+      const hint = hints[key];
+      const open = opened.has(key) || props.value[key] !== '' || props.invalidField === key;
+      // The folder is where the app was found; every other value says which file it came from.
+      const found = hint == null ? null : key === 'root' || !app ? String(hint)
+        : `${hint} · ${t(`${COPY}.railpack.foundIn`, { file: app.file })}`;
+      return <Item key={key} testID={`${props.testID}.${key}.row`} title={title} showChevron={false}
+        {...(open ? { accessoryLayout: 'stacked' as const } : {})}
+        // While the read settles only the line above says so; each row keeps Railpack's answer until a value is found.
+        subtitle={props.invalidField === key ? t('errors.invalidFormat') : found ?? t(`${COPY}.railpack.decidesAtBuild`)}
+        rightElement={open ? input(key, title) : <TextLinkButton testID={`${props.testID}.${key}.change`} size="meta"
+          label={t('common.change')} disabled={props.disabled}
+          onPress={() => setOpened(current => new Set([...current, key]))} />} />;
+    })}
+  </>;
+}
+
+const NO_OPENED: ReadonlySet<string> = new Set();
+
+/**
+ * What the checkout declares beyond the rows below: the container files it already has, or each recognized app when
+ * the rows cannot name one (none, or several to choose between by folder). Null when the rows say it all.
+ */
+function recognizedSummary(read: RecognizedRepositoryRead, rowsNameTheApp: boolean): string | null {
+  if (read.status === 'loading') return t('common.loading');
+  if (read.status === 'failed') return deploymentActionRefusalRemedy(read.code);
+  const { applications, rootFiles } = read.facts;
+  const containerFiles = [
+    ...(rootFiles?.dockerfile === 'present' ? ['Dockerfile'] : []),
+    ...(rootFiles?.compose === 'present' ? [t('projects.deployments.compose')] : []),
+  ];
+  const apps = rowsNameTheApp ? [] : applications.map(app => [describeDetectedApplicationStack(app), app.file,
+    app.port === null ? null : t(`${COPY}.listensOn`, { port: app.port })].filter(Boolean).join(' · '));
+  const facts = [...apps, ...containerFiles];
+  if (applications.length === 0) return [...containerFiles, t(`${COPY}.railpack.nothingRecognized`)].join(' · ');
+  return facts.length > 0 ? facts.join(' · ') : null;
 }
 
 /** Opens the pinned listing on the selected builder. Store owns support, setup plan, apply and progress. */

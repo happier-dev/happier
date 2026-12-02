@@ -140,7 +140,7 @@ export function DeploymentLogBand(
     <View testID={props.testID} style={[styles.band, props.style]}>
       {/* With steps, the running step's track says it is at work; a deploy that records none says it on its log. */}
       <StepLogBody testID={props.testID} logs={logs} machineName={null} offlineLogMachine={null} tail={props.lines}
-        working={props.running && facts.steps.length === 0} />
+        working={props.running && facts.steps.length === 0} running={props.running} />
     </View>
   );
 }
@@ -475,9 +475,15 @@ function StepLogBody(
     tail?: number;
     /** The band's deploy is still running: its last row says so, in the place of one log line. */
     working?: boolean;
+    /** The band's deploy has not settled: its log may not be readable yet, and its follow may lag a step behind. */
+    running?: boolean;
   }>,
 ) {
   const { logs, machineName } = props;
+  // A running deploy's band says it is at work rather than an unread or lagging log (DESIGN-ACCEPT-OWNED-1202 §1 a): the
+  // step strip above it already shows where the deploy is, and the receipt keeps the whole log with its freshness. Once
+  // the deploy settles, the band reads its final tail and a failure to read it is said.
+  const bandRunning = props.tail !== undefined && props.running === true;
   const id = `${props.testID}.log`;
   const projection = logs.projection;
   const retry = {
@@ -517,6 +523,8 @@ function StepLogBody(
     if (props.offlineLogMachine !== null) {
       state = <SurfaceStateCard testID={`${id}.offline`} kind="unavailable" size="line"
         title={t('machineServices.logs.needMachineOnline', { machine: props.offlineLogMachine })} />;
+    } else if (first.kind === 'failed' && bandRunning) {
+      state = <BandWorkingLine testID={id} />;
     } else if (first.kind === 'failed') {
       state = ADMISSION_CODES.has(first.error.code) ? (
         <SurfaceStateCard
@@ -562,13 +570,15 @@ function StepLogBody(
     }
     return <View style={props.tail !== undefined ? styles.bandBody : styles.body}>{state}</View>;
   }
+  // A lagging follow under a running deploy takes the band's working row, as a deploy that records no steps does.
+  const working = props.working === true || bandRunning && logs.stale;
   // The card's band only ever holds the newest lines: saying earlier ones are missing would be noise there.
   const truncated = props.tail === undefined && projection?.kind === 'index' && projection.truncated;
   return (
     <View style={props.tail !== undefined ? styles.bandBody : styles.body} testID={id}>
       {projection?.kind === 'sourceChanged' ? (
         <SourceChanged testID={id} onReadAgain={logs.readAgain} />
-      ) : logs.stale ? (
+      ) : logs.stale && !bandRunning ? (
         <SurfaceFreshnessLine
           testID={`${id}.stale`}
           asOf={logs.first.kind === 'read' ? logs.first.readAt : null}
@@ -591,7 +601,7 @@ function StepLogBody(
           {t('machineServices.logs.truncated')}
         </Text>
       ) : null}
-      {isNativeLogBlank(viewer.lines) ? (props.working ? null : (
+      {isNativeLogBlank(viewer.lines) ? (working ? null : (
         <SurfaceStateCard
           testID={`${id}.empty`}
           kind="empty"
@@ -605,10 +615,10 @@ function StepLogBody(
           getLineRanges={viewer.getLineRanges}
           revealedLine={viewer.viewState?.revealedLine ?? null}
           navigation={logs.navigation}
-          {...(props.tail !== undefined ? { tail: props.working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !props.working } : {})}
+          {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working } : {})}
         />
       )}
-      {props.working ? <BandWorkingLine testID={id} /> : null}
+      {working ? <BandWorkingLine testID={id} /> : null}
     </View>
   );
 }

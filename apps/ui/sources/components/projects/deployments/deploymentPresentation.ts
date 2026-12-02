@@ -418,13 +418,15 @@ export function deploymentEnvironmentHealthKind(
     && isDeploymentServiceRunningWithoutCheckV1(evidence.status, evidence.reason)) ? 'unchecked' : 'unknown';
 }
 
-export function deploymentEnvironmentVerificationLabel(
+/**
+ * Where a missing health check is added, under the Health fact that says it is missing: a Compose service on its own
+ * Machine names its Compose file; a platform's check is the platform's own, so nothing is added there.
+ */
+export function deploymentNoHealthCheckDetail(
   runtime: Pick<NonNullable<DeploymentEnvironmentReadDetailV1['runtimeTargetLink']>, 'source' | 'targetKind'> | null | undefined,
-): string {
-  if (runtime?.source.kind === 'host' && runtime.targetKind === 'ownServer') {
-    return t('projects.deployments.overviewStatus.addComposeHealthCheck');
-  }
-  return deploymentStateLabel('running_unverified');
+): string | null {
+  return runtime?.source.kind === 'host' && runtime.targetKind === 'ownServer'
+    ? t('projects.deployments.overviewStatus.noHealthCheckDetail') : null;
 }
 
 /**
@@ -560,7 +562,7 @@ export function deploymentEnvironmentHealthPresentation(
  */
 export const DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER = [
   'machineOffline', 'machineReinstalled', 'noTarget', 'controllerPaused', 'actionRefused', 'latestFailed', 'latestUnknown', 'approvalWaiting', 'deploying',
-  'maintenance', 'unhealthy', 'secretWithdrawn', 'runningUnverified', 'catalogUpdate',
+  'maintenance', 'unhealthy', 'secretWithdrawn', 'catalogUpdate',
 ] as const;
 export type DeploymentEnvironmentAttentionKind = (typeof DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER)[number];
 export type DeploymentEnvironmentAttention =
@@ -608,7 +610,8 @@ export function deploymentEnvironmentAttention(facts: DeploymentEnvironmentAtten
   if (facts.maintenance) return { kind: 'maintenance' };
   const health = deploymentEnvironmentHealthKind(facts.health);
   if (health === 'down' || health === 'degraded') return { kind: 'unhealthy' };
-  if (health === 'unchecked') return { kind: 'runningUnverified' };
+  // A missing health check is the Health fact's to say, under the deploy card (DESIGN-ACCEPT-OWNED-1202 §1 d, f): as a
+  // banner it led the page above the deploy and vanished while a deploy ran, moving the page twice.
   if (facts.catalogUpdate) return { kind: 'catalogUpdate' };
   return null;
 }

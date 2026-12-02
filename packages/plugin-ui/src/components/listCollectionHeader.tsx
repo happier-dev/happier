@@ -206,9 +206,11 @@ export function ListCollectionHeader(props: Readonly<{
   const mode = props.selectionMode;
   if (!props.search && !mode && !props.children) return null;
   // One row: the field takes the width, the selection control ends it. Never a row of its own for one button.
+  // Without a search, the control still ends the row, where it does beside a field, instead of a lone button
+  // centred above the list (DESIGN-ACCEPT-OWNED-1202 §1 e: a stray centred "Select" over What runs).
   const lead = props.search && mode
     ? <Row gap="small" align="center"><View style={searchFillStyle}>{props.search}</View>{mode}</Row>
-    : props.search ?? mode;
+    : props.search ?? (mode ? <Row justify="flex-end">{mode}</Row> : null);
   const controls = props.children ? <Stack gap="small">{lead}{props.children}</Stack> : lead;
   return props.leadingGapPx === undefined ? controls : <View style={{ paddingTop: props.leadingGapPx }}>{controls}</View>;
 }

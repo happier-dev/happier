@@ -225,7 +225,10 @@ describe('Environment attention slot (DEPLOY-COMPOSE R3): one notice, highest pr
         const unchecked = { status: 'unknown' as const, members: [{ machineId: 'machine', roles: ['runtime' as const],
             status: 'unknown' as const, evidence: [{ role: 'runtime' as const, source: 'native' as const,
                 status: 'unknown' as const, reason: 'running_unverified' }] }] };
-        expect(deploymentEnvironmentAttention({ ...calm, catalogUpdate: true, health: unchecked })?.kind).toBe('runningUnverified');
+        // A missing health check is the Health fact's to say, under the deploy card, never a banner leading the page
+        // that a running deploy would hide and bring back (DESIGN-ACCEPT-OWNED-1202 §1 d, f).
+        expect(deploymentEnvironmentAttention({ ...calm, catalogUpdate: true, health: unchecked })?.kind).toBe('catalogUpdate');
+        expect(deploymentEnvironmentAttention({ ...calm, health: unchecked })).toBeNull();
     });
 
     it('keeps a serving receipt quiet until health settles, including during replacement', () => {
@@ -249,7 +252,7 @@ describe('Environment attention slot (DEPLOY-COMPOSE R3): one notice, highest pr
 
     it('row-level notices below the shown one stay visible in their rows; higher ones hide them', () => {
         expect(deploymentAttentionLeaves(null, 'secretWithdrawn')).toBe(true);
-        expect(deploymentAttentionLeaves({ kind: 'runningUnverified' }, 'secretWithdrawn')).toBe(true);
+        expect(deploymentAttentionLeaves({ kind: 'catalogUpdate' }, 'secretWithdrawn')).toBe(true);
         expect(deploymentAttentionLeaves({ kind: 'unhealthy' }, 'secretWithdrawn')).toBe(false);
     });
 });
