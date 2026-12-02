@@ -1,5 +1,3 @@
-import type { setTimeout as nodeSetTimeout } from 'node:timers';
-
 export type ServerFeaturesSnapshotRefreshLoop = Readonly<{
   refresh(): Promise<void>;
   stop(): void;
@@ -21,7 +19,7 @@ export function startServerFeaturesSnapshotRefreshLoop(params: Readonly<{
 
   const scheduleNext = () => {
     if (stopped || !params.isTransitionActive()) return;
-    timeout = (setTimeout as typeof nodeSetTimeout)(() => {
+    timeout = setTimeout<[]>(() => {
       timeout = null;
       void refresh();
     }, params.transitionIntervalMs);
