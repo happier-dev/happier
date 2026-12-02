@@ -14,5 +14,5 @@ export const DESIGN_ACTION_IDS = {
     previewPublish: 'preview/publish',
     assetsImport: 'assets/import', fontsAdd: 'fonts/add',
     exportCode: 'export/code', exportTokens: 'export/tokens', importFigma: 'import/figma',
-    extract: 'sources/extract', blend: 'system/blend', attach: 'system/attach',
+    extract: 'sources/extract', systemList: 'system/list', blend: 'system/blend', attach: 'system/attach',
 } as const;

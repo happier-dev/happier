@@ -17,6 +17,7 @@ import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } fr
 import { DESIGN_DETAILS_ID } from './designPage.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
+import { mountDesignHome } from './systems/mountDesignHome.js';
 import { mountProjectDesignPage } from './systems/mountProjectDesignPage.js';
 
 export async function mountDesignPage() {
@@ -43,10 +44,12 @@ export async function mountDesignPage() {
 
     let pending = false;
     let detachEditor: (() => void) | null = null;
+    let detachHome: (() => void) | undefined;
     let importDiagnostics: HTMLElement | undefined;
     const mountedRender = connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal });
     signal.addEventListener('abort', () => {
         detachEditor?.();
+        detachHome?.();
         importDiagnostics?.remove();
     }, { once: true });
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
@@ -149,6 +152,34 @@ export async function mountDesignPage() {
         };
     }
 
+    async function replaceHomeLocation(path: string, backLocation?: string) {
+        const location = await hostApi.replacePageLocation(path, { signal, backLocation });
+        return !signal.aborted && location.subPath === path;
+    }
+
+    function showHome(systemId?: string) {
+        const page = document.createElement('div');
+        page.style.cssText = 'position:fixed;inset:0';
+        selected.before(page);
+        const unmount = mountDesignHome({
+            element: page, executeAction, signal, serverId, systemId,
+            phone: window.innerWidth < 600,
+            mode: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+            onOpenWork: id => open(id, { followLocation: true }),
+            replaceLocation: replaceHomeLocation,
+        });
+        detachHome = () => { unmount(); page.remove(); detachHome = undefined; };
+        status.textContent = '';
+    }
+
+    async function backToHome() {
+        if (!await replaceHomeLocation('')) return;
+        detachEditor?.();
+        detachEditor = null;
+        selected.replaceChildren();
+        showHome();
+    }
+
     async function open(artifactId: string, { followLocation = false, revision, frameId, diagnostics = [] }: Readonly<{
         followLocation?: boolean;
         revision?: ArtifactRevisionV1;
@@ -163,9 +194,10 @@ export async function mountDesignPage() {
         try {
             basis = await readWork(artifactId, revision, { signal: readSignal });
             if (readSignal.aborted) return;
-            if (followLocation && target.kind === 'project') {
-                await hostApi.replacePageLocation(`work/${encodeURIComponent(artifactId)}`, { signal: readSignal, backLocation: '' });
-                if (readSignal.aborted) return;
+            if (followLocation && (target.kind === 'project' || target.kind === 'app')) {
+                const path = `work/${encodeURIComponent(artifactId)}`;
+                const location = await hostApi.replacePageLocation(path, { signal: readSignal, backLocation: '' });
+                if (readSignal.aborted || (target.kind === 'app' && location.subPath !== path)) return;
             }
         } catch (error) {
             if (readSignal.aborted) return;
@@ -181,6 +213,7 @@ export async function mountDesignPage() {
             return opened();
         }
         // The canvas editor owns the opened Work from here: Studio on a Project page, Details in a Session, touch on a phone.
+        detachHome?.();
         detachEditor?.();
         importDiagnostics?.remove();
         importDiagnostics = undefined;
@@ -202,7 +235,10 @@ export async function mountDesignPage() {
                     openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
                 } : {}),
             }),
-            ...(frameId ? { editorOptions: focusFrame(opened(), frameId) } : {}),
+            editorOptions: {
+                ...(frameId ? focusFrame(opened(), frameId) : {}),
+                ...(target.kind === 'app' ? { onBack: () => { void backToHome().catch(unavailable); } } : {}),
+            },
             // The pushed room for this work; a host without presence simply shows nobody.
             ...(typeof hostApi.watchPresence === 'function' && !frozen ? {
                 watchPresence: (location: { kind: 'artifact'; artifactId: string }, listener: Parameters<typeof hostApi.watchPresence>[1], watchOptions: { signal: AbortSignal }) =>
@@ -372,6 +408,9 @@ export async function mountDesignPage() {
         const revision = launch?.revision === undefined ? undefined : ArtifactRevisionV1Schema.parse(launch.revision);
         const frameId = typeof launch?.frameId === 'string' ? launch.frameId : undefined;
         await open(artifactId, { followLocation: true, revision, frameId });
+    } else if (target.kind === 'app') {
+        const routedSystem = /^system\/([^/]+)$/u.exec(subPath ?? '')?.[1];
+        showHome(routedSystem ? decodeURIComponent(routedSystem) : undefined);
     } else if (target.kind === 'project') {
         // The Project's Design tab: design system, breakpoints, works; it opens a work through `open` above.
         const page = document.createElement('div');

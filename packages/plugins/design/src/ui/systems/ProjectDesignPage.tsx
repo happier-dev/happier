@@ -26,7 +26,7 @@ import {
 } from './DesignSystemCreate.js';
 import { ProjectDesignTab, type ProjectDesignSkillRow, type ProjectDesignSystemCard, type ProjectDesignWorkRow } from './ProjectDesignTab.js';
 import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
-import { designMarkdownSections, resolveBreakpointView, type DesignReference, type DesignSourceKind } from './designSystemsModel.js';
+import { designMarkdownSections, resolveBreakpointView, savedDesignSystemOutcome, type DesignReference } from './designSystemsModel.js';
 
 export type ProjectDesignView =
     | Readonly<{ kind: 'tab' }>
@@ -57,22 +57,6 @@ export type ProjectDesignPageProps = Readonly<{
 }>;
 
 type Preferences = Readonly<{ breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean }>;
-
-function sourceKindOf(locator: string): DesignSourceKind {
-    if (locator.startsWith('workspace:') || locator.startsWith('session:')) return 'repo';
-    if (locator.startsWith('computer:')) return 'window';
-    if (locator.startsWith('session-media:')) return 'screenshot';
-    if (/^https?:/u.test(locator)) return 'website';
-    return 'registry';
-}
-
-function sourceName(locator: string, projectName: string) {
-    const kind = sourceKindOf(locator);
-    if (kind === 'repo') return projectName;
-    if (kind === 'website') { try { return new URL(locator).host; } catch { return locator; } }
-    if (kind === 'registry') return locator.split('#')[1]?.split('/').filter(Boolean).at(-1) ?? locator;
-    return kind === 'window' ? 'App window' : 'Screenshots';
-}
 
 export function dateLabel(epochMs: number | undefined, now = Date.now()) {
     if (!epochMs) return '';
@@ -147,10 +131,11 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
     const presentSavedSystem = useCallback((current: ProjectSourceV1, attachment: ProjectDesignSystemAttachmentV1,
         title: string, parsed: DesignSystemV1, updatedAt?: number) => {
         const tokens = new Set(parsed.tokenModes.flatMap(mode => Object.keys(mode.tokens)));
+        const outcome = savedDesignSystemOutcome(parsed, projectName);
         const card: ProjectDesignSystemCard = {
             title,
             tokenModes: parsed.tokenModes,
-            sources: parsed.provenance.map(entry => ({ kind: sourceKindOf(entry.source), name: sourceName(entry.source, projectName) })),
+            sources: outcome.references.map(({ kind, name }) => ({ kind, name })),
             sectionCount: designMarkdownSections(parsed.designMarkdown).length,
             tokenCount: tokens.size,
             faces: faceOf(parsed.tokenModes),
@@ -159,8 +144,7 @@ export function ProjectDesignPage(props: ProjectDesignPageProps) {
         };
         setSystem({ state: 'ready', card });
         // A saved system previews as it is: its references, no plan to swap (the evidence stays with the run).
-        setSavedOutcome({ result: { choices: {}, system: parsed, designMarkdown: parsed.designMarkdown }, evidence: [], evidenceOf: {},
-            references: card.sources.map((item, index) => ({ id: `saved-${index}`, kind: item.kind, name: item.name, detail: item.name })) });
+        setSavedOutcome(outcome);
     }, [projectName]);
 
     const loadSystem = useCallback(async (current: ProjectSourceV1 | undefined) => {

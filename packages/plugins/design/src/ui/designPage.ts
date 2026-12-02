@@ -1,6 +1,7 @@
 import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
 
 export const DESIGN_PAGE_ID = 'project-design';
+export const DESIGN_HOME_ID = 'design-home';
 export const DESIGN_DETAILS_ID = 'session-design';
 export const DESIGN_PANEL_CARD_ID = 'panel-card';
 export const DESIGN_PAGE_RENDERER = 'design-page';
@@ -19,4 +20,6 @@ export const designPlacements = [
                 properties: { serverId: { type: 'string', minLength: 1 }, sessionId: { type: 'string', minLength: 1 } } },
             artifactId: { type: 'string', minLength: 1 }, panelRunId: { type: 'string', minLength: 1 },
         } }, sessionInputPath: 'session' },
+    { id: DESIGN_HOME_ID, title: 'Design', icon: 'edit',
+        container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER },
 ] satisfies PluginUiViewV2Input[];

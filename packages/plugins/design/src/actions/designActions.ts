@@ -357,6 +357,11 @@ export const designActions = {
         }, { signal: context.signal }));
         return { ...result, items: result.items.filter(item => projectKey === undefined || item.header.projectKey === projectKey) };
     }),
+    [ids.systemList]: action(ids.systemList, 'List Design systems', z.strictObject({
+        cursor: z.optional(designId),
+    }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
+        kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
+    }, { signal: context.signal }))),
     [ids.create]: action(ids.create, 'Create Design work', z.strictObject({
         title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId),
         work: DesignWorkV1Schema.optional(),

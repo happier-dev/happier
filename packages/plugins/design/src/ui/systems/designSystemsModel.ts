@@ -6,8 +6,9 @@
  */
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/protocol/account/settings/themeColor';
 
-import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ASPECTS, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import type { DesignBlendOutcome } from './DesignSystemCreate.js';
 
 /* ───────── references: what is attached before anything is read ───────── */
 
@@ -28,6 +29,33 @@ export type DesignReference = Readonly<{
     /** A local picture of the reference. */
     previewUrl?: string;
 }>;
+
+function sourceKindOf(locator: string): DesignSourceKind {
+    if (locator.startsWith('workspace:') || locator.startsWith('session:')) return 'repo';
+    if (locator.startsWith('computer:')) return 'window';
+    if (locator.startsWith('session-media:')) return 'screenshot';
+    if (/^https?:/u.test(locator)) return 'website';
+    return 'registry';
+}
+
+function sourceName(locator: string, kind: DesignSourceKind, projectName: string) {
+    if (kind === 'repo') return projectName;
+    if (kind === 'website') { try { return new URL(locator).host; } catch { return locator; } }
+    if (kind === 'registry') return locator.split('#')[1]?.split('/').filter(Boolean).at(-1) ?? locator;
+    return kind === 'window' ? 'App window' : 'Screenshots';
+}
+
+export function savedDesignSystemOutcome(system: DesignSystemV1, projectName = 'Project files'): DesignBlendOutcome {
+    return {
+        result: { choices: {}, system, designMarkdown: system.designMarkdown },
+        evidence: [], evidenceOf: {},
+        references: system.provenance.map(({ source }, index) => {
+            const kind = sourceKindOf(source);
+            const name = sourceName(source, kind, projectName);
+            return { id: `saved-${index}`, kind, name, detail: name };
+        }),
+    };
+}
 
 let referenceSequence = 0;
 function referenceId(kind: DesignSourceKind) {

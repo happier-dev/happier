@@ -44,6 +44,59 @@ const {
   resolveBundledPluginUiArtifactsRetainedRoots,
 } = await import('./generateBundledPluginUiArtifacts.mjs');
 
+test('Cold Home discovers Design in More without loading its Actions or guest JavaScript', async t => {
+  const { designPlacements } = await import('../../../packages/plugins/design/src/ui/designPage.ts');
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
+  const manifestPath = join(fixture.repoRoot, 'packages/plugins/fixture/.happier-plugin/plugin.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  manifest.id = 'happier.design';
+  manifest.displayName = 'Design';
+  manifest.contributes.ui = {
+    renderers: [{ id: 'fixture', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'design-page' } }],
+    views: designPlacements.map(view => ({ ...view, renderer: 'fixture' })),
+  };
+  manifest.contributes.actions = [{ id: 'work/list', title: 'List Design work', scopes: ['global'], surfaces: ['ui'],
+    placementBindings: [], dangerLevel: 'safe', inputSchema: { type: 'object' },
+    execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } }];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+
+  const entry = 'hosted-web/design-page/index.html';
+  const guest = 'hosted-web/design-page/assets/app.js';
+  const files = [{ relativePath: entry, bytes: Buffer.from('<script src="./assets/app.js"></script>') },
+    { relativePath: guest, bytes: Buffer.from('throw new Error("Design guest ran at Home")') }];
+  for (const { relativePath, bytes } of files) {
+    const path = join(fixture.artifactRoot, relativePath);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  }
+  await writeFile(join(fixture.artifactRoot, 'ui-artifacts.json'), JSON.stringify({ version: 2, entries: [{
+    artifactId: 'design-page', tier: 'hostedWeb', entry, digest: computePluginUiArtifactFileSetSha256DigestV1(files),
+    files: files.map(({ relativePath, bytes }) => ({
+      relativePath, byteSize: bytes.length, digest: computePluginUiArtifactSha256DigestV1(bytes),
+    })), builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+  }] }));
+
+  const { outputPath } = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, publicationMode: 'artifact' });
+  const output = await readFile(outputPath, 'utf8');
+  const inventory = readEmittedPluginUiInventory(output, path => {
+    assert.ok(path.endsWith('.bundle'), path);
+    return path;
+  });
+  const [discovery] = inventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+  const views = Object.values(discovery.entriesById).filter(entry => entry.contributionKind === 'surfacePlacement');
+  const app = views.find(view => view.container === 'appPage' && view.target.kind === 'app');
+  assert.equal(app?.display.title, 'Design');
+  // An app page without a rail/column override is a contextual destination in the shell's More menu.
+  assert.equal(app.display.placement, undefined);
+  for (const id of ['project-design', 'session-design', 'panel-card']) assert.ok(views.some(view => view.descriptorId === id), id);
+  assert.equal(discovery.presentationManifest.contributes.actions.length, 0);
+  assert.equal(discovery.actionPresentations, undefined);
+  assert.equal(discovery.normalizedManifest, undefined);
+  assert.ok(inventory.BUNDLED_PLUGIN_UI_APP_ARTIFACTS[0].files.find(file => file.relativePath === guest).asset.endsWith('.bundle'));
+  assert.equal((await discovery.loadDeclaration()).normalizedManifest.contributes.actions.length, 1);
+});
+
 test('Metro imports every hosted file as opaque bytes at its original guest path', async t => {
   const fixture = await createFixture();
   t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
