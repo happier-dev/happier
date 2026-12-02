@@ -153,6 +153,30 @@
         1880
       ],
       "scene": "Staged invoice edit review"
+    },
+    {
+      "path": "r11/media/databases/connect-app-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL connection to an app"
+    },
+    {
+      "path": "r11/media/databases/backups-destination-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL backup destination"
+    },
+    {
+      "path": "r11/media/databases/backups-schedule-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL backup schedule"
     }
   ]
 }
