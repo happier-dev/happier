@@ -51,6 +51,7 @@ import {
   type MachineSecurityReboot,
 } from './useMachineSecurityReboot';
 import type { useMachineUpdates } from './useMachineUpdates';
+import type { MachineSecurityGradeSays } from './grade/MachineSecurityGradeSummary';
 import {
   useMachineUpdatesReview,
   type MachineUpdatesReview,
@@ -106,6 +107,8 @@ export function MachineSecuritySection(
     shared: boolean;
     updates: MachineUpdatesModel;
     renderGrade?: (fix: MachineSecurityRepairControls) => React.ReactNode;
+    /** What the grade above already says (its offline card, its To fix rows); Updates doesn't say it again. */
+    saidAbove?: MachineSecurityGradeSays;
     onOpenRepair?: (repair: MachineSecurityRepair) => void;
     /** How the Machine is reached and who shares it, placed after administrator power (P-M2 order). */
     reach?: React.ReactNode;
@@ -251,6 +254,7 @@ export function MachineSecuritySection(
         online={props.online}
         controls={controls}
         canManage={props.canManage}
+        saidAbove={props.saidAbove}
         happier={happier}
         store={store}
         serverId={props.serverId}
@@ -277,15 +281,24 @@ export function MachineSecurityView(
     store?: MachineStoreUpdates | null;
     /** The Machine's Home, for naming what its carried review mentions. */
     serverId?: string | null;
+    /** What the grade above already says: its offline card, its To fix updates and restart rows. */
+    saidAbove?: MachineSecurityGradeSays;
   }>,
 ) {
   const { updates, controls } = props;
   const { theme } = useUnistyles();
   const canManage = props.canManage ?? true;
   const machine = props.machineName;
+  const said = props.saidAbove;
   const status = describeUpdatesStatus(updates, machine, props.online, canManage);
   const busy = isMachineUpdateReviewBusy(controls.review);
   const canCheck = props.online === true && !updates.refreshing;
+  // Each fact once: waiting security updates and a needed restart the grade lists under To fix (with their own
+  // Review and Restart) leave this section; the offline card's cause is not repeated in its lines.
+  const showStatus = !said?.updates;
+  const showRestart = controls.reboot.kind !== 'idle' || (updates.rebootNeeded === true && !said?.restart);
+  const held = updates.observation?.heldPackages ?? [];
+  const hasRows = showStatus || showRestart || held.length > 0 || Boolean(props.happier) || (props.store?.items.length ?? 0) > 0;
   return (
     <View testID="machine-security">
       <UpdatesFreshness
@@ -293,12 +306,13 @@ export function MachineSecurityView(
         machineName={machine}
         online={props.online}
         canManage={canManage}
+        offlineSaidAbove={said?.offline === true}
       />
-      <ItemGroup
+      {hasRows ? <ItemGroup
         testID="machine-security-updates-group"
         title={t('machineDetailPage.security.updatesTitle')}
         // It tells when to press Install now, so it stands only while there is something to install.
-        description={status.install && canManage && props.online === true ? t('machineDetailPage.security.updatesDescription') : undefined}
+        description={showStatus && status.install && canManage && props.online === true ? t('machineDetailPage.security.updatesDescription') : undefined}
         action={
           updates.stale ? undefined : (
             <TextLinkButton
@@ -313,11 +327,11 @@ export function MachineSecurityView(
           )
         }
       >
-        <Item
+        {showStatus ? <Item
           testID="machine-security-updates"
           title={status.title}
           icon={<Icon name="shield-check" size={ICON_SIZE.xl} color={theme.colors.text.secondary} />}
-          subtitle={status.subtitle}
+          subtitle={said?.offline && props.online !== true && updates.observation === null ? undefined : status.subtitle}
           loading={status.loading}
           showChevron={false}
           accessoryLayout="adaptive"
@@ -333,8 +347,8 @@ export function MachineSecurityView(
               />
             ) : undefined
           }
-        />
-        {updates.observation?.heldPackages?.map(name => (
+        /> : null}
+        {held.map(name => (
           <Item
             key={name}
             testID={`machine-security-held-${name}`}
@@ -356,7 +370,7 @@ export function MachineSecurityView(
           />
         ))}
         {/* Decided here, not inside the row: the group's child walk counts a row that renders nothing and draws its divider. */}
-        {controls.reboot.kind !== 'idle' || updates.rebootNeeded === true ? (
+        {showRestart ? (
           <RestartRow
             machineName={machine}
             online={props.online}
@@ -378,7 +392,7 @@ export function MachineSecurityView(
           // One text column with the rows above it: the Store's row takes this section's row role, not its catalog's.
           <StoreUpdateRow key={entry.key} entry={entry} host={props.store!.host} rowRole="item" testID={`machine-security-store-${entry.key}`} />
         ))}
-      </ItemGroup>
+      </ItemGroup> : null}
       <UpdatesReviewHost review={controls.review}>
         <UpdatesReviewCard machineName={machine} controls={controls} serverId={props.serverId ?? null}
           canHold={canManage && props.online === true} />
@@ -521,6 +535,8 @@ function UpdatesFreshness(
     machineName: string;
     online: boolean | null;
     canManage: boolean;
+    /** The grade card above already says the Machine isn't answering; this line only says how old the facts are. */
+    offlineSaidAbove?: boolean;
   }>,
 ) {
   const { updates } = props;
@@ -541,7 +557,7 @@ function UpdatesFreshness(
   const unavailable =
     updates.status === 'unavailable' || updates.status === 'unverifiable';
   const reason = offline
-    ? t(`${s}.staleOffline`, { machine: props.machineName })
+    ? props.offlineSaidAbove ? t(`${s}.staleFromLastCheck`) : t(`${s}.staleOffline`, { machine: props.machineName })
     : updates.refreshing
       ? t(`${s}.staleRefreshing`)
       : unavailable
@@ -554,7 +570,7 @@ function UpdatesFreshness(
         reason={reason}
         busy={updates.refreshing}
         tone={!offline && !updates.refreshing ? 'warning' : 'neutral'}
-        glyph={offline ? 'cloud-slash' : undefined}
+        glyph={offline && !props.offlineSaidAbove ? 'cloud-slash' : undefined}
         action={
           offline || updates.refreshing
             ? undefined

@@ -81,6 +81,26 @@ const row = (screen: Awaited<ReturnType<typeof render>>, testID: string) =>
   findTestInstanceByTypeWithProps(screen, Item, { testID });
 
 describe('Machine → Security page', () => {
+  it('says each fact once: what the grade card above already says, Updates does not repeat', async () => {
+    const { MachineSecurityView } = await import('./MachineSecuritySection');
+    const view = async (props: Partial<React.ComponentProps<typeof MachineSecurityView>>) => renderScreen(React.createElement(
+      MachineSecurityView, { updates: model({ status: 'drifted', backend: 'apt', pendingSecurity: 16, pendingAll: 57,
+        rebootNeeded: true }), machineName: 'shop-prod', online: true, controls: controls(), canManage: true, ...props }));
+    // The grade's To fix shows "16 security updates waiting · Review updates…" and the restart: no second copy below.
+    const graded = await view({ saidAbove: { offline: false, updates: true, restart: true } });
+    expect(row(graded, 'machine-security-updates')).toBeUndefined();
+    expect(graded.getTextContent()).not.toContain(t('machineDetailPage.security.securityWaiting', { count: 16 }));
+    expect(findTestInstanceByTypeWithProps(graded, ItemGroup, { testID: 'machine-security-updates-group' })).toBeUndefined();
+    // Offline: the card says the Machine isn't answering; below, only how old the retained facts are.
+    const offline = await view({ online: false, saidAbove: { offline: true, updates: false, restart: false },
+      updates: model({ status: 'drifted', backend: 'apt', pendingSecurity: 2, pendingAll: 5 }, { stale: true }) });
+    const text = offline.getTextContent();
+    expect(text).not.toContain(t('machineDetailPage.security.staleOffline', { machine: 'shop-prod' }));
+    expect(text).toContain(t('machineDetailPage.security.staleFromLastCheck'));
+    const unread = await view({ online: false, saidAbove: { offline: true, updates: false, restart: false }, updates: model(null) });
+    expect(unread.getTextContent()).not.toContain(t('machineDetailPage.security.offlineReason', { machine: 'shop-prod' }));
+  });
+
   it('explains why held packages are skipped and offers Release only with Manage', async () => {
     const observation = model({ status: 'satisfied', backend: 'apt', pendingAll: 0, pendingSecurity: 0,
       heldPackages: ['openssl'] });

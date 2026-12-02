@@ -9,18 +9,30 @@ const updates = (pendingSecurity: number) => ({
   pendingAll: pendingSecurity + 4,
 });
 
-describe('Machine page tab counts (lab mOv "Services 9", "Security • 3")', () => {
-  it('counts the services quietly and the waiting security updates as needing the person', () => {
+describe('Machine page tab counts (lab mOv "Services 9", siaGrade "Security • 2")', () => {
+  it('counts the services quietly and the Security fixes as needing the person, not the packages', () => {
     const counts = machinePageTabCounts({
       online: true,
       managedServices: { running: 9, failing: 0 },
       updates: updates(3),
     });
     expect(counts.get('services')).toEqual({ count: '9' });
+    // 3 security updates are one thing to fix (one "Review updates…" row), never "3".
     expect(counts.get('security')).toEqual({
-      count: '3',
+      count: '1',
       countTone: 'warning',
     });
+  });
+
+  it('counts a waiting restart as its own fix beside the security updates', () => {
+    const counts = machinePageTabCounts({
+      online: true,
+      managedServices: null,
+      updates: { ...updates(16), rebootNeeded: true },
+    });
+    expect(counts.get('security')).toEqual({ count: '2', countTone: 'warning' });
+    expect(machinePageTabCounts({ online: true, managedServices: null, updates: { ...updates(0), rebootNeeded: true } })
+      .get('security')).toEqual({ count: '1', countTone: 'warning' });
   });
 
   it('says how many services fail, as the needs-you count, when some do', () => {

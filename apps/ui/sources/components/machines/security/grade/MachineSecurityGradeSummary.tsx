@@ -53,6 +53,16 @@ export function machineSecurityGradeView(security: Readonly<{
   return { kind: 'reading' };
 }
 
+/** Facts the grade card and its To fix rows already say, so the sections below them don't say them again. */
+export type MachineSecurityGradeSays = Readonly<{ offline: boolean; updates: boolean; restart: boolean }>;
+
+export function machineSecurityGradeSays(view: MachineSecurityGradeView): MachineSecurityGradeSays {
+  if (view.kind === 'offline') return { offline: true, updates: false, restart: false };
+  if (view.kind !== 'ready') return { offline: false, updates: false, restart: false };
+  const fails = (check: Row['check']) => view.result.rows.some((row) => row.check === check && row.state === 'fail');
+  return { offline: false, updates: fails('osUpdates'), restart: fails('rebootRequired') };
+}
+
 const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 
 /**
@@ -343,6 +353,13 @@ function CheckRow(
         size={ICON_SIZE.md}
         color={theme.colors.text.secondary}
       />
+    ) : row.state === 'inapplicable' ? (
+      // Does not apply is settled, not a gap: a quiet dash, never the Not checked "?".
+      <Icon
+        name="minus-circle"
+        size={ICON_SIZE.md}
+        color={theme.colors.text.tertiary}
+      />
     ) : (
       <Icon
         name="question"
@@ -401,9 +418,19 @@ const CHECK_KEYS = {
   rebootRequired: 'machineDetailPage.security.grade.checks.rebootRequired',
 } as const;
 
+/** The SSH read settles both SSH checks at once; each row says what it could not tell, in its own words. */
+const SSH_REASON_KEYS = {
+  ssh_reachability_unobserved: {
+    root: 'machineDetailPage.security.grade.reasons.sshRootReachabilityUnobserved',
+    password: 'machineDetailPage.security.grade.reasons.sshPasswordReachabilityUnobserved',
+  },
+  ssh_policy_unobserved: {
+    root: 'machineDetailPage.security.grade.reasons.sshRootPolicyUnobserved',
+    password: 'machineDetailPage.security.grade.reasons.sshPasswordPolicyUnobserved',
+  },
+} as const satisfies Partial<Record<ProjectionReason, Readonly<{ root: string; password: string }>>>;
+
 const PROJECTION_REASON_KEYS = {
-  ssh_reachability_unobserved: 'machineDetailPage.security.grade.reasons.sshReachabilityUnobserved',
-  ssh_policy_unobserved: 'machineDetailPage.security.grade.reasons.sshPolicyUnobserved',
   private_routes_unobserved: 'machineDetailPage.security.grade.reasons.privateRoutesUnobserved',
   private_routes_restricted: 'machineDetailPage.security.grade.reasons.privateRoutesRestricted',
   firewall_unobserved: 'machineDetailPage.security.grade.reasons.firewallUnobserved',
@@ -412,9 +439,14 @@ const PROJECTION_REASON_KEYS = {
   updates_observation_unavailable: 'machineDetailPage.security.grade.reasons.updatesObservationUnavailable',
   security_updates_unclassified: 'machineDetailPage.security.grade.reasons.securityUpdatesUnclassified',
   reboot_status_unreported: 'machineDetailPage.security.grade.reasons.rebootStatusUnreported',
-} as const satisfies Record<ProjectionReason, string>;
+} as const satisfies Record<Exclude<ProjectionReason, keyof typeof SSH_REASON_KEYS>, string>;
 
-function describeUnreadReason(reason: UnreadRow['reason']): string {
+function describeUnreadReason(row: UnreadRow): string {
+  const { reason } = row;
+  if (Object.hasOwn(SSH_REASON_KEYS, reason)) {
+    const keys = SSH_REASON_KEYS[reason as keyof typeof SSH_REASON_KEYS];
+    return t(row.check === 'sshRootCredential' ? keys.root : keys.password);
+  }
   return Object.hasOwn(PROJECTION_REASON_KEYS, reason)
     ? t(PROJECTION_REASON_KEYS[reason as ProjectionReason])
     : describeMachineSetupReason(reason as MachineSetupObservationReason);
@@ -433,7 +465,7 @@ export function describeCheck(
 ): Readonly<{ title: string; detail: string | null }> {
   const key = CHECK_KEYS[row.check];
   if (row.state === 'unread')
-    return { title: t(`${key}.unread`), detail: describeUnreadReason(row.reason) };
+    return { title: t(`${key}.unread`), detail: describeUnreadReason(row) };
   if (row.state === 'inapplicable') {
     const reason = row.reason;
     return { title: t(`${key}.unread`), detail: reason && Object.hasOwn(INAPPLICABLE_REASON_KEYS, reason)

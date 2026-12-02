@@ -42,7 +42,9 @@ const RESULTS = {
     { check: 'firewall', state: 'unread', reason: 'firewall_unobserved',
       recovery: { actionId: 'machines.security.inspect', target: { machineId: machine } } },
     { check: 'privateExposure', state: 'unread', reason: 'private_routes_unobserved' },
-    { check: 'isolation', state: 'pass' },
+    // One SSH read leaves both SSH checks unread; each row says what it couldn't tell in its own words.
+    { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
+    { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
   ] },
   clear: { grade: { kind: 'graded', band: 'A' }, updates, rows: [
     { check: 'osUpdates', state: 'pass', evidence: { pendingSecurity: 0, pendingAll: 0 } },

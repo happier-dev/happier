@@ -13,7 +13,7 @@ import { useMachineNetwork } from '@/components/machines/security/network/useMac
 import { useMachineNetworkProviderTitle } from '@/components/machines/security/network/useMachineNetworkProviderTitle';
 import { deriveMachineNetworkLead, describeNetworkRowSummary, useMachineNetworkRowFacts } from '@/components/machines/security/network/useMachineNetworkLead';
 import { MachineSecuritySection } from '@/components/machines/security/MachineSecuritySection';
-import { MachineSecurityGradeSummary, machineSecurityGradeView } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
+import { MachineSecurityGradeSummary, machineSecurityGradeSays, machineSecurityGradeView } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
 import { useMachineSecurityObservation } from '@/components/machines/security/useMachineSecurityObservation';
 import { MachineRolesSection } from '@/components/machines/security/MachineRolesSection';
 import { describeMachineIsolationAvailability, MachineIsolationOfflineLine } from '@/components/machines/security/isolation/MachineIsolationAvailability';
@@ -67,6 +67,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
     enabled: machine != null && page == null, reachable: props.online });
   if (!machine) return null;
   const machineName = target.machineSentenceName;
+  const gradeView = security.status === 'unsupported' ? null : machineSecurityGradeView(security);
   const needsManage =
     !canManageMachine(machine);
   if (page === 'network') {
@@ -129,13 +130,14 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         canManage={!needsManage}
         shared={machine.isShared === true}
         updates={security.updates}
+        saidAbove={gradeView ? machineSecurityGradeSays(gradeView) : undefined}
         onOpenRepair={repair => {
           if (repair.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) open('network');
           else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');
         }}
-        renderGrade={security.status === 'unsupported' ? undefined : (fix) => (
-          <MachineSecurityGradeSummary view={machineSecurityGradeView(security)} machineName={machineName} fix={fix} />
-        )}
+        renderGrade={gradeView ? (fix) => (
+          <MachineSecurityGradeSummary view={gradeView} machineName={machineName} fix={fix} />
+        ) : undefined}
         reach={
           <>
             <MachineIsolationSummaryRow serverId={target.serverId} machine={machine} machineName={machineName}

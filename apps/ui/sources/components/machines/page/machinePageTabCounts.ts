@@ -16,7 +16,7 @@ const NO_COUNTS: ReadonlyMap<string, MachinePageTabCount> = new Map();
 
 /**
  * What the Machine page's tabs count (lab mOv "Services 9", "Security • 3"), from facts the Machine publishes: its
- * services quietly, or how many fail as the needs-you count; its waiting security updates as needing the person. An
+ * services quietly, or how many fail as the needs-you count; the Security fixes it knows of as needing the person. An
  * offline Machine's last answer is not today's, and nothing reported counts nothing.
  */
 export function machinePageTabCounts(
@@ -36,9 +36,13 @@ export function machinePageTabCounts(
     });
   else if (services && services.running > 0)
     counts.set('services', { count: String(services.running) });
-  const security = readMachineUpdateFacts(input.updates).security ?? 0;
-  if (security > 0)
-    counts.set('security', { count: String(security), countTone: 'warning' });
+  // Security counts things to fix, as its To fix section does (lab siaGrade "Security • 2"): waiting security updates
+  // are one fix however many packages they are, a needed restart another. Checks only the Security read decides
+  // (SSH, firewall, routes) are not known here and add nothing.
+  const facts = readMachineUpdateFacts(input.updates);
+  const fixes = ((facts.security ?? 0) > 0 ? 1 : 0) + (facts.restartNeeded ? 1 : 0);
+  if (fixes > 0)
+    counts.set('security', { count: String(fixes), countTone: 'warning' });
   return counts;
 }
 

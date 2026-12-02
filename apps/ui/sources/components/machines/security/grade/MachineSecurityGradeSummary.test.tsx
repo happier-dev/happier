@@ -177,6 +177,27 @@ describe('Machine Security grade summary', () => {
       .map((node) => node.props.testID))]).toEqual(['machine-security-grade-recover-firewall']);
   });
 
+  it('gives each SSH check its own Not checked reason, and Does not apply its own glyph, not the Not checked "?"', async () => {
+    const result: MachineSecurityInspectResultV1 = {
+      ...failing(),
+      rows: [
+        { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
+        { check: 'sshPassword', state: 'unread', reason: 'ssh_reachability_unobserved' },
+        { check: 'firewall', state: 'unread', reason: 'firewall_unobserved' },
+        { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
+      ],
+    };
+    const { screen } = await render({ kind: 'ready', result });
+    const rowText = (check: string) => screen.findAll((node) => node.props?.testID === `machine-security-grade-row-${check}`)[0]!;
+    const subtitle = (check: string) => JSON.stringify(rowText(check).props.subtitle);
+    expect(subtitle('sshRootCredential')).not.toEqual(subtitle('sshPassword'));
+    const glyphs = (check: string) => rowText(check).findAll((node) => typeof node.props?.name === 'string')
+      .map((node) => node.props.name as string);
+    expect(glyphs('firewall')).toContain('question');
+    expect(glyphs('isolation')).not.toContain('question');
+    expect(glyphs('isolation').length).toBeGreaterThan(0);
+  });
+
   it('grades nothing while the Machine is offline and keeps a failed read distinct with its Retry', async () => {
     const offline = await render({ kind: 'offline' });
     expect(
