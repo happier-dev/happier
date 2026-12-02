@@ -38,6 +38,13 @@ export type ClaudeUsageObservation = {
     contextSnapshot?: SessionContextUsageSnapshotV1;
 };
 
-export type ClaudeUsageObservationSubscription = (
-    listener: (observation: ClaudeUsageObservation) => void,
+export type ClaudeRuntimeUsageObservation = ClaudeUsageObservation | Readonly<{
+    source: 'claude-statusline-context';
+    contextSnapshot: SessionContextUsageSnapshotV1;
+}>;
+
+export type ClaudeUsageObservationSubscription<
+    TObservation extends ClaudeRuntimeUsageObservation = ClaudeUsageObservation,
+> = (
+    listener: (observation: TObservation) => void,
 ) => () => void;

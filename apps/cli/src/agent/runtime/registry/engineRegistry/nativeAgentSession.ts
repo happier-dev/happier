@@ -216,7 +216,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { bindAcpReplaySessionToolSource } from '@/agent/acp/sessionClient';
 import type { UsageObservation } from '@/usage/usageObservation';
-import { toNativeAgentUsageObservation, buildNativeAgentUsageAccountingMetadata } from '@/usage/nativeAgentUsageObservation';
+import { toNativeAgentUsageObservation, buildNativeAgentUsageAccountingMetadata, isNativeContextOnlyUsageObservation } from '@/usage/nativeAgentUsageObservation';
 import type { UsageObservationPublishResult } from '@/usage/createUsageObservationPublisher';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity, type NativeUsageAccountingIdentityInput } from '@/usage/collector/nativeUsageAccountingIdentity';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -1461,7 +1461,7 @@ export type NativeAgentSessionUsagePublisher = Readonly<{
     }>): void | Promise<void | UsageObservationPublishResult>;
 }>;
 
-/** Publish every host-mediated native usage event through the same accounting boundary. */
+/** Publish host-mediated native usage measurements through the same accounting boundary. */
 export function createNativeAgentSessionUsageObserver(
     usagePublisher: NativeAgentSessionUsagePublisher,
     isCurrent: () => boolean,
@@ -1472,6 +1472,7 @@ export function createNativeAgentSessionUsageObserver(
         if (!isCurrent()) return;
         const observation = toNativeAgentUsageObservation(event, usagePublisher.provider);
         usagePublisher.onObservation?.({ turnId: event.turnId ?? null, observation });
+        if (isNativeContextOnlyUsageObservation(event)) return;
         const publishUsage = (witness: NativeAgentSessionUsagePublisher['accountingWitness']): void => {
             if (!isCurrent()) return;
             try {

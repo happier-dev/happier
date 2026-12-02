@@ -1302,7 +1302,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       knownProviderSession: { providerSessionId: 'native-session', transcriptPath: '/tmp/claude-sidechain-usage.jsonl' } });
     const observations: Array<Readonly<{ source: string; modelId: string | null }>> = [];
     const effectiveModels: string[] = [];
-    operations.subscribeUsageObservation(observation => observations.push(observation));
+    operations.subscribeUsageObservation(observation => {
+      if (observation.source !== 'claude-statusline-context') observations.push(observation);
+    });
     operations.subscribeEffectiveModel(evidence => effectiveModels.push(evidence.modelId));
     try {
       await operations.startProviderSession();
@@ -1363,7 +1365,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       source: string;
       cost: Readonly<Record<string, unknown>> | null;
     }> = [];
-    operations.subscribeUsageObservation((observation) => observations.push(observation));
+    operations.subscribeUsageObservation(observation => {
+      if (observation.source !== 'claude-statusline-context') observations.push(observation);
+    });
 
     try {
       await operations.startProviderSession();
@@ -1950,6 +1954,70 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }), 'utf8');
       return dir;
     }
+
+    it('publishes the current native context and skips unchanged statusline samples', async () => {
+      const terminalHost = createTerminalHostFixture();
+      const sessionHooks = createStatuslineSessionHooksFixture();
+      const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+        sessionHooks: sessionHooks.service,
+      });
+      const runtime = createClaudeUnifiedTerminalProviderOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-statusline-context',
+        hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+      });
+      const session = createClaudeNativeSessionRuntimeFromOperations(runtime, {
+        kind: 'create', sessionId: 'happy-statusline-context', cwd: '/tmp/claude-project',
+      }, { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext);
+      const contextReads: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>[] = [];
+      const watch = session.watch(event => {
+        if (event.kind === 'usage-observed') contextReads.push(event);
+      });
+      const usage = { input_tokens: 10_000, cache_creation_input_tokens: 3_000, cache_read_input_tokens: 7_000, output_tokens: 5_000 };
+      const sample = {
+        session_id: 'native-statusline-context', model: { id: 'muse-spark-1.3-contributor' },
+        context_window: { context_window_size: 1_000_000, total_input_tokens: 20_000,
+          used_percentage: 2, current_usage: usage },
+      };
+
+      try {
+        await runtime.startProviderSession();
+        const { onStatuslineUpdate } = sessionHooks.startServerOptions[0] as {
+          onStatuslineUpdate: (data: Record<string, unknown>) => void | Promise<void>;
+        };
+        await onStatuslineUpdate(sample);
+        expect(contextReads).toEqual([expect.objectContaining({
+          context: expect.objectContaining({
+            modelId: sample.model.id, usedTokens: 20_000, windowTokens: 1_000_000, source: 'provider_live',
+          }),
+        })]);
+        expect(contextReads[0]).not.toHaveProperty('tokens');
+        expect(contextReads[0]).not.toHaveProperty('accounting');
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, current_usage: { ...usage, output_tokens: 9_000 } },
+        });
+        await onStatuslineUpdate({ ...sample, session_id: 'foreign-statusline-context', context_window: {
+          ...sample.context_window, total_input_tokens: 100_000, current_usage: { ...usage, input_tokens: 90_000 },
+        } });
+        expect(contextReads).toHaveLength(1);
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, total_input_tokens: 20_100,
+            current_usage: { ...usage, input_tokens: 10_100 } },
+        });
+        expect(contextReads.map(event => event.context?.usedTokens)).toEqual([20_000, 20_100]);
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, total_input_tokens: 0, current_usage: null },
+        });
+        expect(contextReads.map(event => event.context?.usedTokens)).toEqual([20_000, 20_100, 0]);
+      } finally {
+        await watch.dispose();
+        await session.dispose();
+      }
+    });
 
     it('merges a secret-free statusline forwarder command into the single --settings overlay and chains the user original', async () => {
       const terminalHost = createTerminalHostFixture();

@@ -1,3 +1,4 @@
+import type { SessionContextUsageSnapshotV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ClaudeEffectiveModelEvidence } from '../runtime/effectiveModelEvidence.js';
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import type { ClaudeStatuslinePayload } from './payload.js';
@@ -68,6 +69,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     onQuotaEvidence?: (payload: ClaudeStatuslinePayload) => void;
     onRuntimeTruth?: (truth: ClaudeStatuslineRuntimeTruth) => void;
     onEffectiveModel?: (evidence: ClaudeEffectiveModelEvidence) => void;
+    onContextUsage?: (snapshot: SessionContextUsageSnapshotV1) => void;
     onModelChanged?: (change: ClaudeEffectiveModelChange) => void | Promise<void>;
 }>): Readonly<{
     apply(payload: ClaudeStatuslinePayload): Promise<void>;
@@ -81,6 +83,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     }>): Promise<void>;
 }> {
     let lastModelKey: string | null = null;
+    let lastContextKey: string | null = null;
     let lastCanaryKey: string | null = null;
     let lastRuntimeTruthKey: string | null = null;
     let lastObservedModelId: string | null = null;
@@ -146,6 +149,30 @@ export function createClaudeStatuslineApplier(params: Readonly<{
         params.onRuntimeTruth({ modelId, effortLevel });
     };
 
+    const maybePublishContext = (payload: ClaudeStatuslinePayload): void => {
+        if (!params.onContextUsage) return;
+        // Claude's combined input count includes cache reads and writes for the current window.
+        const usedTokens = payload.context_window?.total_input_tokens;
+        const windowTokens = readPositiveTokens(payload.context_window?.context_window_size);
+        if (typeof usedTokens !== 'number' || !Number.isSafeInteger(usedTokens) || usedTokens < 0 || windowTokens === null) return;
+        const modelId = readString(payload.model?.id) ?? lastObservedModelId;
+        const contextKey = `${modelId ?? ''}|${usedTokens}|${windowTokens}`;
+        if (lastContextKey === contextKey) return;
+        lastContextKey = contextKey;
+        params.onContextUsage({
+            v: 1,
+            modelId,
+            usedTokens,
+            windowTokens,
+            totalProcessedTokens: null,
+            baselineTokens: null,
+            isAutoCompactEnabled: null,
+            categories: null,
+            observedAtMs: Date.now(),
+            source: 'provider_live',
+        });
+    };
+
     const maybeLogRuntimeCanary = (payload: ClaudeStatuslinePayload): void => {
         const canary = {
             version: payload.version ?? null,
@@ -173,6 +200,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
             }
             params.onQuotaEvidence?.(payload);
             if (readString(payload.model?.id)) hasStatuslineModel = true;
+            maybePublishContext(payload);
             await maybeAdoptModelAndWindow({
                 modelId: payload.model?.id ?? null,
                 displayName: payload.model?.display_name ?? null,

@@ -173,7 +173,7 @@ import { mapClaudeProviderFailureToUsageDetails } from '../../issues/runtimeIssu
 import { buildClaudeAssistantUsageObservation } from '../../../usage/buildAssistantObservation.js';
 import { buildClaudeSdkResultUsageObservation, resolveClaudeSdkResultMainModelId } from '../../../usage/buildSdkResultObservation.js';
 import type {
-  ClaudeUsageObservation,
+  ClaudeRuntimeUsageObservation,
   ClaudeUsageObservationSubscription,
 } from '../../../usage/types.js';
 import {
@@ -504,7 +504,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
   observeSourceTranscript(input: Readonly<{ providerSessionId: string; sourceId: string; row: JsonValue; phase?: 'initial_replay' }>): Promise<void>;
   retirePendingInputs(localIds: readonly string[], turnId: string): void;
   subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
-  subscribeUsageObservation: ClaudeUsageObservationSubscription;
+  subscribeUsageObservation: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
   confirmProviderAcceptance(evidence?: Readonly<{
     source?: 'prompt_submit' | 'transcript';
@@ -752,7 +752,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   const state = createClaudeUnifiedTerminalRuntimeState();
   const handlers = new Set<(message: ClaudeProviderEvent) => void>();
   const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
-  const usageObservationListeners = new Set<(observation: ClaudeUsageObservation) => void>();
+  const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
   let currentProviderModel = params.providerModel;
   const completionWaiters = new Set<TurnCompletionWaiter>();
   type TurnCompletionEvidence = Readonly<{
@@ -859,7 +859,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // seen in the situation it exists to report.
     reportShapeDrift: (message) => { params.ctx.logger.warn(`[ClaudeUnifiedTerminal] ${message}`); },
   });
-  const publishUsageObservation = (observation: ClaudeUsageObservation | null): void => {
+  const publishUsageObservation = (observation: ClaudeRuntimeUsageObservation | null): void => {
     if (!observation) return;
     for (const listener of usageObservationListeners) listener(observation);
   };
@@ -1153,6 +1153,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     onEffectiveModel: (evidence) => {
       for (const listener of effectiveModelListeners) listener(evidence);
+    },
+    onContextUsage: (contextSnapshot) => {
+      publishUsageObservation({ source: 'claude-statusline-context', contextSnapshot });
     },
     onModelChanged: async (change) => {
       await publishSessionEvent({

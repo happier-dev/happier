@@ -74,7 +74,7 @@ import {
 } from './launchSettings.js';
 import { buildClaudePermissionModeArgs, mapToClaudePermissionMode } from './permissionMode.js';
 import type {
-  ClaudeUsageObservation,
+  ClaudeRuntimeUsageObservation,
   ClaudeUsageObservationSubscription,
 } from '../usage/types.js';
 import {
@@ -150,7 +150,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   supportsEffort?: boolean;
   observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
   subscribeEffectiveModel?: ClaudeEffectiveModelEvidenceSubscription;
-  subscribeUsageObservation?: ClaudeUsageObservationSubscription;
+  subscribeUsageObservation?: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents?: (
     handler: (event: AgentSessionRuntimeEvent) => void,
   ) => () => void;
@@ -685,8 +685,18 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     publishModels();
   }) ?? (() => undefined);
   const unsubscribeUsageObservation = operations.subscribeUsageObservation?.(
-    (observation: ClaudeUsageObservation) => {
+    (observation) => {
       if (disposed) return;
+      if (observation.source === 'claude-statusline-context') {
+        emit({
+          kind: 'usage-observed',
+          observationId: `claude-context-${randomUUID()}`,
+          source: observation.source,
+          scope: 'session_cumulative',
+          context: observation.contextSnapshot,
+        }, observation.contextSnapshot.observedAtMs);
+        return;
+      }
       const nativeSessionId = readClaudeProviderIdentityValue(observation.nativeSessionId);
       const observationId = `claude-usage-${observation.nativeRecordId ?? randomUUID()}`;
       emit({

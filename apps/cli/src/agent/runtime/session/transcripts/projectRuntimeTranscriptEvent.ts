@@ -12,6 +12,7 @@ import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHap
 import { recordDaemonSkillUse } from '@/daemon/controlClient';
 import type { SkillUsageAccount } from '@/prompts/skills/store/skillUsage';
 import { configuration } from '@/configuration';
+import { isNativeContextOnlyUsageObservation } from '@/usage/nativeAgentUsageObservation';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
 import type { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import type { NormalizedToolChangeResult } from '@/agent/tools/diff/normalizedToolChangeTypes';
@@ -129,6 +130,7 @@ export type RuntimeTranscriptProjectionResult =
       | 'mcp-tool-usage'
       | 'skill-usage'
       | 'context-compaction'
+      | 'usage-observed'
       | 'tool-result'
       | 'file-edit'
       | 'turn-complete'
@@ -770,6 +772,21 @@ async function projectRuntimeTranscriptEventContent(
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
   if (event.kind === 'context-compaction') return projectRuntimeCompactionEvent({ ...params, event });
+  if (event.kind === 'usage-observed' && isNativeContextOnlyUsageObservation(event)) {
+    if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
+      return { projected: false, reason: 'unsupported_event' };
+    }
+    const result = await params.session.enqueueAgentMessageCommitted(params.provider, {
+      type: 'token_count',
+      contextSnapshot: event.context,
+    }, {
+      localId: event.observationId,
+      createdAt: event.context.observedAtMs,
+      provenance: { kind: 'non_dependent', source: 'external' },
+    });
+    if (!result.persisted) throw new Error('Native context usage could not be published');
+    return { projected: true, kind: event.kind };
+  }
   if (event.kind === 'skill-usage') {
     if (!params.usageAccount) return { projected: false, reason: 'unsupported_event' };
     const skillIds = [...new Set(event.skills.flatMap(skill => {

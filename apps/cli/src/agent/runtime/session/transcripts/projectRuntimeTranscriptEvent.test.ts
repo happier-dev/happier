@@ -97,6 +97,41 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('projectRuntimeTranscriptEvent', () => {
+  it('projects native context-only usage into the existing Session usage reducer', async () => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const { createNativeAgentSessionUsageObserver } = await import('../../registry/engineRegistry/nativeAgentSession');
+    const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+    const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'native-context',
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        const row = normalizeRawMessage(opts.localId, opts.localId, opts.createdAt ?? 42,
+          buildAcpAgentMessageEnvelope({ provider, body }), { seq: 1 });
+        if (row) stored.push(row);
+        return { persisted: true, delivered: true, committedSequence: 1 };
+      },
+    };
+    const context = {
+      v: 1, modelId: 'muse-spark-1.3-contributor', usedTokens: 20_000, windowTokens: 1_000_000,
+      totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
+      categories: null, observedAtMs: 42, source: 'provider_live',
+    };
+    const event = canonicalRuntimeEvent({
+      kind: 'usage-observed', scope: 'session_cumulative', observationId: 'native-context-42',
+      source: 'claude-statusline-context', context, sessionId: session.sessionId, emittedAtMs: 42,
+    });
+    if (event.kind !== 'usage-observed') throw new Error('Expected native Usage observation');
+    const publish = vi.fn();
+    const observeUsage = createNativeAgentSessionUsageObserver({ provider: 'claude', publish }, () => true);
+    observeUsage(event);
+    expect(publish).not.toHaveBeenCalled();
+
+    await projectRuntimeTranscriptEvent({ session, provider: 'claude', event });
+    const state = createReducer();
+    expect(reducer(state, stored, null).messages).toEqual([]);
+    expect(state.latestUsage?.contextSnapshot).toEqual(context);
+  });
+
   it('validates a tool payload once at ingress across transcript, turn and terminal consumers', async () => {
     const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
     const { createAgentSessionTurnInvariant } = await import('../turn/agentSessionTurnInvariant');
