@@ -729,6 +729,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     knownAbsentOccurrences?: boolean;
     /** Scoped triggers already row-locked in this transaction by the caller. */
     alreadyLockedScopedTriggerIds?: ReadonlySet<string>;
+    /** Cooperative stop check before each new Run insert; stopped positions are omitted from results. */
+    shouldStop?: () => boolean;
 }>): Promise<readonly AutomationRunAdmissionResult[]> {
     if (params.admissions.length === 0) return [];
     const parsedAdmissions = params.admissions.map((request) => ({
@@ -1011,6 +1013,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     }));
 
     for (const [index, result] of prepared.entries()) {
+        if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
             const { request, cause } = result.admission;

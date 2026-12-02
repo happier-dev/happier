@@ -335,8 +335,10 @@ describe("Automation schedule trigger firing (integration)", () => {
         await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(dueAt.getTime() + 1) } });
         let failedReads = 0;
         const release = observePrismaRequests(db, { before: request => {
-            const where = (request.args as { where?: { id?: string } }).where;
-            if (request.model === "AutomationTrigger" && request.action === "findFirst" && where?.id === fastTriggerId) {
+            const where = (request.args as { where?: { id?: string | { in?: readonly string[] } } }).where;
+            const targetsFastTrigger = where?.id === fastTriggerId
+                || (typeof where?.id === "object" && where.id !== null && Array.isArray(where.id.in) && where.id.in.includes(fastTriggerId));
+            if (request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany") && targetsFastTrigger) {
                 failedReads += 1;
                 throw new Error("Persistence boundary unavailable for this trigger");
             }
@@ -673,5 +675,327 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(new Set(settledTriggerRuns.map((run) => run.occurrenceKey)).size).toBe(2);
         expect(new Set(allRuns.map((run) => run.occurrenceKey)).size).toBe(3);
 
+    });
+
+    it("combines same-Account due schedule triggers into one admission transaction while keeping distinct Accounts isolated", async () => {
+        const accountA = await db.account.create({
+            data: { id: `account-a-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const accountB = await db.account.create({
+            data: { id: `account-b-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const machineA = `machine-a-${randomUUID()}`;
+        const machineB = `machine-b-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: machineA, accountId: accountA.id, metadata: "{}", installationId: `inst-${machineA}` },
+                { id: machineB, accountId: accountB.id, metadata: "{}", installationId: `inst-${machineB}` },
+            ],
+        });
+
+        const a1T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a1T2 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a2T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a2Once = AutomationTriggerIdSchema.parse(randomUUID());
+        const b1T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const b1T2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoA1 = await createAutomation({
+            accountId: accountA.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account A Rule 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineA, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: a1T1, trigger: intervalTrigger(60_000) },
+                    { triggerId: a1T2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+        const autoA2 = await createAutomation({
+            accountId: accountA.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account A Rule 2",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineA, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: a2T1, trigger: intervalTrigger(90_000) },
+                    { triggerId: a2Once, trigger: { kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: dueAt.getTime() + 1_500 } } },
+                ],
+            },
+        });
+        const autoB1 = await createAutomation({
+            accountId: accountB.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account B Rule 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineB, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: b1T1, trigger: intervalTrigger(60_000) },
+                    { triggerId: b1T2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+
+        const dueA1T1 = dueAt;
+        const dueA1T2 = new Date(dueAt.getTime() + 1_000);
+        const dueA2T1 = new Date(dueAt.getTime() + 500);
+        const dueA2Once = new Date(dueAt.getTime() + 1_500);
+        const dueB1T1 = new Date(dueAt.getTime() + 250);
+        const dueB1T2 = new Date(dueAt.getTime() + 1_250);
+        await db.automationTrigger.update({ where: { id: a1T1 }, data: { nextRunAt: dueA1T1 } });
+        await db.automationTrigger.update({ where: { id: a1T2 }, data: { nextRunAt: dueA1T2 } });
+        await db.automationTrigger.update({ where: { id: a2T1 }, data: { nextRunAt: dueA2T1 } });
+        await db.automationTrigger.update({ where: { id: a2Once }, data: { nextRunAt: dueA2Once } });
+        await db.automationTrigger.update({ where: { id: b1T1 }, data: { nextRunAt: dueB1T1 } });
+        await db.automationTrigger.update({ where: { id: b1T2 }, data: { nextRunAt: dueB1T2 } });
+
+        const accountByTriggerId = new Map<string, string>([
+            [a1T1, accountA.id],
+            [a1T2, accountA.id],
+            [a2T1, accountA.id],
+            [a2Once, accountA.id],
+            [b1T1, accountB.id],
+            [b1T2, accountB.id],
+        ]);
+        const txIdsAll = new Set<string>();
+        const txIdsByAccount = new Map<string, Set<string>>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (!request.transactionId) return;
+                txIdsAll.add(request.transactionId);
+            },
+            after: (request, result) => {
+                if (!request.transactionId) return;
+                if (request.model === "AutomationRun" && result && typeof result === "object" && "triggerId" in result) {
+                    const triggerId = (result as { triggerId?: string | null }).triggerId;
+                    const runAccountId = triggerId ? accountByTriggerId.get(triggerId) : undefined;
+                    if (runAccountId) {
+                        const set = txIdsByAccount.get(runAccountId) ?? new Set<string>();
+                        set.add(request.transactionId);
+                        txIdsByAccount.set(runAccountId, set);
+                    }
+                }
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 2_000) });
+        } finally {
+            release();
+        }
+
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+        // Exactly 2 admission transactions: 1 for Account A (4 triggers across 2 automations) + 1 for Account B (2 triggers).
+        expect(txIdsAll.size).toBe(2);
+        const txIdsA = txIdsByAccount.get(accountA.id) ?? new Set<string>();
+        const txIdsB = txIdsByAccount.get(accountB.id) ?? new Set<string>();
+        expect(txIdsA.size).toBe(1);
+        expect(txIdsB.size).toBe(1);
+        expect([...txIdsA][0]).not.toBe([...txIdsB][0]);
+
+        const runs = await db.automationRun.findMany({
+            where: { automationId: { in: [autoA1.id, autoA2.id, autoB1.id] } },
+            select: {
+                accountId: true,
+                automationId: true,
+                triggerId: true,
+                state: true,
+                causeScheduledFor: true,
+                occurrenceKey: true,
+            },
+        });
+        expect(runs).toHaveLength(6);
+        const byTrigger = new Map(runs.map((run) => [run.triggerId, run]));
+        const expectedSchedules: Array<readonly [typeof a1T1, string, Date]> = [
+            [a1T1, accountA.id, dueA1T1],
+            [a1T2, accountA.id, dueA1T2],
+            [a2T1, accountA.id, dueA2T1],
+            [a2Once, accountA.id, dueA2Once],
+            [b1T1, accountB.id, dueB1T1],
+            [b1T2, accountB.id, dueB1T2],
+        ];
+        for (const [triggerId, expectedAccountId, expectedDue] of expectedSchedules) {
+            const run = byTrigger.get(triggerId);
+            expect(run).toMatchObject({
+                accountId: expectedAccountId,
+                state: "queued",
+                causeScheduledFor: expectedDue,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                    triggerId,
+                    evidence: { v: 1, kind: "schedule", scheduledFor: expectedDue.getTime() },
+                }),
+            });
+        }
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: a2Once }, select: { nextRunAt: true, remainingOccurrences: true } }))
+            .resolves.toEqual({ nextRunAt: null, remainingOccurrences: 0 });
+    });
+
+    it("fails closed on a revoked or ineligible candidate in a same-Account batch without blocking valid siblings", async () => {
+        const account = await db.account.create({
+            data: { id: `account-revoked-sibling-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const validMachineId = `machine-valid-${randomUUID()}`;
+        const revokedMachineId = `machine-revoked-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: validMachineId, accountId: account.id, metadata: "{}", installationId: `inst-${validMachineId}` },
+                { id: revokedMachineId, accountId: account.id, metadata: "{}", installationId: `inst-${revokedMachineId}` },
+            ],
+        });
+
+        const validTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const revokedTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const validTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoValid1 = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Valid sibling 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: validMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: validTrigger1, trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const autoRevoked = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Revoked target sibling",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: revokedMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: revokedTrigger, trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const autoValid2 = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Valid sibling 2",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: validMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: validTrigger2, trigger: intervalTrigger(120_000) }],
+            },
+        });
+
+        // Revoke the second automation's sole machine target before due admission.
+        await db.machine.update({
+            where: { id: revokedMachineId },
+            data: { revokedAt: new Date(dueAt.getTime() - 1_000) },
+        });
+        await db.automationTrigger.update({ where: { id: validTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: revokedTrigger }, data: { nextRunAt: new Date(dueAt.getTime() + 500) } });
+        await db.automationTrigger.update({ where: { id: validTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 1_000) } });
+
+        const txIds = new Set<string>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.transactionId) txIds.add(request.transactionId);
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 1_000) });
+        } finally {
+            release();
+        }
+
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+        expect(txIds.size).toBe(1);
+
+        const runs = await db.automationRun.findMany({
+            where: { automationId: { in: [autoValid1.id, autoRevoked.id, autoValid2.id] } },
+            select: { triggerId: true, state: true, causeScheduledFor: true },
+            orderBy: [{ causeScheduledFor: "asc" }],
+        });
+        expect(runs).toEqual([
+            { triggerId: validTrigger1, state: "queued", causeScheduledFor: dueAt },
+            { triggerId: validTrigger2, state: "queued", causeScheduledFor: new Date(dueAt.getTime() + 1_000) },
+        ]);
+    });
+
+    it("fails closed on an Account whose encryption transition fence is not ready without blocking another Account", async () => {
+        const fencedAccount = await db.account.create({
+            data: { id: `account-fenced-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const readyAccount = await db.account.create({
+            data: { id: `account-ready-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const fencedMachine = `machine-fenced-${randomUUID()}`;
+        const readyMachine = `machine-ready-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: fencedMachine, accountId: fencedAccount.id, metadata: "{}", installationId: `inst-${fencedMachine}` },
+                { id: readyMachine, accountId: readyAccount.id, metadata: "{}", installationId: `inst-${readyMachine}` },
+            ],
+        });
+
+        const fencedTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const readyTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const readyTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoFenced = await createAutomation({
+            accountId: fencedAccount.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Fenced Account Rule",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: fencedMachine, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: fencedTrigger, trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const autoReady = await createAutomation({
+            accountId: readyAccount.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Ready Account Rule",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: readyMachine, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: readyTrigger1, trigger: intervalTrigger(60_000) },
+                    { triggerId: readyTrigger2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+
+        // Put fencedAccount into an inconsistent encryption state (e2ee mode without contentPublicKey).
+        await db.account.update({
+            where: { id: fencedAccount.id },
+            data: { encryptionMode: "e2ee", contentPublicKey: null, contentPublicKeySig: null },
+        });
+        await db.automationTrigger.update({ where: { id: fencedTrigger }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: readyTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: readyTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 500) } });
+
+        const passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 500) });
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+
+        await expect(db.automationRun.count({ where: { automationId: autoFenced.id } })).resolves.toBe(0);
+        const readyRuns = await db.automationRun.findMany({
+            where: { automationId: autoReady.id },
+            select: { triggerId: true, state: true },
+        });
+        expect(readyRuns).toHaveLength(2);
+        expect(readyRuns.map((run) => run.triggerId).sort()).toEqual([readyTrigger1, readyTrigger2].sort());
     });
 });
