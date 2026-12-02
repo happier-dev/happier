@@ -5291,6 +5291,15 @@ Current managed creation requires the matching development Home; silently droppi
 the carrier is not an older-server creation adapter. The immutable private recipe
 remains the retry-meaning owner, not a second writer of the server relationship.
 
+A new Session placed in a retained managed workspace sends `managedCreation.inPlace: true`
+with the exact allocation and the controller installation's signature over the birth
+request. Home admits the requester against the retained target before committing the placement.
+Controller context and setup reports then use that exact Session-to-allocation relation
+and require an active allocation on the signed controller. The retained allocation's
+original birth stays the source for birth lookup and retention. Warm launches require
+a matching 0.3 development Home and daemon. A Session committed without the placement
+relation requires a fresh launch to establish it.
+
 Resource-bound Session birth may return HTTP 409 `session-managed-target-busy`
 when another Session won binding to the same shared guest. Matching 0.3 CLI and
 daemon readers preserve that code in the retryable spawn result. Retry retains the

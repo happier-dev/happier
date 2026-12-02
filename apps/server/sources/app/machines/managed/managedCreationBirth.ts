@@ -3,7 +3,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { afterTx, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { isManagedMachineCreator } from './managedRead';
+import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
 import { readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
@@ -30,10 +30,11 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
     accountId: string;
     birth: SessionManagedCreationV1;
     executionMachineId?: string;
+    inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
 }>): Promise<StoredManagedMachine | false> {
     const { birth } = input;
     let resource = await tx.managedMachine.findUnique({ where: { id: birth.managedId } });
-    if (resource && readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
+    if (resource && (input.inPlace || readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound')) {
         // The same row is locked through the containing Session-create commit.
         // Re-read current lifecycle facts after waiting for a prior birth/writer.
         await lockManagedCreationResourceInTx(tx, resource.id);
@@ -44,6 +45,15 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         || !sameManagedInput(readManagedController(resource), birth.controller)
         || resource.creationState !== 'active' || resource.allocation !== 'bound'
         || resource.archivedAt !== null) return false;
+    if (input.inPlace !== undefined) {
+        const installation = input.inPlace;
+        if (!installation || resource.desired === 'delete' || resource.custodianAccountId !== installation.custodianAccountId
+            || (input.executionMachineId !== undefined && input.executionMachineId !== installation.machineId)
+            || resource.controllerMachineId !== installation.machineId || resource.controllerInstallationId !== installation.installationId
+            || !await admitsManagedTargetInTx(tx, resource, { requesterAccountId: input.accountId })) return false;
+        // Explicit reuse keeps the retained workspace and its original lifecycle source.
+        return resource;
+    }
     const creator = isManagedMachineCreator(resource, input.accountId);
     if (readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
         // Acquisition already admitted custody: a Can-use member's guest keeps the controller's Account
@@ -68,6 +78,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
 export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     input: ManagedSessionBirthProofV1 & { body: unknown }): Promise<Readonly<{
         machineId: string;
+        installationId: string;
         custodianAccountId: string;
         preset: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId'> | null;
     }> | null> {
@@ -86,7 +97,7 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     const row = machine.managedResource;
     const preset = row?.presetId && row.archivedAt === null && row.allocation === 'bound' && row.creationState === 'active'
         && isCurrentMachineManagedEnrollment(row, machine, await readCurrentServerIdentityId(process.env, tx)) ? row : null;
-    return { machineId: input.machineId, custodianAccountId: machine.accountId, preset };
+    return { machineId: input.machineId, installationId: machine.installationId, custodianAccountId: machine.accountId, preset };
 }
 
 /** Usage belongs to the retained allocation and advances only with a committed fresh Session. */
@@ -153,7 +164,8 @@ export async function readManagedCreationBirthInTx(tx: Tx, input: Readonly<{ acc
     const runs = await tx.automationRun.findMany({ where, select: { id: true, finishedAt: true }, take: 2 });
     if (runs.length === 1) return { source: { kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: runs[0]!.id } },
         ...(runs[0]!.finishedAt ? { endedAt: runs[0]!.finishedAt.getTime() } : {}) };
-    const sessions = await tx.session.findMany({ where, select: { id: true, archivedAt: true }, take: 2 });
+    const sessions = await tx.session.findMany({ where: { ...where, managedCreationInPlace: false },
+        select: { id: true, archivedAt: true }, take: 2 });
     return sessions.length === 1 ? { source: { kind: 'session' as const, sessionId: sessions[0]!.id },
         ...(sessions[0]!.archivedAt ? { endedAt: sessions[0]!.archivedAt.getTime() } : {}) } : null;
 }

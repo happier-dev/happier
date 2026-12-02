@@ -210,19 +210,20 @@ export async function insertLayout1SessionRowInTx(
     const sourceDates = prepared.externalSourceDates;
     const activityMs = Math.min(now.getTime(), sourceDates?.updatedAtMs ?? sourceDates?.createdAtMs ?? now.getTime());
     const createdAt = sourceDates ? new Date(Math.min(activityMs, sourceDates.createdAtMs ?? activityMs)) : now;
-    const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, { accountId: prepared.accountId,
-        birth: prepared.managedCreation }) : undefined;
-    if (managedBirth === false) throw new SessionCreationOriginError();
-    const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, params.sessionCreationAuthorization);
-    const signedBirth = !managedBirth && prepared.enrolledManagedBirth
-        ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
-        : null;
     const authorization = params.sessionCreationAuthorization;
     // The verified spawn binding already names the admitted Machine. An ordinary
     // Account request can name a target only through Home's Machine admission.
     const authorizedMachineId = authorization && ('modelBirth' in authorization
         ? authorization.modelBirth.proof.machineAdmission.machineId
         : 'binding' in authorization ? authorization.binding.machineId : authorization.machineId);
+    const inPlace = prepared.managedCreation?.inPlace === true;
+    const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace)
+        ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
+        : null;
+    const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, { accountId: prepared.accountId,
+        birth: prepared.managedCreation, ...(inPlace ? { inPlace: signedBirth, executionMachineId: authorizedMachineId } : {}) }) : undefined;
+    if (managedBirth === false) throw new SessionCreationOriginError();
+    const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);
     let birthMachineId = managedBirth?.enrolledMachineId ?? authorizedMachineId ?? signedBirth?.machineId;
     if (!birthMachineId && prepared.launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
         const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: prepared.accountId,
@@ -234,6 +235,7 @@ export async function insertLayout1SessionRowInTx(
             ...(params.sessionId ? { id: params.sessionId } : {}),
             accountId: prepared.accountId,
             managedCreationId: prepared.managedCreation?.managedId ?? null,
+            ...(inPlace ? { managedCreationInPlace: true } : {}),
             createdByApiTokenId,
             launchProfileDigest: birthMachineId ? prepared.launch?.profileDigest : undefined,
             originKind: prepared.originKind ?? "none",
@@ -272,7 +274,9 @@ export async function insertLayout1SessionRowInTx(
         });
         if (binding.ok || binding.reason === 'already-exists') machineAccessBindingCommittedFor = signedOwnedMachineId;
     }
-    if (managedBirth) await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'session', sessionId: session.id });
+    if (managedBirth && !inPlace) {
+        await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'session', sessionId: session.id });
+    }
     const presetBirth = managedBirth ?? signedBirth?.preset;
     if (presetBirth) await recordManagedPresetSessionBirthInTx(tx, presetBirth, now);
     // The owner is an ordinary recipient of their own Session key, so their

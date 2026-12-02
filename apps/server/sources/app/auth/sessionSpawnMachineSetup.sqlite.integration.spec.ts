@@ -31,6 +31,7 @@ import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/proto
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
@@ -637,6 +638,107 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             await db.session.update({ where: { id: session.id }, data: { accountId: custodian.id } });
             await expectRefused();
             await db.session.update({ where: { id: session.id }, data: { accountId: f.account.id, archivedAt: new Date() } });
+            await expectRefused();
+        } finally { await f.app.close(); }
+    });
+
+    it.each([false, true])('opens bound setup for a second Session in the retained workspace (enrolled=%s)', async enrolled => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const f = await createSignedDiscussionHttpFixture(undefined, [], false, custodian.id,
+            { machineReads: true, allowedActionIds: ['session.spawn_new'] });
+        try {
+            await db.machine.update({ where: { id: f.machine.id }, data: { active: true,
+                operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities:
+                    MachineOperationProtocolCapabilitiesV1Schema.parse({ requesterExecutionIsolation: { protocolVersions: [1] } }) } });
+            const homeId = await getOrCreateServerIdentityId();
+            const controller = { machineId: f.machine.id, installationId: f.machine.installationId! };
+            const guest = enrolled ? await db.machine.create({ data: { id: randomUUID(), accountId: f.account.id,
+                installationId: randomUUID(), metadata: '{}' } }) : null;
+            const createRow = (enrolledMachineId?: string) => db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+                controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+                admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: f.account.id,
+                    ...(enrolledMachineId ? {} : { acquisitionMode: 'resource-bound' }) }, enrolledMachineId,
+                launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Warm guest', choices: {} },
+                resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+                allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+            const row = await createRow(guest?.id);
+            const otherRow = await createRow();
+            const birth = (managedCreation: { homeId: string; managedId: string; controller: typeof controller; inPlace?: true },
+                { accountId = f.account.id, token = f.presentUserToken, signed = true, tag = randomUUID() } = {}) => {
+                const payload = { tag, metadataLayoutVersion: 1, encryptionMode: 'plain',
+                    sharedMetadata: { ciphertext: '{"v":1}' }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                    dataEncryptionKey: null, managedCreation };
+                const proof = signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+                    payload: buildManagedSessionBirthProofPayloadV1({ accountId, ...controller, body: payload }) });
+                return f.app.inject({ method: 'POST', url: '/v1/sessions', payload,
+                    headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4',
+                        ...(signed ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: controller.machineId, proof }) } : {}) } });
+            };
+            const original = await birth({ homeId, managedId: row.id, controller });
+            expect(original.statusCode, original.body).toBe(200);
+            const inPlace = { homeId, managedId: row.id, controller, inPlace: true as const };
+            const tag = randomUUID();
+            const placed = await birth(inPlace, { tag });
+            expect(placed.statusCode, placed.body).toBe(200);
+            const sessionId: string = placed.json().session.id;
+            expect(sessionId).not.toBe(original.json().session.id);
+            expect(await db.session.findUnique({ where: { id: sessionId }, select: { managedCreationId: true } }))
+                .toEqual({ managedCreationId: row.id });
+            const rejoined = await birth(inPlace, { tag });
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json().session.id).toBe(sessionId);
+            expect((await birth({ ...inPlace, managedId: otherRow.id }, { tag })).statusCode).toBe(403);
+            expect((await birth(inPlace, { signed: false })).statusCode).toBe(403);
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const strangerToken = await auth.createToken(stranger.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            expect((await birth(inPlace, { accountId: stranger.id, token: strangerToken })).statusCode).toBe(403);
+            const authorization = await f.mint('session.spawn_new', {
+                executionTarget: { serverId: homeId, machineId: f.machine.id }, directory: { kind: 'managed' },
+                sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', serverId: homeId,
+                    workspaceId: randomUUID(), managedId: row.id, controller, rootPath: '/guest/project' } },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            }, true);
+            const path = '/v1/machines/managed/controller/context';
+            const input = { homeId, managedId: row.id, sessionId, expectedIntentRevision: 0, controller };
+            const context = (body = input) => f.app.inject({ method: 'POST', url: path, payload: body,
+                headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, installationId: controller.installationId,
+                        requestId: authorization.binding.requestId, target: authorization.binding.target,
+                        effectActionId: 'session.spawn_new', method: 'POST', path, body, privateKey: f.keyPair.secretKey }) } });
+            const response = await context();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ requestId: row.admittedActionRequestId, machine: { id: row.id } });
+            const originalBirth = await f.app.inject({ method: 'POST', url: '/v1/machines/managed/actions/birth.get',
+                payload: { homeId, managedId: row.id }, headers: { authorization: `Bearer ${f.presentUserToken}` } });
+            expect(originalBirth.statusCode, originalBirth.body).toBe(200);
+            expect(originalBirth.json()).toEqual({ source: { kind: 'session', sessionId: original.json().session.id } });
+            const expectRefused = async (body = input) => {
+                const response = await context(body);
+                expect(response.statusCode, response.body).toBe(401);
+                expect(response.json()).toMatchObject({ authorizationRefusal: 'managed_bound_session_setup' });
+            };
+            await expectRefused({ ...input, managedId: otherRow.id });
+            const strangerSession = await db.session.create({ data: { accountId: stranger.id, tag: randomUUID(),
+                metadata: '{}', encryptionMode: 'plain', managedCreationId: row.id } });
+            await expectRefused({ ...input, sessionId: strangerSession.id });
+            for (const data of [{ controllerMachineId: randomUUID() }, { desired: 'delete' },
+                { archivedAt: new Date() }, { creationState: 'cancelled' }, { allocation: 'confirmed-absent' }]) {
+                await db.managedMachine.update({ where: { id: row.id }, data });
+                await expectRefused();
+                await db.managedMachine.update({ where: { id: row.id }, data: { controllerMachineId: controller.machineId,
+                    desired: 'start', archivedAt: null, creationState: 'active', allocation: 'bound' } });
+            }
+            if (guest) {
+                await db.machine.update({ where: { id: guest.id }, data: { revokedAt: new Date() } });
+                await expectRefused();
+                await db.machine.delete({ where: { id: guest.id } });
+                await expectRefused();
+            }
+            await db.managedMachine.delete({ where: { id: row.id } });
             await expectRefused();
         } finally { await f.app.close(); }
     });

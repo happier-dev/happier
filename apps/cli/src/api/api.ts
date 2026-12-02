@@ -556,9 +556,13 @@ export class ApiClient {
     const environment = sessionProcessEnvironment();
     opts.signal?.throwIfAborted();
     const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(opts.metadata.sessionCreationCorrespondenceV1);
-    const managedCreation = correspondence.success ? correspondence.data.recipe.managedCreation : undefined;
+    const recipe = correspondence.success ? correspondence.data.recipe : undefined;
+    const inPlace = recipe?.managedCreation ? undefined : recipe?.inPlaceWorkspace;
+    const managedCreation = recipe?.managedCreation ?? (inPlace ? {
+      homeId: inPlace.serverId, managedId: inPlace.managedId, controller: inPlace.controller, inPlace: true,
+    } : undefined);
     const sessionsUrl = `${resolveServerHttpBaseUrl()}/v1/sessions`;
-    const localBirthMachineId = opts.localBirthMachineId ?? this.localMachineId;
+    const localBirthMachineId = inPlace?.controller.machineId ?? opts.localBirthMachineId ?? this.localMachineId;
 
     // One terminal classification for every failure this call can meet on its
     // way to a Session: the Account currentness preflight and the sessions
@@ -724,7 +728,7 @@ export class ApiClient {
         const response = await postSessionCreationRequest<CreateSessionResponse>({
           serverUrl: serverBaseUrl,
           token: this.credential.token,
-          ...(!managedCreation && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
+          ...(!recipe?.managedCreation && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
             ? { localBirthMachineId } : {}),
           ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
             ? { launchProfileId: creationMetadata.profileId } : {}),

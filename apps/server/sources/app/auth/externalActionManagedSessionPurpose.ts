@@ -4,6 +4,7 @@ import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed
 import { MachineSetupReportInputV1Schema, ManagedControllerContextInputV1Schema, ManagedResourceTargetV1Schema,
     managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { db } from '@/storage/db';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 
 /** A Session start uses the requester's managed-target read and its bound birth follow-ups. */
 export async function readManagedBoundSessionHttpPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
@@ -27,11 +28,17 @@ export async function readManagedBoundSessionHttpPurpose(binding: ExternalAction
         || input.homeId !== binding.serverIdentityId || !input.controller
         || input.controller.machineId !== binding.machineId
         || input.controller.installationId !== binding.installationId) return false;
-    // Birth already admitted this exact Account, managed row and installed controller.
+    // Both acquisition and in-place birth bind the exact resource and installed controller.
     const session = await db.session.findFirst({ where: { id: input.sessionId,
         accountId: binding.accountId, managedCreationId: input.managedId, archivedAt: null,
         managedCreation: { homeId: input.homeId, custodianAccountId: binding.custodianAccountId,
-            controllerMachineId: binding.machineId, controllerInstallationId: binding.installationId },
+            controllerMachineId: binding.machineId, controllerInstallationId: binding.installationId,
+            creationState: 'active', archivedAt: null, allocation: 'bound', desired: { not: 'delete' },
+            OR: [
+                { enrolledMachineId: null, admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound') },
+                { enrolledMachine: { revokedAt: null, replacedByMachineId: null } },
+            ],
+        },
     }, select: { id: true } });
     return session !== null;
 }

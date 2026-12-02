@@ -272,7 +272,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         let machineAccessBindingCommittedFor: string | undefined;
         if (isLayoutOneRequest) {
             const launch = readSessionLaunchHeaderV1(request.headers[SESSION_LAUNCH_HEADER_V1]);
-            const enrolledBirth = layoutOneRequest.managedCreation ? undefined
+            const enrolledBirth = layoutOneRequest.managedCreation && !layoutOneRequest.managedCreation.inPlace ? undefined
                 : readManagedSessionBirthProofHeaderV1(request.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
             const preparation = prepareLayout1SessionCreate({
                 accountId: userId,

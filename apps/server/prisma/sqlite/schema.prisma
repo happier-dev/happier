@@ -1551,6 +1551,8 @@ model Session {
     /// Immutable managed-resource birth relationship; contains ids only, independent of today's controller.
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
+    /// An existing allocation selected at Session birth, independent of its original birth source.
+    managedCreationInPlace Boolean @default(false)
     /// Immutable authenticated-host creation facts; not access or fork lineage.
     originKind        String              @default("none")
     originSessionId   String?

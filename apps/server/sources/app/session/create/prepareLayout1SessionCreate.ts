@@ -13,7 +13,8 @@ import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmis
 import type { SessionAccessGrantErrorCode } from "@/app/session/access/sessionAccessGrantService";
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionTeamCredentialBindingRejection } from "@/app/teams/credentials/sessionBinding";
-import { SessionManagedCreationV1Schema, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { ManagedSessionBirthProofV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionManagedCreationRequestSchema } from './sessionCreateRequest';
 
 import {
     resolveRequestedSessionModeRejectionCode,
@@ -70,7 +71,7 @@ export type FreshBoundLayout1SessionCreateRejection =
     | Readonly<{ reason: "session-tag-taken" }>;
 
 export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 & {
-    managedCreation?: SessionManagedCreationV1;
+    managedCreation?: z.infer<typeof SessionManagedCreationRequestSchema>;
     enrolledManagedBirth?: ManagedSessionBirthProofV1 & { body: unknown };
     launch?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionLaunchHeaderV1;
     manager?: SessionManagerV1;
@@ -99,7 +100,7 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
 }>;
 
 export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 & {
-    managedCreation?: SessionManagedCreationV1;
+    managedCreation?: Layout1SessionCreateRequest['managedCreation'];
     enrolledManagedBirth?: Layout1SessionCreateRequest['enrolledManagedBirth'];
     launch?: Layout1SessionCreateRequest['launch'];
     manager?: SessionManagerV1;
@@ -220,7 +221,7 @@ export function admitRequestedSessionEncryptionMode(params: Readonly<{
 export function prepareLayout1SessionCreate(
     request: Layout1SessionCreateRequest,
 ): PrepareLayout1SessionCreateResult {
-    const managedCreation = z.optional(SessionManagedCreationV1Schema).safeParse(request.managedCreation);
+    const managedCreation = z.optional(SessionManagedCreationRequestSchema).safeParse(request.managedCreation);
     if (!managedCreation.success) return { ok: false, rejection: { reason: "invalid-params" } };
     const origin = SessionCreateOriginFieldsV1Schema.safeParse({
         originKind: request.originKind,

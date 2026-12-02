@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
 
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -8,6 +9,11 @@ import {
   openSessionOwnerDisplayEnvelopeV1,
   openSessionSharedDisplayEnvelopeV1Sync,
 } from '@happier-dev/protocol';
+
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1,
+  readManagedSessionBirthProofHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import * as installationStore from '@/daemon/identity/store';
 
 import { ApiClient } from './api';
 import type { Metadata } from './types';
@@ -628,24 +634,30 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     expect(session.metadata).not.toHaveProperty('ownerMetadata');
   });
 
-  it.each([false, true])('rejects a rejoined Session whose immutable creation correspondence differs from the admitted request (lostReceipt=%s)', async (lostReceipt) => {
+  it.each([
+    { lostReceipt: false, inPlace: false }, { lostReceipt: true, inPlace: false }, { lostReceipt: false, inPlace: true },
+  ])('rejects a conflicting Session rejoin (lostReceipt=$lostReceipt, inPlace=$inPlace)', async ({ lostReceipt, inPlace }) => {
     vi.stubEnv('HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS', '0');
+    const accountId = 'requester';
     const credential = {
-      token: 'token-test',
+      token: inPlace ? `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` : 'token-test',
       encryption: null,
     };
     const sessionCreationTag = deriveSessionCreationTagV1({
       callerCreationNamespace: 'user',
       creationKey: 'manual:correspondence-conflict',
     });
+    const managedCreation = { homeId: 'home-1', managedId: 'managed-1',
+      controller: { machineId: 'controller-1', installationId: 'installation-1' } };
     const buildCorrespondence = (directory: string) =>
       SessionCreationCorrespondenceV1Schema.parse({
         v: 1,
         sessionCreationTag,
         recipe: {
           execution: { machineId: 'machine-1', directory: { kind: 'path', path: directory } },
-          managedCreation: { homeId: 'home-1', managedId: 'managed-1',
-            controller: { machineId: 'controller-1', installationId: 'installation-1' } },
+          ...(inPlace ? { inPlaceWorkspace: { v: 2, kind: 'managed', serverId: managedCreation.homeId,
+            workspaceId: 'workspace-1', managedId: managedCreation.managedId, controller: managedCreation.controller,
+            rootPath: directory } } : { managedCreation }),
           organization: { folderId: null, tagIds: [] },
           agentTarget: {
             kind: 'agent',
@@ -734,15 +746,24 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       sessionCreationCorrespondenceV1: admittedCorrespondence,
     };
     const api = await ApiClient.create(credential);
-    await expect(api.getOrCreateSession({
-      tag: sessionCreationTag,
-      metadata: admittedMetadata,
-      state: null,
-    })).rejects.toMatchObject({
-      code: 'creation_conflict',
+    const keys = nacl.sign.keyPair();
+    const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, installationId: managedCreation.controller.installationId, createdAt: 1,
+      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
-    expect(mockPost).toHaveBeenCalledTimes(lostReceipt ? 2 : 1);
-    expect(mockPost.mock.calls[0]?.[1].managedCreation).toEqual(admittedCorrespondence.recipe.managedCreation);
+    try {
+      await expect(api.getOrCreateSession({ tag: sessionCreationTag, metadata: admittedMetadata, state: null }))
+        .rejects.toMatchObject({ code: 'creation_conflict' });
+      expect(mockPost).toHaveBeenCalledTimes(lostReceipt ? 2 : 1);
+      const [, body, config] = mockPost.mock.calls[0]!;
+      expect(body.managedCreation).toEqual(inPlace ? { ...managedCreation, inPlace: true } : managedCreation);
+      if (inPlace) {
+        const proof = readManagedSessionBirthProofHeaderV1(config.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
+        expect(proof?.machineId).toBe(managedCreation.controller.machineId);
+        expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
+          payload: buildManagedSessionBirthProofPayloadV1({ accountId, ...managedCreation.controller, body }) })).toBe(true);
+      }
+    } finally { installation.mockRestore(); }
   });
 
   it('creates encrypted fresh sessions on layout 1 without exposing owner metadata in the shared envelope', async () => {

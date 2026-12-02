@@ -13,6 +13,11 @@ import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protoc
 import { SessionActionChildCreationProofV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionManagedCreationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
+/** An installed controller can attest that this birth reuses an existing workspace. */
+export const SessionManagedCreationRequestSchema = z.extend(SessionManagedCreationV1Schema, {
+    inPlace: z.optional(z.literal(true)),
+});
+
 /** The ordinary birth route and signed effect admission consume one exact body contract. */
 export const SessionCreateRequestSchema = z.union([z.strictObject({
     tag: z.string(),
@@ -38,7 +43,7 @@ export const SessionCreateRequestSchema = z.union([z.strictObject({
     initialAccess: z.optional(SessionInitialAccessMaterializedV1Schema),
     initialTriggers: z.optional(z.array(SessionInitialTriggerAdmissionV1Schema)),
     preparedFinalSessionId: z.optional(asServerProtocolZod(SessionIdSchema)),
-    managedCreation: z.optional(SessionManagedCreationV1Schema),
+    managedCreation: z.optional(SessionManagedCreationRequestSchema),
     primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
     manager: z.optional(SessionManagerV1Schema),
