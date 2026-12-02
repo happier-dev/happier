@@ -96,6 +96,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'settings'
     | 'secrets'
     | 'machineConnectorSecrets'
+    | 'decideCanvasEditProposal'
     | 'events'
     | 'http'
     | 'healthChecks'
