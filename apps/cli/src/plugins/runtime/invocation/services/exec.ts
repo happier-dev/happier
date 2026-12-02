@@ -362,6 +362,7 @@ type ManagedPluginExecLifetimeForHost = Readonly<{
 type ManagedPluginExecCustodyForHost = Readonly<{
     processCustody: ProcessCustodySpawnSpec | null;
     lifetime?: ManagedPluginExecLifetimeForHost;
+    executionKind?: 'machine_native';
     processOwnerTag?: string;
     /** The custody owner names a Session: the process roots part of that Session's Agent tree. */
     sessionOwned?: true;
@@ -387,6 +388,7 @@ export function installManagedProcessCustodyForHost(
     processCustody: ProcessCustodySpawnSpec | null,
     lifetime?: ManagedPluginExecLifetimeForHost,
     processOwner?: ProcessOwnerRef,
+    executionKind?: 'machine_native',
 ): Readonly<{ dispose(): void }> {
     let authorizations = INTERNAL_MANAGED_PROCESS_CUSTODY.get(service);
     if (!authorizations) {
@@ -402,6 +404,7 @@ export function installManagedProcessCustodyForHost(
     const custody: ManagedPluginExecCustodyForHost = Object.freeze({
         processCustody,
         ...(lifetime ? { lifetime } : {}),
+        ...(executionKind ? { executionKind } : {}),
         ...(processOwner ? { processOwnerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: processOwner }) } : {}),
         ...(processOwner && 'sessionId' in processOwner && processOwner.sessionId ? { sessionOwned: true as const } : {}),
     });
@@ -1067,7 +1070,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     /** Issued by the trusted terminal or native lifecycle invocation owner. */
     executionKind?: HostPluginExecExecutionKind;
     requesterIdentity?: HostRequesterExecutionIdentity;
-    hostNativeSystemTool?: boolean;
+    hostNativeWithoutWorkspace?: boolean;
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
@@ -1141,7 +1144,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
         }
         const isolated = await admitAgentIsolationLaunchForHost({ context: input.agentIsolation, cwd,
             requesterIdentity, personBreakGlass: input.executionKind === 'person_break_glass',
-            hostNativeSystemTool: input.hostNativeSystemTool,
+            hostNativeWithoutWorkspace: input.hostNativeWithoutWorkspace,
             sessionMcpContext: input.sessionMcpContext, mcpLaunchMaterial: input.mcpLaunchMaterial, signal: input.signal,
             requestedCwd: input.requestedCwd ?? input.launch.cwd,
             agentNativeLaunch: input.agentNativeLaunch,
@@ -1734,8 +1737,8 @@ export function createStablePluginExecService(params: Readonly<{
     async function authorizeLaunch(request: Parameters<typeof prepareLaunch>[0], options?: Parameters<typeof prepareLaunch>[1],
         projectLaunch?: HostProjectNativeLaunchAdmission, nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation, hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
-        lifetime?: ManagedPluginExecLifetimeForHost, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1): Promise<HostAuthorizedPluginExecLaunch> {
-        const args = [request, options, projectLaunch, nativeExecutableOwner, prepareAgentNativeLaunch, hostAgentIsolation, lifetime] as const;
+        managedCustody?: ManagedPluginExecCustodyForHost | null, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1): Promise<HostAuthorizedPluginExecLaunch> {
+        const args = [request, options, projectLaunch, nativeExecutableOwner, prepareAgentNativeLaunch, hostAgentIsolation, managedCustody] as const;
         let material: Awaited<ReturnType<typeof consumeDeploymentExecEnvForHost>> | undefined;
         let launch: HostAuthorizedPluginExecLaunch | undefined;
         try {
@@ -1759,7 +1762,7 @@ export function createStablePluginExecService(params: Readonly<{
                 // Host-native consumers can execute this tuple through their
                 // existing IO owner instead of Exec.spawn. Even an input-free
                 // normalization command needs fresh installed Home admission.
-                const lifetime = args[6];
+                const lifetime = managedCustody?.lifetime;
                 const assertLaunchCurrent = params.assertLaunchCurrent;
                 if (!assertLaunchCurrent) return launch;
                 const signal = options?.signal
@@ -1852,10 +1855,11 @@ export function createStablePluginExecService(params: Readonly<{
         nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
         hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
-        lifetime?: ManagedPluginExecLifetimeForHost,
+        managedCustody?: ManagedPluginExecCustodyForHost | null,
         prepareRuntime?: (host: HostRuntimeDockerTuple,
             admit: Parameters<HostDeploymentRuntimeProjectionV1['prepare']>[0]['admitNormalization']) => Promise<HostRuntimeProjectedDockerInput>,
     ): Promise<HostAuthorizedPluginExecLaunch> {
+        const lifetime = managedCustody?.lifetime;
         const assertCurrent = () => guard(options?.signal, lifetime);
         const resolveManagedExecutable = lifetime?.resolveManagedExecutable ?? params.resolveManagedExecutable;
         assertCurrent();
@@ -1880,8 +1884,10 @@ export function createStablePluginExecService(params: Readonly<{
         // A placed Session's Agent names its workspace by the target path; this
         // Machine's admission resolves and authorizes the Session path instead.
         const hostCwd = typeof request.cwd === 'string' ? resolveSessionHostCwd(request.cwd) : undefined;
-        const hostNativeSystemTool = params.executionKind === 'machine_native'
-            && request.executable.kind === 'systemTool' && request.cwd === undefined;
+        const hostNativeWithoutWorkspace = request.cwd === undefined && (
+            managedCustody?.executionKind === 'machine_native'
+            || (params.executionKind === 'machine_native' && request.executable.kind === 'systemTool')
+        );
         if (projectLaunch?.status === 'refused') {
             return fail(projectLaunch.code, 'Project launch preparation was not admitted');
         }
@@ -1913,7 +1919,7 @@ export function createStablePluginExecService(params: Readonly<{
                 agentLaunchKind: params.agentLaunchKind,
                 executionKind: params.executionKind,
                 requesterIdentity,
-                hostNativeSystemTool,
+                hostNativeWithoutWorkspace,
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
                 assertCurrent }) : authorizedLaunch;
         }
@@ -2040,7 +2046,7 @@ export function createStablePluginExecService(params: Readonly<{
             agentLaunchKind: params.agentLaunchKind,
             executionKind: params.executionKind,
             requesterIdentity,
-            hostNativeSystemTool,
+            hostNativeWithoutWorkspace,
             ...(nativeExecutableOwner ? { resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(nativeExecutableOwner, executable, signal) } : {}),
             launch,
@@ -2138,7 +2144,7 @@ export function createStablePluginExecService(params: Readonly<{
             ...(options?.signal ? [options.signal] : []),
             ...(!lifetime && params.retirementSignal ? [params.retirementSignal] : [])]);
         const preparation = (async () => {
-            const authorized = await authorizeLaunch(request, options, undefined, undefined, undefined, undefined, lifetime);
+            const authorized = await authorizeLaunch(request, options, undefined, undefined, undefined, undefined, managedCustody);
             let launch = authorized;
             const authorizedAt = performance.now();
             try { guard(options?.signal, lifetime); }

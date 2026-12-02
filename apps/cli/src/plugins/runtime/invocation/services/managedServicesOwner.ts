@@ -3797,6 +3797,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
                     ...(supervisionClaimId ? { operationId: supervisionClaimId } : {}),
                     ...(scope.independentInvocation ? { independentInvocation: true as const } : {}),
+                    // The daemon launches the physical gateway. Its per-consumer capability
+                    // grants Provider access without making the process a Session launch.
+                    ...(sharedConsumers ? { executionKind: 'machine_native' as const } : {}),
                     ...(scope.independentInvocation && input.resolveManagedExecutable ? {
                         resolveManagedExecutable: (executable: ManagedExecutableRef, isCurrent: () => boolean) => input.resolveManagedExecutable!(scope, executable, isCurrent),
                     } : {}),

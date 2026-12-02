@@ -2087,49 +2087,90 @@ describe('managed-services SVC09 owner', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
-    it('G1 admits shared consumers through the production Provider service factory', async () => {
+    it.each([
+        { placement: 'unisolated', isolated: false, consumerId: 'owner-session', accountId: 'machine-owner' },
+        { placement: 'shared same-user', isolated: false, consumerId: 'shared-session', accountId: 'guest' },
+        { placement: 'Separate-users guest', isolated: true, consumerId: 'guest-session', accountId: 'guest' },
+        { placement: 'Separate-users agent Session', isolated: true, consumerId: 'agent-session', accountId: 'agent-requester' },
+    ])('establishes a daemon-owned Provider binding for $placement', async ({ isolated, consumerId, accountId }) => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-shared-provider-factory-'));
         const { owner } = createLifecycleHarness([], 'daemon', { sharedGatewayAccessDirectory: directory });
         const executable = { kind: 'packaged-runtime-binary', directorySegments: ['tools'], executableBaseName: 'gateway' } as const;
+        const gateway = { homeId: 'home', accountId, connectionId: 'connection', machineId: 'machine', consumerId };
+        const capabilityPath = join(directory, consumerId + '.capability');
         const owners = createProductionPluginInvocationServiceOwners({
             loggerSink: { write() {} }, managedServices: owner,
-            exec: { resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => directory },
+            exec: {
+                resolveExecutable: async () => ({ command: process.execPath }),
+                resolvePath: async () => directory,
+                agentIsolation: { read: () => isolated ? {
+                    enabled: true, memberProvisioning: 'linuxUsersV1',
+                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                    workspaceRoots: [],
+                } : undefined },
+            },
         });
         const signal = new AbortController().signal;
         const invocation = owners.createManagedProviderRuntimeInvocationServices({
             plugin: { id: 'acme.providers', version: '1' },
             contribution: { id: 'gateway', qualifiedId: 'acme.providers/providers/gateway' },
-            occurrenceId: 'shared-factory-occurrence', correlationId: 'shared-factory-consumer', surface: 'cli',
+            occurrenceId: 'shared-factory-occurrence', correlationId: consumerId, surface: 'cli',
             signal, isOccurrenceCurrent: () => true,
         }, {
             filesystemRoots: { pluginData: directory, workspace: directory, projects: new Map() },
             hostAccessRequests: [],
             managedProviderRuntime: {
-                realm: 'managedProviderStart', providerLocalId: 'gateway', operationClaimId: 'factory-consumer',
-                sharedGateway: { homeId: 'home', accountId: 'account', connectionId: 'connection', machineId: 'machine', consumerId: 'factory-consumer' },
+                realm: 'managedProviderStart', providerLocalId: 'gateway', operationClaimId: consumerId,
+                sharedGateway: gateway,
                 isPhysicalOccurrenceCurrent: () => true,
                 isCurrent: () => true,
-                requestAuth: { realm: 'managedProviderStart', capabilityPath: join(directory, 'consumer.capability'), isCurrent: () => true,
+                requestAuth: { realm: 'managedProviderStart', capabilityPath, isCurrent: () => true,
                     ...gatewayRequestAuthUses() },
             },
         });
         let service: ManagedServiceHandle | undefined;
         try {
             expect(invocation).not.toBeNull();
-            service = await invocation!.managedServices.supervise({
+            const spec = {
                 id: 'factory-gateway', mode: { kind: 'spawn', launch: { executable, args: ['-e',
-                    'require("node:http").createServer((req,res)=>{res.end(req.url==="/pid"?String(process.pid):req.url)}).listen(Number(process.env.PORT),"127.0.0.1")',
+                    `const fs = require('node:fs');
+                     const http = require('node:http');
+                     http.createServer((req, res) => {
+                         if (req.url === '/process') return res.end(JSON.stringify({ pid: process.pid, uid: process.getuid?.(), cwd: process.cwd() }));
+                         if (req.url === '/v1/models') {
+                             const { consumers } = JSON.parse(fs.readFileSync(process.env.CONSUMER_ACCESS_PATH, 'utf8'));
+                             const consumer = consumers.find(row => req.headers.authorization === 'Bearer ' + row.token);
+                             if (!consumer) { res.statusCode = 403; return res.end(); }
+                             return res.end(consumer.capabilityPath);
+                         }
+                         res.end();
+                     }).listen(Number(process.env.PORT), '127.0.0.1');`,
                 ] }, endpoint: { kind: 'assignAndInject', port: { kind: 'allocated' }, inject: { portEnvironmentKey: 'PORT' } } },
                 healthCheck: { kind: 'http', target: { kind: 'servicePath', path: '/healthz' } },
                 requestAuth: { kind: 'connectedAccountConsumerAccessPath', injectEnvironmentKey: 'CONSUMER_ACCESS_PATH' },
                 clientAccess: { kind: 'hostBearer', injectEnvironmentKey: 'MANAGEMENT_TOKEN', headerName: 'authorization', scheme: 'Bearer' },
-            });
+            } satisfies ManagedServiceSpec;
+            service = await invocation!.managedServices.supervise(spec);
             await service.waitUntilHealthy();
+            expect(owner.readSharedProviderGatewayRuntime(gateway).status).toBe('running');
+            if (accountId !== 'machine-owner') {
+                expect(owner.readSharedProviderGatewayRuntime({ ...gateway, accountId: 'machine-owner' }).status).toBe('idle');
+            }
             const response = await service.request({ pathAndQuery: '/v1/models' });
             expect(response.status).toBe(200);
-            expect(await readManagedServiceResponseText(response)).toBe('/v1/models');
-            const processResponse = await service.request({ pathAndQuery: '/pid' });
-            const pid = Number(await readManagedServiceResponseText(processResponse));
+            expect(await readManagedServiceResponseText(response)).toBe(capabilityPath);
+            const processResponse = await service.request({ pathAndQuery: '/process' });
+            const processInfo = JSON.parse(await readManagedServiceResponseText(processResponse)) as { pid: number; uid?: number; cwd: string };
+            expect(processInfo.uid).toBe(process.getuid?.());
+            expect(processInfo.cwd).toBe(process.cwd());
+            const { pid } = processInfo;
+            if (isolated) {
+                const otherMemberRoot = await mkdtemp(join(directory, 'other-member-'));
+                await expect(invocation!.managedServices.supervise({
+                    ...spec, id: 'foreign-workspace-gateway',
+                    mode: { ...spec.mode, launch: { ...spec.mode.launch, cwd: otherMemberRoot } },
+                })).rejects.toMatchObject({ data: { failureCause: { errorCode: 'workspace_exec_isolation_unavailable' } } });
+            }
             await service.dispose();
             if (!Number.isInteger(pid) || pid <= 0) throw new Error('Expected a physical Provider process');
             expect(await waitForProcessExit(pid)).toBe(true);

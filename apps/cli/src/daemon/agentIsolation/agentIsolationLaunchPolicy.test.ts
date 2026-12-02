@@ -787,7 +787,7 @@ describe('held Agent isolation launch admission', () => {
         const context = { requesterIdentity: { kind: 'isolated' as const, separationRequired: true, requester: {
             serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation',
         } }, read: () => ({ enabled, status: { kind: 'disabled' as const }, workspaceRoots: [] }) };
-        const admission = admitAgentIsolationLaunchForHost({ context, hostNativeSystemTool: true });
+        const admission = admitAgentIsolationLaunchForHost({ context, hostNativeWithoutWorkspace: true });
         if (enabled) await expect(admission).rejects.toMatchObject({ code: 'agent_isolation_unavailable', retryable: false });
         else await expect(admission).resolves.toBeUndefined();
     });

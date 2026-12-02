@@ -394,6 +394,7 @@ Readonly<{
     authorizePreparedLaunch?: HostPreparedPluginExecLaunchAuthorizer;
     /** Host-private shared daemon admission, never accepted from an SDK spec. */
     independentInvocation?: true;
+    executionKind?: 'machine_native';
     resolveManagedExecutable?(
         executable: PluginExecSpawnRequest['executable'],
         isOccurrenceCurrent: () => boolean,
@@ -2527,6 +2528,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                             } : {}),
                         } : undefined,
                         processOwner,
+                        scope.executionKind,
                     );
                 try {
                     // Runner qualifiers belong to the original proxy Exec;
