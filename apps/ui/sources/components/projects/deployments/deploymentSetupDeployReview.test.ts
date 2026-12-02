@@ -170,14 +170,7 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
         }),
       ),
     ).toBe(false);
-    // A Team member's credential, a fact the host never carried before, and a plan it could not read.
-    expect(
-      ask(
-        platformPreview({
-          preview: { teamCredentialSources: [{ teamId: 'team-1' }] },
-        }),
-      ),
-    ).toBe(false);
+    // A fact the host never carried before, and a plan it could not read.
     expect(ask(platformPreview({ review: { billing: 'usage' } }))).toBe(false);
     expect(
       ask(

@@ -796,7 +796,7 @@ export const DeploymentEnvironmentDraft = React.memo(
 
     // "Use <Environment>" (R6 D9): the chosen resource already belongs to that Environment, so its press deploys it, in this
     // dialog, instead of creating another one: the Environment's own Deploy, through the same Deploy Action and checkout
-    // preparation as after Create, handing off to its deploy card here. Its review is answered only for what Setup showed.
+    // preparation as after Create, handing off to its deploy card here. Its carried review always asks in place.
     const deployExisting = async (existing: Readonly<{ environmentId: string; projectSourceId: string; targetLinkId: string }>) => {
       if (!actions?.deploy || !props.lifetime || !chosen || saving) return;
       setSaving(true);
@@ -805,12 +805,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       try {
         const environment = await readWizardEnvironmentDeploy(props.lifetime, existing);
         let sentDeploy = false;
-        const setupFacts = { environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, machineId: chosen.id,
-          sourceMethod: undefined, ref: sourceIsRepository ? branch : null };
         const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
           environmentId: existing.environmentId, targetLinkId: existing.targetLinkId, ref: environment.ref,
           controllerMachineId: environment.controllerMachineId, platform: onPlatform, sourceMethod: undefined,
-          confirm: (request) => setupShowedDeployReview(request, setupFacts) ? Promise.resolve(true) : confirmFromPress(request),
+          // That Environment's own ref, controller, delivery and credential were never on Setup: its review always asks in
+          // place, as the after-Create review did before R6 D4 (SEC-BATCH-6 M1).
+          confirm: confirmFromPress,
           onDispatch: () => { sentDeploy = true; setHandoff(current => current ?? { ...handoffTarget, progress: null }); },
           checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation } });
         const refusedBeforeReceipt = deployed.kind === 'refused' && refusedBeforeDeployReceipt(deployed, sentDeploy);

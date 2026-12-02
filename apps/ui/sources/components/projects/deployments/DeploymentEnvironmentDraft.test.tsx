@@ -1651,13 +1651,14 @@ describe('Environment draft Machine Home', () => {
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
-    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned') {
+    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
+      | 'useExisting') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
     let admitted = false;
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
-      || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' ? continuation : undefined;
+      || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
@@ -1829,7 +1830,19 @@ describe('Environment draft Machine Home', () => {
             deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' };
         },
       });
-      const actions = createDeploymentActions(account.accountLifetime, 'source-app');
+      const realActions = createDeploymentActions(account.accountLifetime, 'source-app');
+      // Use <Environment>: that Environment's Deploy carries a review whose facts even match the Setup Machine.
+      const deployedExisting: unknown[] = [];
+      const actions = continuation === 'useExisting' ? { ...realActions,
+        deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { hostReviewedChildren: { children: [{ action: { pluginId, localId: 'beta' }, role: 'deploy.source',
+              input: { machineId: 'runtime' } }] } },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          deployedExisting.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'existing-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        } } as typeof realActions : realActions;
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
           metadata: createMachineMetadataFixture({ homeDir: '/work' }) })]);
@@ -1878,6 +1891,25 @@ describe('Environment draft Machine Home', () => {
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
       await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
       expect(frame().waitingFor).toBeNull();
+      if (continuation === 'useExisting') {
+        // Use <Environment> deploys an Environment whose ref, controller, delivery and credential Setup never showed: its
+        // carried review always asks in place, and only the next press deploys (SEC-BATCH-6 M1).
+        const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+        const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+        await act(async () => screen.findAllByType(DeploymentPlatformTargetEditor)[0]!.props.onUseExistingEnvironment!({
+          environment: { serverId: existing.serverId, projectSourceId: 'source-app', environmentId: 'existing-environment' },
+          targetLinkId: 'existing-link' }));
+        await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
+          .toEqual(['deployments.deploy']));
+        expect(deployedExisting).toEqual([]);
+        await act(async () => frame().press());
+        await settle(() => expect(deployedExisting).toEqual([expect.objectContaining({ environmentId: 'existing-environment',
+          targetLinkId: 'existing-link' })]));
+        expect(creates).toBe(0);
+        expect(links).toBe(0);
+        await screen.unmount();
+        return;
+      }
       // Setup's one press creates the Environment, then the resource: the platform refuses, and Setup says so in place.
       expect(frame().primary.title).toBe(t('newApp.deploy.createAndDeploy'));
       await act(async () => frame().press());
@@ -2031,6 +2063,11 @@ describe('Environment draft Machine Home', () => {
   it.each(['existing', 'unlinked'] as const)('offers to open the %s Production Environment on a repeated wizard run', async repeat => {
     await refusePlatformCreateAfterSave('draft-platform-' + repeat,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, repeat);
+  });
+
+  it('Use <Environment> on an already-linked resource asks its carried Deploy review in place before deploying (SEC-BATCH-6 M1)', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-use-existing',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'useExisting');
   });
 
   it('can create Production in a different place for the same Project', async () => {

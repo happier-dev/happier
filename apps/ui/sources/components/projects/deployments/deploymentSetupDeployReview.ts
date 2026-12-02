@@ -57,7 +57,9 @@ const DEPLOY_PREVIEW_KEYS: ReadonlySet<string> = new Set(['actionId', 'actionArg
  * answered by that same press when everything its carried review names was on Setup: the Environment and link the
  * press just made, the Machine Setup named, its delivery and branch, and steps that run only on that Machine. A fact
  * Setup never showed (a Compose inspection's services and risks, a provider's own notice, a production branch it kept,
- * missing Git access, a Team member's credential, a step on another Machine) is new, and the review asks inline.
+ * missing Git access, a step on another Machine) is new, and the review asks inline. The Deploy's credential
+ * (`platform.credentialPrincipal`) is the connected account Setup's Account field showed, because the link this press
+ * made was built from that choice. Only the after-Create Deploy uses this rule; any other Deploy asks.
  */
 export function setupShowedDeployReview(
   request: Readonly<{ actionId: string; input: unknown; preview: unknown }>,
