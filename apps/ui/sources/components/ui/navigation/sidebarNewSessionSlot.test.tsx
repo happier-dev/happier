@@ -17,7 +17,7 @@ function SelectionBar(props: Readonly<{ shown: boolean }>) {
 
 function Column(props: Readonly<{ barShown: boolean; barMounted?: boolean }>) {
     return (
-        <SidebarNewSessionSlotProvider bottomPx={-32}>
+        <SidebarNewSessionSlotProvider bottomPx={12}>
             {props.barMounted === false ? null : <SelectionBar shown={props.barShown} />}
             <SidebarNewSessionSlot><Plus /></SidebarNewSessionSlot>
         </SidebarNewSessionSlotProvider>
@@ -32,7 +32,7 @@ describe('SidebarNewSessionSlot', () => {
         await screen.update(<Column barShown />);
         expect(screen.findAllByType('Plus')).toHaveLength(0);
         // The bar is told where the slot is, so it sits exactly where the "+" sat.
-        expect(slotBottom).toBe(-32);
+        expect(slotBottom).toBe(12);
 
         await screen.update(<Column barShown={false} />);
         expect(screen.findAllByType('Plus')).toHaveLength(1);

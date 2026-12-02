@@ -10,7 +10,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { HomeHub } from '@/components/hub/HomeHub';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { SessionsListStorageChrome } from '@/components/sessions/shell/SessionsListStorageChrome';
-import { SIDEBAR_NEW_SESSION_FOOTPRINT_PX, SIDEBAR_NEW_SESSION_INSET_PX, TabBarNewSessionButton } from '@/components/ui/navigation/TabBarNewSessionButton';
+import { SIDEBAR_NEW_SESSION_INSET_PX, TabBarNewSessionButton } from '@/components/ui/navigation/TabBarNewSessionButton';
 import { SidebarNewSessionSlot, SidebarNewSessionSlotProvider } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { InboxView } from '@/components/navigation/shell/InboxView';
 import { SessionsListWrapper } from '@/components/sessions/shell/SessionsListWrapper';
@@ -70,12 +70,12 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.surface.base,
     },
-    // The list stops above the column's "+", so no row passes under it (SHELL-ACCEPT-1117: it covered row facts).
+    // The list fills the column; rows scroll under the floating "+" as they do under the phone's (owner 2026-12-02,
+    // superseding SHELL-ACCEPT-1117). The list's own bottom content padding lets the last row clear it.
     sidebarContentContainer: {
         flex: 1,
         flexBasis: 0,
         flexGrow: 1,
-        marginBottom: SIDEBAR_NEW_SESSION_FOOTPRINT_PX,
     },
     sidebarNewSession: {
         position: 'absolute',
@@ -120,7 +120,7 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
         });
         return (
             <>
-                <SidebarNewSessionSlotProvider bottomPx={SIDEBAR_NEW_SESSION_INSET_PX - SIDEBAR_NEW_SESSION_FOOTPRINT_PX}>
+                <SidebarNewSessionSlotProvider bottomPx={SIDEBAR_NEW_SESSION_INSET_PX}>
                 <View style={styles.sidebarContainer}>
                     <View style={styles.sidebarContentContainer}>
                         <SessionsListPaneContent

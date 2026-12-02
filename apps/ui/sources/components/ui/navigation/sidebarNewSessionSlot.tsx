@@ -14,8 +14,8 @@ const SlotClaimedContext = React.createContext(false);
 const SlotReporterContext = React.createContext<SlotReporter | null>(null);
 
 /**
- * `bottomPx`: where the slot's bottom edge sits, measured up from the bottom of the column's list (negative when
- * the list stops above the "+"), so a bar inside the list lands exactly where the "+" sat.
+ * `bottomPx`: where the slot's bottom edge sits, measured up from the bottom of the column's list (the list fills the
+ * column and the "+" floats over it), so a bar inside the list lands exactly where the "+" sat.
  */
 export function SidebarNewSessionSlotProvider(
   props: Readonly<{ bottomPx: number; children: React.ReactNode }>,

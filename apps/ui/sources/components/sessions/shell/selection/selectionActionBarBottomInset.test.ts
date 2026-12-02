@@ -4,8 +4,8 @@ import { resolveSelectionActionBarBottomInset } from './selectionActionBarBottom
 
 describe('resolveSelectionActionBarBottomInset', () => {
     it('takes the floating "+" slot in the desktop column (the "+" steps aside while it shows)', () => {
-        expect(resolveSelectionActionBarBottomInset({ bottomChromeHeight: 0, newSessionSlotBottom: -32 })).toBe(-32);
-        expect(resolveSelectionActionBarBottomInset({ bottomChromeHeight: 80, newSessionSlotBottom: -32 })).toBe(-32);
+        expect(resolveSelectionActionBarBottomInset({ bottomChromeHeight: 0, newSessionSlotBottom: 12 })).toBe(12);
+        expect(resolveSelectionActionBarBottomInset({ bottomChromeHeight: 80, newSessionSlotBottom: 12 })).toBe(12);
     });
 
     it('floats above a measured bottom chrome (clears the tab bar)', () => {
