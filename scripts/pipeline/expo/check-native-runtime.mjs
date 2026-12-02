@@ -14,7 +14,7 @@ const runtimeAt = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'apps/ui/pa
 const results = [];
 for (const platform of ['android', 'ios']) {
   const fingerprintAt = (dir) => generateProjectFingerprintHash({
-    uiDir: path.join(dir, 'apps/ui'), platform, profile: 'production',
+    uiDir: path.join(dir, 'apps/ui'), platform, profile: 'production', purpose: 'native-comparison',
     env: { ...process.env, APP_ENV: 'production', NODE_ENV: 'production', EXPO_TOKEN: '' },
     capture: (command, args, extra) => execFileSync(command, args, { ...extra, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
   });

@@ -35,7 +35,7 @@ test('store comparison installs exact unique source snapshots and uses each plat
     const platform = args[args.indexOf('--platform') + 1];
     fingerprints.push({ source, platform });
     const native = JSON.parse(fs.readFileSync(path.join(cwd, 'native-input.json'), 'utf8'));
-    return JSON.stringify({ hash: 'a'.repeat(40), sources: [{ type: 'contents', id: 'native', hash: native[platform] }] });
+    return JSON.stringify({ hash: 'a'.repeat(40), sources: [{ type: 'contents', id: 'native', hash: native[platform] }, { type: 'file', filePath: 'app.config.js', reasons: ['expoConfigPlugins'], hash: JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')).version }] });
   };
   try {
     git('init', '-q'); git('config', 'user.name', 'Native fixture'); git('config', 'user.email', 'native@example.test');
