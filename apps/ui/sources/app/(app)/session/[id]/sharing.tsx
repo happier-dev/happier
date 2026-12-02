@@ -32,7 +32,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { getSessionFriendsList } from '@/sync/api/social/createSessionSocialRequest';
 import { UserProfile } from '@/sync/domains/social/friendTypes';
 import { encryptDataKeyForPublicShare } from '@/sync/encryption/publicShareEncryption';
-import { getRandomBytes } from 'expo-crypto';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { encryptDataKeyForRecipientV0, verifyRecipientContentPublicKeyBinding } from '@/sync/encryption/directShareEncryption';
 import { buildCreateSessionShareRequest } from '@/sync/domains/social/sharingRequests/buildCreateSessionShareRequest';
 import { Text } from '@/components/ui/text/Text';

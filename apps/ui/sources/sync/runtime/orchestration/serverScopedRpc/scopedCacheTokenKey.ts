@@ -1,3 +1,5 @@
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
+
 /**
  * Single owner for the opaque per-token component of scoped data-key cache keys.
  *
@@ -9,13 +11,6 @@
  * copies of it. Each cache owns a registry instance so its configured capacity cannot evict
  * identities that still back entries in the other cache.
  */
-
-function createOpaqueTokenKey(): string {
-    const cryptoAny = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-    return typeof cryptoAny?.randomUUID === 'function'
-        ? cryptoAny.randomUUID()
-        : `tk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
-}
 
 export function createScopedCacheTokenKeyRegistry() {
     const tokenCacheKeyByToken = new Map<string, string>();
@@ -29,7 +24,7 @@ export function createScopedCacheTokenKeyRegistry() {
                 return existing;
             }
 
-            const key = createOpaqueTokenKey();
+            const key = createOpaqueTokenCacheKey();
             tokenCacheKeyByToken.set(token, key);
 
             const max = Math.max(1, Math.trunc(maxEntries));
