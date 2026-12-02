@@ -157,3 +157,9 @@
       padding: 16px 12px;
     }
   }
+
+/* R19 · Phones: each stop says what happens and shows the real screen. The check-mark bullets restate the stop's own
+   sentence, so they return on wider screens; the stage still reserves the tallest stop, so nothing moves while it walks. */
+@media (max-width: 720px) {
+  .sv-sh__pts { display: none; }
+}

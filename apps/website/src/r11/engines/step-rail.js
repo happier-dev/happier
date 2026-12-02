@@ -26,7 +26,10 @@ const measureCtx = typeof document === 'object' ? document.createElement('canvas
 /** The widest single word of a label at its rendered font, so a fitted stop never splits or clips a word. */
 const wordWidth = (el) => {
   if (!measureCtx) return 0;
-  measureCtx.font = getComputedStyle(el).font;
+  // Built from the longhands: Chromium serializes the `font` shorthand as "" for these labels, and the canvas then
+  // measured in its 10px default, so long words were judged to fit and overlapped their neighbours.
+  const s = getComputedStyle(el);
+  measureCtx.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
   return Math.max(0, ...el.textContent.split(/\s+/).map((w) => measureCtx.measureText(w).width));
 };
 

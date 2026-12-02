@@ -107,3 +107,25 @@
     .dba__op > .ed-chip { grid-column: 2; justify-self: start; }
     .dba__op + .dba__op::before { left: 34px; }
   }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #engines: your databases come from everywhere you work, with what each engine supports. The seven sources keep their
+   names (their detail lines return on wider screens); the matrix keeps the four rows where the engines differ most
+   (browse, query plans, slow statements, index advice) and the rest return on wider screens.
+   #agent-access-sim: every request to the database is checked for the person or agent asking. The agents choice, who is
+   asking and the five operations with their result stay; the people editor, the explanations, "Agent changes" and the
+   environment hint return on wider screens. Each operation shows its result to the right of its name, since the result is
+   a short value. The matrix's engine names wrap between words, never inside one. */
+@media (max-width: 720px) {
+  .dbm__src small { display: none; }
+  .dbm__src .ed-rail > li { min-height: 0; align-items: center; }
+  .dbm__tbl > .dbm__tr:not(.dbm__tr--head):not(:nth-child(2), :nth-child(4), :nth-child(7), :nth-child(10)) { display: none; }
+  .dba__sheet > .dba__sec:first-of-type, .dba__sub, .dba__sheet .dba__row, .dba__txt p, .dba__hint { display: none; }
+  .dba__op { grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; padding: 11px 0 12px; }
+  .dba__op > .ed-chip { grid-column: 3; justify-self: end; }
+  .dbm__tr { grid-template-columns: minmax(0, 1.1fr) repeat(3, minmax(0, 1fr)); }
+  .dbm__tr--head { overflow-wrap: normal; font-size: 11px; }
+}
+@media (max-width: 380px) {
+  .dbm__tr--head { font-size: 10.5px; }
+}

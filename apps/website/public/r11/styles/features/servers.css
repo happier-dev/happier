@@ -171,3 +171,23 @@
   @media (prefers-reduced-motion: reduce) {
     .ed--servers .sv-rc__r .sv-rc__bar { transition: none !important; }
   }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #recipe: pick the recipes you want and apply them to a fresh server. The recipe checklist, the steps and Apply stay;
+   the server's five warnings, each recipe's detail line and the five results (the same list three ways) return on wider
+   screens. The two server cards keep their name and status.
+   #approval-sim: each server decides which administrator actions ask you first. Both servers, the access choice and the
+   badges that flip with it stay; the meta lines, each action's explanation, the count line and two of the six actions
+   (OS updates, reboot) return on wider screens. The recipe walkthrough's rail keeps its dots and words; its icons go, as
+   on the diagrams' rails, so the checklist sits right under it. */
+@media (max-width: 720px) {
+  .ed--servers .sv-rc .ed-stop canvas, .ed--servers .sv-rc .ed-stop em:empty { display: none; }
+  .ed--servers .sv-rc__list, .ed--servers .sv-rc__rt small { display: none; }
+  .ed--servers .sv-rc__r { padding-block: 8px; }
+  .as__srv-t small, .as__txt p, .as__head, .as__row:is(:nth-child(4), :nth-child(5)) { display: none; }
+  .as__row { row-gap: 6px; padding: 12px 0 13px; }
+  .as__srv > button { padding-block: 12px; }
+  .ed--servers .sv-rc__host { padding-bottom: 0; border-bottom: 0; }
+  .as__list { border-top: 0; }
+  .as__out { padding-top: 4px; }
+}

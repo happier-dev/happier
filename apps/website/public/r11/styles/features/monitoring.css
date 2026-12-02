@@ -22,3 +22,9 @@
 /* Inline code tokens in spotlight bullets and ledger specs. */
 .ed--monitoring .ed-spot__pts code,
 .ed--monitoring .ed-specs code { padding: 1px 6px; border-radius: 6px; font: 400 .88em/1 var(--mono); color: var(--fg); background: var(--fill-2); }
+
+/* R19 · #ops-tabs, alert channels, on phones: the Inbox phone frame is a little narrower, so the tab's picture and its
+   copy fit one screen. */
+@media (max-width: 720px) {
+  .ed--monitoring #ops-tabs-p-alerts .ed-fit { width: min(100%, 220px); }
+}

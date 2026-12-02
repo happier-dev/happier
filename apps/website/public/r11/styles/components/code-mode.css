@@ -469,9 +469,11 @@
 /* R19 · Phones: one idea, a script call does in one model turn what took a turn per tool, and only the answer comes back.
    Without Code Mode keeps every trip on one line each (its tool and count details go); With Code Mode names its three steps
    without the script's source and returns the answer's first fact. Details, source and the full answer return on wider
-   screens. */
+   screens. Under the comparison, the third fact repeats the With Code Mode lane's own "Only the answer comes back" and the
+   agent list repeats the sentence above it, so both return on wider screens too. */
 @media (max-width: 720px) {
   .cmx__trip small, .cmx__code, .cmx__answer > div:nth-child(n+2) { display: none; }
+  .cmx__facts li:nth-child(3), .cmx__where ul { display: none; }
   .cmx__trip { padding-block: 9px; }
   .cmx__answer div { grid-template-columns: 76px minmax(0, 1fr); }
   .cmx__trip:not(.cmx__trip--end) .cmx__what b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

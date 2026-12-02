@@ -180,3 +180,18 @@
   .ed--deployments .dpl-rg *::before { animation: none !important; transition: none !important; }
   .ed--deployments .dpl-rg__step[data-state="run"] i { border-right-color: var(--sun); }
 }
+
+/* R19 · Phones show each panel's one idea; the full panels stay on wider screens.
+   #railpack-grade, Builds without a Dockerfile: a bare repo becomes a live link before you touch DNS. The repo, what was
+   found in it, the five steps (names only) and the public link with Build and open stay; the step detail lines, the
+   tunnel and tailnet options, the note and the hint line return on wider screens.
+   Machine Security grade: see the server's grade and fix it in place. The grade and the two fixes stay; the passed
+   checks and the foot note return on wider screens (Start over stays).
+   #ecosystem: the four groups keep four marks to a row with a little less air between rows, so the wall stays one screen
+   tall. */
+@media (max-width: 720px) {
+  .ed--deployments .ed-eco--groups { gap: 28px; }
+  .ed--deployments .ed-eco--groups .ed-eco__wall { row-gap: 14px; }
+  .ed--deployments .dpl-rg__step span, .ed--deployments .dpl-rg__addr:not(:first-child), .ed--deployments .dpl-rg__note, .ed--deployments .dpl-rg__hintline { display: none; }
+  .ed--deployments .dpl-rg__group:has(.dpl-rg__passed), .ed--deployments .dpl-rg__foot > p { display: none; }
+}

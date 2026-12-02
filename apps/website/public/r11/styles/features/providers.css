@@ -88,3 +88,16 @@
   .ed--providers .pv-sheet .aui-row__t b, .ed--providers .pv-sheet .aui-row__t small { white-space: normal; text-wrap: pretty; }
   .ed--providers .pv-sheet .aui-row { flex-wrap: wrap; row-gap: 6px; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #runs-through: the session's turns run through the source you pick. The session and its sentence stay; the four-fact
+   grid returns on wider screens.
+   #account-pools: a pool moves Codex to a fresh account before one runs out. The accounts and Switch now stay; the
+   behaviour settings and "Used by" return on wider screens.
+   #provider-tabs (AI gateways): one Vercel sign-in serves models, deployments and sandboxes. "Used for" stays; "Where it
+   connects" returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--providers .rt-facts .rt-grid { display: none; }
+  .ed--providers #account-pools .pv-sheet .aui-group ~ .aui-group, .ed--providers #account-pools .pv-sheet .aui-group__d { display: none; }
+  .ed--providers #provider-tabs-p-gateways .pv-sheet__head + .aui-group { display: none; }
+}

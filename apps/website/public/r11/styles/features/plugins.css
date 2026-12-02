@@ -233,3 +233,13 @@
   .ed--plugins .pl-demo .aui-row__t b, .ed--plugins .pl-demo .aui-row__t small { white-space: normal; text-wrap: pretty; }
   .ed--plugins .pl-demo .aui-row { flex-wrap: wrap; row-gap: 6px; }
 }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #platform-tabs (Prompts, / shortcuts & Memory): Ctrl+R or / opens your saved prompts right above the composer. The picker
+   keeps its search and Favourites; "Sent before" returns on wider screens.
+   #code-mode, on-demand MCP: Linear's 42 tools read as one small grid of dots, as on wider screens, not six rows of large
+   tiles. */
+@media (max-width: 720px) {
+  .ed--plugins .pl-picker__h ~ .pl-picker__h, .ed--plugins .pl-picker__h ~ .pl-picker__h ~ .pl-picker__it { display: none; }
+  .ed--plugins .cm-ctx__dots { grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 4px; }
+}
