@@ -68,6 +68,20 @@ type HomeDeploymentReceiptCompletion = Readonly<{
  * Account-scoped projections that are fully reconstructible (Home governance,
  * Teams, Follow preferences) use it to invalidate the exact Home and refetch.
  */
+/**
+ * A focused Home's Artifact socket push precedes its classified `/v2/changes`
+ * feed page, which carries exact `artifactKinds`. Consumers that classify by
+ * Artifact kind wait for that feed page instead of firing on the raw socket push.
+ */
+export function isArtifactWakeAwaitingClassifiedFeed(
+    event: Pick<HomeAccountChangeEvent, 'source' | 'changesCatchUp' | 'changeKinds'>,
+): boolean {
+    return event.source === 'socket'
+        && event.changesCatchUp === true
+        && event.changeKinds?.length === 1
+        && event.changeKinds[0] === 'artifact';
+}
+
 export type HomeAccountChangeEvent = Readonly<{
     serverId: string;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
@@ -638,9 +652,12 @@ export function publishHomeAccountChangeForRouting(
         ? 'all' : details?.sessionReadinessChanges ?? (unknownKinds ? 'all' : readinessWakePlan
             ? plannedSessionReadinessChanges(readinessWakePlan) : planSessionReadinessWake(rawKinds, entityIds));
     // A focused Home's Artifact notification precedes the classified feed page
-    // that decides which Workflow readers need to refresh.
-    const artifactChangeAwaitingFeed = details?.source === 'socket' && details.changesCatchUp === true
-        && rawKinds?.length === 1 && rawKinds[0] === 'artifact';
+    // that decides which Artifact-kind readers need to refresh.
+    const artifactChangeAwaitingFeed = isArtifactWakeAwaitingClassifiedFeed({
+        source: details?.source,
+        changesCatchUp: details?.changesCatchUp,
+        changeKinds: rawKinds,
+    });
     const definitionsAffect = details?.source === 'connected' || details?.source === 'snapshot'
         || (!disclosureOnly && !artifactChangeAwaitingFeed && (coarse
             || (workflowDefinitionsAffect ?? accountChangeKindsAffectWorkflowDefinitions(changeKinds))));
