@@ -1070,7 +1070,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     /** Issued by the trusted terminal or native lifecycle invocation owner. */
     executionKind?: HostPluginExecExecutionKind;
     requesterIdentity?: HostRequesterExecutionIdentity;
-    hostNativeWithoutWorkspace?: boolean;
+    hostNativeLaunch?: Parameters<typeof admitAgentIsolationLaunchForHost>[0]['hostNativeLaunch'];
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
@@ -1144,7 +1144,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
         }
         const isolated = await admitAgentIsolationLaunchForHost({ context: input.agentIsolation, cwd,
             requesterIdentity, personBreakGlass: input.executionKind === 'person_break_glass',
-            hostNativeWithoutWorkspace: input.hostNativeWithoutWorkspace,
+            hostNativeLaunch: input.hostNativeLaunch,
             sessionMcpContext: input.sessionMcpContext, mcpLaunchMaterial: input.mcpLaunchMaterial, signal: input.signal,
             requestedCwd: input.requestedCwd ?? input.launch.cwd,
             agentNativeLaunch: input.agentNativeLaunch,
@@ -1884,10 +1884,9 @@ export function createStablePluginExecService(params: Readonly<{
         // A placed Session's Agent names its workspace by the target path; this
         // Machine's admission resolves and authorizes the Session path instead.
         const hostCwd = typeof request.cwd === 'string' ? resolveSessionHostCwd(request.cwd) : undefined;
-        const hostNativeWithoutWorkspace = request.cwd === undefined && (
-            managedCustody?.executionKind === 'machine_native'
-            || (params.executionKind === 'machine_native' && request.executable.kind === 'systemTool')
-        );
+        const hostNativeLaunch = managedCustody?.executionKind === 'machine_native' ? 'managedProvider'
+            : params.executionKind === 'machine_native' && request.executable.kind === 'systemTool' && request.cwd === undefined
+                ? 'machineSystemTool' : undefined;
         if (projectLaunch?.status === 'refused') {
             return fail(projectLaunch.code, 'Project launch preparation was not admitted');
         }
@@ -1919,7 +1918,7 @@ export function createStablePluginExecService(params: Readonly<{
                 agentLaunchKind: params.agentLaunchKind,
                 executionKind: params.executionKind,
                 requesterIdentity,
-                hostNativeWithoutWorkspace,
+                hostNativeLaunch,
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
                 assertCurrent }) : authorizedLaunch;
         }
@@ -2046,7 +2045,7 @@ export function createStablePluginExecService(params: Readonly<{
             agentLaunchKind: params.agentLaunchKind,
             executionKind: params.executionKind,
             requesterIdentity,
-            hostNativeWithoutWorkspace,
+            hostNativeLaunch,
             ...(nativeExecutableOwner ? { resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(nativeExecutableOwner, executable, signal) } : {}),
             launch,

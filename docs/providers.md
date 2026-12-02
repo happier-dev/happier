@@ -2074,6 +2074,11 @@ Happier distinguishes:
 
 Installed-but-stopped detection and managed start are separate capabilities. Provider managed start is authorized by the Provider feature and connection policy; it does not depend on the Local Services UI gate or daemon inventory snapshot. Discovery alone never grants process ownership.
 
+In 0.3 development, a daemon-owned Provider process with no working directory
+uses the daemon's native launch context, including on Separate-users Machines.
+An explicit working directory must pass workspace admission when isolation is
+enabled. Provider access still follows the admitted requester and connection.
+
 ### Managed subscription-backed gateways
 
 In unreleased 0.3 development, a Gateway is the existing managed Provider

@@ -1,15 +1,120 @@
 import { createServer } from 'node:http';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk';
 
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
+import { createStableManagedExecutableResolver } from './managedExecutableResolver';
+import { createManagedServiceProcessSupervisorHost } from './managedProcessSupervisor';
+import { createUnavailableManagedServices } from './managedServicesAdapter';
+import { createManagedServicesOwner } from './managedServicesOwner';
 import { createProductionPluginInvocationServiceOwners } from './production';
 
 describe('production Agent isolation composition', () => {
+    it.skipIf(process.platform !== 'linux')('starts a root-free managed Provider with Separate-users while workspace and requester launches stay confined', async () => {
+        await withTempDir('happier-provider-separate-users-', async root => {
+            const memberRoot = join(root, 'member');
+            const otherMemberRoot = join(root, 'other-member');
+            await Promise.all([mkdir(memberRoot), mkdir(otherMemberRoot)]);
+            const managedServices = createManagedServicesOwner({
+                processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+                dependencies: createUnavailableManagedServices().dependencies,
+                resolveScope: scope => scope,
+            });
+            let enabled = false;
+            let workspaceRoots: readonly string[] = [];
+            const owners = createProductionPluginInvocationServiceOwners({
+                loggerSink: { write() {} }, managedServices,
+                exec: {
+                    agentIsolation: { read: () => ({
+                        enabled, memberProvisioning: 'linuxUsersV1', workspaceRoots,
+                        status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                    }) },
+                    resolveExecutable: async () => ({ command: process.execPath }),
+                    resolvePath: async () => memberRoot,
+                },
+            });
+            const controller = new AbortController();
+            const createInvocation = (operationClaimId: string, requesterIdentity?: Parameters<typeof owners.createOperationServices>[1]['requesterIdentity']) => (
+                owners.createManagedProviderRuntimeInvocationServices({
+                    plugin: { id: 'fixture.provider', version: '1' },
+                    contribution: { id: 'gateway', qualifiedId: 'fixture.provider/providers/gateway' },
+                    occurrenceId: 'provider-isolation', correlationId: operationClaimId,
+                    surface: 'cli', signal: controller.signal, isOccurrenceCurrent: () => true,
+                }, {
+                    ...(requesterIdentity ? { requesterIdentity } : {}),
+                    filesystemRoots: { pluginData: root, workspace: memberRoot, projects: new Map() },
+                    hostAccessRequests: [],
+                    managedProviderRuntime: {
+                        realm: 'managedProviderStart', providerLocalId: 'gateway',
+                        operationClaimId, requestAuth: null, isCurrent: () => true,
+                    },
+                })!.managedServices
+            );
+            const spec = {
+                id: 'provider-gateway',
+                mode: {
+                    kind: 'spawn',
+                    launch: {
+                        executable: { kind: 'packaged-runtime-binary', directorySegments: ['tools'], executableBaseName: 'gateway' },
+                        args: ['-e', `require('node:http').createServer((_request, response) => {
+                            response.end(JSON.stringify({ uid: process.getuid(), cwd: process.cwd() }));
+                        }).listen(Number(process.env.PORT), '127.0.0.1')`],
+                    },
+                    endpoint: { kind: 'assignAndInject', host: '127.0.0.1', port: { kind: 'allocated' }, inject: { portEnvironmentKey: 'PORT' } },
+                },
+                healthCheck: { kind: 'http', target: { kind: 'servicePath', path: '/healthz' } },
+            } satisfies ManagedServiceSpec;
+            const withCwd = (cwd: string) => ({ ...spec, mode: { ...spec.mode, launch: { ...spec.mode.launch, cwd } } });
+            const refuses = (errorCode: string) => ({ data: { failureCause: { errorCode } } });
+            const expectHostGateway = async (gateway: ReturnType<typeof createInvocation>) => {
+                const service = await gateway.supervise(spec);
+                try {
+                    const snapshot = await service.waitUntilHealthy();
+                    expect(snapshot.state).toBe('healthy');
+                    expect(snapshot.baseUrl).not.toBeNull();
+                    const response = await fetch(new URL('/process', snapshot.baseUrl!));
+                    expect(await response.json()).toEqual({ uid: process.getuid?.(), cwd: process.cwd() });
+                } finally { await service.dispose(); }
+            };
+            try {
+                await expectHostGateway(createInvocation('control'));
+                enabled = true;
+                const gateway = createInvocation('host');
+                await expect(gateway.supervise(withCwd(otherMemberRoot))).rejects.toMatchObject(refuses('workspace_exec_isolation_unavailable'));
+                const requesterGateway = createInvocation('member', { kind: 'isolated', separationRequired: true,
+                    requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' },
+                });
+                await expect(requesterGateway.supervise(spec)).rejects.toMatchObject({
+                    code: 'agent_isolation_unavailable', data: { execLaunch: 'notStarted' },
+                });
+
+                await expectHostGateway(gateway);
+                workspaceRoots = [memberRoot];
+                await expect(gateway.supervise(withCwd(otherMemberRoot))).rejects.toMatchObject(refuses('workspace_exec_isolation_unavailable'));
+            } finally {
+                controller.abort();
+                await managedServices.dispose();
+                await owners.dispose();
+            }
+        });
+    });
+
     it.each([true, false])('keeps root-free Machine-native execution tied to declared system tools (declared: %s)', async declared => {
         let prepared = 0;
         const executable = { kind: 'systemTool' as const, id: 'fixture.node' };
+        const resolveExecutable = createStableManagedExecutableResolver({
+            systemTools: declared ? [{
+                pluginId: 'fixture.native', provenance: 'external', source: { kind: 'bundled' },
+                definition: { id: executable.id, title: 'Fixture runtime', executableNames: ['fixture-node'] },
+            }] : [],
+            managedDependencies: { resolveExecutable: async () => { throw new Error('Unexpected dependency lookup'); } },
+            resolveSystemTool: async ({ toolId }) => ({ toolId, command: process.execPath }),
+        });
         const owners = createProductionPluginInvocationServiceOwners({
             loggerSink: { write() {} },
             exec: {
@@ -17,7 +122,7 @@ describe('production Agent isolation composition', () => {
                     read: () => ({ enabled: true, status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [] }),
                     prepareLaunch: async () => { prepared++; throw new Error('Machine administration cannot prepare Agent material'); },
                 },
-                resolveExecutable: async () => ({ command: process.execPath }),
+                resolveExecutable,
                 resolvePath: async () => { throw new Error('Machine administration has no Workspace path'); },
             },
         });
@@ -39,8 +144,7 @@ describe('production Agent isolation composition', () => {
             const request = { executable,
                 args: ['-e', 'process.stdout.write(JSON.stringify({uid:process.getuid?.()??null}))'] };
             if (!declared) {
-                const refused = { code: 'workspace_exec_isolation_unavailable', execLaunch: 'notStarted',
-                    data: { details: { reason: 'workspace_not_ready' } } };
+                const refused = { code: 'plugin_system_tool_undeclared', execLaunch: 'notStarted' };
                 await expect(services.exec.run(request)).rejects.toMatchObject(refused);
                 await expect(services.exec.spawn(request)).rejects.toMatchObject(refused);
                 expect(prepared).toBe(0);

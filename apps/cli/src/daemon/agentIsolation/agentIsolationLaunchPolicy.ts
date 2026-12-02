@@ -651,8 +651,8 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     requestedCwd?: string;
     agentNativeLaunch?: boolean;
     agentLaunchKind?: HostAgentIsolationLaunchKind;
-    /** Host Exec qualifies Machine-native work with no Workspace. */
-    hostNativeWithoutWorkspace?: boolean;
+    /** Host Exec qualifies Machine tools and daemon-owned Provider processes. */
+    hostNativeLaunch?: 'machineSystemTool' | 'managedProvider';
     sessionMcpContext?: SessionMcpLocalContext;
     mcpLaunchMaterial?: NonNullable<Parameters<NonNullable<HostAgentIsolationLaunchContext['prepareLaunch']>>[0]>['mcpLaunchMaterial'];
     signal?: AbortSignal;
@@ -671,7 +671,7 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     if (!snapshot?.enabled) return undefined;
     // Machine-native work without a Workspace must not derive a root from the
     // daemon's cwd. An explicit cwd and Agent/Project intent still require proof.
-    if (!identity && input.hostNativeWithoutWorkspace && input.cwd === undefined && input.requestedCwd === undefined
+    if (!identity && input.hostNativeLaunch && input.cwd === undefined && input.requestedCwd === undefined
         && !input.agentNativeLaunch && input.agentLaunchKind === undefined) return undefined;
     const admittedSnapshot = snapshot;
     const { code, launchKind, refuse } = createHostLaunchRefusal({ ...input, requesterIdentity: identity }, admittedSnapshot.status);
@@ -810,6 +810,7 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
         workspaceExec ||= canonicalMatch;
     }
     if (resolvedRootCount === 0) return workspaceNotReady('root_unavailable', firstMissingRoot);
+    if (!workspaceExec && input.hostNativeLaunch === 'managedProvider') return workspaceNotReady('root_escape');
     if (requesterLaunch && !workspaceExec && firstMissingRoot !== undefined) {
         return workspaceNotReady('root_unavailable', firstMissingRoot);
     }
