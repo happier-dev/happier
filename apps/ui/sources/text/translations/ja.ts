@@ -12501,6 +12501,7 @@ localTailscale: {
       portWhenStarts: '起動時にポートが割り当てられます',
       noAddress: 'アドレスなし',
       reviewOutput: '出力を確認',
+      integrationUnavailable: ({ integration }: { integration: string }) => `オプションの連携 ${integration} は利用できません。`,
       address: 'アドレス',
       addressOpensHere: 'ローカルサービス経由でこのスマートフォンで開きます',
     },

@@ -12052,6 +12052,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       portWhenStarts: 'Получит порт при запуске',
       noAddress: 'Нет адреса',
       reviewOutput: 'Посмотреть вывод',
+      integrationUnavailable: ({ integration }: { integration: string }) => `Необязательная интеграция ${integration} недоступна.`,
       address: 'Адрес',
       addressOpensHere: 'Открывается на этом телефоне через Локальные сервисы',
     },

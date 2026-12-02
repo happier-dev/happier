@@ -26,7 +26,7 @@ import type { ServiceRow, ServiceRowStatus } from '@/sync/domains/local/services
 import type { LocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/store';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
-import { resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
+import { formatLocalServiceDiagnostic, resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { TranslationKey } from '@/text/i18n';
@@ -399,12 +399,15 @@ function ServiceRowFacts(props: Readonly<{
                     {facts.reason.body}
                 </Text>
             ) : null}
-            {row.status === 'running' && row.target.diagnostics?.map(({ code, severity, message }, index) =>
-                severity === 'warning' && message ? (
-                    <Text key={`${code}:${index}`} style={styles.reasonText} numberOfLines={2}>
+            {row.status === 'running' && row.target.diagnostics?.map((diagnostic, index) => {
+                if (diagnostic.severity !== 'warning') return null;
+                const message = formatLocalServiceDiagnostic(diagnostic);
+                return message ? (
+                    <Text key={`${diagnostic.code}:${index}`} style={styles.reasonText} numberOfLines={2}>
                         {message}
                     </Text>
-                ) : null)}
+                ) : null;
+            })}
         </View>
     );
 }

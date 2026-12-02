@@ -13885,6 +13885,7 @@ const enLocalServices = {
     portWhenStarts: 'Gets its port when it starts',
     noAddress: 'No address',
     reviewOutput: 'Review output',
+    integrationUnavailable: ({ integration }: { integration: string }) => `Optional integration ${integration} is unavailable.`,
     address: 'Address',
     addressOpensHere: 'Opens on this phone through Local services',
   },

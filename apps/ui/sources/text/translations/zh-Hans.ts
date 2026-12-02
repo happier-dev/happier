@@ -11835,6 +11835,7 @@ export const zhHans: TranslationStructure = {
       portWhenStarts: '启动时分配端口',
       noAddress: '无地址',
       reviewOutput: '查看输出',
+      integrationUnavailable: ({ integration }: { integration: string }) => `可选集成 ${integration} 当前不可用。`,
       address: '地址',
       addressOpensHere: '通过本地服务在此手机上打开',
     },

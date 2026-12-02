@@ -1,5 +1,6 @@
 import type { LocalServiceLaunchTarget } from './launch';
 import { hasUncertainLocalServiceNativeCustodyV1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
 
 export type LocalServiceOutputRecovery = Readonly<{
@@ -8,6 +9,12 @@ export type LocalServiceOutputRecovery = Readonly<{
     lines: readonly string[];
 }>;
 
+export function formatLocalServiceDiagnostic(diagnostic: NonNullable<LocalServiceLaunchTarget['diagnostics']>[number]): string | undefined {
+    return diagnostic.integration
+        ? t('localServices.row.integrationUnavailable', { integration: buildQualifiedPluginContributionKey(diagnostic.integration) })
+        : diagnostic.message?.trim();
+}
+
 /** The launcher feed owns sanitization and removes diagnostics on recovery. */
 export function resolveLocalServiceOutput(
     target: Pick<LocalServiceLaunchTarget, 'diagnostics'> | null,
@@ -15,7 +22,7 @@ export function resolveLocalServiceOutput(
 ): LocalServiceOutputRecovery | null {
     // A diagnostic can carry a whole stderr chunk; the output reads one printed line per line, each once.
     const lines = [...new Set([
-        ...(target?.diagnostics ?? []).map(diagnostic => diagnostic.message?.trim() || diagnostic.code),
+        ...(target?.diagnostics ?? []).map(diagnostic => formatLocalServiceDiagnostic(diagnostic) || diagnostic.code),
         ...(establishmentFailure?.lastStderrLine ? [establishmentFailure.lastStderrLine] : []),
     ].flatMap(text => text.split(/\r?\n/)).map(line => line.trimEnd()).filter(line => line.trim().length > 0))];
     return lines.length > 0 ? { kind: 'reviewOutput', label: t('localServices.row.reviewOutput'), lines } : null;

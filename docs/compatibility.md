@@ -3375,6 +3375,12 @@ protocol epoch changes.
 
 ## Local Services observation lifetime (unreleased 0.3)
 
+Launcher diagnostics can carry the identity of an unavailable optional Service
+integration. The daemon sends the contribution identity with its typed warning,
+and the Service row and Review output use it to display localized copy. Load
+matching development daemons and UI because older strict launcher readers
+reject the additional diagnostic field. There is no persistence migration.
+
 Applied deployment service rows carry `serviceExportGeneration` for Iroh bindings.
 The Iroh binding uses that native occurrence identity across daemon observation
 restarts. Service controls still use the observation generation. This unreleased

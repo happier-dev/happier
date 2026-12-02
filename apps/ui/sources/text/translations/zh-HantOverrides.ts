@@ -9957,6 +9957,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             portWhenStarts: '啟動時分配連接埠',
             noAddress: '無位址',
             reviewOutput: '查看輸出',
+            integrationUnavailable: ({ integration }: { integration: string }) => `選用整合 ${integration} 目前無法使用。`,
             address: '位址',
             addressOpensHere: '透過本機服務在此手機上開啟',
         },

@@ -21,7 +21,10 @@ type Environment = Readonly<Record<string, string>>;
 export type ProjectServiceLaunchDiagnostics = Readonly<NonNullable<LocalServiceLaunchTargetV1['diagnostics']>>;
 type UnavailableContribution = Extract<PreparedServiceLaunchEnvironmentContribution['result'], { kind: 'unavailable' }>;
 
-function projectOptionalLaunchWarning(contribution: UnavailableContribution): ProjectServiceLaunchDiagnostics[number] {
+function projectOptionalLaunchWarning(
+    contribution: UnavailableContribution,
+    integration?: PreparedServiceLaunchEnvironmentContribution['contribution'],
+): ProjectServiceLaunchDiagnostics[number] {
     const diagnostic = contribution.diagnostic;
     if (diagnostic) {
         const parsed = PluginDiagnosticDataV1Schema.safeParse({
@@ -29,7 +32,11 @@ function projectOptionalLaunchWarning(contribution: UnavailableContribution): Pr
         });
         if (parsed.success) return parsed.data;
     }
-    return { code: contribution.code, severity: 'warning', message: 'An optional Service integration is unavailable.' };
+    return {
+        code: contribution.code,
+        severity: 'warning',
+        ...(integration ? { integration } : { message: 'Optional Service integrations could not be prepared.' }),
+    };
 }
 export type ProjectServiceLaunchEnvironmentInput = Omit<ServiceLaunchEnvironmentHostInput, 'workspace' | 'readEnvironment' | 'physicalRootIdentity'> & Readonly<{
     prepareServiceLaunchEnvironments(input: Omit<ServiceLaunchEnvironmentHostInput, 'workspace'>): Promise<readonly PreparedServiceLaunchEnvironmentContribution[]>;
@@ -135,9 +142,9 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
         const replacements = new Map<string, { name: string; values: string[] }>();
         const defaults: Record<string, string> = {};
         const originalKeys = new Set(Object.keys(original).map(identity));
-        for (const { result: contribution } of contributions) {
+        for (const { contribution: integration, result: contribution } of contributions) {
             if (contribution.kind === 'unavailable') {
-                serviceDiagnostics.push(projectOptionalLaunchWarning(contribution));
+                serviceDiagnostics.push(projectOptionalLaunchWarning(contribution, integration));
                 continue;
             }
             if (contribution.release) {
@@ -145,7 +152,7 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
                 releases.push(() => release.call(contribution));
             }
             if (contribution.kind !== 'replace') continue;
-            if (contribution.warning) serviceDiagnostics.push(projectOptionalLaunchWarning(contribution.warning));
+            if (contribution.warning) serviceDiagnostics.push(projectOptionalLaunchWarning(contribution.warning, integration));
             for (const [name, value] of Object.entries(contribution.defaults ?? {})) {
                 if (!secretNames.has(identity(name)) && !originalKeys.has(identity(name))) defaults[name] = value;
             }

@@ -14,7 +14,8 @@ import { ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsent
 import { ActionSurfaceSchema } from '../../../actions/metadata.js';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { PluginDiagnosticDataV1Schema } from '../../../daemon/pluginContributionIntrospection.js';
-import { projectZodProtocolSchema } from '../../../plugins/actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../../../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../../../plugins/contributionIdentity.js';
 
 export const LocalServiceLaunchTargetSourceV1Schema = lazyZodSchema(() => z.enum([
   'package_script',
@@ -140,7 +141,9 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     // Observed managed lifetime is separate from an available launcher action/HTTP readiness.
     serviceState: z.optional(z.enum(['starting', 'running', 'detecting', 'healthy', 'unhealthy', 'stopping', 'stopped', 'failed'])),
     /** Supervisor-bounded and sanitized failure presentation; no private diagnostic details. */
-    diagnostics: z.optional(z.array(z.pick(PluginDiagnosticDataV1Schema, { code: true, severity: true, message: true }))),
+    diagnostics: z.optional(z.array(z.extend(z.pick(PluginDiagnosticDataV1Schema, { code: true, severity: true, message: true }), {
+        integration: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+    }))),
     readiness: z.optional(z.enum(['ready', 'not_ready', 'not_reported'])),
     endpointUrl: z.optional(z.string().check(z.url())),
     startedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),

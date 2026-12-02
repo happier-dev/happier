@@ -144,14 +144,14 @@ it('carries listener demand privately to the contribution without allocating bef
                 expect(await input.requestListenerPorts?.(['acme.capture.database'])).toEqual({
                     kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason: 'state_corrupt',
                 });
-                return [{ contribution: { pluginId: 'capture', localId: 'proxy' }, result: {
+                return [{ contribution: { pluginId: 'acme.capture', localId: 'proxy' }, result: {
                     kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'state_corrupt',
                 } }];
             } } });
     if (result.kind !== 'prepared') throw new Error('Expected usable service without capture');
     expect(result.launchInput.environment).toEqual({});
     expect(result.launchInput.serviceDiagnostics).toEqual([
-        expect.objectContaining({ code: 'service_launch_environment_unavailable', severity: 'warning' }),
+        { code: 'service_launch_environment_unavailable', severity: 'warning', integration: { pluginId: 'acme.capture', localId: 'proxy' } },
     ]);
     expect(JSON.stringify(result.launchInput.serviceDiagnostics)).not.toContain('state_corrupt');
     expect(requested).toEqual([['acme.capture.database']]);
