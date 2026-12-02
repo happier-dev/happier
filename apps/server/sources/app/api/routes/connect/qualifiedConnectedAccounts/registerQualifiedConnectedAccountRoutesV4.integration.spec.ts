@@ -2116,6 +2116,29 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 });
                 expect(refreshedUsageRecord.statusCode).toBe(200);
 
+                const usageRecordRequest = {
+                    method: "GET" as const,
+                    url: "/v4/connect/qualified/provider-account-usage/record?recordId=" + encodeURIComponent(snapshot.recordId),
+                    headers,
+                };
+                expect((await app.inject(usageRecordRequest)).statusCode).toBe(200);
+                const sourceCredential = await db.serviceAccountToken.findFirstOrThrow({
+                    where: { accountId: account.id, connectedAccountId: ref.accountId },
+                    select: { id: true, metadata: true },
+                });
+                try {
+                    await db.$executeRaw`UPDATE ServiceAccountToken SET metadata = ${"{"}
+                        WHERE id = ${sourceCredential.id} AND accountId = ${account.id}`;
+                    const unreadableRecord = await app.inject(usageRecordRequest);
+                    expect(unreadableRecord.statusCode).toBe(404);
+                    expect(unreadableRecord.json()).toEqual({ error: "provider_account_usage_not_found" });
+                } finally {
+                    await db.serviceAccountToken.update({
+                        where: { id: sourceCredential.id },
+                        data: { metadata: sourceCredential.metadata ?? prismaRuntime.DbNull },
+                    });
+                }
+
                 const deletedQuota = await app.inject({
                     method: "DELETE",
                     url:

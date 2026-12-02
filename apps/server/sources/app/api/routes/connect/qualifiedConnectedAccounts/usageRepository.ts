@@ -2123,6 +2123,17 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
             ) {
                 return [];
             }
+            // SQLite can retain unreadable JSON text in this column. With no
+            // credential metadata we cannot prove this source owns the record.
+            let credentialMetadata: unknown = row.credMetadata;
+            if (typeof credentialMetadata === "string") {
+                try {
+                    credentialMetadata = JSON.parse(credentialMetadata);
+                } catch (error) {
+                    if (error instanceof SyntaxError) return [];
+                    throw error;
+                }
+            }
             return projectOwnedQualifiedUsageSource({
                 accountId: row.sourceAccountId,
                 servicePluginId: row.sourceServicePluginId,
@@ -2142,7 +2153,7 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
                     qualifiedServiceDigest: row.credQualifiedServiceDigest,
                     connectedAccountId: row.credConnectedAccountId,
                     qualifiedIdentityDigest: row.credQualifiedIdentityDigest,
-                    metadata: typeof row.credMetadata === "string" ? JSON.parse(row.credMetadata) : row.credMetadata,
+                    metadata: credentialMetadata,
                 },
                 providerAccountUsageRecord: {
                     providerId: row.rec_providerId,
