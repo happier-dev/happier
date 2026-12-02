@@ -126,6 +126,29 @@ describe('receipt facts', () => {
             stageLogs: [{ ref: 'build', reference: { ref: 'build', machineId: 'controller' } }] });
     });
 
+    it('only carries provider cancellation once the active deployment has an exact provider handle', async () => {
+        const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
+        const deployment = createDeploymentReceiptDetailV1().deployment;
+        deployment.state = 'running';
+        const content = DeploymentPlatformContentV1Schema.parse({
+            sourceIntent: { kind: 'repository', projectSourceId: 'site', sourceRevision: 1, sha: 'a'.repeat(40) },
+            sourceMethod: 'upload', machines: [], images: [], machineResults: [],
+            steps: [{ id: 'build', label: 'Build', state: 'running', startedAtMs: 1 }],
+            platform: { targetLinkRevision: 1,
+                providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'site' } },
+                credentialPrincipal: { kind: 'account', accountId: 'actor',
+                    purpose: { consumer: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-inspect' }, purpose: 'deploy.manage' },
+                    target: { kind: 'account', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fixture' } } },
+                providerIdentity: { providerAccountId: 'provider', providerResourceId: 'site', providerEnvironment: 'site' },
+                observation: { v: 1, state: 'running', observedAtMs: 1 } },
+        });
+        const read = () => readDeploymentReceiptActionFactsV1({ ok: true, deployment, cancellable: true },
+            { deploymentId: deployment.id, projection: 'investigation' }, async () => ({ deployment, content }));
+        expect(await read()).toMatchObject({ ok: true, cancellable: false });
+        content.platform.observation.providerDeploymentId = 'provider-deploy';
+        expect(await read()).toMatchObject({ ok: true, cancellable: true });
+    });
+
     it('says where a receipt ran from its target kind: a platform keeps its own releases, so no Machine keep count (COR4B ui-60)', () => {
         const machine = createDeploymentReceiptDetailV1();
         const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });

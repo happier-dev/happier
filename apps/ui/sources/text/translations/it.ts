@@ -20550,7 +20550,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `Deployment di ${sha} annullato`,
         headlineUnknown: ({ sha }: { sha: string }) => `Impossibile confermare ${sha}`,
         waitingBody: "Nulla viene eseguito finché qualcuno non lo approva nella posta in arrivo.",
-        unknownBody: "Happier non ha potuto confermare se è terminato. Non riproverà da solo; controlla la macchina prima di distribuire di nuovo.",
+        unknownBody: "L’operazione potrebbe ancora completarsi. Controlla la cronologia dei deployment e l’app in esecuzione prima di riprovare.",
         unverifiedBody: "Non c’è un controllo di salute, quindi Happier non può sapere se funziona. Aggiungi un healthcheck a questo servizio nel file Compose, poi esegui di nuovo il deploy.",
         openComposeFile: "Apri il file Compose",
         healthHealthy: "Integro",

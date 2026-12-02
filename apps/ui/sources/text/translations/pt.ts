@@ -20654,7 +20654,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `Implantação de ${sha} cancelada`,
         headlineUnknown: ({ sha }: { sha: string }) => `Não foi possível confirmar ${sha}`,
         waitingBody: "Nada roda até que alguém aprove na Caixa de entrada.",
-        unknownBody: "O Happier não conseguiu confirmar se isto terminou. Ele não tentará de novo sozinho; verifique a máquina antes de implantar novamente.",
+        unknownBody: "A operação ainda pode ser concluída. Verifique o histórico de implantações e o aplicativo em execução antes de tentar novamente.",
         unverifiedBody: "Não há verificação de saúde, então o Happier não consegue saber se funciona. Adicione um healthcheck a este serviço no arquivo Compose e implante de novo.",
         openComposeFile: "Abrir arquivo Compose",
         healthHealthy: "Saudável",

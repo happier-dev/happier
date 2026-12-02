@@ -20548,7 +20548,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `Despliegue de ${sha} cancelado`,
         headlineUnknown: ({ sha }: { sha: string }) => `No se pudo confirmar ${sha}`,
         waitingBody: "Nada se ejecuta hasta que alguien lo apruebe en la bandeja de entrada.",
-        unknownBody: "Happier no pudo confirmar si esto terminó. No lo reintentará por su cuenta; revisa la máquina antes de desplegar de nuevo.",
+        unknownBody: "Es posible que la operación aún termine. Revisa el historial de despliegues y la aplicación en ejecución antes de volver a intentarlo.",
         unverifiedBody: "No hay comprobación de salud, así que Happier no puede saber si funciona. Añade un healthcheck a este servicio en su archivo Compose y vuelve a desplegar.",
         openComposeFile: "Abrir archivo Compose",
         healthHealthy: "Sano",

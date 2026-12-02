@@ -20168,7 +20168,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `已取消 ${sha} 的部署`,
         headlineUnknown: ({ sha }: { sha: string }) => `无法确认 ${sha}`,
         waitingBody: "在有人于收件箱中批准之前，不会运行任何内容。",
-        unknownBody: "Happier 无法确认此操作是否完成。它不会自动重试；再次部署前请先检查机器。",
+        unknownBody: "操作仍可能完成。请先查看部署历史记录和正在运行的应用，再重试。",
         unverifiedBody: "没有健康检查，Happier 无法判断它是否正常工作。请在 Compose 文件中为此服务添加 healthcheck，然后重新部署。",
         openComposeFile: "打开 Compose 文件",
         healthHealthy: "健康",

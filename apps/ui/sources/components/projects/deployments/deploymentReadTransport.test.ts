@@ -706,6 +706,12 @@ describe('deployment scoped read transport', () => {
             isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const transport = createDeploymentReadTransport(lifetime);
         const options = { signal: new AbortController().signal };
+        const building = { ...platform.deployment, state: 'running' as const };
+        homes.answer(serverId, `/v1/deployments/receipts/${building.id}`, {
+            body: { ok: true, deployment: building, cancellable: true },
+        });
+        expect(await transport.readReceipt(lifetime.scope, building.environmentId, building.id, options))
+            .toMatchObject({ ok: true, value: { cancellable: false } });
         const readItem = async () => {
             const page = await transport.listEnvironments(lifetime.scope, { includeTotal: true }, options);
             expect(page.ok, JSON.stringify(page)).toBe(true);

@@ -96,7 +96,7 @@ export type DeploymentEnvironmentDetailV1 = z.infer<typeof DeploymentEnvironment
 export const DeploymentReceiptDetailV1Schema = z.strictObject({
     deployment: z.safeExtend(DeploymentReceiptHeaderV1Schema, { contentArtifactId: DeploymentIdentifierV1Schema }),
     content: DeploymentContentV1Schema,
-    /** Supplied by the admitted receipt read, not private Artifact content or a client-side permission check. */
+    /** The admitted receipt's permission, narrowed by any private provider Stop requirements. */
     cancellable: z.optional(z.boolean()),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
 });
@@ -129,7 +129,9 @@ export async function readDeploymentReceiptActionFactsV1(
     const opened = await open(deployment);
     if ('errorCode' in opened) return opened;
     const { sourceIntent, sourceMethod, failure: recorded, platform } = opened.content;
+    const cancellable = projectDeploymentReceiptCancellableV1(opened, receipt.cancellable);
     const projected = { ...receipt,
+        ...(cancellable === undefined ? {} : { cancellable }),
         ...(address.projection === 'investigation' ? {
             investigation: {
                 ...projectDeploymentReceiptInvestigationV1({
@@ -145,6 +147,18 @@ export async function readDeploymentReceiptActionFactsV1(
     if (!recorded) return { ...projected, failureSummary: null };
     const { requiredFact, remedy } = projectDeploymentFailureRecoveryV1(recorded);
     return { ...projected, failureSummary: { phase: recorded.phase, code: recorded.code, requiredFact, remedy } };
+}
+
+/** A contributed deploy can issue a provider Stop only after observing the exact deployment. */
+export function readProviderDeploymentCancellationIdV1(content: DeploymentReceiptDetailV1['content']): string | undefined {
+    return content.platform?.observation.providerDeploymentId;
+}
+
+export function projectDeploymentReceiptCancellableV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>,
+    admittedCancellable: boolean | undefined): boolean | undefined {
+    return admittedCancellable && receipt.deployment.operation === 'deploy' && receipt.content.platform !== undefined
+        ? readProviderDeploymentCancellationIdV1(receipt.content) !== undefined
+        : admittedCancellable;
 }
 
 /** One private-content projection for UI and agent reads; it grants no cancellation authority. */

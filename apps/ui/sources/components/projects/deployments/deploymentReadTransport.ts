@@ -19,7 +19,8 @@ import {
 import {
     readDeploymentReceiptArtifactV1, readDeploymentTargetLinkArtifactV1,
 } from '@happier-dev/deployment-protocol/v1';
-import { projectDeploymentCancellationConsequenceV1 } from '@happier-dev/deployments/contracts/v1';
+import { projectDeploymentCancellationConsequenceV1, projectDeploymentReceiptCancellableV1,
+    type DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1, readDeploymentReceiptArtifactHeaderV1, readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type {
     DeploymentReadTransportV1, DeploymentReadScopeV1, DeploymentReadOptionsV1, DeploymentReadResultV1, DeploymentWorkbenchTargetReadV1,
@@ -333,23 +334,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         environmentId: string,
         deploymentId: string,
         options: DeploymentReadOptionsV1,
-    ) => scoped<
-        | Readonly<{
-            deployment: Extract<ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>, { ok: true }>['deployment'];
-            content: Extract<ReturnType<typeof readDeploymentReceiptArtifactV1>, { ok: true }>['content'] | null;
-            cancellable?: Extract<ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>, { ok: true }>['cancellable'];
-            cancellationConsequence?: ReturnType<typeof projectDeploymentCancellationConsequenceV1>;
-        }>
-    >(scope, options, async account => {
+    ) => scoped<DeploymentReceiptPresentationV1>(scope, options, async account => {
         const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
             { ...home, environmentId, deploymentId }, { signal: options.signal }));
         if (!parsed.success) return failure('invalid_response');
         const receipt = parsed.data;
         if (!receipt.ok) return failure(receipt.error);
         if (receipt.deployment.environmentId !== environmentId || receipt.deployment.id !== deploymentId) return failure('invalid_response');
-        const cancellation = receipt.cancellable === undefined ? {} : { cancellable: receipt.cancellable };
         if (!hasDeploymentReceiptContentV1(receipt.deployment)) {
-            return { ok: true, value: { deployment: receipt.deployment, content: null, ...cancellation } };
+            return { ok: true, value: { deployment: { ...receipt.deployment, contentArtifactId: null }, content: null,
+                ...(receipt.cancellable === undefined ? {} : { cancellable: receipt.cancellable }) } };
         }
         // The exact Home read admits the current receipt and supplies viewer-specific cancellation.
         // The Artifact reader can reuse an already opened document only at that admitted revision.
@@ -361,11 +355,11 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         const content = opened?.ok && current?.accountMode === history?.accountMode ? opened : readDeploymentReceiptArtifactV1(receipt.deployment,
             await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal }));
         if (!content.ok) return failure(content.error);
-        const cancellationConsequence = projectDeploymentCancellationConsequenceV1({
-            deployment: receipt.deployment, content: content.content,
-        });
-        return { ok: true, value: { deployment: receipt.deployment, content: content.content,
-            ...cancellation,
+        const openedReceipt = { deployment: receipt.deployment, content: content.content };
+        const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);
+        const cancellable = projectDeploymentReceiptCancellableV1(openedReceipt, receipt.cancellable);
+        return { ok: true, value: { ...openedReceipt,
+            ...(cancellable === undefined ? {} : { cancellable }),
             ...(cancellationConsequence ? { cancellationConsequence } : {}) } };
     });
     const transport = {
@@ -612,12 +606,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     && runtimeTargetLink?.targetKind === 'ownServer' && runtimeTargetLink.activeDeploymentId
                     && data.some(service => service.engine === 'postgres' || service.engine === 'mysql')) {
                     const serving = await readReceipt(scope, environment.id, runtimeTargetLink.activeDeploymentId, options);
-                    const openedServing = serving.ok && serving.value.content && serving.value.deployment.contentArtifactId !== null
-                        ? { ...serving.value, deployment: { ...serving.value.deployment, contentArtifactId: serving.value.deployment.contentArtifactId }, content: serving.value.content }
-                        : null;
+                    const openedServing = serving.ok && serving.value.content !== null ? serving.value : null;
                     const roster = readDeploymentNativeServiceRoster(environment.id, runtimeTargetLink, openedServing);
-                    if (serving.ok && serving.value.content && serving.value.deployment.targetLinkId === runtimeTargetLink.id) {
-                        const basis = serving.value.content.ownServer?.approvedInputBasis;
+                    if (openedServing?.deployment.targetLinkId === runtimeTargetLink.id) {
+                        const basis = openedServing.content.ownServer?.approvedInputBasis;
                         if (basis?.environmentId === environment.id && basis.targetLinkId === runtimeTargetLink.id) {
                             projectDeclaredDatabaseSubjects(basis.bindings, basis.services);
                             if (!hasManagedData && data.every(service => (service.engine !== 'postgres' && service.engine !== 'mysql') || databaseSubjects.has(service.service))) databaseSubjectFailure = undefined;

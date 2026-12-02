@@ -8,6 +8,7 @@ import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSche
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
+import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
@@ -478,7 +479,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 || !hasDeploymentReceiptContentV1(retained)) return null;
             const receipt = await request.openReceipt(retained);
             const content = readContributedReceiptContent(receipt.content);
-            const providerDeploymentId = content.platform.observation.providerDeploymentId;
+            const providerDeploymentId = readProviderDeploymentCancellationIdV1(content);
             if (!providerDeploymentId) return null;
             const environment = await host.readEnvironment({ environmentId, targetLinkId: link.id, context: request.context });
             return await withRole<HostReviewedChildrenPreparationV1 | null>({ environmentId,

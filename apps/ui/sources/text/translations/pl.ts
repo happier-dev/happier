@@ -20373,7 +20373,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `Anulowano wdrożenie ${sha}`,
         headlineUnknown: ({ sha }: { sha: string }) => `Nie udało się potwierdzić ${sha}`,
         waitingBody: "Nic nie zostanie uruchomione, dopóki ktoś tego nie zatwierdzi w skrzynce.",
-        unknownBody: "Happier nie mógł potwierdzić, czy to się zakończyło. Nie spróbuje ponownie sam; sprawdź maszynę przed ponownym wdrożeniem.",
+        unknownBody: "Operacja może się jeszcze zakończyć. Przed ponowną próbą sprawdź historię wdrożeń i działającą aplikację.",
         unverifiedBody: "Brak kontroli stanu, więc Happier nie może stwierdzić, czy działa. Dodaj healthcheck do tej usługi w pliku Compose i wdróż ponownie.",
         openComposeFile: "Otwórz plik Compose",
         healthHealthy: "Sprawne",

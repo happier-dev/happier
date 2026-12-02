@@ -20641,7 +20641,7 @@ settingsSession: {
             headlineCancelled: ({ sha }: { sha: string }) => `Deployment von ${sha} abgebrochen`,
             headlineUnknown: ({ sha }: { sha: string }) => `${sha} konnte nicht bestätigt werden`,
             waitingBody: "Nichts läuft, bis jemand es in der Inbox freigibt.",
-            unknownBody: "Happier konnte nicht bestätigen, ob dies abgeschlossen wurde. Es wird nicht automatisch wiederholt; prüfe den Rechner, bevor du erneut bereitstellst.",
+            unknownBody: "Der Vorgang kann noch abgeschlossen werden. Prüfe den Bereitstellungsverlauf und die laufende App, bevor du es erneut versuchst.",
             unverifiedBody: "Es gibt keinen Health-Check, daher kann Happier nicht erkennen, ob es funktioniert. Füge diesem Dienst in seiner Compose-Datei einen Healthcheck hinzu und deploye erneut.",
             openComposeFile: "Compose-Datei öffnen",
             healthHealthy: "Gesund",

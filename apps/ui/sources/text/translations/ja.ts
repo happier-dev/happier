@@ -20462,7 +20462,7 @@ settingsSession: {
         headlineCancelled: ({ sha }: { sha: string }) => `${sha} のデプロイをキャンセルしました`,
         headlineUnknown: ({ sha }: { sha: string }) => `${sha} を確認できませんでした`,
         waitingBody: "誰かが受信トレイで承認するまで何も実行されません。",
-        unknownBody: "これが完了したか Happier は確認できませんでした。自動で再試行はしません。もう一度デプロイする前にマシンを確認してください。",
+        unknownBody: "処理はこのあと完了する可能性があります。再試行する前に、デプロイ履歴と稼働中のアプリを確認してください。",
         unverifiedBody: "ヘルスチェックがないため、正常に動いているか Happier には判断できません。Compose ファイルでこのサービスに healthcheck を追加して、もう一度デプロイしてください。",
         openComposeFile: "Compose ファイルを開く",
         healthHealthy: "正常",

@@ -23835,7 +23835,7 @@ const enProjects = {
       headlineCancelled: DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN['projects.deployments.headlineCancelled'],
       headlineUnknown: DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN['projects.deployments.headlineUnknown'],
       waitingBody: "Nothing runs until someone approves it in the Inbox.",
-      unknownBody: "Happier couldn’t confirm whether this finished. It won’t try again on its own; check the machine before deploying again.",
+      unknownBody: "This may still finish. Check deployment history and the running app before trying again.",
       unverifiedBody: "There’s no health check, so Happier can’t tell whether it works. Add a healthcheck to this service in its Compose file, then deploy again.",
       openComposeFile: "Open Compose file",
       healthHealthy: "Healthy",
