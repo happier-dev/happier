@@ -928,22 +928,35 @@ async function main() {
         absOut,
         ...(nonInteractive ? ['--non-interactive'] : []),
       ];
-      try {
-        await runCaptureWithHeartbeat(
-          opts,
-          'npx',
-          localArgs,
-          {
-            cwd: effectiveUiDir,
-            env: withEasGitCaseSensitiveEnv(buildEnv),
-            heartbeatLabel: `eas local ${platform} build`,
-          },
-        );
-      } catch (error) {
-        if (!isIgnorableEasLocalCleanupFailure({ error, artifactPath: absOut })) {
-          throw error;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await runCaptureWithHeartbeat(
+            opts,
+            'npx',
+            localArgs,
+            {
+              cwd: effectiveUiDir,
+              env: withEasGitCaseSensitiveEnv(buildEnv),
+              heartbeatLabel: `eas local ${platform} build`,
+            },
+          );
+          break;
+        } catch (error) {
+          // Retry only the observed Gradle dependency-fetch refusal, at its build owner.
+          if (
+            platform === 'android' &&
+            attempt === 0 &&
+            /Could not GET 'https:\/\/repo\.maven\.apache\.org\/maven2\/[^'\r\n]+'\. Received status code 429 from server: Too Many Requests/.test(stringifyExecFailure(error))
+          ) {
+            console.warn('[pipeline] retrying local Android build once after Maven Central GET returned HTTP 429 (Too Many Requests)');
+            continue;
+          }
+          if (!isIgnorableEasLocalCleanupFailure({ error, artifactPath: absOut })) {
+            throw error;
+          }
+          console.warn('[pipeline] ignoring EAS local cleanup failure after successful artifact write');
+          break;
         }
-        console.warn('[pipeline] ignoring EAS local cleanup failure after successful artifact write');
       }
     } finally {
       if (staged) staged.cleanup();

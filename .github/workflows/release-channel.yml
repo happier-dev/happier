@@ -348,7 +348,8 @@ jobs:
       publish_server_runtime_needed: ${{ needs.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true' }}
       publish_cli_binaries_needed: ${{ needs.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true' }}
       publish_homebrew_tap_needed: ${{ inputs.environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (needs.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
-      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || (inputs.validation_profile == 'hotfix' && inputs.publish_ui_web == true) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
+      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true' }}
+      reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
       publish_docker_needed: ${{ needs.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
       publish_docker_relay_needed: ${{ (needs.resolve_resume.outputs.docker_requested == 'true' && needs.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true' }}
       publish_docker_dev_box_needed: ${{ (needs.resolve_resume.outputs.docker_requested == 'true' && needs.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true' }}
@@ -512,6 +513,9 @@ jobs:
           BUMP_CLI_OVERRIDE: preset
           BUMP_STACK_OVERRIDE: preset
           DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
+          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
+          DESKTOP_MODE: ${{ inputs.desktop_mode }}
+          PUBLISH_UI_WEB: ${{ inputs.publish_ui_web }}
           CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
           CHANGED_CLI: ${{ steps.plan.outputs.changed_cli }}
           CHANGED_SERVER: ${{ steps.plan.outputs.changed_server }}
@@ -536,6 +540,9 @@ jobs:
             --bump-cli-override "${BUMP_CLI_OVERRIDE}" \
             --bump-stack-override "${BUMP_STACK_OVERRIDE}" \
             --deploy-targets "${DEPLOY_TARGETS}" \
+            --ui-expo-action "${UI_EXPO_ACTION}" \
+            --desktop-mode "${DESKTOP_MODE}" \
+            --publish-ui-web "${PUBLISH_UI_WEB}" \
             --force-deploy "${FORCE_DEPLOY}" \
             --changed-ui "${CHANGED_UI}" \
             --changed-cli "${CHANGED_CLI}" \
@@ -550,6 +557,23 @@ jobs:
             --resume-cli-version "${RESUME_CLI_VERSION}" \
             --resume-stack-version "${RESUME_STACK_VERSION}" \
             --resume-server-version "${RESUME_SERVER_VERSION}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Resolve immutable UI-web candidate
+        id: ui_web_candidate
+        working-directory: release-source
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          WEB_SELECTED: ${{ steps.bump_plan.outputs.publish_ui_web }}
+          SOURCE_SHA: ${{ steps.planning_source.outputs.source_sha }}
+          RESUME_VERSION: ${{ needs.resolve_resume.outputs.ui_web_version }}
+        run: |
+          set -euo pipefail
+          node ../scripts/pipeline/release/resolve-ui-web-candidate.mjs \
+            --environment "$ENVIRONMENT" \
+            --web-selected "$WEB_SELECTED" \
+            --source-sha "$SOURCE_SHA" \
+            --resume-version "$RESUME_VERSION" \
             --github-output "$GITHUB_OUTPUT"
 
   release_admission:
@@ -684,11 +708,11 @@ jobs:
       deploy_website_needed: ${{ steps.plan.outputs.deploy_website_needed }}
       deploy_docs_needed: ${{ steps.plan.outputs.deploy_docs_needed }}
       deploy_ui_requested: ${{ needs.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (steps.plan.outputs.deploy_ui_needed == 'true' || needs.plan.outputs.bump_app != 'none' || inputs.force_deploy == true || inputs.ui_expo_action != 'none' || inputs.desktop_mode != 'none')) }}
-      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' && needs.resolve_resume.outputs.deploy_ui_expo_action == inputs.ui_expo_action && needs.resolve_resume.outputs.deploy_ui_desktop_mode == inputs.desktop_mode }}
+      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == needs.plan.outputs.publish_ui_web_needed && needs.resolve_resume.outputs.deploy_ui_expo_action == inputs.ui_expo_action && needs.resolve_resume.outputs.deploy_ui_desktop_mode == inputs.desktop_mode }}
       deploy_server_requested: ${{ needs.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',server,') && (steps.plan.outputs.deploy_server_needed == 'true' || needs.plan.outputs.bump_server != 'none' || inputs.force_deploy == true)) }}
       deploy_website_requested: ${{ needs.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',website,') && (steps.plan.outputs.deploy_website_needed == 'true' || needs.plan.outputs.bump_website != 'none' || inputs.force_deploy == true)) }}
       deploy_docs_requested: ${{ needs.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',docs,') && (steps.plan.outputs.deploy_docs_needed == 'true' || inputs.force_deploy == true)) }}
-      deploy_ui_web: ${{ needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' || contains(format(',{0},', inputs.deploy_targets), ',ui,') }}
+      deploy_ui_web: ${{ needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' || needs.plan.outputs.publish_ui_web_needed == 'true' }}
       deploy_ui_expo_action: ${{ needs.resolve_resume.outputs.deploy_ui_expo_action != 'none' && needs.resolve_resume.outputs.deploy_ui_expo_action || inputs.ui_expo_action }}
       deploy_ui_desktop_mode: ${{ (needs.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_and_publish' || inputs.desktop_mode == 'build_and_publish') && 'build_and_publish' || (needs.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_only' || inputs.desktop_mode == 'build_only') && 'build_only' || 'none' }}
     steps:
@@ -1020,7 +1044,7 @@ jobs:
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.ui_web_version }}
+      resume_version: ${{ needs.resolve_resume.outputs.ui_web_version || needs.plan.outputs.reuse_ui_web_version }}
       allow_stable: ${{ inputs.environment == 'production' }}
       release_message: ${{ needs.prepare_release_candidate.outputs.release_notes_github_markdown }}
       publish_rolling: false
