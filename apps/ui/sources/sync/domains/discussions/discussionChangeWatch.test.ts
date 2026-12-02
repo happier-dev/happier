@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 import { publishMountedDiscussionChanges, watchMountedDiscussions } from './discussionChangeWatch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -28,6 +29,24 @@ describe('mounted Discussion AccountChange watch', () => {
             publishHomeAccountChange('server-a', undefined, { source: 'catch-up-pending' });
             publishHomeAccountChange('server-a', undefined, { source: 'snapshot' });
             expect(onSnapshotInvalidated).toHaveBeenCalledTimes(2);
+        } finally { watch.dispose(); }
+    });
+
+    it('keeps exact mounted Doc recovery even when the Artifact kind rules out broad discovery', () => {
+        const onInvalidated = vi.fn();
+        const onSnapshotInvalidated = vi.fn();
+        const watch = watchMountedDiscussions({ address: { serverId: 'server-a' },
+            scope: { serverId: 'server-a', accountId: 'account-a' }, onInvalidated, onSnapshotInvalidated,
+            includeDocSourceChanges: (artifactId?: string) => artifactId === 'held-source' });
+        try {
+            const artifactKinds = [DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1];
+            publishMountedDiscussionChanges({ serverId: 'server-a', accountId: 'account-a', changes: [
+                { kind: 'artifact', entityId: 'another-source', cursor: 1, changedAt: 1, hint: { artifactKinds } },
+                { kind: 'artifact', entityId: 'held-source', cursor: 2, changedAt: 2, hint: { artifactKinds } },
+            ] });
+            expect(onInvalidated).toHaveBeenCalledWith([], new Map(), new Set(), new Set(['held-source']));
+            publishHomeAccountChange('server-a', ['held-source'], { source: 'socket', changeKinds: ['artifact'], artifactKinds });
+            expect(onSnapshotInvalidated).toHaveBeenCalledOnce();
         } finally { watch.dispose(); }
     });
 

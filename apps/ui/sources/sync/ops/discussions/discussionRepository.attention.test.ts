@@ -4,6 +4,8 @@ import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/disc
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { readDiscussionAttentionPage } from '@/sync/api/discussions/discussionActions';
 import { DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
 import { createDiscussionRepository, type DiscussionRepositoryClient } from './discussionRepository';
 import { address, scope, client, message, summary, listResult, readResult, attentionClient } from './discussionRepository.testkit';
@@ -424,6 +426,44 @@ it('reads attention once for one Artifact write: the local receipt is not a snap
         await flushHookEffects();
         expect(attention).toHaveBeenCalledTimes(1);
         expect(network.list).not.toHaveBeenCalled();
+    } finally { leave(); repository.clear(); }
+});
+
+it.each([
+    { title: 'deployment receipt', storedKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, expected: 0 },
+    { title: 'ordinary Doc', storedKind: encodeArtifactKindV1({ kind: 'other', kindHint: null }), expected: 1 },
+    { title: 'unclassified Artifact', storedKind: undefined, expected: 1 },
+])('reads attention $expected time(s) for one focused $title change', async ({ storedKind, expected }) => {
+    const attention = vi.fn<DiscussionRepositoryClient['attention']>().mockResolvedValue({ kind: 'succeeded', value: {
+        v: 1, serverId: address.serverId, discussions: [], nextCursor: null, incomplete: false,
+    } });
+    const repository = createDiscussionRepository({ scope, address, client: client({ attention }) });
+    await repository.refreshAttention();
+    const leave = repository.mount({ attention: true });
+    const hint = storedKind === undefined ? undefined : { artifactKinds: [storedKind] };
+    const publish = async (cursor: number) => {
+        publishHomeAccountChange(scope.serverId, ['changed-artifact'], {
+            source: 'socket', changesCatchUp: true, changeKinds: ['artifact'],
+        });
+        // The socket wake and its classified page can be handled on different turns.
+        await flushHookEffects();
+        publishMountedDiscussionChanges({ ...scope, changes: [
+            { cursor, kind: 'artifact', entityId: 'changed-artifact', changedAt: cursor, hint },
+        ] });
+        await flushHookEffects();
+    };
+    try {
+        attention.mockClear();
+        await publish(1);
+        expect(attention).toHaveBeenCalledTimes(expected);
+        leave();
+        await publish(2);
+        expect(attention).toHaveBeenCalledTimes(expected);
+        const reopen = repository.mount({ attention: true });
+        try {
+            await publish(3);
+            expect(attention).toHaveBeenCalledTimes(expected * 2);
+        } finally { reopen(); }
     } finally { leave(); repository.clear(); }
 });
 

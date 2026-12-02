@@ -1813,7 +1813,9 @@ export function createDiscussionRepository(options: Readonly<{
             else { const key = listAnchorKey(anchor); mountedAnchors.set(key, { anchor, count: (mountedAnchors.get(key)?.count ?? 0) + 1 }); }
             if (!mountedWatch) {
                 mountedWatch = watchMountedDiscussions({ scope: options.scope, address: options.address,
-                    includeDocSourceChanges: () => attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor)),
+                    includeDocSourceChanges: artifactId => artifactId === undefined
+                        ? attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor))
+                        : mountedAnchors.has(listAnchorKey({ anchorDocArtifactId: artifactId })),
                     onSnapshotInvalidated: () => { void refreshMountedSnapshot(); },
                     readNotCurrent: () => {
                         const failed = (status: DiscussionRepositoryStatus | undefined) => status === 'offline' || status === 'error';

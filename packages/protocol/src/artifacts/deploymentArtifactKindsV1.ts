@@ -6,6 +6,18 @@ export const DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 = 'deployment-target-link.v
 export const DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 = 'deployment-receipt.v1';
 export const DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 = 'deployment-domain.v1';
 export const PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 = 'project-deployment-defaults.v1';
+const deploymentArtifactKinds = new Set<string>([
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1,
+    PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
+]);
+
+export function isDeploymentArtifactKindV1(kind: string): boolean {
+    return deploymentArtifactKinds.has(kind);
+}
+
 export const DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 });
 export const DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 });
 export const DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 });
