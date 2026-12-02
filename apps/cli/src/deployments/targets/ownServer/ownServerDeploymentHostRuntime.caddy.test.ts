@@ -28,6 +28,12 @@ it('names the missing deployed routing fact before native Caddy setup', () => {
         details: { requiredFact: 'deployed_replicas' } });
     expect(runtime.prepareDomainCaddy!({ ...request, replicas: [{ containerName: 'web-1', networkNames: [] }] }))
         .toMatchObject({ status: 'unavailable', reason: 'required_fact_unavailable', details: { requiredFact: 'replica_networks' } });
+    expect(runtime.prepareDomainCaddy!({ ...request, domain: { hostname: 'collector.example.test', target: { kind: 'telemetry' } } }))
+        .toMatchObject({ status: 'ready', input: { routedNetworks: [machineSetup.nativeCaddyTelemetryNetwork] } });
+    const retainedCaddy = { status: 'ready', containerName: 'happier-caddy', adminSocketPath: '/run/caddy/admin.sock', networkNames: ['bridge'], servers: [] };
+    expect(runtime.prepareDomainCaddy!({ ...request, retainedCaddy,
+        domain: { hostname: 'collector.example.test', target: { kind: 'telemetry' } } } as Parameters<NonNullable<typeof runtime.prepareDomainCaddy>>[0]))
+        .toMatchObject({ status: 'ready', input: { routedNetworks: [machineSetup.nativeCaddyTelemetryNetwork] } });
 });
 
 // Translate the native socket namespace at the OS/HTTP boundaries. Keep real

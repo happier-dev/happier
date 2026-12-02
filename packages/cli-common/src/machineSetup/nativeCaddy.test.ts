@@ -9,7 +9,7 @@ import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/d
 import { getRelayAccessProvider } from '../relayAccess/registry.js';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan } from './index.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from './nativeBackend.js';
-import { checkNativeCaddyPortAvailability, ensureNativeCaddyContainer, nativeCaddyImage, nativeCaddyProfile, readCaddyContainerFirewallExposures, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, observeNativeCaddyRetainedNetwork, createNativeCaddyBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks, hashNativeCaddyPassword, createCaddyContainerSetupSteps, type NativeCaddySetupInput } from './nativeCaddy.js';
+import { checkNativeCaddyPortAvailability, ensureNativeCaddyContainer, nativeCaddyImage, nativeCaddyTelemetryNetwork, nativeCaddyProfile, readCaddyContainerFirewallExposures, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, observeNativeCaddyRetainedNetwork, createNativeCaddyBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks, hashNativeCaddyPassword, createCaddyContainerSetupSteps, type NativeCaddySetupInput } from './nativeCaddy.js';
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -205,6 +205,7 @@ async function fixture(privateNetwork = true, socketFixture = true, deferredAdmi
     // steps against real getent/chown. This Docker-boundary suite consumes the
     // real interpreter's settled no-op result, with no identity substitution.
     await mkdir(join(input.stateDirectory, 'config', 'caddy'), { recursive: true });
+    const createdNetworks = new Set<string>();
     const commands: MachineSetupNativeCommand[] = [];
     type Container = { Id: string; Name: string; Config: { Image: string; Cmd: string[]; User: string; Labels: Record<string, string> };
         HostConfig: { NetworkMode: string; RestartPolicy: { Name: string }; Binds: null; Mounts: Array<{ Type: string; Source: string; Target: string; ReadOnly: boolean }>; PortBindings: Record<string, Array<{ HostIp: string; HostPort: string }>> };
@@ -241,7 +242,8 @@ async function fixture(privateNetwork = true, socketFixture = true, deferredAdmi
             if (loseCreateResponse) throw new Error('lost Docker response');
             return ok(container.Id);
         }
-        if (args[0] === 'network' && args[1] === 'ls') return ok([...new Set(['routed-a', 'routed-b', ...Object.keys(container?.NetworkSettings.Networks ?? {})])]
+        if (args[0] === 'network' && args[1] === 'create') { createdNetworks.add(args.at(-1)!); return ok(`network-id-${args.at(-1)}`); }
+        if (args[0] === 'network' && args[1] === 'ls') return ok([...new Set(['routed-a', 'routed-b', ...createdNetworks, ...Object.keys(container?.NetworkSettings.Networks ?? {})])]
             .map(name => `network-id-${name} ${name}`).join('\n'));
         if (args[0] === 'network' && args[1] === 'connect') { container!.NetworkSettings.Networks[args[2]!] = { IPAddress: '172.19.0.2' }; return ok(); }
         if (args[0] === 'network' && args[1] === 'disconnect') {
@@ -538,6 +540,19 @@ it.skipIf(process.platform === 'win32')('observes current owned Caddy listeners 
     } });
     expect(admin.reads()).toBe(2);
     expect(f.commands.slice(before).every(command => command.args[3] === 'ls' || command.args[3] === 'inspect')).toBe(true);
+});
+
+it('creates the owned telemetry routed network once before Caddy joins it', async () => {
+    // Docker refuses network-scoped aliases on the default bridge, so the
+    // collector relay needs a user-defined network that Caddy also joins.
+    const f = await fixture(false); await f.setup();
+    const input = { ...f.input, routedNetworks: [nativeCaddyTelemetryNetwork] };
+    expect(await ensureNativeCaddyContainer(input, f.options())).toMatchObject({ status: 'ready' });
+    expect(await ensureNativeCaddyContainer(input, f.options())).toMatchObject({ status: 'ready' });
+    const creates = f.commands.map(command => command.args).filter(args => args.includes('network') && args.includes('create'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toEqual(expect.arrayContaining(['--driver', 'bridge', nativeCaddyTelemetryNetwork]));
+    expect(f.readContainer().HostConfig.NetworkMode).toBe(nativeCaddyTelemetryNetwork);
 });
 
 it.skipIf(process.platform === 'win32')('reports only plain listeners reachable through the actual primary container network, including IPv6', async () => {

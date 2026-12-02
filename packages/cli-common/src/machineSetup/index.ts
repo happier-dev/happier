@@ -41,7 +41,7 @@ export function machineSetupStepChangesDaemonGroupsV1(step: MachineRecipeStepV1,
 export { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTransitionFactsV1,
     materializeMachineFirewallTransitionV1, type MachineFirewallTransitionFactsV1,
     type MachineFirewallTransitionMaterializationV1 } from './nativeFirewallTransition.js';
-export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage,
+export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage, nativeCaddyTelemetryNetwork,
     checkNativeCaddyPortAvailability,
     createNativeCaddyBindings, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks,
     observeNativeCaddyRetainedNetwork, type NativeCaddyObservationResult,

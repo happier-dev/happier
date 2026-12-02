@@ -3,7 +3,7 @@ import { DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 } from '@happier-
 import { refuseDeploymentAuthorization } from '@/deployments/deploymentAuthorizationFailure';
 import { join } from 'node:path';
 import { nativeCaddyProfile, createNativeCaddySetupInput, createNativeCaddyBindings,
-    createCaddyContainerSetupSteps, ensureNativeCaddyContainer, type NativeCaddyFirewallExposure } from '@happier-dev/cli-common/machineSetup';
+    createCaddyContainerSetupSteps, ensureNativeCaddyContainer, nativeCaddyTelemetryNetwork, type NativeCaddyFirewallExposure } from '@happier-dev/cli-common/machineSetup';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { machineNativeEffectAdmission, type MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { runElevatedMachineSetupIntent } from '@/machines/adminAccess/runElevatedEffect';
@@ -671,8 +671,10 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         prepareDomainCaddy(request) {
             const telemetry = request.domain.target.kind === 'telemetry';
             const replicaNetworks = [...new Set(request.replicas.flatMap(replica => [...replica.networkNames]))];
+            // The collector relay is reached by alias, which Docker's default bridge cannot carry.
+            const aliasNetworks = request.retainedCaddy?.networkNames.filter(name => name !== 'bridge') ?? [];
             const routedNetworks = replicaNetworks.length ? replicaNetworks : telemetry
-                ? request.retainedCaddy?.networkNames.length ? [...request.retainedCaddy.networkNames] : ['bridge'] : [];
+                ? aliasNetworks.length ? aliasNetworks : [nativeCaddyTelemetryNetwork] : [];
             if (!telemetry && !request.replicas.length) return { status: 'unavailable', reason: 'required_fact_unavailable',
                 details: { requiredFact: 'deployed_replicas' } };
             if (!routedNetworks.length) return { status: 'unavailable', reason: 'required_fact_unavailable',

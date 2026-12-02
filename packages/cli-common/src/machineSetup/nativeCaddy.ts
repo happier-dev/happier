@@ -85,6 +85,10 @@ function caddyEffectFailed(phase: NonNullable<DeploymentDomainCaddyFailureV1['na
             : createFailure?.remedy ?? 'Inspect Caddy startup and Docker status, correct the failing native step, then retry; preserve its owned state for reconciliation.',
     } };
 }
+/** Telemetry-only Caddy routes reach the collector relay by network alias.
+ * Docker refuses network-scoped aliases on its default bridge, so Caddy joins
+ * this owned user-defined network instead; Docker retains it across restarts. */
+export const nativeCaddyTelemetryNetwork = 'happier-caddy-telemetry';
 export const nativeCaddyImage = 'docker.io/library/caddy@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb';
 export function createNativeCaddySetupInput(input: Readonly<{
     daemonGroup: string; daemonGroupId: number; rootlessDaemonUsername?: string; routedNetworks: readonly string[]; initialConfig: string;
@@ -698,6 +702,14 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
     // Rootless Docker maps namespace UID/GID 0 to its host user and primary group.
     const containerUser = input.rootlessDaemonUsername ? '0:0' : `0:${input.daemonGroupId}`;
     const run = nativeDocker(input, options);
+    if (input.routedNetworks.includes(nativeCaddyTelemetryNetwork)) {
+        const listed = await run(['network', 'ls', '--no-trunc', '--format', '{{.ID}} {{.Name}}']);
+        if (listed.code !== 0) return caddyFactUnavailable('caddyRoutedNetworks');
+        if (!listed.stdout.trim().split('\n').some(line => line.split(' ')[1] === nativeCaddyTelemetryNetwork)) {
+            const created = await run(['network', 'create', '--driver', 'bridge', '--label', `${ownerLabel}=${ownerValue}`, nativeCaddyTelemetryNetwork]);
+            if (created.code !== 0) return caddyEffectFailed('network-connect', created);
+        }
+    }
     // An explicit read failure is unknown, never evidence of absence. Exact
     // name selection also avoids interpreting inspect's shared error exit as
     // either a missing container or a permission/transport failure.
