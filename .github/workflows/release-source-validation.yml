@@ -243,6 +243,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
       - name: Resolve control-only ancestor contract proof
         id: control_proof
         env:
@@ -250,7 +258,7 @@ jobs:
           SOURCE_SHA: ${{ needs.source_plan.outputs.source_sha }}
           SOURCE_BRANCH: ${{ inputs.source_branch }}
           SOURCE_PROFILE: ${{ inputs.validation_profile }}
-        run: node scripts/ci/classify-source-ci-paths.mjs --source-contract-reuse --github-output "$GITHUB_OUTPUT"
+        run: node "$GITHUB_WORKSPACE/.release-control/scripts/ci/classify-source-ci-paths.mjs" --source-contract-reuse --github-output "$GITHUB_OUTPUT"
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: ./.github/actions/install-yarn-dependencies
         if: ${{ (contains(inputs.base_refs, 'main') && needs.ci.outputs.source_contracts_production != 'success') || ((contains(inputs.base_refs, 'preview') || contains(inputs.base_refs, 'dev') || contains(inputs.base_refs, 'v0.3')) && needs.ci.outputs.source_contracts_preview != 'success') }}
