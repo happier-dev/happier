@@ -13,16 +13,23 @@ const attribution = { serverId: 'profile-a', accountId: 'member', machineId: ori
 const isolated = { kind: 'isolated', requester: attribution, separationRequired: true };
 const unavailable = { kind: 'unknown', reason: 'session_requester_unavailable' };
 
-function setup(source: 'borrowed' | 'recovered' | 'temporary') {
+function createRequesterRuntime() {
   let disposed = false;
   const isCurrent = vi.fn(async () => !disposed);
   const dispose = vi.fn(async () => { disposed = true; });
+  const getBoundSessionId = vi.fn(() => sessionId);
   // The runtime port stands in for the requester's Home and its owned resources.
   const runtime = {
-    bootstrap: { attribution, homeServerIdentityId: origin.serverIdentityId, getBoundSessionId: () => sessionId },
+    bootstrap: { attribution, homeServerIdentityId: origin.serverIdentityId, getBoundSessionId },
     isCurrent,
     dispose,
   } as unknown as RequesterSessionRuntimeContext;
+  return { runtime, isCurrent, dispose, getBoundSessionId };
+}
+
+function setup(source: 'borrowed' | 'recovered' | 'temporary') {
+  const original = createRequesterRuntime();
+  const { runtime } = original;
   const tracked: TrackedSession = {
     trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: sessionId,
     requesterWorkAttributionV1: attribution,
@@ -42,14 +49,15 @@ function setup(source: 'borrowed' | 'recovered' | 'temporary') {
     custodianAccountId: 'custodian', tracked, origin, readOrigin: async () => origin, isCurrent: () => true,
     resolveRuntime, releaseRuntime,
   });
-  return { identity, tracked, runtime, isCurrent, dispose, resolveRuntime, releaseRuntime };
+  return { ...original, identity, tracked, resolveRuntime, releaseRuntime };
 }
 
 describe('runner isolation identity requester custody', () => {
   it('keeps borrowed custody across prefetch and repeated native launches', async () => {
-    const { identity, resolveRuntime, releaseRuntime, dispose } = setup('borrowed');
+    const { identity, resolveRuntime, releaseRuntime, dispose, getBoundSessionId } = setup('borrowed');
     identity.prefetch();
     expect(await identity.resolve()).toEqual(isolated);
+    expect(getBoundSessionId).toHaveBeenCalledTimes(1);
     expect(await identity.resolve()).toEqual(isolated);
     expect(resolveRuntime).not.toHaveBeenCalled();
     expect(releaseRuntime).not.toHaveBeenCalled();
@@ -57,21 +65,53 @@ describe('runner isolation identity requester custody', () => {
   });
 
   it('releases the acquisition after recovery and allows the published tracked context', async () => {
-    const { identity, runtime, resolveRuntime, releaseRuntime, dispose } = setup('recovered');
+    const { identity, runtime, resolveRuntime, releaseRuntime, dispose, getBoundSessionId } = setup('recovered');
     identity.prefetch();
     expect(await identity.resolve()).toEqual(isolated);
+    expect(getBoundSessionId).toHaveBeenCalledTimes(1);
     expect(await identity.resolve()).toEqual(isolated);
     expect(resolveRuntime).toHaveBeenCalledTimes(1);
     expect(releaseRuntime).toHaveBeenCalledExactlyOnceWith(runtime);
     expect(dispose).not.toHaveBeenCalled();
   });
 
-  it('disposes a temporary acquisition that has no tracked custody and refuses the launch', async () => {
-    const { identity, runtime, releaseRuntime, dispose } = setup('temporary');
+  it('qualifies live custody arriving after prefetch released a temporary acquisition', async () => {
+    const { identity, tracked, runtime, releaseRuntime, dispose, resolveRuntime } = setup('temporary');
     identity.prefetch();
     expect(await identity.resolve()).toEqual(unavailable);
     expect(releaseRuntime).toHaveBeenCalledExactlyOnceWith(runtime);
     expect(dispose).toHaveBeenCalledTimes(1);
+
+    const recovered = createRequesterRuntime();
+    tracked.requesterSessionRuntimeContext = recovered.runtime;
+    expect(await identity.resolve()).toEqual(isolated);
+    expect(await identity.resolve()).toEqual(isolated);
+    expect(recovered.getBoundSessionId).toHaveBeenCalledTimes(1);
+    expect(resolveRuntime).toHaveBeenCalledTimes(1);
+    expect(releaseRuntime).toHaveBeenCalledExactlyOnceWith(runtime);
+    expect(recovered.dispose).not.toHaveBeenCalled();
+  });
+
+  it('qualifies recovered custody once across concurrent and subsequent launches', async () => {
+    const { identity, tracked, runtime, getBoundSessionId, resolveRuntime, releaseRuntime } = setup('borrowed');
+    identity.prefetch();
+    expect(await identity.resolve()).toEqual(isolated);
+    expect(getBoundSessionId).toHaveBeenCalledTimes(1);
+
+    const recovered = createRequesterRuntime();
+    tracked.requesterSessionRuntimeContext = recovered.runtime;
+    await releaseUnretainedRequesterSessionRuntimeContext(runtime, [recovered.runtime]);
+
+    expect(await Promise.all([identity.resolve(), identity.resolve()])).toEqual([isolated, isolated]);
+    expect(await identity.resolve()).toEqual(isolated);
+    expect(recovered.getBoundSessionId).toHaveBeenCalledTimes(1);
+    expect(getBoundSessionId).toHaveBeenCalledTimes(1);
+    expect(resolveRuntime).not.toHaveBeenCalled();
+    expect(releaseRuntime).not.toHaveBeenCalled();
+    expect(recovered.dispose).not.toHaveBeenCalled();
+
+    recovered.isCurrent.mockResolvedValue(false);
+    expect(await identity.resolve()).toEqual(unavailable);
   });
 
   describe.each(['borrowed', 'recovered'] as const)('%s custody', (source) => {
@@ -82,17 +122,20 @@ describe('runner isolation identity requester custody', () => {
       expect(await identity.resolve()).toEqual(unavailable);
     });
 
-    it.each(['replaced', 'cleared'] as const)('refuses the next launch after the tracked context is %s', async (change) => {
-      const { identity, tracked, runtime, isCurrent } = setup(source);
+    it.each([undefined, null])('refuses the next launch after tracked custody is cleared to %s', async (cleared) => {
+      const { identity, tracked, isCurrent, resolveRuntime } = setup(source);
       expect(await identity.resolve()).toEqual(isolated);
-      tracked.requesterSessionRuntimeContext = change === 'replaced' ? { ...runtime } : undefined;
+      Reflect.set(tracked, 'requesterSessionRuntimeContext', cleared);
       isCurrent.mockClear();
+      resolveRuntime.mockClear();
+      identity.prefetch();
       expect(await identity.resolve()).toEqual(unavailable);
       expect(isCurrent).not.toHaveBeenCalled();
+      expect(resolveRuntime).not.toHaveBeenCalled();
     });
   });
 
-  it('refuses when tracked custody changes during the launch currentness read', async () => {
+  it.each(['replaced', 'undefined', 'null'] as const)('refuses when tracked custody becomes %s during the launch currentness read', async (change) => {
     const { identity, tracked, runtime, isCurrent } = setup('borrowed');
     expect(await identity.resolve()).toEqual(isolated);
     const started = Promise.withResolvers<void>();
@@ -103,7 +146,7 @@ describe('runner isolation identity requester custody', () => {
     });
     const launch = identity.resolve();
     await started.promise;
-    tracked.requesterSessionRuntimeContext = { ...runtime };
+    Reflect.set(tracked, 'requesterSessionRuntimeContext', change === 'replaced' ? { ...runtime } : change === 'null' ? null : undefined);
     observation.resolve(true);
     expect(await launch).toEqual(unavailable);
   });
