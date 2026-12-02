@@ -169,10 +169,26 @@ function LegendListBackendInner<T>(
     const renderItem = Platform.OS === 'web' ? renderWebItem : renderRow;
     const retainedKeys = focusedItemKey ? [...(retainedItemKeys ?? []), focusedItemKey] : retainedItemKeys;
 
+    // Legend's web offset prop is replayed when Activity reconnects its effects, even though
+    // Chromium still has the same scroll element and position. Its load callback runs once per
+    // list mount, after the viewport is measurable and can accept the initial placement.
+    const webInitialOffset = Platform.OS === 'web' && legendShared.initialScrollIndex === undefined
+        ? legendShared.initialScrollOffset
+        : undefined;
     // Boundary adapter: Legend's prop and renderItem-info shapes are structural
     // supersets of our neutral contract, mapped in one place here.
     const legendProps = {
         ...legendShared,
+        ...(webInitialOffset === undefined ? {} : {
+            initialScrollOffset: undefined,
+            onLoad: () => {
+                // Fixed-size rows can finish layout before Legend publishes its imperative ref.
+                queueMicrotask(() => {
+                    void innerRef.current?.scrollToOffset({ offset: webInitialOffset, animated: false });
+                    legendShared.onLoad?.();
+                });
+            },
+        }),
         alwaysRender: retainedKeys ? { keys: [...retainedKeys] } : undefined,
         ...platformIdentityAndKeyboardProps,
         ...nativeScrollLifecycleHandlers,
