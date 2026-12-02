@@ -68,6 +68,9 @@ simple = { limit = 6, period = 60 }
 [env.next]
 name = "happier-website-next"
 workers_dev = false
+
+[env.next.observability]
+enabled = true
 preview_urls = false
 
 [env.next.vars]

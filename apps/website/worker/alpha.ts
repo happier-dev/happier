@@ -24,6 +24,13 @@ type DiscordResult = 'joined' | 'invalid_state' | 'access_denied' | 'unavailable
 
 const noStore = { 'Cache-Control': 'no-store' };
 
+// Upstream failures surface to the visitor only as "unavailable"; log the step and
+// the provider's status and error text (never credentials) so Workers Logs show why.
+async function logUpstreamFailure(step: string, response: Response): Promise<void> {
+    const detail = (await response.text().catch(() => '')).slice(0, 300);
+    console.warn(`alpha ${step} failed`, response.status, detail);
+}
+
 function emailResult(error?: EmailError): Response {
     return error
         ? Response.json({ error }, { status: emailErrorStatus[error], headers: noStore })
@@ -43,7 +50,10 @@ async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
 
     const { KIT_FORM_ID: formId, KIT_API_KEY: apiKey, ALPHA_EMAIL_RATE_LIMITER: limiter } = env;
     const ip = request.headers.get('CF-Connecting-IP');
-    if (!formId || !/^\d+$/.test(formId) || !apiKey || !limiter || !ip) return emailResult('unavailable');
+    if (!formId || !/^\d+$/.test(formId) || !apiKey || !limiter || !ip) {
+        console.warn('alpha email not configured', { formId: Boolean(formId), apiKey: Boolean(apiKey), limiter: Boolean(limiter), ip: Boolean(ip) });
+        return emailResult('unavailable');
+    }
 
     try {
         if (!(await limiter.limit({ key: ip })).success) return emailResult('rate_limited');
@@ -56,15 +66,17 @@ async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
         });
         if (subscriber.status === 422) return emailResult('invalid_email');
         if (subscriber.status === 429) return emailResult('rate_limited');
-        if (!subscriber.ok) return emailResult('unavailable');
+        if (!subscriber.ok) { await logUpstreamFailure('kit subscriber', subscriber); return emailResult('unavailable'); }
 
         const form = await fetch(`${KIT_API}/forms/${formId}/subscribers`, {
             method: 'POST', headers, redirect: 'error',
             body: JSON.stringify({ email_address: email }),
         });
         if (form.status === 429) return emailResult('rate_limited');
-        return form.ok ? emailResult() : emailResult('unavailable');
-    } catch {
+        if (!form.ok) { await logUpstreamFailure('kit form', form); return emailResult('unavailable'); }
+        return emailResult();
+    } catch (error) {
+        console.warn('alpha email threw', error instanceof Error ? error.message : String(error));
         return emailResult('unavailable');
     }
 }
@@ -132,7 +144,7 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
                 code, redirect_uri: redirectUri, code_verifier: cookie[2],
             }),
         });
-        if (!tokenResponse.ok) return discordResult('unavailable');
+        if (!tokenResponse.ok) { await logUpstreamFailure('discord token', tokenResponse); return discordResult('unavailable'); }
         const token: unknown = await tokenResponse.json();
         if (!token || typeof token !== 'object' || !('access_token' in token) ||
             typeof token.access_token !== 'string' || !token.access_token) return discordResult('unavailable');
@@ -140,7 +152,7 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
         const userResponse = await fetch(`${DISCORD_API}/users/@me`, {
             headers: { ...discordHttpHeaders, Authorization: `Bearer ${token.access_token}` }, redirect: 'error',
         });
-        if (!userResponse.ok) return discordResult('unavailable');
+        if (!userResponse.ok) { await logUpstreamFailure('discord user', userResponse); return discordResult('unavailable'); }
         const user: unknown = await userResponse.json();
         if (!user || typeof user !== 'object' || !('id' in user) ||
             typeof user.id !== 'string' || !/^\d+$/.test(user.id)) return discordResult('unavailable');
@@ -152,13 +164,15 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
             body: JSON.stringify({ access_token: token.access_token, roles: [roleId] }),
         });
         if (member.status === 201) return discordResult('joined');
-        if (member.status !== 204) return discordResult('unavailable');
+        if (member.status !== 204) { await logUpstreamFailure('discord member', member); return discordResult('unavailable'); }
 
         const role = await fetch(`${memberUrl}/roles/${roleId}`, {
             method: 'PUT', headers: botHeaders, redirect: 'error',
         });
-        return discordResult(role.status === 204 ? 'joined' : 'unavailable');
-    } catch {
+        if (role.status !== 204) { await logUpstreamFailure('discord role', role); return discordResult('unavailable'); }
+        return discordResult('joined');
+    } catch (error) {
+        console.warn('alpha discord threw', error instanceof Error ? error.message : String(error));
         return discordResult('unavailable');
     }
 }
