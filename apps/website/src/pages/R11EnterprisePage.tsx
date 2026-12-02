@@ -559,6 +559,12 @@ const ENTERPRISE_PAGE_CSS = `
       grid-template-columns: minmax(0, 1fr);
     }
   }
+  /* Phone: each place to run keeps its name, sentence and link; the bullets repeat the pillars above. */
+  @media (max-width: 720px) {
+    .ent-deploy-card__pts {
+      display: none;
+    }
+  }
 `;
 
 export function R11EnterprisePage() {

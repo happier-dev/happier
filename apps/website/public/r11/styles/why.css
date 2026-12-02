@@ -324,3 +324,10 @@ canvas[data-size="48"]:is([data-dot-icon], [data-mark]):not([style]) { width: 48
   .total__in { gap: 44px; }
   .total__say .cmd { width: 100%; font-size: 12px; padding-left: 12px; }
 }
+
+/* R19 phone: the closing planet rises in a band of its own under the links. The stage spans the whole section on
+   wide screens; on a phone the stacked section is ~1.5 viewports tall and the horizon (a share of the stage height)
+   rose into the closing links. */
+@media (max-width: 720px) {
+  .total .stage { top: auto; height: 420px; }
+}

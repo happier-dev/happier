@@ -35,7 +35,8 @@ export function ChangelogPage() {
                     <ol className="ed-gets__list">
                         {SSR_RELEASES.map((rel) => (
                             <li key={rel.version}>
-                                <div className="ed-gets__row">
+                                {/* No icon in this row: one text column, so the summary is not squeezed into the icon column. */}
+                                <div className="ed-gets__row" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
                                     <span className="mono" style={{ color: 'var(--sun-ink)', fontSize: 13 }}>
                                         {rel.version}
                                     </span>

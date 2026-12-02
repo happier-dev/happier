@@ -135,6 +135,8 @@ main { position: relative; }
 .orbits__list p { grid-column: 2; margin: 4px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
 .orbits__list .never i { background: transparent; box-shadow: 0 0 0 1.5px var(--fg-4) inset; }
 @media (max-width: 860px) { .orbits { grid-template-columns: minmax(0, 1fr); } .orbits__art { max-width: 340px; } }
+/* R19 phone: the rings read at a smaller size, so the four audiences sit closer under them. */
+@media (max-width: 720px) { .orbits { gap: 24px; } .orbits__art { max-width: 248px; } }
 
 /* The lab's state picker, in the same place and material as the home page's Lab button. */
 .statebar { position: fixed; z-index: 45; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 12px; font-size: 12.5px; max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
