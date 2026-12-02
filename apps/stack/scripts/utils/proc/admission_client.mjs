@@ -11,7 +11,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -162,10 +162,21 @@ async function limitWorkerCompilerScope(className, { env, machine, signal }) {
   return applied;
 }
 
-async function runPayload({ command, args, env, signal }) {
+class StalledAdmission extends Error {
+  code = 'HSTACK_ADMISSION_STALLED';
+}
+
+async function runPayload({ command, args, env, signal, onProgress }) {
   const { getForegroundCommandResult, spawnForegroundCommand } = await import('./proc.mjs');
   return await new Promise((resolveResult, reject) => {
-    const child = spawnForegroundCommand(command, args, { env, signal, stdio: 'inherit', ownedProcessGroup: true });
+    const stdio = onProgress ? ['inherit', 'pipe', 'pipe'] : 'inherit';
+    const child = spawnForegroundCommand(command, args, { env, signal, stdio, ownedProcessGroup: true });
+    if (onProgress) {
+      for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+        source.on('data', onProgress);
+        source.pipe(destination, { end: false });
+      }
+    }
     child.once('error', reject);
     child.once('close', (nativeStatus, nativeSignal) => {
       const { status, signal: terminalSignal } = getForegroundCommandResult(child, nativeStatus, nativeSignal);
@@ -181,7 +192,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal } = {}, action) {
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // Acquire the host-global coherence lease jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
@@ -194,7 +205,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   else signal?.addEventListener('abort', onExternalAbort, { once: true });
   let resources, slotServer, control, priorityScope;
   const slotConnections = new Set();
-  let payload;
+  let payload, payloadSettled = false;
+  const reportProgress = settleStalledPayload ? () => {
+    for (const socket of slotConnections) socket.write('{"kind":"slot-progress"}\n');
+  } : undefined;
   const interrupt = name => {
     // A `timeout` around a queued command lands here; its output must not read as a run.
     if (!payload && !cancellation.signal.aborted) {
@@ -210,14 +224,14 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       slotServer = null;
     }
   };
-  const run = acquiredEnv => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal));
+  const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal, onProgress));
   const runInherited = async inheritedEnv => {
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
     if (coherence || requireInherited) {
       assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env: inheritedEnv });
     }
     return await withWorkspaceBuildResources({ locks, env: inheritedEnv, signal: cancellation.signal,
-      admittedResourceWait: !requireInherited }, run);
+      admittedResourceWait: !requireInherited }, acquiredEnv => run(acquiredEnv));
   };
   const modernInherited = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine
@@ -354,9 +368,25 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               socket.once('close', () => slotConnections.delete(socket));
               socket.on('error', () => socket.destroy());
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
+              if (settleStalledPayload) {
+                const lines = createInterface({ input: socket });
+                lines.on('error', () => socket.destroy());
+                lines.on('line', line => {
+                  let decision;
+                  try { decision = JSON.parse(line); } catch { return; }
+                  if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId
+                    || !payload || payloadSettled || cancellation.signal.aborted
+                    || !Number.isSafeInteger(decision.idleForMs) || !Number.isSafeInteger(decision.learnedMaxMs)) return;
+                  const error = new StalledAdmission(
+                    `no focused test progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
+                  console.error(`[preferred-execution] ${error.code}: ${error.message}`);
+                  cancellation.abort(error);
+                });
+              }
               // A successor can use this identity's local duration and peak history.
               if (request.entry !== undefined) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
+                ...(settleStalledPayload ? { canSettleStall: true } : {}),
                 judgment: request.judgment, repoDir: request.repoDir }) + '\n');
             });
             await new Promise((ready, reject) => {
@@ -416,7 +446,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             const initialOomCount = compilerScope ? readProcessJobScopeOomCount() : null;
             const initialCpuUsec = ownsScope && request.entry !== undefined ? readProcessJobScopeCpuUsageUsec() : null;
             const startedAt = performance.now();
-            payload = run(acquiredEnv).then(async result => {
+            payload = run(acquiredEnv, reportProgress).then(async result => {
+              payloadSettled = true;
+              if (cancellation.signal.reason instanceof StalledAdmission) throw cancellation.signal.reason;
               if (initialOomCount !== null && readProcessJobScopeOomCount() > initialOomCount) {
                 console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} hit MemoryMax=${compilerScope.bytes}`);
                 result = 137;
@@ -438,6 +470,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               }
               return result;
             }).finally(async () => {
+              payloadSettled = true;
               // Only the outermost admission owns its jobs scope. A client nested in
               // another admitted payload shares that scope with its parent.
               if (!ownsScope) return;
@@ -615,11 +648,13 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const identity = options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
     const admission = { ...identity, ...options, commandArgs: authoredArgs ?? commandArgv(command, args),
       cpuCost: resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
+      settleStalledPayload: FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
+        && !process.stdout.isTTY && !process.stderr.isTTY,
     };
-    const launch = (env, signal) => {
+    const launch = (env, signal, onProgress) => {
       payloadStarted = true;
       payloadStartedAt = Date.now();
-      return runPayload({ command, args: applyWorkerLimitToArgs(command, args, env), env, signal });
+      return runPayload({ command, args: applyWorkerLimitToArgs(command, args, env), env, signal, onProgress });
     };
     const nativeCustody = validationPreparation
       ? await import('../dev_targets/native_custody_preparation.mjs')
@@ -627,9 +662,9 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const nativeOptions = nativeCustody?.resolveCliNativeCustodyOptions(validationPreparation);
     const nativeRepoDir = validationPreparation?.repoDir ?? options.repoDir ?? process.cwd();
     const stale = Symbol('stale native custody');
-    let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal) => {
+    let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal, onProgress) => {
       const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
-      return current ? await launch(env, signal) : stale;
+      return current ? await launch(env, signal, onProgress) : stale;
     } : launch);
     if (status === stale) {
       // Release the first reservation before waiting for native-build capacity.
@@ -647,6 +682,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     if (options.failureId) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
     return status;
   } catch (error) {
+    if (error instanceof StalledAdmission || error.cause instanceof StalledAdmission) return 124;
     if (error.name === 'AbortError') return 130;
     if (error instanceof AdmissionRefusal && error.code === 'HSTACK_ADMISSION_INHERITANCE_REQUIRED') {
       console.error(`[preferred-execution] ${error.code}: nested command must inherit its parent’s admission grant`);

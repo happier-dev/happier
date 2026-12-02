@@ -223,6 +223,75 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
+test('a silent finite Vitest job yields its admission only after progress stops', { ...linux, timeout: 12_000 }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let cpuUsec = 0;
+  const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
+  const minute = 60_000;
+  const history = JSON.stringify(['focused-validation', '.', 'vitest', []]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [20 * minute] }));
+  const vitest = join(root, 'vitest');
+  const ready = join(root, 'ready');
+  const stopped = join(root, 'stopped');
+  await writeFile(vitest, `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+process.on('SIGUSR2', () => process.stdout.write('test progress\\n'));
+process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(stopped)}, String(process.pid)); process.exit(0); });
+writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+setInterval(() => {}, 1e6);
+`);
+  await chmod(vitest, 0o700);
+  const child = spawn(process.execPath, [
+    fileURLToPath(new URL('./admission_client.mjs', import.meta.url)), '--run', `--root=${root}`,
+    '--class=focused-validation', '--floor-kib=75', '--machine=fixture', `--repo=${root}`,
+    '--', vitest, 'run',
+  ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
+    HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' } });
+  const exited = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  try {
+    while (!(await lstat(ready).catch(() => null))) {
+      assert.equal(child.exitCode, null, stderr);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const waiter = await acquire(root, 75, t, { pid: 302 });
+    const advance = (minutes, progress = false) => {
+      for (let index = 0; index < minutes; index++) {
+        now += minute;
+        // A slow job can advance in bursts while still looking idle over 30 minutes.
+        if (progress && index % 5 === 0) cpuUsec += 1_000_000;
+        t.mock.timers.tick(minute);
+      }
+    };
+    advance(46, true);
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+    assert.ok(!stderr.includes('HSTACK_ADMISSION_STALLED'));
+
+    // The final burst was at minute 46. Twice the learned maximum still preserves it.
+    advance(40);
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    // Fewer than one CPU burst per sample can still produce real runner output.
+    const output = once(child.stdout, 'data', { signal: t.signal });
+    process.kill(Number(await readFile(ready, 'utf8')), 'SIGUSR2');
+    assert.match(String((await output)[0]), /test progress/);
+    await requestAdmissionSample(root);
+    advance(40);
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    advance(1);
+    assert.deepEqual(await once(child, 'close', { signal: t.signal }), [124, null]);
+    assert.match(stderr, /HSTACK_ADMISSION_STALLED/);
+    await waiter.admit();
+    assert.equal(await readFile(stopped, 'utf8'), await readFile(ready, 'utf8'));
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await exited;
+  }
+});
+
 test('elapsed history and CPU idleness cannot cancel an admitted declaration comparison', { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

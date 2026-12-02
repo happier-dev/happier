@@ -26,6 +26,7 @@ const STALL_CPU_WINDOW_MS = 30 * 60 * 1000;
 const STALL_CPU_SAMPLE_MS = 60 * 1000;
 // CPU use below 1% of one core over a full window is treated as idle.
 const STALL_CPU_BUDGET_USEC = STALL_CPU_WINDOW_MS * 10;
+const STALL_LEARNED_MAX_MULTIPLIER = 2;
 const GIT_TREE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const COMMAND_DIGEST = /^[0-9a-f]{64}$/;
 
@@ -690,6 +691,10 @@ export function createAdmissionBroker({ root,
       if (cpuUsec === null || (previous && (cpuUsec < previous.cpuUsec || now <= previous.at))) {
         observations.length = 0;
       }
+      // A short burst can advance a slow test without making the whole window busy.
+      if (!observations.length || cpuUsec - previous.cpuUsec >= (now - previous.at) * 10) {
+        slot.lastCpuProgressAt = now;
+      }
       const windowStart = now - STALL_CPU_WINDOW_MS;
       while (observations[1]?.at <= windowStart) observations.shift();
       const baseline = observations[0];
@@ -701,7 +706,7 @@ export function createAdmissionBroker({ root,
       const ageMs = now - slot.admittedAt;
       const windowCpuUsec = cpuUsec === null || !baseline || baseline.at > windowStart ? null : cpuUsec - baseline.cpuUsec;
       if (windowCpuUsec === null || windowCpuUsec >= STALL_CPU_BUDGET_USEC
-        || (learnedMaxMs !== null && ageMs <= 2 * learnedMaxMs)) {
+        || (learnedMaxMs !== null && ageMs <= STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs)) {
         slot.idleDiagnostic = undefined;
         continue;
       }
@@ -716,6 +721,14 @@ export function createAdmissionBroker({ root,
         } catch (error) { recordFailure(error); }
       }
       slot.idleDiagnostic = diagnostic;
+      const idleForMs = now - Math.max(slot.lastCpuProgressAt, slot.lastOutputAt ?? slot.admittedAt);
+      const learnedLimitMs = STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs;
+      if (slot.canSettleStall && !slot.stallSent && learnedMaxMs > 0 && idleForMs > learnedLimitMs
+        && idleForMs >= STALL_CPU_WINDOW_MS) {
+        slot.stallSent = true;
+        slot.peer.write(JSON.stringify({ kind: 'slot-stalled', slotId: slot.slotId,
+          idleForMs, learnedMaxMs }) + '\n');
+      }
     }
     publishAdmissionStatus();
   }
@@ -1308,6 +1321,10 @@ export function createAdmissionBroker({ root,
         });
         return;
       }
+      if (metadata.kind === 'slot-progress') {
+        if (slot.canSettleStall && !slot.judgmentFinished) slot.lastOutputAt = Date.now();
+        return;
+      }
       if (metadata.kind === 'slot-identity') {
         if (typeof metadata.className !== 'string'
           || (metadata.resourceClass !== undefined && typeof metadata.resourceClass !== 'string')
@@ -1315,6 +1332,7 @@ export function createAdmissionBroker({ root,
             || metadata.projects.some(project => typeof project !== 'string')))) return;
         enqueue(async () => {
           slot.identityKey ??= identityKey(metadata);
+          slot.canSettleStall = metadata.canSettleStall === true;
           slot.judgment ??= queueJudgment(metadata.judgment);
           const key = slot.recovered ? slot.identityKey : null;
           if (slot.recovered) {
