@@ -99,7 +99,7 @@ describe('where a pressed action runs', () => {
             selectActionInput: async () => { throw new Error('No prepared checkout is required'); },
         }, {
             entries: [], promptText: 'Explain this item', profileId: 'profile-a',
-            checkoutIntent: 'none', placement: readTriageActionExecutionPlacementV1(placement), candidates: [],
+            checkoutIntent: 'none', placement: readTriageActionExecutionPlacementV1(placement),
         });
         expect(result.status).toBe('seeded');
         expect(seeds).toEqual([{

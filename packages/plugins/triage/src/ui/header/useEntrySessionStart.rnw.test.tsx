@@ -31,6 +31,7 @@ import { describeTriageEntrySessionPhaseV1, type TriageEntrySessionNoticeV1 } fr
 import { createTriageEphemeralSharedScopeOriginFixture } from '../window/ephemeralSharedScope.test-support.js';
 import { useTriageEntrySessionStart, type TriageEntrySessionStartRequestV1 } from './useEntrySessionStart.js';
 import type { TriageActionProfilePreferencesV1 } from '../../sessions/actionLaunch.js';
+import type { TriageProjectCandidateV1 } from '../../sessions/launchPlacement.js';
 
 /**
  * The controller is exercised through its actual mounted Host API boundary:
@@ -260,7 +261,7 @@ async function mountProbe(input: Readonly<{
     beforePreparedSelection?: (signal: AbortSignal) => Promise<void>;
     beforeStartSettlement?: () => Promise<void>;
     linkedSession?: Readonly<{ sessionId: string; serverId?: string; machineId: string; path: string }>;
-    projects?: readonly unknown[];
+    projects?: readonly TriageProjectCandidateV1[];
     cancelPlacement?: boolean;
     cancelDraft?: boolean;
     missingRevisionRead?: 'ready' | 'refused';
@@ -273,6 +274,10 @@ async function mountProbe(input: Readonly<{
     const startResults = [...(input.startResults ?? [])];
     const selectionResults = [...(input.selectionResults ?? [])];
     const actionCalls: string[] = [];
+    const projects = input.projects ?? (activeStartRequest.reviewWorkspace === undefined ? [] : [{
+        projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
+        rootPath: '/workspaces/example', forge: START_REQUEST.repository, worktrees: [], reachable: true,
+    }]);
     const account = createTriageEphemeralSharedScopeOriginFixture();
     const fixture = await createPluginUiTestkit({
         identity: { instanceId: 'fixture-instance-190', mountNonce: 'fixture-mount-190' },
@@ -324,10 +329,7 @@ async function mountProbe(input: Readonly<{
                 if (actionId === 'entries/read-detail-v1' && input.missingRevisionRead) {
                     return { kind: 'read', instance: testkitConfiguredInstance(), linkedSessions: [] };
                 }
-                if (actionId === 'projects.list') return { items: input.projects ?? (activeStartRequest.reviewWorkspace === undefined ? [] : [{
-                    projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
-                    rootPath: '/workspaces/example', forge: START_REQUEST.repository, worktrees: [], reachable: true,
-                }]), truncated: false };
+                if (actionId === 'projects.list') return { items: projects, truncated: false };
                 if (actionId === 'session.open') {
                     comparisonOpens.push(actionInput);
                     return null;
@@ -351,11 +353,19 @@ async function mountProbe(input: Readonly<{
                 if (!('operation' in request)) {
                     draftRequests.push(request);
                     if (request.hostAction.projection === 'sessionPlacement' && input.cancelPlacement) return { kind: 'cancelled' as const };
-                    if (request.hostAction.projection === 'sessionPlacement') return {
-                        kind: 'sessionPlacement' as const,
-                        candidate: ('candidates' in request ? request.candidates[0] : undefined) ?? { projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
-                            rootPath: '/workspaces/example', worktrees: [], reachable: true },
-                    };
+                    if ('projectQuery' in request) {
+                        const query = request.projectQuery;
+                        const project = projects.find(row => query.kind === 'saved'
+                            || JSON.stringify(row.forge) === JSON.stringify(query.repository));
+                        if (!project) {
+                            if (query.kind === 'saved') throw new PluginError({ code: 'unavailable',
+                                diagnostics: [{ code: 'saved_projects_empty', severity: 'error' }] });
+                            return { kind: 'cancelled' as const };
+                        }
+                        const { projectKey, serverId, machineId, rootPath, worktrees, reachable } = project;
+                        return { kind: 'sessionPlacement' as const,
+                            candidate: { projectKey, serverId, machineId, rootPath, worktrees, reachable } };
+                    }
                     if (request.hostAction.projection === 'serverStartDraft' && input.cancelDraft) return { kind: 'cancelled' as const };
                     return {
                         kind: 'serverStartDraft' as const,
@@ -567,13 +577,14 @@ it('keeps the detached typed Review Session refusal through a second PR remount 
 });
 
 describe('Review New Session selection', () => {
-    it('offers every matching project while keeping the validated New Session draft constant across registry sizes', async () => {
+    it('keeps Review picker, draft and composer requests constant across registry sizes', async () => {
         const draftSizes: number[] = [];
-        for (const count of [19, 200]) {
+        const composeSizes: number[] = [];
+        for (const count of [1, 500]) {
             const projects = Array.from({ length: count }, (_, index) => ({
                 projectKey: { id: `workspace-${String(index).padStart(3, '0')}` }, serverId: 'server-a', machineId: 'machine-a',
                 rootPath: `/workspaces/${'checkout/'.repeat(38)}repo-${String(index).padStart(3, '0')}`,
-                worktrees: [], reachable: true, forge: START_REQUEST.repository,
+                worktrees: [], reachable: false, forge: START_REQUEST.repository,
             }));
             const { fixture } = await mountProbe({
                 request: {
@@ -589,18 +600,25 @@ describe('Review New Session selection', () => {
             const [placement, draft] = draftRequests.splice(0);
             expect(phase).toEqual({ kind: 'idle' });
             expect(placement).toMatchObject({
-                hostAction: { projection: 'sessionPlacement' }, candidates: Array.from({ length: count }, (_, index) => ({
-                    projectKey: projects[index]!.projectKey, rootPath: projects[index]!.rootPath,
-                })),
+                hostAction: { projection: 'sessionPlacement' },
+                projectQuery: { kind: 'repository', repository: START_REQUEST.repository },
             });
             expect(draft).toEqual({
                 hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
                 draft: { profileId: 'profile-worktree', checkoutIntent: 'preparedReviewWorkspace',
                     executionTarget: { serverId: 'server-a', machineId: 'machine-a' }, directory: projects[0]!.rootPath },
             });
-            draftSizes.push(new TextEncoder().encode(JSON.stringify(draft)).byteLength);
+            draftSizes.push(new TextEncoder().encode(JSON.stringify([placement, draft])).byteLength);
+
+            const compose = await mountProbe({ projects });
+            await act(async () => { await compose.fixture.press(await compose.fixture.getByRole('button', { name: 'Compose in worktree' })); });
+            await settle();
+            const [seed] = seeds.splice(0);
+            expect(seed).toMatchObject({ projectQuery: { kind: 'saved' } });
+            composeSizes.push(new TextEncoder().encode(JSON.stringify(seed)).byteLength);
         }
         expect(draftSizes[0]).toBe(draftSizes[1]);
+        expect(composeSizes[0]).toBe(composeSizes[1]);
         expect(startInputs).toEqual([]);
     });
 });
@@ -729,7 +747,8 @@ describe('single-entry compose checkout handoff', () => {
         await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Compose in worktree' })); });
         await settle();
         expect(draftRequests).toHaveLength(1);
-        expect(draftRequests[0]).toMatchObject({ candidates: [] });
+        expect(draftRequests[0]).toMatchObject({ projectQuery: { kind: 'repository', repository: START_REQUEST.repository } });
+        expect(preparedSelections).toHaveLength(0);
     });
 
     it('asks the incumbent chooser between two matching projects', async () => {
@@ -742,7 +761,7 @@ describe('single-entry compose checkout handoff', () => {
         expect(draftRequests, JSON.stringify(phase)).toHaveLength(1);
         expect(draftRequests[0]).toMatchObject({
             hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' },
-            candidates: projects.map(({ forge: _forge, ...candidate }) => candidate),
+            projectQuery: { kind: 'repository', repository: START_REQUEST.repository },
         });
         expect(preparedSelections).toHaveLength(1);
         expect(preparedSelections[0]).toMatchObject({ input: { workspace: {

@@ -24,7 +24,7 @@ import { readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1
 import { readTriageAgentExecutionTargetV1, readTriageInvestigationAgentV1 } from './agentTarget.js';
 import { triageActionDefaultSeedV1, triageSessionCreationReviewV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
-import { projectTriageActionPlacementCandidatesV1, projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDestination.js';
+import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDestination.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { startEntrySession, resumeEntrySessionStart, type TriageEntrySessionStartResultV1, type TriageEntrySessionPendingPhaseV1 } from './entrySessionOrchestrator.js';
 import { materializationWorkspaceFacts, type TriageEntrySessionWorkspaceFactsV1, type TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
@@ -367,9 +367,9 @@ export async function runTriageConfiguredHandoffV1(
             : resolveTriageActionPlacementV1({ workspaceMode: action.workspaceMode, projects: [], registryComplete: true }));
         const execution = readTriageActionExecutionPlacementV1(placement);
         const checkout = resolveTriageActionCheckoutV1(action.workspaceMode, references.profile?.preferences);
-        const candidates = projectTriageActionPlacementCandidatesV1({ ...placement,
-            ...(registry?.status === 'read' ? { availableCandidates: registry.projects } : {}),
-        }, checkout);
+        const projectQuery = checkout === 'preparedReviewWorkspace'
+            ? repository === undefined ? undefined : { kind: 'repository' as const, repository }
+            : { kind: 'saved' as const };
         const profile = action.profileId === null ? {} : { profileId: action.profileId };
         const launchDirectory = readTriageActionLaunchDirectoryV1(execution, checkout);
         const directSettlement: unknown = existing !== undefined || delivery === 'compose' || unresolvedChoice !== undefined ? undefined
@@ -389,7 +389,7 @@ export async function runTriageConfiguredHandoffV1(
                 creationReview: triageSessionCreationReviewV1(action),
                 ...(agent?.status === 'resolved' ? { agentTarget: agent.agentTarget } : {}),
                 placement: execution ?? ((input.context.kind === 'healthAlert' || input.context.kind === 'failure') && input.context.machine
-                    ? { executionTarget: input.context.machine } : null), candidates,
+                    ? { executionTarget: input.context.machine } : null), projectQuery,
             });
             if (composed.status === 'unavailable') return composerUnavailable(composed.failure);
             return composed.status === 'seeded' ? finish({ kind: 'composed', destination: { kind: 'newSessionDraft' } })
@@ -406,7 +406,7 @@ export async function runTriageConfiguredHandoffV1(
         else {
             const projected = projectTriageNewSessionDestinationV1({ workspaceMode: action.workspaceMode,
                 creationKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(), settlement: directSettlement,
-                ...(action.profileId === null ? {} : { profileId: action.profileId }), placementCandidates: candidates });
+                ...(action.profileId === null ? {} : { profileId: action.profileId }) });
             if (projected.status !== 'settled') return targetUnavailable('new_session_destination_refused', projected.reason);
             destination = projected.destination;
         }

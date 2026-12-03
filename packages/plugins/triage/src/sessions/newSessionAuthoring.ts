@@ -43,15 +43,15 @@ export function canShareTriageNewSessionCheckoutV1(checkout: TriageActionCheckou
     return checkout !== 'preparedReviewWorkspace' || entryCount === 1;
 }
 
-/** Ask the host's project selector with the eligible registry rows. */
+/** Ask the host to open its saved checkout picker. */
 export function selectTriageSessionPlacementV1(
     host: Pick<PluginUiHostApi, 'selectActionInput'>,
-    candidates: readonly PluginUiSessionPlacementCandidateV1[],
+    projectQuery: NonNullable<TriageNewSessionSeedV1['projectQuery']>,
     signal?: AbortSignal,
 ): ReturnType<PluginUiHostApi['selectActionInput']> {
     return host.selectActionInput({
         hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' },
-        candidates: [...candidates],
+        projectQuery,
     }, { signal });
 }
 
@@ -72,7 +72,9 @@ export async function requestTriageNewSessionAuthoringV1(
         permissionMode?: TriageNewSessionSeedV1['permissionMode'];
         checkoutIntent: TriageActionCheckoutResolutionV1;
         placement: TriageActionExecutionPlacementV1 | null;
-        candidates: readonly PluginUiSessionPlacementCandidateV1[];
+        /** Only for validating a prepared checkout against the automatic placement result. */
+        matchedCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+        projectQuery?: TriageNewSessionSeedV1['projectQuery'];
         signal?: AbortSignal;
         /** Correlates this bulk press with its prepared workspace operation. */
         requestId?: string;
@@ -91,15 +93,16 @@ export async function requestTriageNewSessionAuthoringV1(
             const review = input.entries[0]?.reviewWorkspace;
             if (review === undefined) return { status: 'refused', reason: 'preparedWorkspaceUnsupported' };
             let draft = projectTriagePreparedWorkspaceSelectionInputV1({
-                preparation: review.preparation, placement, candidates: input.candidates,
+                preparation: review.preparation, placement, candidates: input.matchedCandidates ?? [],
             });
             if (draft.workspace === undefined) {
-                const chosen = await selectTriageSessionPlacementV1(host, input.candidates, input.signal);
+                if (input.projectQuery?.kind !== 'repository') return { status: 'refused', reason: 'preparedWorkspaceUnsupported' };
+                const chosen = await selectTriageSessionPlacementV1(host, input.projectQuery, input.signal);
                 if (chosen.kind === 'cancelled' || input.signal?.aborted || input.isCurrent?.() === false) return { status: 'cancelled' };
                 if (chosen.kind !== 'sessionPlacement') return { status: 'refused', reason: 'preparedWorkspaceUnsupported' };
                 placement = { executionTarget: { serverId: chosen.candidate.serverId, machineId: chosen.candidate.machineId },
                     directory: chosen.candidate.rootPath };
-                draft = projectTriagePreparedWorkspaceSelectionInputV1({ preparation: review.preparation, placement, candidates: input.candidates });
+                draft = projectTriagePreparedWorkspaceSelectionInputV1({ preparation: review.preparation, placement, candidates: [chosen.candidate] });
             }
             const selected = await host.selectActionInput({
                 operation: review.operation,
@@ -139,7 +142,7 @@ export async function requestTriageNewSessionAuthoringV1(
                 ...(input.checkoutIntent === 'preparedReviewWorkspace' || placement.directory === undefined
                     ? {} : { directory: placement.directory }),
             } }),
-            ...(input.candidates.length === 0 ? {} : { candidates: [...input.candidates] }),
+            ...(input.projectQuery === undefined ? {} : { projectQuery: input.projectQuery }),
             ...(delivery.kind === 'compose' && delivery.attachments.length > 0 ? { attachments: delivery.attachments } : {}),
         }, { ...preparation, signal: input.signal, ...(input.requestId === undefined ? {} : { requestId: input.requestId }) })
             .finally(() => input.onRequest?.(null));

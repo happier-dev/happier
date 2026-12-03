@@ -9,7 +9,6 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { SessionServerStartSpawnDraftV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
-import type { TriageProjectCandidateV1 } from '../../sessions/launchPlacement.js';
 import { readTriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import type {
     TriageActionCheckoutResolutionV1,
@@ -98,18 +97,11 @@ export function projectTriageSessionPlacementCandidateV1(
     });
 }
 
-/** Choice and saved-project evidence travel separately, including Ask and fixed placement. */
-export function projectTriageActionPlacementCandidatesV1(
-    placement: TriageActionPlacementV1 & Readonly<{ availableCandidates?: readonly TriageProjectCandidateV1[] }>,
-    checkout?: TriageActionCheckoutResolutionV1,
+export function projectTriageMatchedPlacementCandidatesV1(
+    placement: TriageActionPlacementV1,
 ): readonly PluginUiSessionPlacementCandidateV1[] {
-    // Automatic matching remains the placement owner's answer. Saved projects
-    // are also available as an explicit override when the person is asked,
-    // except for a prepared PR checkout: it needs a clone of the entry's own
-    // repository (the source refuses another remote), so only matches can succeed.
     const matched = placement.kind === 'launch' ? [placement.candidate] : placement.candidates;
-    return (checkout === 'preparedReviewWorkspace' ? matched : placement.availableCandidates ?? matched)
-        .map(projectTriageSessionPlacementCandidateV1);
+    return matched.map(projectTriageSessionPlacementCandidateV1);
 }
 
 /**

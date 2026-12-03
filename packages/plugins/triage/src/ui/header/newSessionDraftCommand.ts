@@ -47,7 +47,7 @@ export type TriageNewSessionDraftHostV1 = Pick<PluginUiHostApi, 'selectActionInp
 
 export type TriageNewSessionDraftResultV1 =
     /** The reader settled the host's New Session fields. Unread on purpose. */
-    | Readonly<{ status: 'settled'; settlement: unknown }>
+    | Readonly<{ status: 'settled'; settlement: unknown; project?: PluginUiSessionPlacementCandidateV1 }>
     /** The reader closed the surface. Nothing was chosen and nothing failed. */
     | Readonly<{ status: 'cancelled' }>
     /** This mount installs no Action-input selection at all. */
@@ -61,7 +61,7 @@ export async function requestTriageNewSessionDraft(
         preference: TriageNewSessionPreferenceV1;
         placement?: TriageActionExecutionPlacementV1;
         actionContext?: TriageNewSessionDraftActionContextV1;
-        candidates?: readonly PluginUiSessionPlacementCandidateV1[];
+        projectQuery?: Parameters<typeof selectTriageSessionPlacementV1>[1];
     }>,
     options?: PluginCancellationOptions,
 ): Promise<TriageNewSessionDraftResultV1> {
@@ -76,15 +76,21 @@ export async function requestTriageNewSessionDraft(
     try {
         let placement = input.placement;
         let preference = input.preference;
-        // Offer the complete list through the host's typed project selector.
-        // The draft carries only the resulting target and directory.
-        if (input.candidates?.length && (placement === undefined || input.candidates.length > 1 || preference.directory?.trim())) {
-            const chosen = await selectTriageSessionPlacementV1(host, input.candidates, options?.signal);
-            if (options?.signal?.aborted || chosen.kind === 'cancelled') return { status: 'cancelled' };
-            if (chosen.kind !== 'sessionPlacement') return { status: 'unavailable' };
-            const { serverId, machineId, rootPath } = chosen.candidate;
-            placement = { executionTarget: { serverId, machineId }, directory: rootPath };
-            preference = preference.agentId === undefined ? {} : { agentId: preference.agentId };
+        let project: PluginUiSessionPlacementCandidateV1 | undefined;
+        const query = input.projectQuery;
+        if (query) {
+            const chosen = await selectTriageSessionPlacementV1(host, query, options?.signal).catch((error: unknown) => {
+                if (query.kind === 'saved' && projectTriageNewSessionFailureV1(error)?.codes.includes('saved_projects_empty')) return null;
+                throw error;
+            });
+            if (options?.signal?.aborted || chosen?.kind === 'cancelled') return { status: 'cancelled' };
+            if (chosen !== null) {
+                if (chosen.kind !== 'sessionPlacement') return { status: 'unavailable' };
+                project = chosen.candidate;
+                const { serverId, machineId, rootPath } = project;
+                placement = { executionTarget: { serverId, machineId }, directory: rootPath };
+                preference = preference.agentId === undefined ? {} : { agentId: preference.agentId };
+            }
         }
         const seed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
         const selected = await host.selectActionInput({
@@ -93,7 +99,7 @@ export async function requestTriageNewSessionDraft(
         }, options);
         if (selected.kind === 'cancelled') return { status: 'cancelled' };
         if (selected.kind !== 'serverStartDraft') return { status: 'unavailable' };
-        return { status: 'settled', settlement: selected.draft };
+        return { status: 'settled', settlement: selected.draft, ...(project === undefined ? {} : { project }) };
     } catch (error) {
         if (isHostCancellation(error, options?.signal)) return { status: 'cancelled' };
         return { status: 'unavailable', failure: projectTriageNewSessionFailureV1(error) };

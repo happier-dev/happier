@@ -64,7 +64,7 @@ import {
     type TriageActionV1,
 } from '../settings/actions.js';
 import {
-    projectTriageActionPlacementCandidatesV1,
+    projectTriageMatchedPlacementCandidatesV1,
     projectTriageNewSessionDestinationV1,
     type TriageNewSessionPreferenceV1,
     type TriageReviewWorkspacePreparationV1,
@@ -589,7 +589,7 @@ export function createTriageEntrySessionStartController(
         request: TriageEntrySessionStartRequestV1,
         preferences: Parameters<typeof resolveTriageActionPlacementV1>[0]['profile'],
     ) => {
-        return readTriageActionPlacementV1(host, request.action, preferences, request.repository, { includeManualChoices: true });
+        return readTriageActionPlacementV1(host, request.action, preferences, request.repository);
     };
 
     /**
@@ -1019,9 +1019,11 @@ export function createTriageEntrySessionStartController(
                         directory: launchDirectory,
                     } : undefined);
 
-                const placementCandidates = placement === null
-                    ? undefined
-                    : projectTriageActionPlacementCandidatesV1(placement, checkout);
+                let placementCandidates = placement !== null && checkout === 'preparedReviewWorkspace'
+                    ? projectTriageMatchedPlacementCandidatesV1(placement) : undefined;
+                const projectQuery = checkout === 'preparedReviewWorkspace'
+                    ? request.repository === undefined ? undefined : { kind: 'repository' as const, repository: request.repository }
+                    : { kind: 'saved' as const };
                 if (action.target.kind === 'reviewStart' && settlement === undefined) {
                     // The host supplies the chosen Session setup. This press still
                     // owns the prepared checkout and the linked Review continuation.
@@ -1033,7 +1035,8 @@ export function createTriageEntrySessionStartController(
                             ...(action.profileId === null ? {} : { profileId: action.profileId }),
                             checkoutIntent: checkout,
                         },
-                        candidates: placementCandidates,
+                        projectQuery: executionPlacement?.directory === undefined
+                            || (placementCandidates?.length ?? 0) > 1 || preference.directory?.trim() ? projectQuery : undefined,
                     }, { signal: selectionLifetime.signal });
                     if (retired.current) return;
                     if (draft.status !== 'settled') {
@@ -1055,7 +1058,7 @@ export function createTriageEntrySessionStartController(
                         ...(explicitAgent?.status === 'resolved' ? { agentTarget: explicitAgent.agentTarget } : {}),
                         ...(request.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: request.teamModelFromSessionId }),
                         ...(permissionMode === undefined ? {} : { permissionMode }),
-                        checkoutIntent: checkout, placement: executionPlacement, candidates: placementCandidates ?? [],
+                        checkoutIntent: checkout, placement: executionPlacement, matchedCandidates: placementCandidates, projectQuery,
                         signal: selectionLifetime.signal,
                         isCurrent: () => !retired.current,
                     });
