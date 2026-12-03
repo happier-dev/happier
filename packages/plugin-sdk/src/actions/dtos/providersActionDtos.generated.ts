@@ -76,8 +76,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
-        expectedRevision: number;
         scope: 'account' | 'machine';
+        expectedRevision: number;
         action: 'setEndpointOverride';
         baseUrl?: null | string | undefined;
         endpointTemplateId: string;

@@ -54,7 +54,7 @@ const TRIAGE = { lab: 'issues/detail-error', size: [2880, 1800] };
 
 const CLI_COPY = `happier workflow run start \\
   --run-id "$HAPPIER_RUN_ID" \\
-  --source-json '{"kind":"repo_file","path":".happier/workflows/factory.json"}' \\
+  --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/factory.yaml"}' \\
   --machine-id "$HAPPIER_MACHINE_ID" \\
   --project-directory "$HAPPIER_PROJECT_DIRECTORY" \\
   --json`;
@@ -585,7 +585,7 @@ export default {
             html: `<span class="c-dim"># Start or rejoin a factory Workflow from CI</span>
 <span class="c-sun">$</span> happier workflow run start \\
     --run-id "$HAPPIER_RUN_ID" \\
-    --source-json '{"kind":"repo_file","path":".happier/workflows/factory.json"}' \\
+    --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/factory.yaml"}' \\
     --machine-id "$HAPPIER_MACHINE_ID" \\
     --project-directory "$HAPPIER_PROJECT_DIRECTORY" --json
 

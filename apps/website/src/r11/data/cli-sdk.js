@@ -118,10 +118,10 @@ happier history "$SESSION_ID" --json > transcript.json`,
         label: 'Run a workflow in CI',
         file: 'ci.sh',
         lang: 'shell',
-        code: `# Run the workflow committed at workflows/ci.json on your machine
+        code: `# Run the workflow committed at .happier/workflows/ci.yaml on your machine
 happier workflow run start \\
   --run-id "$RUN_ID" \\
-  --source-json '{"kind":"repo_file","path":"workflows/ci.json"}' \\
+  --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}' \\
   --machine-id "$MACHINE_ID" \\
   --project-directory "$PROJECT_DIR" \\
   --json

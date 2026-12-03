@@ -281,10 +281,9 @@ function mountPatterns(sec) {
 }
 
 /* ── Code panels ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
-const CLI_COPY = `happier workflow validate --definition-json @.happier/workflows/ci.json --json
-happier workflow run start \\
+const CLI_COPY = `happier workflow run start \\
   --run-id "$HAPPIER_RUN_ID" \\
-  --source-json '{"kind":"repo_file","path":".happier/workflows/ci.json"}' \\
+  --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}' \\
   --machine-id "$HAPPIER_MACHINE_ID" \\
   --project-directory "$HAPPIER_PROJECT_DIRECTORY" \\
   --json`;
@@ -358,18 +357,15 @@ const REPO_CODE = {
 const CI_CODE = {
   title: 'Terminal · CI job',
   copy: CLI_COPY,
-  html: `<span class="c-dim"># 1. Validate the committed file</span>
-<span class="c-sun">$</span> happier workflow validate --json \\
-    --definition-json @.happier/workflows/ci.json
-
-<span class="c-dim"># 2. Start it on your Machine (same --run-id rejoins the Run)</span>
+  html: `<span class="c-dim"># 1. Start it on your Machine (same --run-id rejoins the Run)</span>
 <span class="c-sun">$</span> happier workflow run start \\
     --run-id "$HAPPIER_RUN_ID" \\
-    --source-json '{"kind":"repo_file",
-      "path":".happier/workflows/ci.json"}' \\
-    --machine-id "$HAPPIER_MACHINE_ID" --json
+    --source-json '{"kind":"repo",
+      "workflow":"repo:.happier/workflows/ci.yaml"}' \\
+    --machine-id "$HAPPIER_MACHINE_ID" \\
+    --project-directory "$HAPPIER_PROJECT_DIRECTORY" --json
 
-<span class="c-dim"># 3. Wait for a structured JSON result</span>
+<span class="c-dim"># 2. Wait for a structured JSON result</span>
 <span class="c-sun">$</span> happier workflow run wait \\
     --run-id "$HAPPIER_RUN_ID" \\
     --conditions-json '["terminal","attention","paused"]' \\
@@ -1044,20 +1040,16 @@ export default {
           code: {
             title: 'Terminal · CI & repo Workflows',
             copy: CLI_COPY,
-            html: `<span class="c-dim"># 1. Validate the committed file</span>
-<span class="c-sun">$</span> happier workflow validate --json \\
-  --definition-json @.happier/workflows/ci.json
-
-<span class="c-dim"># 2. Start it on your Machine</span>
+            html: `<span class="c-dim"># 1. Start the repo Workflow on your Machine</span>
 <span class="c-sun">$</span> happier workflow run start \\
   --run-id "$HAPPIER_RUN_ID" \\
-  --source-json '{"kind":"repo_file",
-    "path":".happier/workflows/ci.json"}' \\
+  --source-json '{"kind":"repo",
+    "workflow":"repo:.happier/workflows/ci.yaml"}' \\
   --machine-id "$HAPPIER_MACHINE_ID" \\
   --project-directory \\
     "$HAPPIER_PROJECT_DIRECTORY" --json
 
-<span class="c-dim"># 3. Watch a pull request once</span>
+<span class="c-dim"># 2. Watch a pull request once</span>
 <span class="c-sun">$</span> happier automation watch-pr \\
   --on ciFailed --once --by 2026-12-04T18:00Z`,
           },
@@ -1065,31 +1057,24 @@ export default {
         },
         {
           title: 'Repository workflow files',
-          claim: 'One JSON wrapper, read from the Machine’s committed HEAD.',
-          body: 'Uncommitted edits are excluded; each Run freezes the accepted definition and records its commit.',
+          claim: 'Digest-reviewed YAML in .happier/workflows/, frozen per Run.',
+          body: 'New or changed file content asks for a one-time person review per Project; each Run freezes the accepted definition and records its digest.',
           specs: [
-            ['Format', '<code>"kind": "happier.workflow"</code>, version 1'],
-            ['Source', '<code>repo_file</code>, path relative to the Project'],
-            ['Export', 'No YAML; leaves out Machine placement and credentials'],
+            ['Location', '<code>.happier/workflows/*.yaml</code> or <code>.yml</code>'],
+            ['Source', '<code>kind: "repo"</code>, <code>workflow: "repo:&lt;path&gt;"</code>'],
+            ['Review', 'New or changed digests require person approval'],
             ['Retries', 'Same <code>--run-id</code> rejoins the admitted Run'],
           ],
           code: {
-            title: 'source + document',
-            copy: '{"kind":"repo_file","path":".happier/workflows/ci.json"}',
+            title: 'source',
+            copy: '{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}',
             html: `<span class="c-dim">// --source-json</span>
 {
-  <span class="c-sun">"kind"</span>: "repo_file",
-  <span class="c-sun">"path"</span>: ".happier/workflows/ci.json"
-}
-
-<span class="c-dim">// .happier/workflows/ci.json</span>
-{
-  <span class="c-sun">"kind"</span>: "happier.workflow",
-  <span class="c-sun">"version"</span>: 1,
-  <span class="c-sun">"definition"</span>: { … }
+  <span class="c-sun">"kind"</span>: "repo",
+  <span class="c-sun">"workflow"</span>: "repo:.happier/workflows/ci.yaml"
 }`,
           },
-          cap: 'A bare definition or YAML is not the document format; keep the wrapper.',
+          cap: 'Keep Machine placement and credentials out of repository definitions; review approves each digest.',
         },
         {
           title: 'Safety boundary',
@@ -1132,7 +1117,7 @@ export default {
         ['Where do I see every Run and what needs me?', 'Open <b>Runs</b>. <b>Now</b> lists what is waiting for you first (questions, results held for review, sign-ins), then the live Automation slots on each Machine and sandbox. Each Workflow also keeps its own Runs, which you can filter by Working, Waiting, Finished or Flawed, and any Run opens to its steps, agents and conversations.'],
         ['Can I start from a template?', `Yes. Ten built-in multi-agent patterns, such as Keep going until done, Plan with a panel and Parallel implementations, start from <b>Run…</b> in any session or Discussion. ${WORKFLOW_STARTERS.length} starters, such as Investigate a failing PR check and Nightly backups, come with an editable trigger. <b>Save as pattern</b> turns a good Discussion exchange into your own Workflow.`],
         ['Can a check stop a deploy?', 'Yes. A Workflow that runs before a deploy can wait for its result and, if it fails, refuse the deploy with the reason shown to you and the agent, or let a person approve. An agent can’t approve its own refused Action. A person can still approve, so checks are guardrails, not tamper-proof Team enforcement.'],
-        ['Can I version Workflows in Git and trigger them from CI?', 'Yes. <code>happier workflow definition export</code> writes a <code>{ "kind": "happier.workflow", "version": 1, "definition": … }</code> JSON file you commit at any path, such as <code>.happier/workflows/ci.json</code>. CI authenticates with a scoped API Token and runs <code>happier workflow run start</code> with a <code>repo_file</code> source, then <code>run wait</code> and <code>run get</code>. Happier reads the file from the Machine’s committed HEAD and freezes it for that Run.'],
+        ['Can I version Workflows in Git and trigger them from CI?', 'Yes. Commit YAML definitions under <code>.happier/workflows/</code> (for example, <code>.happier/workflows/ci.yaml</code>), or copy an existing Workflow there from the Library. CI authenticates with a scoped API Token and runs <code>happier workflow run start</code> with a <code>repo</code> source (<code>{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}</code>), then <code>run wait</code> and <code>run get</code>. New or changed digests require a one-time review for that Project, and each Run freezes the accepted definition.'],
         ['Can a Workflow continue an existing Session?', 'Yes. Each step can start a fresh session, continue the session that started the Run, write into another existing session with the context it already has, or run as a Background run outside your transcript. Your own messages in that session always take priority.'],
         ['Can I start a Workflow from Slack, Discord or email?', 'Yes, through a conversation binding. A message in Discord, Telegram, Slack, GitHub or Email starts the Run, and the final result comes back to that thread. Chat input is text only, and Slack needs an installed, working integration.'],
         ['What if my Machine is asleep or offline?', 'The Run waits in the queue until the Machine is back, then its daemon claims it. A schedule that couldn’t run shows as Missed in History and isn’t caught up later, so nothing runs twice by surprise. To keep triggers and schedules answered while every laptop sleeps, use <a href="/features/always-on">Always-On</a>: it wakes a cloud machine or starts a sandbox for the Run.'],

@@ -31,26 +31,21 @@ for access and approval controls.
 
 ## Save the Workflow in the repository
 
-Export an existing saved definition to a file, then commit it with your project:
+Commit a repository Workflow YAML file under `.happier/workflows/` in your
+project (`.yaml` or `.yml`), or copy an existing saved definition there from
+the [Workflows Library](/extras/automations):
 
-```bash
-mkdir -p workflows
-hdev workflow definition export <definition-id> workflows/ci.json
+```text
+.happier/workflows/ci.yaml
 ```
 
-The file is the ordinary JSON import/export document:
-`{ "kind": "happier.workflow", "version": 1, "definition": … }`.
-Keep that wrapper for the committed JSON `repo_file` source used in this guide.
-The [Workflows Library](/extras/automations) also has a repository YAML source
-for `.happier/workflows/*.yaml` and `.yml` files in a selected checkout, with
-review for new or changed content.
-
-Before starting, check out the intended commit on the target Machine at the
-target Project directory. `repo_file` reads the file from that Machine's HEAD commit;
-the CI runner's checkout is not uploaded. The Run freezes the accepted definition
-and records the requested path and immutable commit. Keep the file present
-inside the target Project checkout. Uncommitted edits are excluded from the
-Run, so commit your Workflow changes before starting a new Run.
+Before starting, check out the intended revision on the target Machine at the
+target Project directory. The `repo` source reads the file from that Machine's
+addressed checkout; the CI runner's checkout is not uploaded. New or changed
+file content requires a person to review and approve that digest before a Run
+starts; once approved for that Project, subsequent starts of the same digest
+run without re-asking. The Run freezes the accepted definition and records its
+canonical `repo:` reference and digest.
 
 ## Start and observe the Run
 
@@ -67,7 +62,7 @@ umask 077
 
 hdev workflow run start \
   --run-id "$HAPPIER_RUN_ID" \
-  --source-json '{"kind":"repo_file","path":"workflows/ci.json"}' \
+  --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/ci.yaml"}' \
   --machine-id "$HAPPIER_MACHINE_ID" \
   --project-directory "$HAPPIER_PROJECT_DIRECTORY" \
   --json > workflow-start.json
@@ -88,8 +83,8 @@ hdev workflow run get \
 jq -e '.ok == true' workflow-result.json > /dev/null
 ```
 
-The Project directory selects the execution workspace; `source.path` is relative
-to it. Add `--inputs-json` with values keyed by the Workflow's declared input
+The Project directory selects the execution workspace; `source.workflow` names a
+`repo:.happier/workflows/<name>.yaml` (or `.yml`) file within it. Add `--inputs-json` with values keyed by the Workflow's declared input
 names when inputs are required. The CLI calls `workflow.run.start` with that
 source and a Machine target containing the Project. CI can invoke the same Action through the
 [SDK or Action API](/extending/sdk); no CI event contribution is required.
