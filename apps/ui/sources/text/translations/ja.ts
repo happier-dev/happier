@@ -17838,6 +17838,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `最長連続 ${count} 日`,
             tokensUnit: "トークン",
             kindApiEquivalent: "API 換算（請求額ではありません）",
+            basisApiEquivalent: "API 換算",
+            atLeast: "少なくとも",
             kindInvoice: "請求書より",
             kindReported: "エージェント報告",
             kindEstimated: "定価で推定",

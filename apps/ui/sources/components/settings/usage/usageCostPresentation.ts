@@ -29,16 +29,20 @@ export function usageHasRecordedUnpricedCost(eventCount: number, reason: UsagePa
   return eventCount > 0 && (reason === 'unpriced' || reason === 'part_unpriced');
 }
 
-/** The selected money basis or the cost owner's reason it could not supply a total. */
+/**
+ * The selected money basis or the cost owner's reason it could not supply a total. `basisSaid`: the view's basis chip
+ * already names the basis (`useUsageCardCaptionFacts`), so only a reason is left to say.
+ */
 export function usagePageCostCaption(
   projection: UsagePageCostProjection,
   sources: readonly string[],
+  basisSaid = false,
 ): string | undefined {
   switch (projection.unavailableReason) {
     case 'unpriced': return t('usage.board.page.factUnpriced');
     case 'part_unpriced': return t('usage.board.page.costUnpricedCaption');
     case 'basis_unavailable': return t('usage.board.page.costBasisUnavailable');
-    case null: return projection.selection
+    case null: return projection.selection && !basisSaid
       ? usageCostKindPhrase(projection.selection.kind, readUsageAppCallsEnvironmentIds(sources) !== null)
       : undefined;
   }

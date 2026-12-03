@@ -17715,6 +17715,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `längste Serie ${count} T`,
             tokensUnit: "Tokens",
             kindApiEquivalent: "API-Äquivalent, nicht deine Rechnung",
+            basisApiEquivalent: "API-Äquivalent",
+            atLeast: "mindestens",
             kindInvoice: "aus Rechnungen",
             kindReported: "von Agenten gemeldet",
             kindEstimated: "zum Listenpreis geschätzt",

@@ -475,6 +475,41 @@ export const UsageAccountingCoverageReasonSchema = lazyZodSchema(() => z.enum([
 ]));
 export type UsageAccountingCoverageReason = z.infer<typeof UsageAccountingCoverageReasonSchema>;
 
+/**
+ * What a coverage reason does to a counted total. `missing`: usage was left out, so the total can only be low (its
+ * history, its tokens' categories, or, for money, its price or model is missing). `none`: the total itself is
+ * unaffected (a ranking or an unnamed source). `unbounded`: the total can be off either way (records that overlap, a
+ * counter that reset, or a residue attributed without its earlier baseline), so it makes no bound claim at all.
+ */
+const USAGE_COVERAGE_REASON_TOTAL_EFFECT = {
+  missing_baseline: { tokens: 'unbounded', cost: 'unbounded' },
+  counter_discontinuity: { tokens: 'unbounded', cost: 'unbounded' },
+  ambiguous_overlap: { tokens: 'unbounded', cost: 'unbounded' },
+  unattributed_model: { tokens: 'none', cost: 'missing' },
+  unpriced_tokens: { tokens: 'none', cost: 'missing' },
+  unknown_source: { tokens: 'none', cost: 'none' },
+  incomplete_history: { tokens: 'missing', cost: 'missing' },
+  ranked_truncation: { tokens: 'none', cost: 'none' },
+  unknown_token_categories: { tokens: 'missing', cost: 'missing' },
+} as const satisfies Record<UsageAccountingCoverageReason, Readonly<Record<'tokens' | 'cost', 'missing' | 'none' | 'unbounded'>>>;
+
+/**
+ * How far a total over this coverage can be claimed: `exact`, `at_least` (only missing usage, so it is a lower
+ * bound), `partial` (it may be off either way: no exact or bounded claim), or `unknown` (coverage was not established).
+ */
+export type UsageCoverageTotalBound = 'exact' | 'at_least' | 'partial' | 'unknown';
+
+export function readUsageCoverageTotalBound(
+  coverage: Readonly<{ status: 'complete' | 'partial' | 'unknown'; reasons: readonly UsageAccountingCoverageReason[];
+    range: Readonly<{ complete: boolean }> }> | undefined,
+  measure: 'tokens' | 'cost',
+): UsageCoverageTotalBound {
+  if (!coverage || coverage.status === 'unknown') return 'unknown';
+  const effects = coverage.reasons.map(reason => USAGE_COVERAGE_REASON_TOTAL_EFFECT[reason][measure]);
+  if (effects.includes('unbounded')) return 'partial';
+  return effects.includes('missing') || !coverage.range.complete ? 'at_least' : 'exact';
+}
+
 export const UsageAnalyticsCostFactKindSchema = lazyZodSchema(() => z.enum([
   'reported', 'estimated', 'api_equivalent', 'invoice', 'unpriced',
 ]));

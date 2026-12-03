@@ -17932,6 +17932,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `serie più lunga ${count} g`,
             tokensUnit: "token",
             kindApiEquivalent: "Equivalente API, non la tua bolletta",
+            basisApiEquivalent: "Equivalente API",
+            atLeast: "almeno",
             kindInvoice: "dalle fatture",
             kindReported: "riportato dagli agenti",
             kindEstimated: "stimato a prezzo di listino",

@@ -17665,6 +17665,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `maior sequência ${count} d`,
             tokensUnit: "tokens",
             kindApiEquivalent: "Equivalente de API, não sua fatura",
+            basisApiEquivalent: "Equivalente de API",
+            atLeast: "pelo menos",
             kindInvoice: "de faturas",
             kindReported: "informado pelos agentes",
             kindEstimated: "estimado a preço de tabela",

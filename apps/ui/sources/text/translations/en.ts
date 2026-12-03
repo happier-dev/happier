@@ -20871,6 +20871,8 @@ const enUsage = {
       longestStreak: ({ count }: { count: string | number }) => `longest streak ${count} d`,
       tokensUnit: "tokens",
       kindApiEquivalent: "API-equivalent, not your bill",
+      basisApiEquivalent: "API-equivalent",
+      atLeast: "at least",
       kindInvoice: "from invoices",
       kindReported: "reported by agents",
       kindEstimated: "estimated at list price",

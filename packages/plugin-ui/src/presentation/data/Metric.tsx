@@ -25,6 +25,11 @@ export type HappierDataMetricProps = Readonly<{
   label: string;
   value: HappierDataValue;
   unit?: string;
+  /**
+   * A word the figure is read with, set before it at the unit's size ("at least" before a total that can only be
+   * low): the number stays the figure, the word qualifies it, and the reading says both.
+   */
+  qualifier?: string;
   comparison?: HappierDataMetricComparison;
   /**
    * `stat` size, while a comparison is still being read: its text, invisible and hidden from assistive
@@ -58,6 +63,11 @@ export type HappierDataMetricProps = Readonly<{
   pending?: boolean;
   /** Custom ink for an inline figure. The metric still owns the accessible reading. */
   children?: ReactNode;
+  /**
+   * What kind of number this is, as a chip under the figure (a money basis: "API-equivalent"). It is its own control,
+   * read and pressed on its own, never inside the figure's exact-value tooltip.
+   */
+  basis?: ReactNode;
   theme: HappierUiTheme;
   testID?: string;
 }>;
@@ -92,7 +102,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       ? props.valueFormatter(props.value)
       : exact;
   const preciseValue = formatHappierDataValueWithPrecision(exact, value);
-  const spokenValue = props.unit ? `${preciseValue} ${props.unit}` : preciseValue;
+  const spokenValue = [props.qualifier, preciseValue, props.unit].filter(Boolean).join(' ');
   const accessibilityLabel = props.pending ? props.label : [
     `${props.label}: ${spokenValue}`,
     props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null,
@@ -194,6 +204,9 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
           columnGap: HAPPIER_DATA_METRICS.comparisonGapPx,
         }}
       >
+        {props.qualifier && !props.pending ? (
+          <HappierText style={size === 'hero' ? text.strong : text.caption} numberOfLines={1}>{props.qualifier}</HappierText>
+        ) : null}
         {props.pending ? (
           // A metric sizes to its figure, so the bar's room is a representative figure in the value's own type, undrawn.
           <View style={{ position: 'relative' }}>
@@ -260,11 +273,17 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       ) : null}
     </View>
   );
-  return hasExactTooltip
+  const figure = hasExactTooltip
     ? <ChartDatum testID={props.testID ? `${props.testID}-datum` : undefined}
       datum={{ label: props.label, value: spokenValue, accessibilityLabel,
         subtitle: [value, props.caption, props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null].filter(Boolean).join(' · ') }}>
       {visual}
     </ChartDatum>
     : visual;
+  if (!props.basis) return figure;
+  // The chip keeps its own width on the figure's start edge, a caption line's step below it.
+  return <View style={{ gap: props.theme.spacing.xsmall, minWidth: 0, maxWidth: '100%', alignItems: 'flex-start' }}>
+    {figure}
+    {props.basis}
+  </View>;
 }

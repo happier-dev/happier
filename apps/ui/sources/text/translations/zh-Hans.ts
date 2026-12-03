@@ -17199,6 +17199,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `最长连续 ${count} 天`,
             tokensUnit: "令牌",
             kindApiEquivalent: "API 等值，非你的账单",
+            basisApiEquivalent: "API 等值",
+            atLeast: "至少",
             kindInvoice: "来自发票",
             kindReported: "由代理报告",
             kindEstimated: "按标价估算",

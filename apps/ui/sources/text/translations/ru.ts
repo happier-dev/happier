@@ -17502,6 +17502,8 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `самая длинная серия ${count} дн`,
             tokensUnit: "токенов",
             kindApiEquivalent: "Эквивалент API, не ваш счёт",
+            basisApiEquivalent: "Эквивалент API",
+            atLeast: "не менее",
             kindInvoice: "по счетам",
             kindReported: "по данным агентов",
             kindEstimated: "оценка по прайс-листу",

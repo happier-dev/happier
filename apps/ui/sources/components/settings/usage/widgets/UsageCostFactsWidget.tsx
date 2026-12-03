@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -18,7 +19,7 @@ import {
   UsageBodyNote,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
-import { UsageModelPricesLine } from './UsageModelPrices';
+import { UsageCostBasisChip, UsageModelPricesLine } from './UsageModelPrices';
 import { usageCostKindPhrase, usageTokensFromPartsNote } from '../usageCostPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
@@ -116,18 +117,30 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const fromPartsNote = usageTokensFromPartsNote(facts.map((fact) => resolveUsageMeasuredTokens(fact.tokens).fromParts));
   if (!props.slice.accounting)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
+  // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
+  // be off either way keeps "Partial history" and makes no exact claim (design clarity 1203 §3.3).
+  const bound = readUsageCoverageTotalBound(props.slice.accounting.coverage, 'cost');
+  const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+  const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
+  // The basis chip under the lead says what the money is, which prices made it and what they left out: it leads the
+  // prices line, in place of its words, beside the editor.
+  const basisChip = total ? (() => {
+    const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens) : null;
+    const pricedTokens = leadFact && leadTokens ? [costFactTokensCaption(leadFact, leadTokens.total === null ? null
+      : formatHappierDataValue(leadTokens.total, getPreferredLanguage())),
+      leadTokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') : null;
+    return <UsageCostBasisChip slice={props.slice} kind={total.selection.kind} appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
+      pricedTokens={pricedTokens} testID={`${props.testID}.total.basis`} />;
+  })() : null;
   // The prices behind API-equivalent money live with the money they make (U10); unpriced models
   // are exactly the case where there are no money facts yet.
-  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
-  const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens).total : null;
-  // The qualifier comes before the token basis, so a two-line caption never cuts it off (J-B77).
-  const leadCaption = total === null ? '' : [usageCostKindPhrase(total.selection.kind, appCalls),
-    leadFact && !leadFact.complete && !partialOnce ? t('usage.board.page.factIncomplete') : null,
-    leadFact ? costFactTokensCaption(leadFact, leadTokens === null ? null : formatTokenCount(leadTokens)) : null].filter(Boolean).join(' · ');
-  const leadFigure = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="hero"
-    label={t('usage.cost')} value={total.amountUsd} caption={leadCaption}
-    valueFormatter={(value) => formatUsageCost(value, total.selection.currency)} /> : null;
-  const lead = leadFigure && leadFact ? withExactBasis(leadFigure, leadFact, appCalls, `${props.testID}.total.detail`) : leadFigure;
+  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`}
+    basis={basisChip} />;
+  // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
+  const leadCaption = bound === 'partial' ? usagePartialHistoryLabel() : undefined;
+  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="hero"
+    label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
+    valueFormatter={formatLead} /> : null;
   if (facts.length === 0 && lead)
     return (
       <View style={styles.body} testID={`${props.testID}.costFacts`}>

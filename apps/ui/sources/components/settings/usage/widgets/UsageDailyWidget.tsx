@@ -190,7 +190,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     },
     [drill, drillable, agentForSeries],
   );
-  const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
+  const { basisSaid } = useUsageCardCaptionFacts(props.query);
+  const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : undefined;
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.

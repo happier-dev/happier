@@ -37,17 +37,17 @@ describe('card captions on the Usage page (design clarity 1203 §3.4)', () => {
   const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens' });
   const onPage = (period: typeof query.period | null, metric: 'tokens' | 'cost' | null) =>
     function PageHost(props: React.PropsWithChildren) {
-      return <UsagePageCaptionHost period={period} metric={metric}>{props.children}</UsagePageCaptionHost>;
+      return <UsagePageCaptionHost period={period} metric={metric} basisSaid={false}>{props.children}</UsagePageCaptionHost>;
     };
   it('says neither the period nor the metric a card shares with the page, so the card has no caption line', async () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(query.period, 'tokens') });
-    expect(hook.getCurrent()).toEqual({ period: null, metric: null });
+    expect(hook.getCurrent()).toEqual({ period: null, metric: null, basisSaid: false });
     expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(false);
   });
   it('keeps naming a period or metric the card overrides', async () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query),
       { wrapper: onPage({ relative: '7days' }, 'cost') });
-    expect(hook.getCurrent()).toEqual({ period: usagePeriodPhrase(query), metric: t('usage.tokens') });
+    expect(hook.getCurrent()).toEqual({ period: usagePeriodPhrase(query), metric: t('usage.tokens'), basisSaid: false });
   });
   it('keeps both off the page (Home, a board, a share)', async () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query));

@@ -136,7 +136,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const sparseReading = !plotsUsage && trailingReading
     ? trailingReading.reduce((total, entry) => total + (entry.points.at(-1)?.y ?? 0), 0)
     : null;
-  const { period } = useUsageCardCaptionFacts(props.query);
+  const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(byModel ? t('usage.board.page.byModel') : t('usage.board.page.byAgent'), period,
     drawsPartial || sparseReading !== null ? t('session.transcriptNavigation.soFar') : null));
   // Choosing an Agent in the lens or the legend narrows the page's one filter row to it.
@@ -159,7 +159,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     },
     [drill, drillable, agentForSeries],
   );
-  const costCaption = cost && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
+  const costCaption = cost && view ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : undefined;
   const gapLabel = usageSeriesGapLabel('tokens');
   const lens = useUsageSeriesLens({
     gapLabel,

@@ -17689,6 +17689,8 @@ settingsSession: {
       longestStreak: ({ count }: { count: string | number }) => `najdłuższa seria: ${count} ${Number(count) === 1 ? 'dzień' : 'dni'}`,
       tokensUnit: "tokenów",
       kindApiEquivalent: "Równowartość API, nie Twój rachunek",
+      basisApiEquivalent: "Równowartość API",
+      atLeast: "co najmniej",
       kindInvoice: "z faktur",
       kindReported: "zgłoszone przez agentów",
       kindEstimated: "oszacowane według cennika",

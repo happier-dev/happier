@@ -80,7 +80,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const phone = useDeviceType() === 'phone';
   const text = usePlanText();
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
-  const { period } = useUsageCardCaptionFacts(props.query);
+  const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
   // The same exact legend either way; only the picture changes with the room there is.
   const waffle =
@@ -111,7 +111,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         1e6
       : null;
   const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok);
-  const costCaption = usagePageCostCaption(view.pageCost, props.query.sources);
+  const costCaption = usagePageCostCaption(view.pageCost, props.query.sources, basisSaid);
   const hasRatios =
     efficiency.cacheHitRatePct !== null || efficiency.costPerMtokUsd !== null;
   const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);

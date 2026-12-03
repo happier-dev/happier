@@ -5,7 +5,7 @@ import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widget
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChartDatum, HappierDataMetric, HappierDataRows, HappierDataTable, RankedRows, StackedSeriesChart, UsageAgentRiver, UsageConstellation } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataMetric, HappierDataRows, HappierProvenanceChip, HappierDataTable, RankedRows, StackedSeriesChart, UsageAgentRiver, UsageConstellation } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui/components';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageComparisonQuery, resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -37,7 +37,7 @@ import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
 import { UsageConstellationBody } from './UsageChartStyleBodies';
 import { usageAgentTitle, usageSourceTitle } from '@/sync/domains/usage/usageLabels';
-import { leadingUsageRows, UsageCoverageLine, UsageShowAllRows, usagePartialHistoryLabel } from './usageBodyKit';
+import { leadingUsageRows, UsageCoverageLine, UsagePageCaptionHost, UsageShowAllRows, usagePartialHistoryLabel } from './usageBodyKit';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageModelPricesEditor } from './UsageModelPrices';
@@ -137,7 +137,7 @@ describe('one selected money basis across Usage bodies', () => {
     const captions = screen.findAllByType(HappierDataMetric)
       .filter(metric => /^parts-facts\.(total|fact\.)/.test(String(metric.props.testID)));
     expect.soft(captions.map(metric => [
-      metric.props.testID, metric.props.caption.includes(localQualifier),
+      metric.props.testID, String(metric.props.caption ?? '').includes(localQualifier),
     ])).toEqual([
       ['parts-facts.total', false], ['parts-facts.fact.estimated', false],
     ]);
@@ -330,6 +330,43 @@ describe('one selected money basis across Usage bodies', () => {
   });
 
   it.each([
+    // Only usage left out: the total can only be low, so it says "at least" (design clarity 1203 §3.3).
+    { name: 'missing history', reasons: ['incomplete_history' as const], rangeComplete: false, atLeast: true, partial: false },
+    { name: 'tokens without a price', reasons: ['unpriced_tokens' as const], rangeComplete: true, atLeast: true, partial: false },
+    // Records that may overlap or a counter that reset can be off either way: no bound, no exact claim.
+    { name: 'an ambiguous overlap', reasons: ['incomplete_history' as const, 'ambiguous_overlap' as const], rangeComplete: false, atLeast: false, partial: true },
+    { name: 'complete coverage', reasons: [], rangeComplete: true, atLeast: false, partial: false },
+  ])('qualifies the Cost facts lead from its coverage and says its basis with one chip: $name', async ({ reasons, rangeComplete, atLeast, partial }) => {
+    const props = mountedCosts();
+    const accounting = { ...props.slice.accounting!, coverage: { status: reasons.length || !rangeComplete ? 'partial' as const : 'complete' as const,
+      reasons, missingDimensions: [], range: { startMs: 0, endMs: day, complete: rangeComplete }, ranked: [], sources: [] } };
+    const screen = await renderScreen(<UsageCostFactsWidget {...props} slice={{ ...props.slice, accounting }} id="usage_cost_facts" testID="facts" />);
+    const total = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'facts.total')!;
+    expect(total.props.qualifier).toBe(atLeast ? t('usage.board.page.atLeast') : undefined);
+    expect(total.props.caption).toBe(partial ? usagePartialHistoryLabel() : undefined);
+    // The basis is a chip by the figure, never the "not your bill" caption.
+    const chips = screen.findAllByType(HappierProvenanceChip).filter(chip => chip.props.testID === 'facts.total.basis');
+    expect(chips).toHaveLength(1);
+    expect(screen.getTextContent()).not.toContain(t('usage.board.page.kindReported'));
+  });
+
+  it('says a card\'s money basis on the page only where its view has no basis chip', async () => {
+    const props = mountedCosts(true);
+    const read = async (basisSaid: boolean | null) => {
+      const caption = lentCaption();
+      const card = <WidgetFrameBodyCaptionContext.Provider value={caption.lend}>
+        <UsageBreakdownsWidget {...props} id="usage_breakdowns" testID="agents" />
+      </WidgetFrameBodyCaptionContext.Provider>;
+      await renderScreen(basisSaid === null ? card
+        : <UsagePageCaptionHost period={props.query.period} metric="cost" basisSaid={basisSaid}>{card}</UsagePageCaptionHost>);
+      return caption.read() ?? '';
+    };
+    expect(await read(null)).toContain(t('usage.board.page.kindReported'));
+    expect(await read(false)).toContain(t('usage.board.page.kindReported'));
+    expect(await read(true)).not.toContain(t('usage.board.page.kindReported'));
+  });
+
+  it.each([
     // The same admitted money: the lead says it once.
     { name: 'the same amount', amount: 3, absorbed: true },
     // Distinct admitted amounts stay their own facts, however alike they print (J-B76): no tolerance.
@@ -364,8 +401,9 @@ describe('one selected money basis across Usage bodies', () => {
     expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
-    const settledCaption = String(lead()!.props.caption);
-    // The lead carries the absorbed fact's token basis beside the page cost's basis.
+    // The lead's basis chip carries the absorbed fact's token basis beside the page cost's basis.
+    const chipDetail = () => screen.findAllByType(ChartDatum).find(row => row.props.testID === 'mounted.total.basis.detail')?.props.datum.subtitle;
+    const settledCaption = chipDetail();
     const basis = t('usage.board.page.factCostTokens', { tokens: formatTokenCount(soleFacts[0]!.tokens.total) });
     expect(settledCaption).toContain(basis);
     // The same-scope refresh keeps the settled lead and its basis.
@@ -373,7 +411,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
-    expect(String(lead()!.props.caption)).toBe(settledCaption);
+    expect(chipDetail()).toBe(settledCaption);
   });
 
 
@@ -583,16 +621,15 @@ describe('one selected money basis across Usage bodies', () => {
       setPreferredLanguageFromSettings('fr');
       await preloadTranslations();
       const screen = await renderScreen(<UsageCostFactsWidget {...mountedCosts(false, 2093005)} id="usage_cost_facts" testID="facts" />);
-      // The lead says the reported money (D2), so its exact token basis opens from the lead.
-      expect(screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.detail')?.props.datum.subtitle).toContain('4\u202f186\u202f010');
+      // The lead says the reported money (D2), so its exact token basis opens from the lead's basis chip.
+      expect(screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.basis.detail')?.props.datum.subtitle).toContain('4\u202f186\u202f010');
     } finally { setPreferredLanguageFromSettings(previous); await preloadTranslations(); }
   });
   it('reveals the exact token basis of a money fact whose inline token caption is abbreviated', async () => {
     const props = mountedCosts(false, 2093005);
     const screen = await renderScreen(<UsageCostFactsWidget {...props} id="usage_cost_facts" testID="facts" />);
-    const reported = screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.detail');
+    const reported = screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.basis.detail');
     expect(reported?.props.datum.subtitle).toContain('4,186,010');
-    expect(screen.getTextContent()).toContain('4.2M');
   });
   it('keeps the private footprint as an accounted-token proxy with no fabricated estimate', async () => {
     const props = mountedCosts(false, 2093005);

@@ -21,6 +21,9 @@ import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { UsageCostBasisChip } from './UsageModelPrices';
 
 
 /**
@@ -45,6 +48,19 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
   const costCaption = usagePageCostCaption(selectedCost, props.query.sources);
+  // A total over coverage that can only be missing usage is a lower bound: "at least". One that may be off either way
+  // keeps the partial word in its caption (design clarity 1203 §3.3).
+  const coverage = props.slice.accounting?.coverage;
+  const qualifier = (measure: 'tokens' | 'cost') =>
+    readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+  const formatCost = (value: number) => formatUsageCost(value, currency);
+  // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
+  const costBasisChip = selectedCost.unavailableReason === null && selectedCost.selection && selectedCost.amountUsd !== null
+    ? <UsageCostBasisChip slice={props.slice} kind={selectedCost.selection.kind}
+      appCalls={readUsageAppCallsEnvironmentIds(props.query.sources) !== null}
+      figure={[qualifier('cost'), formatCost(selectedCost.amountUsd)].filter(Boolean).join(' ')}
+      testID={`${props.testID}.cost.basis`} /> : null;
+  const costFigureCaption = costBasisChip ? undefined : costCaption;
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
   // the sum of the parts agents reported, said as such (USAGE-ACCEPT #13).
   const tokens = view.hero.totalTokens;
@@ -101,7 +117,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   else
     stats.push(
       { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd ?? UNKNOWN_VALUE,
-        valueFormatter: (value) => formatUsageCost(value, currency), caption: costCaption },
+        valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
+        ...(selectedCost.amountUsd !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) },
     );
   if (props.query.includeWorkEvidence)
     stats.push(
@@ -140,12 +157,14 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
           id: 'total',
           label: cost ? t('usage.cost') : t('usage.tokens'),
           value: current ?? UNKNOWN_VALUE,
-          caption: cost ? costCaption : current === null ? t('common.unavailable') : tokensCaption,
+          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : tokensCaption,
+          ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
+          ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
           // An unknown total is the quiet dash alone: "— tokens" would read as a measured figure.
           unit: cost || current === null ? undefined : t('usage.board.page.tokensUnit'),
           valueFormatter:
             cost
-              ? (value) => formatUsageCost(value, currency)
+              ? formatCost
               : formatTokenCount,
           ...(comparison !== null
             ? {

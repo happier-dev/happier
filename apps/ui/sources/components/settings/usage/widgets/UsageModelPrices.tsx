@@ -33,8 +33,10 @@ import {
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { USAGE_SETTINGS } from '../usageSettings';
-import { usageDimensionLabel } from './usageBodyKit';
+import { usageDimensionLabel, useUsagePluginTheme } from './usageBodyKit';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { ChartDatum, HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
+import { usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { usePlanText } from './plans/UsagePlanParts';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -105,7 +107,16 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
  * One quiet line under the money facts: whose prices, how old, how many models have none, and the
  * editor behind it. The editor opens as a sheet so any widget size keeps its facts whole.
  */
-export function UsageModelPricesLine(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
+export function UsageModelPricesLine(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  serverId: string;
+  testID: string;
+  /**
+   * The lead figure's `UsageCostBasisChip`, which says the price date and the unpriced models when pressed: it stands
+   * in place of the line's own words, beside the editor.
+   */
+  basis?: React.ReactNode;
+}>) {
   const text = usePlanText();
   const overrides = useSetting('usageModelPriceOverridesV1');
   const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
@@ -114,14 +125,53 @@ export function UsageModelPricesLine(props: Readonly<{ slice: UsageQueryResultSl
   return (
     <View style={styles.provenance} testID={props.testID}>
       {/* On a phone the actionable "8 unpriced" wraps under the source line instead of being cut off. */}
-      <Text style={[styles.quiet, text.detail, styles.grow]} numberOfLines={2}>
+      {props.basis ? <View style={styles.grow}>{props.basis}</View> : <Text style={[styles.quiet, text.detail, styles.grow]} numberOfLines={2}>
         {asOf}
         {unpriced ? <Text style={styles.attention}>{` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}`}</Text> : null}
-      </Text>
+      </Text>}
       <RoundButton size="small" display="secondary" title={t('usage.board.page.pricesTitle')}
         testID={`${props.testID}.open`} onPress={open} />
     </View>
   );
+}
+
+/**
+ * The money basis of a view's lead figure, said once as a chip beside it (design clarity 1203 §3.3, lab kitstates
+ * "Basis chips"). Pressed or hovered, it says what the basis means, which prices made it and what they could not price,
+ * so no other card in the view repeats "not your bill".
+ */
+export function UsageCostBasisChip(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  kind: string;
+  appCalls: boolean;
+  /** The figure the chip qualifies, as shown ("at least $41.76"). */
+  figure: string;
+  /** The tokens this money was counted on, already worded ("12.5M tokens with a current price"). */
+  pricedTokens?: string | null;
+  testID: string;
+}>) {
+  const overrides = useSetting('usageModelPriceOverridesV1');
+  const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
+  // Usage hands plugin-ui its theme explicitly (`useUsagePluginTheme`), so the chip reads the same roles from it.
+  const theme = useUsagePluginTheme();
+  const colors = React.useMemo(() => ({ foreground: theme.colors.secondaryText, background: theme.colors.canvas,
+    border: theme.colors.divider, focus: theme.colors.focus }), [theme]);
+  const meaning = usageCostKindPhrase(props.kind, props.appCalls);
+  const apiPriced = props.kind === 'api_equivalent' || props.kind === 'provider_reported_api_equivalent';
+  const label = apiPriced ? t('usage.board.page.basisApiEquivalent') : meaning.charAt(0).toUpperCase() + meaning.slice(1);
+  const subtitle = [props.pricedTokens,
+    apiPriced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,
+    apiPriced && unpriced ? t('usage.board.page.pricesUnpriced', { count: unpriced }) : null].filter(Boolean).join(' · ');
+  const accessibilityLabel = [label, meaning, subtitle].filter(Boolean).join(', ');
+  // The tooltip's trigger fills its parent: a box of the chip's own width keeps the chip, and the tooltip it anchors, on
+  // the chip rather than across the row.
+  return <View style={styles.basisChip}>
+    <ChartDatum testID={`${props.testID}.detail`} datum={{ label: meaning, value: props.figure, subtitle, accessibilityLabel }}
+      renderTrigger={(interaction) => <HappierProvenanceChip label={label} accessibilityLabel={accessibilityLabel} colors={colors}
+        // Core passes its own scaled caption, as the badge allows, so the chip needs no plugin-ui text environment.
+        labelContent={<Text style={[styles.basisChipText, { color: colors.foreground }]} numberOfLines={1}>{label}</Text>}
+        testID={props.testID} onPress={interaction.onPress} />}>{null}</ChartDatum>
+  </View>;
 }
 
 /** The one way into the price editor, from the facts line and from the Cost facts ⋯ menu. */
@@ -525,6 +575,8 @@ const styles = StyleSheet.create((theme) => ({
   sheetContent: { paddingBottom: theme.space.s16 },
   provenance: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
   grow: { flex: 1, minWidth: 0 },
+  basisChip: { alignSelf: 'flex-start', maxWidth: '100%' },
+  basisChipText: { ...Typography.variant('micro') },
   rows: { gap: 0 },
   quiet: { ...Typography.default(), color: theme.colors.text.secondary },
   attention: {

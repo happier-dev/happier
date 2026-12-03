@@ -16746,6 +16746,8 @@ settingsSession: {
           longestStreak: ({ count }: { count: string | number }) => `ratxa més llarga: ${count} d`,
           tokensUnit: "tokens",
           kindApiEquivalent: "Equivalent d’API, no és la teva factura",
+          basisApiEquivalent: "Equivalent d’API",
+          atLeast: "com a mínim",
           kindInvoice: "de factures",
           kindReported: "informat pels agents",
           kindEstimated: "estimat a preu de catàleg",

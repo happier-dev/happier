@@ -120,18 +120,20 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const accounting = metric === 'cost' ? view?.pageCost.accounting : props.slice.accounting;
   const selection = view?.pageCost.selection ?? null;
   // The money basis is the card's: said once beside its period, and on a row only where that row's differs.
-  const basisPhrase = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
   // On a Session page opened through a share the rows are the viewer's own usage in it (r226 #62).
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
-  const { period } = useUsageCardCaptionFacts(props.query, { viewerOwn });
-  useWidgetFrameBodyCaption(joinUsageCaption(period, basisPhrase));
+  const { period, basisSaid } = useUsageCardCaptionFacts(props.query, { viewerOwn });
+  // A row names its basis only where it differs from the card's, whether or not the view's chip already says the card's.
+  const cardBasis = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
+  useWidgetFrameBodyCaption(joinUsageCaption(period, metric === 'cost' && view
+    ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : null));
   const currency = selection?.currency ?? 'USD';
   const total = accounting
     ? metric === 'cost'
       ? view?.pageCost.amountUsd ?? null
       : resolveUsageMeasuredTokens(accounting.totals.tokens).total
     : null;
-  const rowBasis = (label: string | undefined) => label === basisPhrase ? null : label;
+  const rowBasis = (label: string | undefined) => label === cardBasis ? null : label;
   const blocks = dimensions.flatMap((dimension) => {
     const entries = accounting?.breakdowns?.[dimension];
     if (!entries?.length) return [];
