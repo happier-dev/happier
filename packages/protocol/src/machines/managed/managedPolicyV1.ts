@@ -6,7 +6,7 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { MachineInstallationProofV1Schema, MachineInstallationProofPayloadV1Schema, signMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '../identity/installationIdentity.js';
 import { ManagedControllerCurrentnessV1Schema, ManagedCommittedIdleEvidenceV1Schema, ManagedNativeCredentialBindingV1Schema } from './actionsV1.js';
 export { ManagedPolicyAdmissionOutputV1Schema } from './actionsV1.js';
-import { ManagedWakeTargetV1Schema } from './managedIntentV1.js';
+import { ManagedPresetAcquisitionWakeV1Schema, ManagedWakeTargetV1Schema } from './managedIntentV1.js';
 import { ManagedResourceV1Schema, ManagedNativeOperationReferenceV1Schema, type ManagedResourceV1, type ManagedNativeOperationReferenceV1 } from './providerFactsV1.js';
 import { ManagedControllerV1Schema, ManagedMachineV1Schema, type ManagedControllerV1, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
@@ -68,6 +68,7 @@ export const ManagedPolicyCensusInputV1Schema = lazyZodSchema(() => z.strictObje
   && (!input.managedIds || !(input.managedId || input.target || input.includeNativeCredentialBindings)))));
 export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObject({
   machines: z.array(ManagedMachineV1Schema), targets: z.array(ManagedWakeTargetV1Schema),
+  presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
   targetAdmitted: z.optional(z.boolean()),
   targetPresetContent: z.optional(ManagedAdmissionPresetContentV1Schema),
   /** Private current-set read requested only by a consuming native controller. */
@@ -79,6 +80,20 @@ export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObj
     managedId: z.string().check(z.minLength(1)), requestId: z.string().check(z.minLength(1)),
   }))),
 }));
+export const ManagedPresetRunBindInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  controller: ManagedControllerV1Schema,
+  proof: MachineInstallationProofV1Schema,
+  runId: z.string().check(z.minLength(1)),
+  managedId: z.string().check(z.minLength(1)),
+  enrolledMachineId: z.string().check(z.minLength(1)),
+}));
+export type ManagedPresetRunBindInputV1 = z.infer<typeof ManagedPresetRunBindInputV1Schema>;
+export const ManagedPresetRunBindOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  bound: z.boolean(),
+  alreadyBound: z.optional(z.boolean()),
+}));
+export type ManagedPresetRunBindOutputV1 = z.infer<typeof ManagedPresetRunBindOutputV1Schema>;
 export function createManagedPolicyCensusProofV1(input: Readonly<{ homeId: string; controller: ManagedControllerV1; custodianAccountId: string; privateKey: string | Uint8Array }>) {
   return signMachineInstallationProof({ payload: { version: 1, machineId: input.controller.machineId, installationId: input.controller.installationId,
     accountId: input.custodianAccountId, managedPolicyCensus: { homeId: input.homeId } }, privateKey: input.privateKey });

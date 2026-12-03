@@ -3,7 +3,7 @@ import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
+import { bindPresetAcquiredMachineToRun, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -787,5 +787,79 @@ describe('daemon managed policy census transport', () => {
             .rejects.toMatchObject({ code: 'credential_unavailable', status: 409 });
         vi.mocked(axios.post).mockResolvedValue({ status: 403, data: { machines: [], targets: [] } });
         await expect(readManagedMachinePolicyCensus(input)).rejects.toMatchObject({ code: 'admission_unavailable' });
+    });
+    it('deduplicates presetAcquisitions by runId across census polls, aborts on stop, and binds enrolled sandboxes with signed proof', async () => {
+        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const wake = {
+            homeId: 'home',
+            presetId: 'preset-1',
+            runId: 'run-1',
+            runAccountId: 'requester-b',
+            revision: 1,
+            controller,
+            reason: 'admitted-work' as const,
+        };
+        const started: string[] = [];
+        let aborted = false;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [], targets: [], presetAcquisitions: [wake] }),
+            executePolicy: async () => { throw new Error('No row policy expected'); },
+            acquirePresetForRun: async (item, signal) => {
+                started.push(`${item.runId}:${item.runAccountId}`);
+                signal.addEventListener('abort', () => { aborted = true; release(); }, { once: true });
+                await gate;
+            },
+        });
+        try {
+            runtime.notifyChanged();
+            await vi.waitFor(() => expect(started).toEqual(['run-1:requester-b']));
+            // Repeated census polls for the same runId must not launch a duplicate sandbox acquisition.
+            runtime.notifyChanged();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(started).toEqual(['run-1:requester-b']);
+        } finally {
+            await runtime.stop();
+        }
+        expect(aborted).toBe(true);
+
+        // readManagedMachinePolicyCensus rejects mismatched presetAcquisitions controller/homeId.
+        vi.spyOn(axios, 'post').mockResolvedValueOnce({
+            status: 200,
+            data: { machines: [], targets: [], presetAcquisitions: [{ ...wake, homeId: 'wrong-home' }] },
+        });
+        await expect(readManagedMachinePolicyCensus({
+            homeId: 'home', controller, custodianAccountId: 'owner',
+            privateKey: key.secretKey, token: 'owner-token', serverUrl: 'https://home.example',
+        })).rejects.toMatchObject({ code: 'controller_unavailable' });
+
+        // bindPresetAcquiredMachineToRun signs the controller proof and posts to bind-preset-run.
+        vi.spyOn(axios, 'post').mockImplementationOnce(async (url, body) => {
+            expect(url).toBe('https://home.example/v1/machines/managed/controller/bind-preset-run');
+            const parsed = body as { proof: string; homeId: string; controller: typeof controller; runId: string; managedId: string; enrolledMachineId: string };
+            expect(verifyMachineInstallationProof({
+                proof: parsed.proof,
+                publicKey: key.publicKey,
+                payload: {
+                    version: 1,
+                    machineId: parsed.controller.machineId,
+                    installationId: parsed.controller.installationId,
+                    accountId: 'owner',
+                    managedPolicyCensus: { homeId: parsed.homeId },
+                },
+            })).toBe(true);
+            expect(parsed.runId).toBe('run-1');
+            expect(parsed.managedId).toBe('managed-1');
+            expect(parsed.enrolledMachineId).toBe('guest-1');
+            return { status: 200, data: { bound: true } };
+        });
+        await expect(bindPresetAcquiredMachineToRun({
+            homeId: 'home', controller, custodianAccountId: 'owner',
+            privateKey: key.secretKey, token: 'owner-token', serverUrl: 'https://home.example',
+            runId: 'run-1', managedId: 'managed-1', enrolledMachineId: 'guest-1',
+        })).resolves.toEqual({ bound: true });
     });
 });

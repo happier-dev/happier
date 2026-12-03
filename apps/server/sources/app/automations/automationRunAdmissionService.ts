@@ -14,10 +14,11 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 
 import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
+import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
@@ -308,6 +309,7 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     missedReason: "machine_offline" | "machine_presence_at_due_unavailable" | null;
+    presetTarget?: Readonly<{ homeId: string; presetId: string; controllerMachineId: string }>;
     botPaused: boolean;
 }>;
 
@@ -438,6 +440,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     manualAssignmentAccessDenied: boolean;
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
+    presetTarget?: Readonly<{ homeId: string; presetId: string; controllerMachineId: string }>;
+    presetTargetAdmitted?: boolean;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
     const automation = params.automationsById.get(params.request.automationId);
@@ -480,7 +484,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         : null;
     const onTimeAssignments = presenceAtDue?.filter(item => item.presence === "present").map(item => item.assignment)
         ?? availableAssignments;
-    const missedReason = once && onTimeAssignments.length === 0
+    const missedReason = once && onTimeAssignments.length === 0 && !params.presetTargetAdmitted
         ? presenceAtDue?.some(item => item.presence === "unavailable")
             ? "machine_presence_at_due_unavailable" : "machine_offline"
         : null;
@@ -494,17 +498,27 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ? missedReason !== null ? availableAssignments : onTimeAssignments
             : targetAssignments,
     };
+    const usePresetTarget = params.request.runTargetMachineId === undefined
+        && admissionAutomation.assignments.length === 0
+        && params.presetTarget !== undefined;
     // The select loads only enabled assignments. Replayable causes freeze only
     // presently available machines; every Session-lifecycle occurrence is
     // non-replayable and may retain a reversibly replaced machine so undo can
     // make the already-admitted Run claimable. An empty post-policy snapshot
-    // is permanently unclaimable.
+    // is permanently unclaimable unless an admitted preset target will acquire
+    // a sandbox for this Run.
     if (!botPaused && admissionAutomation.assignments.length === 0) {
-        if (cause.kind === "manual" && params.manualAssignmentAccessDenied) {
-            return { kind: "ineligible", reason: "target_unavailable" };
+        if (usePresetTarget) {
+            if (!params.presetTargetAdmitted) {
+                return { kind: "ineligible", reason: "target_unavailable" };
+            }
+        } else {
+            if (cause.kind === "manual" && params.manualAssignmentAccessDenied) {
+                return { kind: "ineligible", reason: "target_unavailable" };
+            }
+            return { kind: "ineligible", reason: params.invocationPlacement && cause.kind === "trigger"
+                && cause.triggerKind === "action" ? "machineRequired" : "noEnabledAssignment" };
         }
-        return { kind: "ineligible", reason: params.invocationPlacement && cause.kind === "trigger"
-            && cause.triggerKind === "action" ? "machineRequired" : "noEnabledAssignment" };
     }
     const sourceTriggerId = cause.kind === "manual" ? undefined : cause.triggerId;
     if (sourceTriggerId) {
@@ -545,6 +559,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             automation: admissionAutomation,
             missedReason: params.request.runTargetMachineId === undefined ? missedReason : null,
+            ...(usePresetTarget && params.presetTargetAdmitted ? { presetTarget: params.presetTarget } : {}),
             botPaused,
         },
     };
@@ -555,7 +570,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     accountId: string;
     admission: PreparedAutomationRunAdmission;
 }>): Promise<AutomationRunAdmissionResult> {
-    const { request, cause, workflowDefinitionEnvelope, automation, missedReason, botPaused } = params.admission;
+    const { request, cause, workflowDefinitionEnvelope, automation, missedReason, presetTarget, botPaused } = params.admission;
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
     const terminal = botPaused ? { state: "skipped", errorCode: "bot_paused" } as const
         : missedReason !== null ? { state: "missed", errorCode: missedReason } as const : null;
@@ -680,6 +695,14 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         payload: { errorCode: terminal.errorCode },
     } });
     if (!terminal) await publishManagedRunWakeInTx(params.tx, { accountId: params.accountId, runId: run.id, cursor });
+    if (!terminal && presetTarget && automation.assignments.length === 0) {
+        await publishManagedPresetAcquisitionWakeInTx(params.tx, {
+            accountId: params.accountId,
+            runId: run.id,
+            revision: run.revision,
+            presetTarget,
+        });
+    }
     if (!terminal && workflowDefinitionEnvelope !== null) await publishWorkflowRunMachineWakeInTx(params.tx,
         { accountId: params.accountId, run, cursor, admittedTargets: automation.assignments.map(assignment => ({
             machineId: assignment.machineId, custodianAccountId: assignment.machine.accountId,
@@ -1028,19 +1051,44 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedTrigger: request.scopedConversationTrigger,
         }));
     }
-    const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => prepareAutomationRunAdmission({
-        request,
-        cause,
-        automationsById,
-        triggersById,
-        recipeFeaturePolicy,
-        scopedConversationMatches: scopedConversationMatches[index] === true,
-        invocationPlacement,
-        runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
-        manualAssignmentAccessDenied: deniedAssignmentAutomationIds.has(request.automationId),
-        pausedBotSessionIds,
-        parsedTemplate: parsedTemplatesById.get(request.automationId),
-    }));
+    const presetControllerIds = [...new Set([...workflowRecipes.values()].flatMap(recipe =>
+        recipe.presetTarget ? [recipe.presetTarget.controllerMachineId] : []))];
+    const currentHomeId = presetControllerIds.length > 0
+        ? await readCurrentServerIdentityId(process.env, params.tx)
+        : null;
+    const presetControllerAdmissions = presetControllerIds.length > 0
+        ? await resolveMachineAdmissionsInTx(params.tx, {
+            actorAccountId: params.accountId,
+            requiredRole: 'manage',
+            machineIds: presetControllerIds,
+        })
+        : new Map<string, Awaited<ReturnType<typeof resolveMachineAdmissionsInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
+    const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
+        const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
+        const controllerAdmission = presetTarget
+            ? presetControllerAdmissions.get(presetTarget.controllerMachineId)
+            : undefined;
+        const presetTargetAdmitted = presetTarget !== undefined
+            && currentHomeId !== null
+            && presetTarget.homeId === currentHomeId
+            && controllerAdmission?.kind === "admitted"
+            && Boolean(controllerAdmission.installationId);
+        return prepareAutomationRunAdmission({
+            request,
+            cause,
+            automationsById,
+            triggersById,
+            recipeFeaturePolicy,
+            scopedConversationMatches: scopedConversationMatches[index] === true,
+            invocationPlacement,
+            runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
+            manualAssignmentAccessDenied: deniedAssignmentAutomationIds.has(request.automationId),
+            pausedBotSessionIds,
+            parsedTemplate: parsedTemplatesById.get(request.automationId),
+            presetTarget,
+            presetTargetAdmitted,
+        });
+    });
 
     for (const [index, result] of prepared.entries()) {
         if (params.shouldStop?.()) break;

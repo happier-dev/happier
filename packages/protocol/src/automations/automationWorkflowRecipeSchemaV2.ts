@@ -148,6 +148,12 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     /** An Account Action Link has no definition assignment. Its occurrence supplies the Machine. */
     placement: z.optional(z.literal('action_invocation')),
     managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
+    /** Content-free managed preset placement for unattended/scheduled sandbox acquisition. */
+    presetTarget: z.optional(z.strictObject({
+      homeId: preservedBoundedNfcString(191, 'Home ids'),
+      presetId: preservedBoundedNfcString(191, 'Preset ids'),
+      controllerMachineId: preservedBoundedNfcString(191, 'Controller machine ids'),
+    })),
     /** Selected Run audience, readable without opening the private trigger context. */
     visibleTeamId: visibleTeamIdSchema,
     deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),

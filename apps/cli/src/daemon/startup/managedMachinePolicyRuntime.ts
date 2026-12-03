@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
@@ -11,6 +12,7 @@ import { logger } from '@/ui/logger';
 import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT,
     type createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
+    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema,
     type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
@@ -43,12 +45,46 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
     const census = ManagedPolicyCensusOutputV1Schema.parse(response.data);
-    if ([...census.machines, ...census.targets].some(item => item.homeId !== body.homeId
+    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? [])].some(item => item.homeId !== body.homeId
         || item.controller && (item.controller.machineId !== body.controller.machineId
             || item.controller.installationId !== body.controller.installationId))) {
         throw new ManagedMachineControllerError('controller_unavailable');
     }
     return census;
+}
+
+export async function bindPresetAcquiredMachineToRun(input: Readonly<{
+    homeId: string;
+    controller: ManagedControllerV1;
+    custodianAccountId: string;
+    privateKey: string | Uint8Array;
+    token: string;
+    serverUrl: string;
+    runId: string;
+    managedId: string;
+    enrolledMachineId: string;
+    signal?: AbortSignal;
+}>): Promise<ReturnType<typeof ManagedPresetRunBindOutputV1Schema.parse>> {
+    input.signal?.throwIfAborted();
+    const body = ManagedPresetRunBindInputV1Schema.parse({
+        homeId: input.homeId,
+        controller: input.controller,
+        proof: createManagedPolicyCensusProofV1(input),
+        runId: input.runId,
+        managedId: input.managedId,
+        enrolledMachineId: input.enrolledMachineId,
+    });
+    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/bind-preset-run`, body, {
+        headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
+        validateStatus: () => true,
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    input.signal?.throwIfAborted();
+    if (response.status < 200 || response.status >= 300) {
+        const refusal = ManagedErrorV1Schema.safeParse(response.data);
+        throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
+    }
+    return ManagedPresetRunBindOutputV1Schema.parse(response.data);
 }
 
 /** Scheduling only: the existing native driver owns policy admission, approval and selected waits. */
@@ -64,6 +100,8 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     reconcileObservation?: ReturnType<typeof createDaemonManagedMachineActionAdapter>['reconcileObservation'];
     reconcileNativeCredentials?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<void>;
     supportsNativeLifetimeRenewal?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<boolean>;
+    /** Acquires and binds a preset sandbox for an admitted queued Automation Run. */
+    acquirePresetForRun?: (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
     onSettled?: () => void;
     onUnavailable?: (error: unknown) => void;
 }>) {
@@ -71,6 +109,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     // These are actual outstanding driver lifetimes, not a copied activity or intent store.
     const active = new Map<string, { signature: PolicySchedulingFacts; cancel: AbortController; task: Promise<void>;
         retentionRequestId?: string }>();
+    const activePresetAcquisitions = new Map<string, { cancel: AbortController; task: Promise<void> }>();
     let stopped = false;
     let changed = false;
     let currentnessRequested = false;
@@ -255,6 +294,40 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             const entry = active.get(id);
             if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
         }
+        if (params.acquirePresetForRun) {
+            const wakes = census.presetAcquisitions ?? [];
+            const currentPresetRunIds = new Set(wakes.map(wake => wake.runId));
+            for (const wake of wakes) {
+                if (activePresetAcquisitions.has(wake.runId)) continue;
+                const cancel = new AbortController();
+                const onStop = () => cancel.abort(lifetime.signal.reason);
+                lifetime.signal.addEventListener('abort', onStop, { once: true });
+                if (lifetime.signal.aborted) onStop();
+                const entry = { cancel, task: Promise.resolve() };
+                entry.task = (async () => {
+                    try {
+                        cancel.signal.throwIfAborted();
+                        await params.acquirePresetForRun!(wake, cancel.signal);
+                    } catch (error) {
+                        if (!cancel.signal.aborted) params.onUnavailable?.(error);
+                    } finally {
+                        lifetime.signal.removeEventListener('abort', onStop);
+                        if (activePresetAcquisitions.get(wake.runId) === entry) {
+                            activePresetAcquisitions.delete(wake.runId);
+                        }
+                        params.onSettled?.();
+                    }
+                })();
+                activePresetAcquisitions.set(wake.runId, entry);
+            }
+            if (managedIds === null) {
+                for (const [runId, entry] of activePresetAcquisitions) {
+                    if (!currentPresetRunIds.has(runId) && !entry.cancel.signal.aborted) {
+                        entry.cancel.abort();
+                    }
+                }
+            }
+        }
     };
     const runPump = (): Promise<void> => {
         if (pump) return pump;
@@ -275,6 +348,9 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 try {
                     if (params.isAvailable?.() === false) {
                         for (const [id, entry] of active) abortPolicy(id, entry.cancel, 'controller_unavailable');
+                        for (const [, entry] of activePresetAcquisitions) {
+                            if (!entry.cancel.signal.aborted) entry.cancel.abort();
+                        }
                         continue;
                     }
                     if (managedIds?.size === 0) continue;
@@ -356,7 +432,10 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
             lifetime.abort();
             await pump;
-            await Promise.all([...active.values()].map(entry => entry.task));
+            await Promise.all([
+                ...[...active.values()].map(entry => entry.task),
+                ...[...activePresetAcquisitions.values()].map(entry => entry.task),
+            ]);
         },
     };
 }

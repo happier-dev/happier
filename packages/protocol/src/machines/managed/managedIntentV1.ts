@@ -88,12 +88,25 @@ export const ManagedWakeTargetV1Schema = lazyDefinition(() => {
 });
 export type ManagedWakeTargetV1 = Readonly<z.infer<typeof ManagedWakeTargetV1Schema>>;
 
+/** A queued Automation Run waiting for a controller daemon to acquire a preset sandbox. */
+export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => z.strictObject({
+  homeId: id(),
+  presetId: id(),
+  runId: id(),
+  runAccountId: id(),
+  revision: revision(),
+  controller: managedControllerSchema,
+  reason: z.literal('admitted-work'),
+}));
+export type ManagedPresetAcquisitionWakeV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionWakeV1Schema>>;
+
 /** Existing accepted work is reread on reconnect; this is not a persisted wake queue. */
 export const ManagedWakeTargetsReadRequestV1Schema = lazyDefinition(() => z.strictObject({
   homeId: id(), controller: managedControllerSchema,
 }));
 export const ManagedWakeTargetsReadResultV1Schema = lazyDefinition(() => z.strictObject({
   targets: z.array(ManagedWakeTargetV1Schema),
+  presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
 }));
 export type ManagedWakeTargetsReadRequestV1 = Readonly<z.infer<typeof ManagedWakeTargetsReadRequestV1Schema>>;
 export type ManagedWakeTargetsReadResultV1 = Readonly<z.infer<typeof ManagedWakeTargetsReadResultV1Schema>>;

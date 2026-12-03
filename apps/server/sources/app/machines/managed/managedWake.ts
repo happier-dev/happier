@@ -1,5 +1,13 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
-import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1, type ManagedWakeTargetsReadRequestV1, ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import {
+    ManagedPresetAcquisitionWakeV1Schema,
+    ManagedWakeTargetV1Schema,
+    type ManagedPresetAcquisitionWakeV1,
+    type ManagedWakeTargetV1,
+    type ManagedWakeTargetsReadRequestV1,
+    ManagedIntentResultSchema,
+} from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -233,6 +241,179 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
     // must reach the existing policy classifier, including after a lost live hint.
     return markAccountChanged(tx, { accountId, kind: 'account', entityId: target.managedId,
         hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
+}
+
+/**
+ * Wakes the custodian's running controller daemon (self-hosted or Hosted
+ * Automations controller) so it can acquire a managed preset sandbox for a
+ * queued Automation Run through the canonical acquisition driver.
+ */
+export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    runId: string;
+    revision: number;
+    presetTarget: Readonly<{ homeId: string; presetId: string; controllerMachineId: string }>;
+}>): Promise<boolean> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.presetTarget.homeId) return false;
+    const controller = await resolveMachineAdmissionInTx(tx, {
+        actorAccountId: input.accountId,
+        machineId: input.presetTarget.controllerMachineId,
+        requiredRole: 'manage',
+        requireOnline: false,
+    });
+    if (controller.kind !== 'admitted' || !controller.installationId) return false;
+    const wake = ManagedPresetAcquisitionWakeV1Schema.parse({
+        homeId: input.presetTarget.homeId,
+        presetId: input.presetTarget.presetId,
+        runId: input.runId,
+        runAccountId: input.accountId,
+        revision: input.revision,
+        controller: {
+            machineId: input.presetTarget.controllerMachineId,
+            installationId: controller.installationId,
+        },
+        reason: 'admitted-work',
+    });
+    await markAccountChanged(tx, {
+        accountId: controller.custodianAccountId,
+        kind: 'account',
+        entityId: wake.presetId,
+        hint: { managedMachinePolicy: true, machineId: wake.controller.machineId },
+    });
+    return true;
+}
+
+/**
+ * Atomically binds an enrolled sandbox Machine acquired for a preset-targeted
+ * Automation Run so the sandbox daemon can claim and execute it. Idempotent
+ * when replayed with the same `managedId` + `enrolledMachineId`.
+ */
+export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string;
+    homeId: string;
+    controller: Readonly<{ machineId: string; installationId: string }>;
+    runId: string;
+    managedId: string;
+    enrolledMachineId: string;
+}>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    await requireManagedControllerInTx(tx, {
+        homeId: input.homeId,
+        custodianAccountId: input.custodianAccountId,
+        controller: input.controller,
+    });
+    const managed = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
+    if (
+        !managed
+        || managed.homeId !== input.homeId
+        || managed.custodianAccountId !== input.custodianAccountId
+        || managed.controllerMachineId !== input.controller.machineId
+        || managed.controllerInstallationId !== input.controller.installationId
+        || managed.enrolledMachineId !== input.enrolledMachineId
+        || managed.admittedActionRequestId !== input.runId
+        || managed.creationState !== 'active'
+        || managed.archivedAt !== null
+        || managed.allocation !== 'bound'
+    ) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const guest = await tx.machine.findUnique({
+        where: { id: input.enrolledMachineId },
+        select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+    });
+    if (!guest || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationId) {
+        throw new ManagedMachineError('enrollment_retired');
+    }
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        include: {
+            assignments: { select: { machineId: true } },
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
+    if (!run || !run.automation?.templateCiphertext) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const parsedRecipe = parseAutomationStoredWorkflowDefinitionRecipeV2(run.automation.templateCiphertext);
+    if (
+        parsedRecipe.kind !== 'available'
+        || !parsedRecipe.recipe.presetTarget
+        || parsedRecipe.recipe.presetTarget.homeId !== input.homeId
+        || parsedRecipe.recipe.presetTarget.controllerMachineId !== input.controller.machineId
+        || managed.presetId !== parsedRecipe.recipe.presetTarget.presetId
+    ) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const controllerAccess = await resolveMachineAdmissionInTx(tx, {
+        actorAccountId: run.accountId,
+        machineId: input.controller.machineId,
+        requiredRole: 'manage',
+        requireOnline: false,
+    });
+    if (controllerAccess.kind !== 'admitted' || controllerAccess.installationId !== input.controller.installationId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    // Enforce requester-enrolled sandbox isolation (no custodian fallback).
+    if (guest.accountId !== run.accountId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    const guestAccess = await resolveMachineAdmissionInTx(tx, {
+        actorAccountId: run.accountId,
+        machineId: guest.id,
+        requireOnline: false,
+    });
+    if (guestAccess.kind !== 'admitted' || guestAccess.installationId !== guest.installationId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    if (run.managedCreationId === input.managedId && run.assignments.some(a => a.machineId === input.enrolledMachineId)) {
+        return { bound: true, alreadyBound: true };
+    }
+    if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
+        return { bound: false };
+    }
+    const updated = await tx.automationRun.updateMany({
+        where: {
+            id: run.id,
+            state: 'queued',
+            claimedByMachineId: null,
+            revision: run.revision,
+        },
+        data: {
+            managedCreationId: input.managedId,
+            revision: { increment: 1 },
+        },
+    });
+    if (updated.count !== 1) return { bound: false };
+    await tx.automationRunAssignment.create({
+        data: {
+            runId: run.id,
+            machineId: input.enrolledMachineId,
+            priority: 0,
+            admittedMachineInstallationId: guestAccess.installationId,
+            admittedMachineRole: guestAccess.role,
+        },
+    });
+    const runCursor = await markAccountChanged(tx, {
+        accountId: run.accountId,
+        kind: 'automation',
+        entityId: run.id,
+    });
+    const machineCursor = guest.accountId === run.accountId
+        ? runCursor
+        : await markAccountChanged(tx, {
+            accountId: guest.accountId,
+            kind: 'automation',
+            entityId: run.id,
+        });
+    afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
+        accountId: guest.accountId,
+        machineId: input.enrolledMachineId,
+        run: { ...run, managedCreationId: input.managedId, revision: run.revision + 1 },
+        cursor: machineCursor.resolveCursor(),
+    }));
+    return { bound: true };
 }
 
 /** Admitted webhook deliveries wake parked managed targets when wake-on-accepted-message is enabled. */
@@ -603,6 +784,59 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     }
     const webhookTargets = webhookInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, webhookInputs) : [];
     const replyHandoffTargets = replyHandoffInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, replyHandoffInputs) : [];
+    const presetAcquisitions: ManagedPresetAcquisitionWakeV1[] = [];
+    if (!input.managedIds) {
+        const controllerManageByAccountId = new Map<string, boolean>();
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            const queuedPresetRuns = await tx.automationRun.findMany({
+                where: {
+                    accountId: { in: [...accountIds] },
+                    state: 'queued',
+                    claimedByMachineId: null,
+                    assignments: { none: {} },
+                    automationId: { not: null },
+                    automation: { is: { enabled: true, deletedAt: null } },
+                },
+                select: {
+                    id: true,
+                    accountId: true,
+                    revision: true,
+                    automation: { select: { templateCiphertext: true } },
+                },
+            });
+            for (const run of queuedPresetRuns) {
+                if (!run.automation?.templateCiphertext) continue;
+                const parsedRecipe = parseAutomationStoredWorkflowDefinitionRecipeV2(run.automation.templateCiphertext);
+                if (parsedRecipe.kind !== 'available' || !parsedRecipe.recipe.presetTarget) continue;
+                const { presetTarget } = parsedRecipe.recipe;
+                if (
+                    presetTarget.homeId !== request.homeId
+                    || presetTarget.controllerMachineId !== request.controller.machineId
+                ) continue;
+                let allowed = controllerManageByAccountId.get(run.accountId);
+                if (allowed === undefined) {
+                    const admitted = await resolveMachineAdmissionInTx(tx, {
+                        actorAccountId: run.accountId,
+                        machineId: request.controller.machineId,
+                        requiredRole: 'manage',
+                        requireOnline: false,
+                    });
+                    allowed = admitted.kind === 'admitted' && admitted.installationId === request.controller.installationId;
+                    controllerManageByAccountId.set(run.accountId, allowed);
+                }
+                if (!allowed) continue;
+                presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
+                    homeId: request.homeId,
+                    presetId: presetTarget.presetId,
+                    runId: run.id,
+                    runAccountId: run.accountId,
+                    revision: run.revision,
+                    controller: request.controller,
+                    reason: 'admitted-work',
+                }));
+            }
+        }
+    }
     return {
         targets: [
             ...targets,
@@ -610,5 +844,6 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             ...webhookTargets.map(({ target }) => target),
             ...replyHandoffTargets.map(({ target }) => target),
         ].filter(target => candidateIds.has(target.managedId)),
+        ...(presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
     };
 }
