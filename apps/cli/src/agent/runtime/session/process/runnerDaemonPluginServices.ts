@@ -2834,7 +2834,7 @@ export async function prepareRunnerDaemonPluginServices(
                     kind:
                         'plugin_exec.launch.authorize_v1',
                     ...requestBase(),
-                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const, ...readLinuxUserSessionEnvironment() } : {}),
+                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const } : {}),
                     ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                     ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
@@ -2895,8 +2895,7 @@ export async function prepareRunnerDaemonPluginServices(
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, ...tuple } = launch;
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
-                agentLaunchKind,
-                ...(agentLaunchKind === 'managedService' ? {} : readLinuxUserSessionEnvironment()),
+                agentLaunchKind: options?.agentLaunchKind ?? 'exec',
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
