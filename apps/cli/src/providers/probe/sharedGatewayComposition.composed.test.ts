@@ -264,6 +264,7 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 consumerScope.register(broker.close);
                 let forwarding = true;
                 let refreshAllowed = true;
+                let refreshes = 0;
                 const admission = await startPeerMediationLoopbackServer({ nowMs: Date.now,
                   expected: { accountId: 'account', machineId: hubMachineId, flowKind: 'machine_rpc',
                     routeKind: 'loopback_direct', endpointFingerprint: hub.endpoint.endpointId },
@@ -286,7 +287,10 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                   // Home signing/admission are the network boundary. Exact
                   // route verification, native carrier and hub custody stay real.
                   openBroker: async request => {
-                    if (request.refreshAuthority && !refreshAllowed) return { ok: false, reasonCode: 'broker_unavailable' };
+                    if (request.refreshAuthority) {
+                      refreshes++;
+                      if (!refreshAllowed) return { ok: false, reasonCode: 'broker_unavailable' };
+                    }
                     const issuedAt = Date.now();
                     const payload = { v: 2 as const, grantId: 'peer-grant', aud: 'happier-provider-broker-route-v2' as const,
                       issuedAt, expiresAt: issuedAt + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
@@ -303,17 +307,16 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                   },
                   openTunnel: createProviderBrokerMachineCarrierTunnelOpen({ homeId: 'home', accountId: 'account',
                     localMachineId: peerMachineId, runtime: worker, resolveTrustRoots: () => trustRoots }),
+                  fetchImpl: (resource, init) => {
+                    // Carrier refresh belongs to a new stream. Keep loopback
+                    // socket reuse from masking that boundary in the fixture.
+                    const headers = new Headers(init?.headers);
+                    headers.set('connection', 'close');
+                    return fetch(resource, { ...init, headers });
+                  },
                 });
                 const brokerWarnings = vi.spyOn(logger, 'warnLocalFile');
                 try {
-                  refreshAllowed = false;
-                  markPhase('peer refresh refusal');
-                  const refreshRefusal = await openPeer().then(() => { throw new Error('Expected refresh refusal'); }, (error: unknown) => error);
-                  expect(readAccountConnectionProviderBrokerFailureDiagnostic(refreshRefusal)).toMatchObject({
-                    reason: 'endpoint_discovery_failed', discoveryCause: 'broker_refresh_refused',
-                  });
-                  expect(brokerWarnings.mock.calls.filter(([label]) => label === '[ProviderBroker] Machine stream admission refused')).toEqual([]);
-                  refreshAllowed = true;
                   forwarding = false;
                   markPhase('peer target refusal');
                   const refusal = await openPeer().then(() => { throw new Error('Expected peer refusal'); }, (error: unknown) => error);
@@ -326,10 +329,10 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 } finally {
                   brokerWarnings.mockRestore();
                   forwarding = true;
-                  refreshAllowed = true;
                 }
                 pauseNextPeerSourceRead = true;
                 markPhase('deferred peer Home source read');
+                const refreshesBeforeOpen = refreshes;
                 let peerOpenSettled = false;
                 const pendingRemote = openPeer().then(remote => {
                   consumerScope.register(remote.cleanup);
@@ -349,6 +352,8 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                   await pendingRemote;
                 }
                 const remote = await pendingRemote;
+                // The grant issued for this dial covers endpoint discovery.
+                expect(refreshes).toBe(refreshesBeforeOpen);
                 expect(sourceReadDuringCarrierAdmission).toBe(false);
                 const remoteBinding = await remote.readHttpBinding();
                 expect(new URL(remoteBinding.endpointUrl).port).not.toBe(new URL(consumer.endpointUrl).port);
@@ -375,6 +380,15 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 const localModels = await readModels(consumer);
                 expect(localModels.status, localModels.body).toBe(200);
                 expect(JSON.parse(localModels.body)).toMatchObject({ data: [{ id: 'example' }] });
+                expect(await readModels(peer)).toEqual(localModels);
+                markPhase('peer refresh refusal and recovery');
+                const refreshesBeforeRefusal = refreshes;
+                refreshAllowed = false;
+                const refusedModels = await readModels(peer);
+                expect(refreshes).toBe(refreshesBeforeRefusal + 1);
+                expect(refusedModels.status).toBe(403);
+                expect(JSON.parse(refusedModels.body)).toMatchObject({ error: { code: 'broker_unavailable' } });
+                refreshAllowed = true;
                 expect(await readModels(peer)).toEqual(localModels);
                 expect((await readModels(peer, consumer.credential)).status).toBe(403);
                 expect((await readModels(consumer, peer.credential)).status).toBe(403);
