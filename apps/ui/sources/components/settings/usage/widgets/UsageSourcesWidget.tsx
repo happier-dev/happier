@@ -37,6 +37,7 @@ import { isMachineSelectableForFleet } from '@/sync/domains/machines/administrat
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { t } from '@/text';
+import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { UsageAgentMark, usageAgentTitle } from './usageBodyKit';
@@ -132,6 +133,7 @@ export function UsageSourcesMachines(
     compact?: boolean;
   }>,
 ): React.ReactElement {
+  const text = usePlanText();
   // Source membership comes from metadata discovery, never an Agent or capture-path guess.
   const inventoryStatus = useMachineListStatusForServer(props.serverId);
   const machines = [...new Map(props.machines
@@ -198,11 +200,11 @@ export function UsageSourcesMachines(
           reason={t(props.machines.length ? 'usage.board.sources.emptyScopedReason' : 'usage.board.sources.noMachinesReason')}
         />;
   if (props.compact) return emptyMachines ?? <View testID={`${props.testID}.summary`} style={styles.machines}>
-    <Text style={styles.machineName}>{t('projects.identity.machineCount', { count: machines.length })}</Text>
-    {offlineCount > 0 ? <Text style={styles.note}>{t('machines.widgets.body.fleet.offlineGroup', { count: offlineCount })}</Text> : null}
+    <Text style={[styles.machineName, text.title]}>{t('projects.identity.machineCount', { count: machines.length })}</Text>
+    {offlineCount > 0 ? <Text style={[styles.note, text.detail]}>{t('machines.widgets.body.fleet.offlineGroup', { count: offlineCount })}</Text> : null}
   </View>;
   const groupLine = (testID: string, count: number, status: string) => (
-    <Text testID={`${props.testID}.${testID}`} style={styles.note}
+    <Text testID={`${props.testID}.${testID}`} style={[styles.note, text.detail]}
       accessibilityLabel={`${t('projects.identity.machineCount', { count })} · ${status}`}>
       {t('projects.identity.machineCount', { count })} · {status}
     </Text>
@@ -284,10 +286,11 @@ export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent
 
 /** Happier's own sessions are counted as they run on every machine: the first counted source, always live. */
 function HappierSessionsSource(props: Readonly<{ wide: boolean; testID: string }>) {
+  const text = usePlanText();
   const { theme } = useUnistyles();
   const status = (
     <View style={[styles.stateLine, props.wide && styles.stateColumn]}>
-      <Text style={styles.stateText} numberOfLines={1}>{t('usage.board.sources.happierLive')}</Text>
+      <Text style={[styles.stateText, text.detail]} numberOfLines={1}>{t('usage.board.sources.happierLive')}</Text>
     </View>
   );
   return (
@@ -296,8 +299,8 @@ function HappierSessionsSource(props: Readonly<{ wide: boolean; testID: string }
         <Icon name="chats-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
       </View>
       <View style={styles.sourceBody}>
-        <Text style={styles.sourceTitle} numberOfLines={1}>{t('usage.board.sources.happierTitle')}</Text>
-        <Text style={styles.sourceSubtitle} numberOfLines={1}>{t('usage.board.sources.happierSubtitle')}</Text>
+        <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{t('usage.board.sources.happierTitle')}</Text>
+        <Text style={[styles.sourceSubtitle, text.detail]} numberOfLines={1}>{t('usage.board.sources.happierSubtitle')}</Text>
         {props.wide ? null : status}
       </View>
       {props.wide ? status : null}
@@ -306,11 +309,12 @@ function HappierSessionsSource(props: Readonly<{ wide: boolean; testID: string }
 }
 
 function ConsentDisclosure(props: Readonly<{ testID: string }>) {
+  const text = usePlanText();
   const { theme } = useUnistyles();
   return (
     <View testID={props.testID} style={styles.disclosure}>
       <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-      <Text style={[styles.note, styles.disclosureText]}>{USAGE_SOURCE_CONSENT_DISCLOSURE}</Text>
+      <Text style={[styles.note, text.detail, styles.disclosureText]}>{USAGE_SOURCE_CONSENT_DISCLOSURE}</Text>
     </View>
   );
 }
@@ -331,6 +335,7 @@ const MachineSources = React.memo(function MachineSources(
     onState(machineId: string, report: UsageSourcesMachineReport, retry?: UsageSourcesController['discover']): void;
   }>,
 ) {
+  const text = usePlanText();
   const { theme } = useUnistyles();
   const tracker = useOptionalPluginUiScrollActivityTracker();
   const shellRef = React.useRef<View | null>(null);
@@ -381,7 +386,7 @@ const MachineSources = React.memo(function MachineSources(
     <View testID={`${props.testID}.looking`} style={[styles.machine, styles.machineDivided]}>
       <View style={styles.machineHeader}>
         <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-        <Text style={styles.machineName} numberOfLines={1}>{props.machineName}</Text>
+        <Text style={[styles.machineName, text.title]} numberOfLines={1}>{props.machineName}</Text>
         <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
       </View>
       {/* A revisit's controller opens on the last-known sources a frame later; until then the rows hold their count. */}
@@ -398,9 +403,9 @@ const MachineSources = React.memo(function MachineSources(
     <View ref={shellRef} testID={props.testID} style={[styles.machine, styles.machineDivided]} onLayout={measure}>
       <View style={styles.machineHeader}>
         <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-        <Text style={styles.machineName} numberOfLines={1}>{props.machineName}</Text>
+        <Text style={[styles.machineName, text.title]} numberOfLines={1}>{props.machineName}</Text>
         {counted > 0 ? (
-          <Text style={styles.machineStatus} numberOfLines={1}>{t('usage.board.sources.machineCounted', { count: counted })}</Text>
+          <Text style={[styles.machineStatus, text.detail]} numberOfLines={1}>{t('usage.board.sources.machineCounted', { count: counted })}</Text>
         ) : null}
         {discovering ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} /> : null}
       </View>
@@ -416,7 +421,7 @@ const MachineSources = React.memo(function MachineSources(
       {snapshot.approval || (controller && listed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
-      {near && snapshot.approval ? <Text style={styles.note}>{t('usage.board.sources.approvalPending')}</Text> : null}
+      {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
       {controller ? listed.map(row => {
         const sourceProps = { ...rowProps(row.source), controller };
         const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
@@ -516,13 +521,14 @@ function useSourceRow(props: SourceRowProps, visible = true) {
 }
 
 function SourceIdentity(props: Readonly<{ agentId: string; agent: string; folder: string; serverId: string; children?: React.ReactNode }>) {
+  const text = usePlanText();
   return (
     <>
       <View style={styles.sourceMark}><UsageAgentMark agentId={props.agentId} serverId={props.serverId} /></View>
       <View style={styles.sourceBody}>
-        <Text style={styles.sourceTitle} numberOfLines={1}>{props.agent}</Text>
+        <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>
         {/* Same-name folders differ at their end ("…-acct-a", "…-acct-b"): the path gives up its middle. */}
-        <MiddleEllipsisText style={styles.sourceSubtitle} value={props.folder} />
+        <MiddleEllipsisText style={[styles.sourceSubtitle, text.detail]} value={props.folder} />
         {props.children}
       </View>
     </>
@@ -531,6 +537,7 @@ function SourceIdentity(props: Readonly<{ agentId: string; agent: string; folder
 
 /** A source the machine reads or has read: one status, the Counted switch (consent) and its options menu. */
 function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSourceRowStatus; wide: boolean; visible: boolean }>) {
+  const text = usePlanText();
   const { theme } = useUnistyles();
   const { source, controller, status } = props;
   const { agentId, agent, busy, folder, accessibilityContext, changeFolder } = useSourceRow(props, props.visible);
@@ -550,7 +557,7 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
   ) : (
     <View style={[styles.stateLine, props.wide && styles.stateColumn]}>
       {status.kind === 'reading' ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.link} /> : null}
-      <Text style={styles.stateText} numberOfLines={2}>{status.label}</Text>
+      <Text style={[styles.stateText, text.detail]} numberOfLines={2}>{status.label}</Text>
     </View>
   );
   const inlineState = props.wide && status.kind !== 'failed';
@@ -558,7 +565,7 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId}>
         {inlineState ? null : stateLine}
-        {deletion ? <Text style={styles.note}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
+        {deletion ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
         {props.outside}
       </SourceIdentity>
       {inlineState ? stateLine : null}
@@ -635,6 +642,7 @@ function MissingSources(props: Readonly<{
   testID: string;
   visible: boolean;
 }>) {
+  const text = usePlanText();
   const [open, setOpen] = React.useState(false);
   const toggle = useUsageDisclosureCommand(t('usage.board.sources.chooseFolders'), open, () => setOpen(value => !value), props.visible);
   if (!props.visible) return null;
@@ -643,7 +651,7 @@ function MissingSources(props: Readonly<{
   return (
     <View testID={props.testID} style={styles.missing}>
       <View style={styles.missingLine}>
-        <Text style={[styles.note, styles.missingText]} accessibilityLabel={line}>{line}</Text>
+        <Text style={[styles.note, text.detail, styles.missingText]} accessibilityLabel={line}>{line}</Text>
         <RoundButton size="small" display="inverted" title={t(open ? 'common.done' : 'usage.board.sources.chooseFolders')}
           onPress={toggle} testID={`${props.testID}.toggle`} />
       </View>
@@ -658,6 +666,7 @@ function MissingSources(props: Readonly<{
 
 function MissingSourceRow(props: Readonly<{ source: UsageSourceV1; controller: UsageSourcesController; machineName: string;
   serverId: string; busy: boolean; testID: string }>) {
+  const text = usePlanText();
   const agentId = usageSourceAgentKey(props.source);
   const agent = usageAgentTitle(agentId);
   const choose = useSourceFolderPrompt(props.controller, props.source.sourceId, null, agent, props.machineName);
@@ -667,7 +676,7 @@ function MissingSourceRow(props: Readonly<{ source: UsageSourceV1; controller: U
   return (
     <View testID={props.testID} style={styles.missingRow}>
       <UsageAgentMark agentId={agentId} serverId={props.serverId} />
-      <Text style={[styles.sourceSubtitle, styles.missingText]} numberOfLines={1}>{agent}</Text>
+      <Text style={[styles.sourceSubtitle, text.detail, styles.missingText]} numberOfLines={1}>{agent}</Text>
       <RoundButton size="small" display="inverted" title={t('usage.board.sources.changeFolder')} disabled={props.busy}
         onPress={() => { void commands.invoke('choose-folder'); }} testID={`${props.testID}.folder`} />
     </View>

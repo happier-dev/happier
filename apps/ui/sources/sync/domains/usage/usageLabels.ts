@@ -44,6 +44,14 @@ function readDeclaredAccountingSource(source: string) {
 
 const NATIVE_CAPTURE_SUFFIX = '-native';
 
+/** The host's own runtime captures: what Happier sessions record as they run, on every Agent. */
+const HAPPIER_RUNTIME_SOURCES: ReadonlySet<string> = new Set(['acp-usage-update', 'acp-session-update-usage', 'acp-prompt-usage']);
+
+/** A source Happier itself records (not an Agent's native logs): it reads by Happier's own Sources glyph. */
+export function isHappierRuntimeUsageSource(source: string): boolean {
+    return HAPPIER_RUNTIME_SOURCES.has(source);
+}
+
 /** The Agent an ingestion source belongs to, where the source names one; identity stays the key. */
 export function usageSourceAgentId(source: string): string | null {
     const known = readDeclaredAccountingSource(source);

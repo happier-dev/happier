@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
@@ -15,6 +15,8 @@ import {
 } from '@/sync/api/account/usagePeriods';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
+import { Icon } from '@/components/ui/icons/Icon';
+import { isHappierRuntimeUsageSource } from '@/sync/domains/usage/usageLabels';
 import type { UsageWidgetPageScope } from './usageWidgetPageContext';
 import { isUsageScopeFilterNarrowed, USAGE_SCOPE_FILTER_ALL, USAGE_SOURCES_SHOW_AGENTS, USAGE_SOURCES_SHOW_APPS, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAgentColor } from './usageAccent';
@@ -78,6 +80,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     [],
   );
   const agentColor = useUsageAgentColor();
+  const { theme } = useUnistyles();
   // Coverage is said once, as a dot in Sources, while a source the page reads is incomplete.
   const { coverageIncomplete } = props;
   const linkScopeRecovery = props.openScopeFilter !== undefined;
@@ -106,6 +109,9 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
               ...option,
               // A source reads by its Agent's mark; one amber dot flags a gap (lab d2filter-SRC).
               ...(field === 'sources' && agentId ? { icon: <UsageAgentMark agentId={agentId} serverId={null} size={16} /> } : {}),
+              // Happier's own captures read by the glyph the Sources view gives "Happier sessions" (review 77B V19).
+              ...(field === 'sources' && !agentId && isHappierRuntimeUsageSource(option.id)
+                ? { icon: <Icon name="chats-circle" size={16} color={theme.colors.text.secondary} /> } : {}),
               ...(field === 'sources' && partial ? { accessory: <View style={collectionListStyles.troubleDot} /> } : {}),
               ...(field === 'agents' && option.id !== USAGE_SCOPE_FILTER_ALL
                 ? {
@@ -156,7 +162,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
           testID: `${props.testID}.${field}`,
         };
       }),
-    [props.scopeFilters, props.testID, coverageIncomplete, agentColor, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
+    [props.scopeFilters, props.testID, coverageIncomplete, agentColor, theme, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
   );
   // The chip appears once its owner reports more than one basis: shown while the read is outstanding, a chip that a
   // one-basis answer then removes moves the toolbar twice (USAGE-DESIGN-PASS-57 #7). A basis the person chose was one
