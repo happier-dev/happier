@@ -266,6 +266,13 @@ export const ACCOUNT_TRANSCRIPT_TOOL_SETTING_DEFINITIONS = defineSettingDefiniti
             serializeCurrent: serializeBucketCount(200, 350),
         },
     },
+    transcriptHideSuggestedRepliesAfterReply: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Hide an agent message\'s suggested replies once a later user message is sent',
+        storageScope: 'account',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
+    },
     transcriptStreamingSmoothingEnabled: {
         schema: z.boolean(),
         default: true,

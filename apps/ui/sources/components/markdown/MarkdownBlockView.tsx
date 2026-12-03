@@ -22,6 +22,13 @@ export type Option = {
 
 export type OptionLongPressHandler = (option: Option) => boolean | void | Promise<boolean | void>;
 
+/**
+ * Lets the host frame a message's interactive option buttons, for example to collapse them once the
+ * user has answered. Read-only option lists (no `onOptionPress`) are never framed.
+ */
+export type MarkdownInteractiveOptionsFrame = (options: React.ReactNode) => React.ReactNode;
+export const MarkdownInteractiveOptionsFrameContext = React.createContext<MarkdownInteractiveOptionsFrame | null>(null);
+
 type MarkdownBlockViewProps = {
     block: MarkdownBlock;
     first: boolean;
@@ -214,8 +221,9 @@ function RenderOptionsBlock(props: {
     onOptionLongPress?: OptionLongPressHandler,
     textStyle?: StyleProp<TextStyle>,
 }) {
+    const frame = React.useContext(MarkdownInteractiveOptionsFrameContext);
     const optionTextStyle = [style.optionText, props.textStyle];
-    return (
+    const options = (
         <View style={[style.optionsContainer, props.first && style.first, props.last && style.last]}>
             {props.items.map((item, index) => {
                 if (props.onOptionPress) {
@@ -240,6 +248,7 @@ function RenderOptionsBlock(props: {
             })}
         </View>
     );
+    return props.onOptionPress && frame ? frame(options) : options;
 }
 
 function MarkdownOptionButton(props: {

@@ -712,6 +712,8 @@ export async function createFlashListChatListStorageMock(
             useSessionPendingMessages: () => flashListChatListHarnessState.sessionPendingState,
             useSessionActionDrafts: () => flashListChatListHarnessState.sessionActionDraftsState,
             useSessionLatestThinkingMessageId: () => null,
+            useSessionLatestUserTextMessageId: () => null,
+            useIsFollowedByUserTextMessage: () => false,
             useSessionLatestThinkingMessageActivityAtMs: () => null,
             useMessage: (_sessionId: string, messageId: string) =>
                 readMessages().find((message: any) => message.id === messageId) ?? null,

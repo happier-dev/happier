@@ -106,6 +106,8 @@ export type TranscriptItemsPipelineDeps = Readonly<{
      * every row's size version through it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    /** Host-supplied from `useSuggestedRepliesAnsweredResolver`, for the same offscreen-row reason as above. */
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     rowFontScaleKey: string;
     rowWidthBucket: string;
@@ -149,6 +151,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         rendererKind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,
@@ -425,6 +428,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             item,
             latestCommittedActivityKey,
             resolveActionDraftFieldOptions,
+            resolveSuggestedRepliesAnswered,
             resolveThinkingExpanded,
             sessionActive,
             widthBucket: rowWidthBucket,
@@ -439,6 +443,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         groupingMode,
         latestCommittedActivityKey,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,

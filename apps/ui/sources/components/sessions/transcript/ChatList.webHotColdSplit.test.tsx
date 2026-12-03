@@ -77,6 +77,8 @@ installTranscriptCommonModuleMocks({
                 : null,
             useSessionActionDrafts: () => [],
             useSessionLatestThinkingMessageId: () => null,
+            useSessionLatestUserTextMessageId: () => null,
+            useIsFollowedByUserTextMessage: () => false,
             useSessionLatestThinkingMessageActivityAtMs: () => null,
             useSessionMessagesById: () =>
                 Object.fromEntries(sessionMessagesState.messages.map((message) => [message.id, message])),

@@ -227,6 +227,7 @@ describe('ToolCallsGroupView (collapsed preview)', () => {
             transcriptStreamingPartialOutputEnabled: true,
             transcriptStreamingSettleDelayMs: 0,
             transcriptStreamingSmoothingEnabled: true,
+            transcriptHideSuggestedRepliesAfterReply: true,
             transcriptMessageSelectionEnabled: true,
             transcriptMessageSendToSessionEnabled: false,
             debugInformationEnabled: false,

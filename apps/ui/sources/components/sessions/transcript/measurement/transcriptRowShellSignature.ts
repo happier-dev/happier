@@ -115,6 +115,12 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
      * that answers this question. Rows other than `action-draft` never call it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    /**
+     * Whether an agent reply's suggested-reply buttons are hidden because the user answered. The
+     * buttons collapse without a content write, so an offscreen row needs this to drop the height it
+     * was measured at while they showed.
+     */
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     sessionActive: boolean;
     widthBucket: string;
@@ -156,6 +162,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     getMessageById: params.getMessageById,
                     messageIds: [item.messageId],
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
+                }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds: [item.messageId],
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
                 }),
             ].join('|'),
             rowState,
@@ -292,6 +303,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     getMessageById: params.getMessageById,
                     messageIds,
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
+                }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds,
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
                 }),
             ].join('|'),
             rowState: hasToolProgress
@@ -879,6 +895,18 @@ function buildThinkingExpansionKey(params: Readonly<{
     });
     if (thinkingIds.length === 0) return 'thinking:none';
     return `thinking:${thinkingIds.map((messageId) => `${messageId}:${params.resolveThinkingExpanded(messageId) ? 'expanded' : 'collapsed'}`).join(',')}`;
+}
+
+function buildSuggestedRepliesExpansionKey(params: Readonly<{
+    getMessageById: (messageId: string) => Message | null;
+    messageIds: readonly string[];
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
+}>): string {
+    const answeredIds = params.messageIds.filter((messageId) => {
+        const message = params.getMessageById(messageId);
+        return message !== null && params.resolveSuggestedRepliesAnswered(message);
+    });
+    return answeredIds.length === 0 ? 'replies:none' : `replies:answered:${answeredIds.join(',')}`;
 }
 
 function buildStableJsonSignature(value: unknown): string {

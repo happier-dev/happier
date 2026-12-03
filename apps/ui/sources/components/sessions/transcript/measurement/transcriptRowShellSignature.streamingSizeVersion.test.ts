@@ -88,6 +88,7 @@ function signatureFor(params: SizeVersionParams): TranscriptItemHeightValiditySi
         latestCommittedActivityKey: (params.isLatestCommittedActivity ?? true) ? STREAMED_MESSAGE_ID : null,
         // No `action-draft` row in this file, so the resolver is never called.
         resolveActionDraftFieldOptions: () => [],
+        resolveSuggestedRepliesAnswered: () => false,
         resolveThinkingExpanded: () => params.thinkingExpanded ?? false,
         sessionActive: params.sessionActive ?? true,
         widthBucket: params.widthBucket ?? 'w:400',

@@ -9097,6 +9097,8 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Muestra marcas de tiempo con las acciones del mensaje en web y mantenlas visibles en móvil.",
           alwaysTitle: "Siempre visible",
+        hideSuggestedRepliesTitle: "Ocultar respuestas sugeridas al responder",
+        hideSuggestedRepliesSubtitle: "Quita los botones de respuesta de un agente cuando envías un mensaje después. Desactívalo para mantenerlos todos visibles.",
           alwaysSubtitle: "Muestra siempre marcas de tiempo debajo de los mensajes de la transcripción.",
           neverTitle: "Nunca",
           neverSubtitle: "Oculta marcas de tiempo debajo de los mensajes de la transcripción.",

@@ -46,6 +46,8 @@ installTranscriptCommonModuleMocks({
             useSessionPendingMessages: () => ({ messages: [], discarded: [], isLoaded: false }),
             useSessionActionDrafts: () => ([]),
             useSessionLatestThinkingMessageId: () => null,
+            useSessionLatestUserTextMessageId: () => null,
+            useIsFollowedByUserTextMessage: () => false,
             useSessionLatestThinkingMessageActivityAtMs: () => null,
             useMessage: () => null,
             useSetting: (key: string) => (key === 'transcriptListImplementation' ? 'flatlist_legacy' : undefined),

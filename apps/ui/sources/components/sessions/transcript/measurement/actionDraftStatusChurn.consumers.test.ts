@@ -84,6 +84,7 @@ function signatureFor(
         item,
         latestCommittedActivityKey: null,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered: () => false,
         resolveThinkingExpanded: () => false,
         sessionActive: true,
         widthBucket: 'w:400',

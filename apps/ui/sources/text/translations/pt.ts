@@ -9210,6 +9210,8 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Mostrar carimbos de data e hora com as ações da mensagem na web e mantê-los visíveis no celular.",
           alwaysTitle: "Sempre visível",
+        hideSuggestedRepliesTitle: "Ocultar respostas sugeridas após responder",
+        hideSuggestedRepliesSubtitle: "Remove os botões de resposta de um agente quando você envia uma mensagem depois. Desative para manter todos visíveis.",
           alwaysSubtitle: "Sempre mostrar carimbos de data e hora abaixo das mensagens da transcrição.",
           neverTitle: "Nunca",
           neverSubtitle: "Ocultar carimbos de data e hora abaixo das mensagens da transcrição.",
