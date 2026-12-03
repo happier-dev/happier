@@ -391,17 +391,6 @@ const MachineSources = React.memo(function MachineSources(
     && (!props.agentIds.length || props.agentIds.some(agentId =>
       areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));
   const scoped = selectUsageSourceDiscoveryInventory(snapshot.sources).filter(inScope);
-  const imports = new Map<string, { agent: string; run: UsageSourceImportV1 }>();
-  for (const source of scoped) {
-    const run = source.latestImport;
-    if (!run) continue;
-    const key = buildQualifiedPluginContributionKey(source.agent);
-    const previous = imports.get(key)?.run;
-    if (!previous || (run.status === 'reading' && previous.status !== 'reading')
-        || (run.startedAtMs > previous.startedAtMs && (run.status === 'reading' || previous.status !== 'reading'))) {
-      imports.set(key, { agent: usageAgentTitle(usageSourceAgentKey(source)), run });
-    }
-  }
   const dismissedSources = selectUsageSourceDiscoveryInventory(snapshot.dismissedSources).filter(inScope);
   const rows = scoped.map(source => ({ source, status: resolveUsageSourceRowStatus(source) }));
   const tracked = rows.filter(row => row.status.kind !== 'found' && row.status.kind !== 'missing');
@@ -465,15 +454,15 @@ const MachineSources = React.memo(function MachineSources(
       {snapshot.approval || (controller && listed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
-      {near ? [...imports].map(([key, { agent, run }]) => (
-        <Text key={key} style={[styles.note, text.detail]} testID={`${props.testID}.import.${key}`}>
-          {t('usage.board.sources.agentImport', { agent, status: usageSourceImportLabel(run) })}
-        </Text>
-      )) : null}
       {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
       {controller ? groupUsageSourceRows(listed).map(group => {
+        const groupTestID = `${props.testID}.agent.${group.agentId}`;
+        const renderImport = (testID: string) => near && group.latestImport
+          ? <Text style={[styles.note, text.detail]} testID={`${testID}.import`}>{usageSourceImportLabel(group.latestImport)}</Text>
+          : null;
         const renderListed = (row: UsageSourceListedRow, grouped?: UsageSourceGroupedRow) => {
-          const sourceProps = { ...rowProps(row.source), controller };
+          const rowIdentity = rowProps(row.source);
+          const sourceProps = { ...rowIdentity, controller, importLine: grouped ? null : renderImport(rowIdentity.testID) };
           const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
             ? (near ? <FoundSourceRow {...sourceProps} outside={outside} grouped={grouped} /> : null)
             : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
@@ -484,7 +473,7 @@ const MachineSources = React.memo(function MachineSources(
         };
         return group.rows.length === 1 ? renderListed(group.rows[0]!)
           : <UsageSourceAgentGroup key={group.agentId} agentId={group.agentId} agent={group.agent} rows={group.rows}
-            serverId={props.serverId} visible={near} renderRow={renderListed} testID={`${props.testID}.agent.${group.agentId}`} />;
+            serverId={props.serverId} visible={near} renderRow={renderListed} testID={groupTestID} importLine={renderImport(groupTestID)} />;
       }) : null}
       {controller && missing.length > 0 ? (
         <MissingSources sources={missing} controller={controller} machineName={props.machineName} serverId={props.serverId}
@@ -508,11 +497,17 @@ type UsageSourceGroupedRow = Readonly<{ statusSaid: boolean }>;
 
 /** One machine's roots per Agent, in the listed order (Agents by name). */
 function groupUsageSourceRows(rows: readonly UsageSourceListedRow[]) {
-  const groups = new Map<string, { agentId: string; agent: string; rows: UsageSourceListedRow[] }>();
+  const groups = new Map<string, { agentId: string; agent: string; rows: UsageSourceListedRow[]; latestImport?: UsageSourceImportV1 }>();
   for (const row of rows) {
     const agentId = usageSourceAgentKey(row.source);
-    const group = groups.get(agentId) ?? { agentId, agent: row.agent, rows: [] };
+    const group = groups.get(agentId) ?? { agentId, agent: row.agent, rows: [], latestImport: undefined };
     group.rows.push(row);
+    const run = row.source.latestImport;
+    const previous = group.latestImport;
+    if (run && (!previous || (run.status === 'reading' && previous.status !== 'reading')
+        || (run.startedAtMs > previous.startedAtMs && (run.status === 'reading' || previous.status !== 'reading')))) {
+      group.latestImport = run;
+    }
     groups.set(agentId, group);
   }
   return [...groups.values()];
@@ -538,6 +533,7 @@ function UsageSourceAgentGroup(props: Readonly<{
   rows: readonly UsageSourceListedRow[];
   serverId: string;
   visible: boolean;
+  importLine: React.ReactNode;
   renderRow: (row: UsageSourceListedRow, grouped: UsageSourceGroupedRow) => React.ReactNode;
   testID: string;
 }>) {
@@ -561,6 +557,7 @@ function UsageSourceAgentGroup(props: Readonly<{
         <View style={styles.sourceBody}>
           <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>
           <Text testID={`${props.testID}.summary`} style={[styles.sourceSubtitle, text.detail]} numberOfLines={2}>{summary}</Text>
+          {props.importLine}
         </View>
       </View>
       {actionable.map(row => props.renderRow(row, { statusSaid: false }))}
@@ -600,6 +597,7 @@ type SourceRowProps = Readonly<{
   controller: UsageSourcesController;
   machineName: string;
   outside?: React.ReactNode;
+  importLine?: React.ReactNode;
   homeDir?: string;
   serverId: string;
   testID: string;
@@ -695,6 +693,7 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
   return props.visible ? (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
+        {props.importLine}
         {inlineState ? null : shownState}
         {deletion ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
         {props.outside}
@@ -732,6 +731,7 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
   return (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
+        {props.importLine}
         {props.outside}
       </SourceIdentity>
       <View style={styles.controls}>

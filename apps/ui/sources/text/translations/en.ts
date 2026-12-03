@@ -21875,7 +21875,6 @@ const enUsage = {
       unsupported: "Not readable yet",
       unavailable: "Can't read this source right now",
       failed: "Couldn't read this source",
-      agentImport: ({ agent, status }: { agent: string; status: string }) => `${agent} · ${status}`,
       importReading: ({ count, sessions }: { count: string; sessions: number }) => `Reading history · ${count} ${plural({ count: sessions, singular: 'Session', plural: 'Sessions' })} so far`,
       importComplete: ({ count, sessions }: { count: string; sessions: number }) => `Imported ${count} ${plural({ count: sessions, singular: 'Session', plural: 'Sessions' })}`,
       importRange: ({ result, range }: { result: string; range: string }) => `${result} · ${range}`,
