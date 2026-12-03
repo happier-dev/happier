@@ -20,7 +20,7 @@ import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudience
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, inviteDiscussionParticipantInTx } from './accessService';
-import { markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
+import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { detachDiscussionFollowSourceInTx, attachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessionMessageReply';
@@ -157,9 +157,10 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
 async function publishChangedInTx(
     tx: Tx, discussionId: string, accessChanged = false,
     options?: Readonly<{ audienceAccountIds?: readonly string[]; skipPublicationAudienceRecheck?: boolean }>,
-): Promise<void> {
-    const cursors = await markDiscussionReadersChangedInTx({ tx, discussionId, accessChanged, ...options });
+): Promise<readonly string[]> {
+    const { audienceAccountIds, cursors } = await captureDiscussionReaderPublicationInTx({ tx, discussionId, accessChanged, ...options });
     scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
+    return audienceAccountIds;
 }
 
 type DiscussionCreationInput = Actor & Readonly<{
@@ -740,11 +741,10 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
             discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id } },
     })) throw new Error('Discussion publication lost its original reply custody');
-    await publishChangedInTx(tx, discussion.id, false, context.audienceAccountIds
-        ? { audienceAccountIds: context.audienceAccountIds, skipPublicationAudienceRecheck: true } : undefined);
+    const audienceAccountIds = await publishChangedInTx(tx, discussion.id);
     const admittedMessage = admitDiscussionStoredMessage(message, context.storageMode);
     if (!admittedMessage.ok) throw new Error(`Posted Discussion message projection failed: ${admittedMessage.error}`);
-    const actors = await projectDiscussionAccountActorsInTx(tx, [admittedMessage.value]);
+    const actors = await projectDiscussionAccountActorsInTx(tx, [admittedMessage.value], [], new Map([[discussion.id, audienceAccountIds]]));
     const [projectedMessage] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admittedMessage.value, input.actorAccountId,
         actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
     return discussionSuccess({ message: projectedMessage!, messageSeq: allocated.messageSeq });

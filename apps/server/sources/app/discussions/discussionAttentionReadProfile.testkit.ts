@@ -7,7 +7,7 @@ type Statement = { sql: string; rows: number; ms: number; plan?: unknown[][] };
 
 /** Observe real statement and transaction costs below Prisma's relation loader. */
 export function observeDiscussionAttentionSql() {
-    let capture: { statements: Statement[]; explain: Array<() => Promise<void>> } | undefined;
+    let capture: { statements: Statement[]; explain: Array<() => Promise<void>>; explainStatement?: (sql: string) => boolean } | undefined;
     const original = drivers.createPrismaDriverAdapter;
     const spy = vi.spyOn(drivers, 'createPrismaDriverAdapter').mockImplementation((provider, url, options) => {
         const driver = original(provider, url, options);
@@ -18,7 +18,8 @@ export function observeDiscussionAttentionSql() {
                     if (!capture) return owner.queryRaw(query);
                     const statement = { sql: query.sql, rows: 0, ms: 0 } as Statement;
                     capture.statements.push(statement);
-                    if (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1' && /^\s*(SELECT|WITH)\b/i.test(query.sql)) {
+                    if (capture.explainStatement?.(query.sql)
+                        || (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1' && /^\s*(SELECT|WITH)\b/i.test(query.sql))) {
                         const prefix = provider === 'sqlite' ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ';
                         capture.explain.push(async () => {
                             const plan = await connection.queryRaw({ ...query, sql: prefix + query.sql });
@@ -66,8 +67,8 @@ export function observeDiscussionAttentionSql() {
     });
     return {
         restore: () => spy.mockRestore(),
-        async measure<T>(run: () => Promise<T>) {
-            const observed = { statements: [] as Statement[], explain: [] as Array<() => Promise<void>> };
+        async measure<T>(run: () => Promise<T>, explainStatement?: (sql: string) => boolean) {
+            const observed = { statements: [] as Statement[], explain: [] as Array<() => Promise<void>>, explainStatement };
             capture = observed;
             const start = performance.now();
             let result: T;

@@ -5,21 +5,32 @@ import { afterTx, type Tx } from '@/storage/inTx';
 import { resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx } from './access';
 import { notifyDiscussionHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceService';
 
-/** First-class invalidation reaches the current resource audience after commit. */
-export async function markDiscussionReadersChangedInTx(input: Readonly<{
+type DiscussionReaderPublicationInput = Readonly<{
     tx: Tx; discussionId: string; additionalAccountIds?: readonly string[]; accessChanged?: boolean; messageSeq?: number; settingsChanged?: true;
     audienceAccountIds?: readonly string[];
     skipPublicationAudienceRecheck?: boolean;
-}>): Promise<AccountChangePublication[]> {
+}>;
+
+/** First-class invalidation reaches the current resource audience after commit. */
+export async function markDiscussionReadersChangedInTx(input: DiscussionReaderPublicationInput): Promise<AccountChangePublication[]> {
+    return (await captureDiscussionReaderPublicationInTx(input)).cursors;
+}
+
+/** Capture access evidence separately from recipients of the change notification. */
+export async function captureDiscussionReaderPublicationInTx(input: DiscussionReaderPublicationInput): Promise<Readonly<{
+    audienceAccountIds: readonly string[];
+    cursors: AccountChangePublication[];
+}>> {
     const audience = input.audienceAccountIds ?? await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
     const base = input.settingsChanged ? DISCUSSION_SETTINGS_CHANGE_HINT_V1 : DISCUSSION_CHANGE_HINT_V1;
     const hint: DiscussionChangeHintV1 = input.messageSeq === undefined ? base : {
         ...base,
         messageChanges: { latestSeq: input.messageSeq, previousResourceCursor: 0, previous: [] },
     };
-    return markDiscussionAudiencesChangedInTx(input.tx,
+    const cursors = await markDiscussionAudiencesChangedInTx(input.tx,
         new Map([[input.discussionId, [...audience, ...input.additionalAccountIds ?? []]]]), input.accessChanged, hint,
         input.skipPublicationAudienceRecheck ? { skipPublicationAudienceRecheck: true } : undefined);
+    return { audienceAccountIds: audience, cursors };
 }
 
 /** Revalidate the current audiences together at the terminal Account publication boundary. */

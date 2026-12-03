@@ -116,9 +116,9 @@ describe('Discussion mutation SQL cost contracts (Blueprint A / R2-BE-4)', () =>
             expect(plainNoMention.result).toMatchObject({ ok: true });
             // Zero post-insert DiscussionMessage re-read (only 1 localId idempotency lookup).
             expect(countTableSelects(plainNoMention.statements, 'DiscussionMessage')).toBe(1);
-            // Bounded Discussion reads (down from 9+ before Blueprint A).
-            expect(countTableSelects(plainNoMention.statements, 'Discussion')).toBeLessThanOrEqual(4);
-            expect(plainNoMention.statements.length).toBeLessThanOrEqual(36);
+            // Includes the terminal audience check and its relation reads.
+            expect(countTableSelects(plainNoMention.statements, 'Discussion')).toBeLessThanOrEqual(5);
+            expect(plainNoMention.statements.length).toBeLessThanOrEqual(39);
 
             const ownerBefore = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
             const memberBefore = await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { seq: true } });
@@ -150,9 +150,9 @@ describe('Discussion mutation SQL cost contracts (Blueprint A / R2-BE-4)', () =>
             const memberAfter = await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { seq: true } });
             expect(ownerAfter.seq - ownerBefore.seq).toBe(1);
             expect(memberAfter.seq - memberBefore.seq).toBe(1);
-            // Bounded Discussion reads (5 vs 10 before Blueprint A) and total SQL (42 vs 65).
-            expect(countTableSelects(plainPost.statements, 'Discussion')).toBeLessThanOrEqual(5);
-            expect(plainPost.statements.length).toBeLessThanOrEqual(45);
+            // Mention admission adds one Discussion read alongside the same terminal audience check.
+            expect(countTableSelects(plainPost.statements, 'Discussion')).toBeLessThanOrEqual(6);
+            expect(plainPost.statements.length).toBeLessThanOrEqual(48);
 
             const oneAddressed = await measure('post_1_addressed', () => postDiscussionMessage({
                 authentication,
@@ -206,7 +206,7 @@ describe('Discussion mutation SQL cost contracts (Blueprint A / R2-BE-4)', () =>
             const discussionSelects1 = countTableSelects(oneAddressed.statements, 'Discussion');
             const discussionSelects5 = countTableSelects(fiveAddressed.statements, 'Discussion');
             expect(discussionSelects5 - discussionSelects1).toBe(0);
-            expect(discussionSelects5).toBeLessThanOrEqual(4);
+            expect(discussionSelects5).toBeLessThanOrEqual(5);
         });
     });
 
