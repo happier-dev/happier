@@ -388,7 +388,13 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
         });
     });
 
-    it('settles private receipt content and activation atomically despite unrelated Account publication, and replays the exact signed settle', async () => {
+    it.each([
+        { concurrentPublication: false, retainedReceipts: 0 },
+        { concurrentPublication: true, retainedReceipts: 0 },
+        { concurrentPublication: true, retainedReceipts: 999 },
+    ])('settles and replays a shared receipt with $retainedReceipts retained receipts and concurrent publication=$concurrentPublication', async ({
+        concurrentPublication, retainedReceipts,
+    }) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, reader.id);
@@ -441,6 +447,19 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             .toMatchObject({ ok: true, artifact: { access: 'view' } });
 
         if (provider !== 'postgres') return;
+        if (retainedReceipts > 0) {
+            await db.machine.createMany({ data: Array.from({ length: 4 }, () => ({
+                id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID(),
+            })) });
+            await db.deploymentEnvironment.createMany({ data: Array.from({ length: 124 }, () => ({
+                projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id, ...content,
+            })) });
+            await db.deployment.createMany({ data: Array.from({ length: retainedReceipts }, () => ({
+                environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+                requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: owner.id, ...content,
+            })) });
+        }
         const settleBody: Omit<DeploymentTransitionInputV1, 'proof'> = { serverId, environmentId: environment.id,
             deploymentId: receipt.id, actionOperationId: receipt.actionOperationId, expectedRevision: 2,
             machineId: machine.id, installationId: machine.installationId!, kind: 'settle', state: 'succeeded',
@@ -456,31 +475,38 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
                     requestBodyDigest: computeDeploymentTransitionRequestDigestV1(input) } }, privateKey: keys.secretKey }) });
         const settle = signTransition(settleBody);
         const atPublication = (sql: string) => sql.includes('FROM "Account"') && sql.includes('FOR NO KEY UPDATE');
-        const beforeReceipt = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
-        const beforeArtifact = await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } });
-        const beforeLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
-        // Real peer commits at Prisma's SQL boundary; no domain logic is replaced.
-        await expect(withAccountPublicationBeforeTransactionSql(owner.id, atPublication,
-            () => inTx(tx => transitionDeploymentInTx(tx, owner.id, settle), { isolationLevel: 'Serializable' })))
-            .rejects.toMatchObject({ code: 'database_transaction_conflict_exhausted' });
-        expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).toEqual(beforeReceipt);
-        expect(await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } })).toEqual(beforeArtifact);
-        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).toEqual(beforeLink);
+        if (concurrentPublication) {
+            const beforeReceipt = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
+            const beforeArtifact = await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } });
+            const beforeLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
+            // Real peer commits at Prisma's SQL boundary; no domain logic is replaced.
+            await expect(withAccountPublicationBeforeTransactionSql(owner.id, atPublication,
+                () => inTx(tx => transitionDeploymentInTx(tx, owner.id, settle), { isolationLevel: 'Serializable' })))
+                .rejects.toMatchObject({ code: 'database_transaction_conflict_exhausted' });
+            expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).toEqual(beforeReceipt);
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } })).toEqual(beforeArtifact);
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).toEqual(beforeLink);
+        }
         await withAuthenticatedTestApp(registerDeploymentRoutes, async (app: Fastify) => {
             const request = () => app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${environment.id}/deployments/${receipt.id}/transitions`,
                 headers: { 'x-test-user-id': owner.id }, payload: settle });
             statements.length = 0;
-            const { result: response, advances } = await withAccountPublicationBeforeTransactionSql(owner.id, atPublication, request);
+            const { result: response, advances } = concurrentPublication
+                ? await withAccountPublicationBeforeTransactionSql(owner.id, atPublication, request)
+                : { result: await request(), advances: 0 };
+            const settlementStatements = statements.slice();
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ ok: true, state: 'succeeded', deploymentRevision: 3 });
-            expect(advances).toBe(1);
+            expect(advances).toBe(concurrentPublication ? 1 : 0);
             if (provider === 'postgres') {
                 const reads = receiptReadsAfterWrite();
                 expect(reads, reads.join('\n')).toHaveLength(0);
             }
             const publishedSeq = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
+            statements.length = 0;
             const repeated = await request();
+            const replayStatements = statements.slice();
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual(response.json());
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(publishedSeq);
@@ -497,6 +523,11 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
                 payload: signTransition({ ...settleBody, actionOperationId: randomUUID() }) });
             expect(differentOperation.statusCode, differentOperation.body).toBe(404);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(publishedSeq);
+            const artifactReads = settlementStatements.filter(sql => /^SELECT .* FROM (?:"[^"]+"\.)?"Artifact" /.test(sql));
+            console.info('SETTLEMENT_COST', { statements: settlementStatements.length, reads: settlementStatements.filter(sql => /^\s*(SELECT|WITH)\b/i.test(sql)).length,
+                replayStatements: replayStatements.length, artifactReads: artifactReads.length });
+            // The deployment owner and the Artifact writer share one publication admission.
+            expect(artifactReads.length).toBeLessThan(14);
         });
         expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
             .toMatchObject({ state: 'succeeded', revision: 3, contentBodyVersion: 3 });

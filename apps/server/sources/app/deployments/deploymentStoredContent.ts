@@ -3,9 +3,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
 import * as privacyKit from 'privacy-kit';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { deploymentArtifactReadFailureV1, type DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, resolveArtifactAudienceInTx,
-    resolveArtifactPublicationAdmissionIntent, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
-import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -240,14 +238,13 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
         || (input.expectedBodyVersion !== undefined && input.expectedBodyVersion !== reference.contentBodyVersion)) {
         return deploymentFailure('deployment_conflict');
     }
-    // Admit the Artifact, Source, and any other affected audiences before taking Account publication locks.
-    await acquireAccountChangePublicationLocksInTx(tx, [
-        ...await resolveArtifactAudienceInTx(tx, reference.contentArtifactId),
-        ...(knownSourceAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [custody.source])),
-        ...otherPublicationAccountIds,
-    ], { includeSingleAccount: true, intent: await resolveArtifactPublicationAdmissionIntent(tx) });
     const result = await updateArtifactTx(tx, {
         actorUserId: actorAccountId, artifactId: reference.contentArtifactId,
+        // The Artifact owner admits both its readers and the surrounding mutation's recipients.
+        additionalPublicationAccountIds: [
+            ...(knownSourceAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [custody.source])),
+            ...otherPublicationAccountIds,
+        ],
         expectedRevision: { headerVersion: reference.contentHeaderVersion, bodyVersion: reference.contentBodyVersion },
         // The admitted deployment row fixes the kind even when an opaque writer omits its query hint.
         expectedHeaderVersion: input.expectedHeaderVersion, kind: expectedStoredKind,

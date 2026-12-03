@@ -1351,6 +1351,7 @@ export async function updateArtifactTx(
         actorUserId: string;
         artifactId: string;
         mutationGuard?: ArtifactMutationTransactionGuard;
+        additionalPublicationAccountIds?: readonly string[];
         kind?: string;
         reviewMetadata?: ReviewMetadataWriteV1;
         expectedHeaderVersion?: number;
@@ -1373,7 +1374,7 @@ export async function updateArtifactTx(
     }
     const publication = await admitArtifactMutationInTx(tx, {
         actorAccountId: params.actorUserId, artifactId: params.artifactId,
-    }, params.mutationGuard);
+    }, params.mutationGuard, { additionalAccountIds: params.additionalPublicationAccountIds });
     if (!publication) return { ok: false, error: 'artifact_access_forbidden' };
     const access = await resolveArtifactAccessInTx(tx, {
         actorAccountId: params.actorUserId,
