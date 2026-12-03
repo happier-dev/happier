@@ -2354,7 +2354,8 @@
 @media (max-width: 760px) {
   .ed--sessions .srt__tabs {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    /* Each tab keeps its whole label and shares the spare width, so "Mermaid diagram" never runs past its pill. */
+    grid-template-columns: repeat(3, auto);
     width: 100%;
   }
   .ed--sessions .srt__tabs button {

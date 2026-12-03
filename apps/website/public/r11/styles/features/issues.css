@@ -749,3 +749,13 @@
   .ex > .ho__top > .ho__seg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ex > .ho__top > .ho__seg button { min-width: 0; height: auto; min-height: 34px; padding: 6px 4px; font-size: 12px; line-height: 1.2; white-space: normal; text-align: center; }
 }
+
+/* R19 FIX3 · #handoff: the primary Action and Ask sit in one reserve cell (data/issues.js, engines/reserve.js). Wider
+   screens lay them out exactly as before; on phones the cell keeps the height of its widest pair, so the window holds
+   still when Investigate with Claude and Ask need two rows at 360. */
+.ho .tr-acts__go, .ho .tr-acts__row { display: contents; }
+.ho .tr-acts__go > .ed-ghost { display: none; }
+@media (max-width: 720px) {
+  .ho .tr-acts__go { display: grid; flex: 1 1 100%; min-width: 0; }
+  .ho .tr-acts__go > .tr-acts__row, .ho .tr-acts__go > .ed-ghost { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+}

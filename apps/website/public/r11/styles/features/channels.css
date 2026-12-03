@@ -1769,3 +1769,15 @@ html.light .ed--channels .dg--stage .dg__map::before {
   .ed--channels .xt__stage { padding: 10px 9px 10px; }
   .ed--channels .xt__status { margin-top: 12px; }
 }
+
+/* R19 FIX3 · Phones: each spotlight is its title, its lede and one picture on about one screen.
+   #thread-router: the first thread and the Session it became show the idea; the second thread returns on wider screens.
+   #verified-email: the latest messages show a signed sender let through and a look-alike stopped; the mailbox's accepted
+   domain, proof and clean-up switches return on wider screens (the lede already names the clean-up).
+   #delivery-honesty: the delivery and saved-input recovery captures stay; the linked conversation's Pause capture returns
+   on wider screens. */
+@media (max-width: 720px) {
+  .ed--channels #thread-router .chr__threads > li:nth-child(n + 2),
+  .ed--channels #verified-email .che__log ~ .chr__label, .ed--channels #verified-email .che__rows,
+  .ed--channels #delivery-honesty .ed-channel-recovery > :nth-child(3) { display: none; }
+}

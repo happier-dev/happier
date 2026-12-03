@@ -178,9 +178,9 @@ const handoffHTML = () => `<div class="ho rp" data-ho data-entry="error" data-ag
             <h4 class="tr-title" data-ho-title></h4>
             <p class="tr-sub" data-ho-sub></p>
             <div class="tr-acts">
-              <div class="rp-menu tr-split"><button type="button" class="tr-split__go" data-ho-go><span data-ho-gol></span><small data-ho-gow></small></button><button type="button" class="tr-split__more" data-ho-more aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${HO_I.chev}</button>
+              <div class="tr-acts__go"><div class="tr-acts__row"><div class="rp-menu tr-split"><button type="button" class="tr-split__go" data-ho-go><span data-ho-gol></span><small data-ho-gow></small></button><button type="button" class="tr-split__more" data-ho-more aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${HO_I.chev}</button>
                 <div class="rp-pop tr-pop" role="menu" data-ho-pop hidden><p class="tr-pop__h">Actions on this <span data-ho-kind></span></p><div data-ho-acts></div><p class="tr-pop__no" data-ho-whynot></p><p class="tr-pop__h">Runs with</p><div class="tr-pop__agents">${Object.entries(AGENTS).map(([id, n]) => `<button type="button" role="menuitemradio" aria-checked="${id === 'claude'}" data-ho-agent="${id}">${dotMark(id, 14)}<span>${esc(n)}</span></button>`).join('')}</div></div></div>
-              <button type="button" class="rp-btn tr-ask" data-ho-ask>Ask</button>
+              <button type="button" class="rp-btn tr-ask" data-ho-ask>Ask</button></div></div>
               <em class="tr-why tr-why--lg" data-ho-why></em>
             </div>
             <nav class="tr-tabs" aria-label="Entry sections" data-ho-tabs></nav>
@@ -252,6 +252,11 @@ function mountHandoff(sec) {
   const draftHTML = (k, id) => `<div class="tr-comp__att">${attachChips(k)}</div><p>${esc(ENTRIES[k].prompts[id])}</p>`;
   // The composer keeps the height of its fullest draft (engines/reserve.js), so drafting never grows the window.
   reserveIn($('[data-ho-compbox]'), Object.keys(ENTRIES).flatMap((k) => Object.keys(ENTRIES[k].prompts || {}).map((id) => `<div class="tr-comp__in">${draftHTML(k, id)}</div>`)), 'div');
+  // On a narrow phone the primary Action and Ask wrap onto two rows for some entries; the row keeps the height of the
+  // widest pair the walkthrough plays (engines/reserve.js), so the window does not move as it changes entry. Picking
+  // another agent yourself can still change it, like any other choice you make.
+  reserveIn($('.tr-acts__go'), [...new Set(HO_ORDER.map((k) => ACTIONS[HO_META[k].primary].label))].map((label) =>
+    `<span class="rp-menu tr-split"><span class="tr-split__go"><span>${HO_I.spark}${esc(label)}</span><small>with ${esc(short(who()))}</small></span><span class="tr-split__more">${HO_I.chev}</span></span><span class="rp-btn tr-ask">Ask</span>`), 'div');
   const youMsg = (text) => `<div class="tr-you rp-in"><div class="tr-you__att">${attachChips()}</div><p>${esc(text)}</p></div>`;
   /** Tool calls stream in, each one finishing as the next starts, then the agent's answer lands under them. */
   const work = (steps, reply, doneState, after) => {

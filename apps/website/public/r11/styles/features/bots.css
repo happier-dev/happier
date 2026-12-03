@@ -483,3 +483,9 @@
 @media (max-width: 374px) {
   .ed--bots .bmr__main { min-height: 452px; }
 }
+
+/* R19 FIX3 · #wake-sim on phones: Scout's Machine and Agent take two short lines, so the subtitle stays clear of the
+   Error alert and Pull request labels beside the face. */
+@media (max-width: 720px) {
+  .ed--bots .bwk__name small { max-width: 8.5em; margin: 0 auto; text-wrap: balance; }
+}
