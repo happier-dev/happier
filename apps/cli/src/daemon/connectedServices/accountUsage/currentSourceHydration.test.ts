@@ -6,6 +6,7 @@ import {
   type QualifiedConnectedAccountProfileV4,
   type QualifiedConnectedServiceUsageSourceV4,
 } from '@happier-dev/protocol';
+import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
@@ -95,6 +96,53 @@ function createSnapshot(accountId = 'work') {
 }
 
 describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => {
+  it('hydrates a host service alongside a plugin service and diagnoses an unprojectable inventory record', async () => {
+    const hostService = HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1;
+    const hostAccount = { service: hostService, accountId: 'server-1' };
+    const workAccount = { service: qualifiedService, accountId: 'work' };
+    const invalidAccount = { service: qualifiedService, accountId: 'unsupported profile key' };
+    const snapshot = createSnapshot();
+    const store = createProviderAccountUsageStore();
+    const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+      accounts: [hostAccount, invalidAccount, workAccount],
+      api: {
+        listAccounts: async ({ service }) => ({
+          service,
+          accounts: service.pluginId === hostService.pluginId
+            ? [{ ...createProfile(hostAccount.accountId), ref: hostAccount }]
+            : [createProfile(invalidAccount.accountId), createProfile()],
+        }),
+        listGroups: async () => ({ groups: [] }),
+        resolveSource: async ({ source }) => source.ref.accountId === workAccount.accountId ? {
+          source,
+          recordId: snapshot.recordId,
+          providerAccountId: 'acct-work',
+          fetchedAt: snapshot.fetchedAtMs,
+          staleAfterMs: snapshot.staleAfterMs,
+        } : null,
+        readProviderAccountUsageRecord: async () => ({
+          content: { t: 'plain', v: snapshot },
+          metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' },
+          sources: [{ ref: workAccount, bindingKind: 'account' }],
+        }),
+        getAccountEncryptionMode: async () => 'plain',
+      },
+      credentials: { token: 'fixture', encryption: null },
+      store,
+      nowMs: 1_001,
+    });
+
+    const pluginSource = { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' } as const;
+    expect(result.sources).toEqual([
+      { serviceId: 'happier/mcp-sign-in', profileId: 'server-1', bindingKind: 'profile' },
+      pluginSource,
+    ]);
+    expect(result).toHaveProperty('skippedSources', [
+      { code: 'invalid_local_usage_source', source: { ref: invalidAccount, bindingKind: 'account' } },
+    ]);
+    expect(store.resolveBySource(pluginSource)?.recordId).toBe(snapshot.recordId);
+  });
+
   it('keeps a refused source listed without disabling healthy siblings and hydrates it after recovery', async () => {
     const snapshots = [createSnapshot('work'), createSnapshot('backup')];
     let ownershipRefused = false;

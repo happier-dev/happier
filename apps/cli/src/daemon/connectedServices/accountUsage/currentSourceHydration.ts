@@ -51,8 +51,14 @@ export class ConnectedServiceCurrentSourceHydrationConflictError extends Error {
   override readonly name = 'ConnectedServiceCurrentSourceHydrationConflictError';
 }
 
+type SkippedCurrentSource = Readonly<{
+  code: 'invalid_local_usage_source';
+  source: QualifiedConnectedServiceUsageSourceV4;
+}>;
+
 export type ConnectedServiceCurrentSourceHydrationResult = Readonly<{
   sources: ConnectedServiceUsageSourceV1[];
+  skippedSources: readonly SkippedCurrentSource[];
   hydration: Readonly<{
     hydratedRecordIds: ProviderAccountUsageRecordId[];
     dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[];
@@ -107,7 +113,7 @@ function buildCurrentSources(input: Readonly<{
     accounts: readonly QualifiedConnectedAccountProfileV4[];
   }>;
   groups: Readonly<{ groups: readonly QualifiedConnectedAccountGroupV4[] }>;
-}>): ProviderAccountUsageHydrationSource[] {
+}>): QualifiedConnectedServiceUsageSourceV4[] {
   const qualifiedService = QualifiedConnectedAccountServiceRefSchema.parse(
     input.qualifiedService,
   );
@@ -117,27 +123,16 @@ function buildCurrentSources(input: Readonly<{
   if (!sameQualifiedService(accountsService, qualifiedService)) {
     throw new Error('Qualified connected-account inventory returned a mismatched service');
   }
-  // Canonical current-shape local store identity: the qualified contribution key
-  // (schema ingress normalizes released legacy scalars to this same key).
-  const serviceId = buildQualifiedPluginContributionKey(qualifiedService);
-
-  const sources: ProviderAccountUsageHydrationSource[] = [];
+  const sources: QualifiedConnectedServiceUsageSourceV4[] = [];
   for (const rawAccount of input.accounts.accounts) {
     const account = createStoredReadSchema(QualifiedConnectedAccountProfileV4Schema).parse(rawAccount);
     if (!sameQualifiedService(account.ref.service, qualifiedService)) {
       throw new Error('Qualified connected-account profile inventory is inconsistent');
     }
-    sources.push({
-      localSource: ConnectedServiceUsageSourceV1Schema.parse({
-        serviceId,
-        profileId: account.ref.accountId,
-        bindingKind: 'profile',
-      }),
-      qualifiedSource: QualifiedConnectedServiceUsageSourceV4Schema.parse({
-        ref: account.ref,
-        bindingKind: 'account',
-      }),
-    });
+    sources.push(QualifiedConnectedServiceUsageSourceV4Schema.parse({
+      ref: account.ref,
+      bindingKind: 'account',
+    }));
   }
 
   for (const rawGroup of input.groups.groups) {
@@ -147,24 +142,15 @@ function buildCurrentSources(input: Readonly<{
     }
     for (const member of group.members) {
       if (!member.enabled) continue;
-      sources.push({
-        localSource: ConnectedServiceUsageSourceV1Schema.parse({
-          serviceId,
-          profileId: member.connectedAccountId,
-          bindingKind: 'group_member',
-          groupId: group.ref.groupId,
-          groupGeneration: group.generation,
-        }),
-        qualifiedSource: QualifiedConnectedServiceUsageSourceV4Schema.parse({
-          ref: {
-            service: qualifiedService,
-            accountId: member.connectedAccountId,
-          },
-          bindingKind: 'group_member',
-          groupId: group.ref.groupId,
-          groupGeneration: group.generation,
-        }),
-      });
+      sources.push(QualifiedConnectedServiceUsageSourceV4Schema.parse({
+        ref: {
+          service: qualifiedService,
+          accountId: member.connectedAccountId,
+        },
+        bindingKind: 'group_member',
+        groupId: group.ref.groupId,
+        groupGeneration: group.generation,
+      }));
     }
   }
   return sources;
@@ -177,7 +163,10 @@ function qualifiedAccountKey(ref: QualifiedConnectedAccountRef): string {
 async function listCurrentSources(input: Readonly<{
   accounts: readonly QualifiedConnectedAccountRef[];
   api: Pick<CurrentSourceApi, 'listAccounts' | 'listGroups'>;
-}>): Promise<ProviderAccountUsageHydrationSource[]> {
+}>): Promise<Readonly<{
+  sources: ProviderAccountUsageHydrationSource[];
+  skippedSources: SkippedCurrentSource[];
+}>> {
   const admittedAccounts = new Set(input.accounts.map(qualifiedAccountKey));
   const services = new Map(input.accounts.map(account => [
     buildQualifiedPluginContributionKey(account.service), account.service,
@@ -187,16 +176,30 @@ async function listCurrentSources(input: Readonly<{
       input.api.listAccounts({ service: qualifiedService }),
       input.api.listGroups({ service: qualifiedService }),
     ]);
-    // Only accounts the live quota path may read are hydrated (account-status consent).
-    return buildCurrentSources({
-      qualifiedService,
-      accounts,
-      groups,
-    }).filter(source => admittedAccounts.has(qualifiedAccountKey(source.qualifiedSource.ref)));
+    return buildCurrentSources({ qualifiedService, accounts, groups });
   }));
 
   const sourcesByLocalKey = new Map<string, ProviderAccountUsageHydrationSource>();
-  for (const source of inventories.flat()) {
+  const skippedSources: SkippedCurrentSource[] = [];
+  for (const qualifiedSource of inventories.flat()) {
+    // Only accounts the live quota path may read are hydrated (account-status consent).
+    if (!admittedAccounts.has(qualifiedAccountKey(qualifiedSource.ref))) continue;
+    const serviceId = buildQualifiedPluginContributionKey(qualifiedSource.ref.service);
+    const profileId = qualifiedSource.ref.accountId;
+    const local = ConnectedServiceUsageSourceV1Schema.safeParse(qualifiedSource.bindingKind === 'account'
+      ? { serviceId, profileId, bindingKind: 'profile' }
+      : {
+        serviceId,
+        profileId,
+        bindingKind: 'group_member',
+        groupId: qualifiedSource.groupId,
+        groupGeneration: qualifiedSource.groupGeneration,
+      });
+    if (!local.success) {
+      skippedSources.push({ code: 'invalid_local_usage_source', source: qualifiedSource });
+      continue;
+    }
+    const source = { localSource: local.data, qualifiedSource };
     const localKey = buildProviderAccountUsageCurrentSourceKey(source.localSource);
     const existing = sourcesByLocalKey.get(localKey);
     if (existing && !sourcePairsMatch(existing, source)) {
@@ -204,7 +207,7 @@ async function listCurrentSources(input: Readonly<{
     }
     sourcesByLocalKey.set(localKey, source);
   }
-  return [...sourcesByLocalKey.values()];
+  return { sources: [...sourcesByLocalKey.values()], skippedSources };
 }
 
 async function resolveSources(input: Readonly<{
@@ -284,7 +287,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
   resolveCurrentProviderAccountIdentityForSource?: ProviderAccountUsageCurrentSourceIdentityResolver;
 }>): Promise<ConnectedServiceCurrentSourceHydrationResult> {
   const accounts = [...input.accounts];
-  const sources = await listCurrentSources({ accounts, api: input.api });
+  const { sources } = await listCurrentSources({ accounts, api: input.api });
   const firstResolutions = await resolveSources({
     sources,
     resolve: async (params) => await input.api.resolveSource(params),
@@ -305,7 +308,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     resolveCurrentProviderAccountIdentityForSource: input.resolveCurrentProviderAccountIdentityForSource,
   });
   const currentSources = await listCurrentSources({ accounts, api: input.api });
-  if (!inventoriesMatch(sources, currentSources)) {
+  if (!inventoriesMatch(sources, currentSources.sources)) {
     throw new ConnectedServiceCurrentSourceHydrationConflictError(
       'Connected service provider-account usage inventory changed during hydration',
     );
@@ -341,6 +344,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
   }
   return {
     sources: sources.map((source) => source.localSource),
+    skippedSources: currentSources.skippedSources,
     hydration,
   };
 }

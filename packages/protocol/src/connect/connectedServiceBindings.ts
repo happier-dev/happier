@@ -1,16 +1,13 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import {
-    buildQualifiedPluginContributionKey,
-    parseQualifiedPluginContributionKey,
-} from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import {
     BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
     type BuiltInLegacyConnectedAccountOperation,
     type BuiltInLegacyConnectedServiceId,
 } from './generatedBuiltInLegacyConnectedAccountCompatibility.js';
-import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
+import { ConnectedAccountServiceIdentityV1Schema, QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 export const ConnectedServiceIdSchema = lazyZodSchema(() => z.enum([
@@ -51,13 +48,21 @@ export function isBuiltInLegacyConnectedAccountPeerOperationSupported(
 
 /** Exact qualified identity key for a current Connected Account service. */
 export const ConnectedAccountServiceKeySchema = lazyZodSchema(() => z
-    .string().check(z.refine((value) => parseQualifiedPluginContributionKey(value) !== null, 'Invalid qualified Connected Account service key')));
+    .string().check(z.refine((value) => {
+        const separator = value.indexOf('/');
+        if (separator <= 0) return false;
+        const service = ConnectedAccountServiceIdentityV1Schema.safeParse({
+            pluginId: value.slice(0, separator),
+            localId: value.slice(separator + 1),
+        });
+        return service.success && buildQualifiedPluginContributionKey(service.data) === value;
+    }, 'Invalid qualified Connected Account service key')));
 
 export type ConnectedAccountServiceKey = z.infer<typeof ConnectedAccountServiceKeySchema>;
 
 /**
  * Wire/persisted ingress for one Connected Account service key. Qualified
- * Plugin contribution keys pass through unchanged; released bundled scalar
+ * Connected Account keys pass through unchanged; released bundled scalar
  * service ids normalize through the sole legacy normalizer above (provenance
  * and removal condition are documented there). All other inputs — malformed,
  * non-canonical, or unknown scalar ids — are rejected with a typed issue.
@@ -258,7 +263,7 @@ export function readBuiltInLegacyConnectedAccountServiceKeyIngress(
     value: unknown,
 ): ConnectedAccountServiceKey | null {
     if (typeof value !== 'string') return null;
-    if (parseQualifiedPluginContributionKey(value)) return value;
+    if (ConnectedAccountServiceKeySchema.safeParse(value).success) return value;
     const compatibility = Reflect.get(
         BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
         value,
