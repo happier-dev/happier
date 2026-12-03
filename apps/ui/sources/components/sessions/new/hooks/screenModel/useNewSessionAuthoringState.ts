@@ -23,7 +23,7 @@ import type { SessionModelSelection} from '@happier-dev/protocol/providers/selec
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { AgentId } from '@/agents/catalog/catalog';
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { NewSessionPromptStore } from './newSessionPromptStore';
 import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -63,6 +63,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     spaceMembership?: NewSessionDraft['spaceMembership'];
     access?: SessionAuthoringDraft['access'];
     primaryTeamId?: SessionAuthoringDraft['primaryTeamId'];
+    projectContext?: SessionAuthoringDraft['projectContext'];
     teamCredentialBindings?: SessionAuthoringDraft['teamCredentialBindings'];
     initialTriggers?: SessionAuthoringDraft['initialTriggers'];
     getSessionName?: () => string;
@@ -106,6 +107,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     draftId?: string;
     launchUserAttemptId?: string | null;
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     authoringOrigin?: NewSessionDraft['authoringOrigin'];
 }>): Readonly<{
     authoringContext: ReturnType<typeof buildNewSessionAuthoringContext>;
@@ -176,6 +178,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         organizationPlacement: params.organizationPlacement,
         access: params.access,
         primaryTeamId: params.primaryTeamId,
+        projectContext: params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
         initialTriggers: params.initialTriggers,
         prompt: sessionPrompt,
@@ -323,6 +326,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
             backendNewSessionOptionStateByTargetKey: params.backendNewSessionOptionStateByTargetKey,
             composerAttachments: params.composerAttachments,
             placementCandidates: params.placementCandidates,
+            placementProjectQuery: params.placementProjectQuery,
             preferredPersistedAgentId: draftAgentId,
             updatedAt: Date.now(),
         });
@@ -352,6 +356,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.backendNewSessionOptionStateByTargetKey,
         params.composerAttachments,
         params.placementCandidates,
+        params.placementProjectQuery,
         params.managedMachineSelection,
         params.managedMachineAcquisition,
         params.modelSelectionForPersistence,

@@ -1,4 +1,4 @@
-import { agentDefaultPermissionStorage, agentEnabledStorage, agentExecutableSourceStorage,
+import { connectedServiceUsageReadsStorage, agentDefaultPermissionStorage, agentEnabledStorage, agentExecutableSourceStorage,
     agentIdleCompactionStorage, agentIdleCompactionMinContextTokensStorage, agentIdleCompactionCacheWindowOverrideMsStorage,
 } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { defineSettingsPage } from '@/components/settings/catalog/settingDeclarations';
@@ -17,6 +17,7 @@ export const AGENT_SETTINGS = defineSettingsPage({
             'idleCompaction.minContextTokens': { storage: agentIdleCompactionMinContextTokensStorage },
             'idleCompaction.cacheWindowOverrideMs': { storage: agentIdleCompactionCacheWindowOverrideMsStorage },
         } },
-        preferences: { settings: { enabled: { storage: agentEnabledStorage }, executableSource: { storage: agentExecutableSourceStorage } } },
+        preferences: { settings: { enabled: { storage: agentEnabledStorage }, executableSource: { storage: agentExecutableSourceStorage },
+            accountStatus: { storage: connectedServiceUsageReadsStorage } } },
     },
 });

@@ -120,6 +120,11 @@ export type ConnectedServiceAuthGroupSwitchState<
     activeBorrowedProfile?: boolean;
     lastSwitchReason?: string | null;
     lastSwitchAt?: number | null;
+    /**
+     * Set when the user explicitly selected the active member after its last limiter failure; its
+     * remembered limiter cooldowns are already dropped from `memberStatesByProfileId`.
+     */
+    userSelectedActiveProfile?: Readonly<{ profileId: string; overriddenRetryAtMs: number | null }>;
     incarnation?: string;
     generation: number;
     runtimeStateRevision?: number;

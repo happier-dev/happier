@@ -114,6 +114,7 @@ import { executeBoundedBackendRun } from './bounded/loop';
 import { ensureExecutionRun, type ExecutionRunEnsureResult } from './ensureExecutionRun';
 import { captureExecutionRunResumeMaterialization, type ExecutionRunResumeMaterializationAuthority } from './resumeBackendController';
 import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction } from './reviewNarrationAction';
+import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { finishExecutionRun } from './finishExecutionRun';
 import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
@@ -2173,6 +2174,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     if (!run) return null;
     return run.structuredMeta ?? null;
+  }
+
+  projectReviewFindings(run: ExecutionRunState): import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null {
+    return readEffectiveReviewFindings(run, this.runs);
   }
 
   getLatestToolResult(runId: string): unknown | null {

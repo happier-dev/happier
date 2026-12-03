@@ -7,12 +7,15 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { resolveManagedSessionDefaults, type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
 import type { ConnectedServicesServiceBinding } from './connectedServicesAgentOptionStateBindings';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 /** Resolve deliberate Account choices ahead of managed defaults, including saved native. */
 export function resolveAgentConnectedServicesDefaultBindings(
     input: Parameters<typeof resolveAgentConnectedAccountPurposeDefaults>[0] & Readonly<{
         managedSessionDefaults?: ManagedSessionDefaultsContext;
         agentTargetKey?: string;
+        /** Facets belong to the Agent already chosen by Session authoring. */
+        agentTarget?: AgentExecutionTargetV1;
         /** Each present binding is authored intent, including native. */
         explicitBindings?: Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>;
     }>,
@@ -44,7 +47,10 @@ export function resolveAgentConnectedServicesDefaultBindings(
             ...(input.managedSessionDefaults.memberDefaults ?? {}),
             connectedServicesByAgentTargetKey: { [input.agentTargetKey]: resolveAgentConnectedAccountPurposeDefaults({ ...input, onlySavedDefaults: true }) },
         },
-        explicitChoices: { connectedServicesByAgentTargetKey: { [input.agentTargetKey]: explicitChoices } },
+        explicitChoices: {
+            ...(input.agentTarget ? { defaultAgentTarget: input.agentTarget } : {}),
+            connectedServicesByAgentTargetKey: { [input.agentTargetKey]: explicitChoices },
+        },
     }).connectedServices;
     const decisionsByPurpose = new Map(decisions.flatMap(decision => decision.value
         ? [[qualifiedPurposeKey(decision.value.purpose), decision] as const] : []));

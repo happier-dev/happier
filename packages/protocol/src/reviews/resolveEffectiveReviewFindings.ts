@@ -1,6 +1,7 @@
 import type { ExecutionRunStructuredRunRef } from '../messages/structured/executionRunStructuredRunRef.js';
 import type { ReviewFollowUpV1 } from '../messages/structured/reviewFollowUpV1.js';
 import type { ReviewFinding } from './ReviewFinding.js';
+import type { ReviewQuestion } from './ReviewQuestion.js';
 
 export type ReviewFindingThreadEntry = Readonly<{
   threadId: string;
@@ -13,6 +14,7 @@ export type ReviewFindingThreadEntry = Readonly<{
 
 export type EffectiveReviewFindings = Readonly<{
   findings: readonly ReviewFinding[];
+  questions: readonly ReviewQuestion[];
   threadRefsByFindingId: Readonly<Record<string, readonly string[]>>;
   threadsByFindingId: Readonly<Record<string, readonly ReviewFindingThreadEntry[]>>;
   originalByFindingId: Readonly<Record<string, ReviewFinding>>;
@@ -22,9 +24,11 @@ export type EffectiveReviewFindings = Readonly<{
 export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   runRef: ExecutionRunStructuredRunRef;
   initialFindings: readonly ReviewFinding[];
+  initialQuestions?: readonly ReviewQuestion[];
   followUps: readonly ReviewFollowUpV1[];
 }>): EffectiveReviewFindings {
   const findingById = new Map<string, ReviewFinding>();
+  const questionById = new Map((params.initialQuestions ?? []).map(question => [question.id, question]));
   const threadRefsByFindingId = new Map<string, string[]>();
   const threadsByFindingId = new Map<string, ReviewFindingThreadEntry[]>();
   const originalByFindingId = new Map<string, ReviewFinding>();
@@ -34,6 +38,7 @@ export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   for (const followUp of params.followUps) {
     const parent = followUp.parentRunRef;
     if (parent.runId !== params.runRef.runId || parent.callId !== params.runRef.callId || parent.backendId !== params.runRef.backendId) continue;
+    for (const question of followUp.questions ?? []) questionById.set(question.id, question);
     const updatedById = new Map((followUp.updatedFindings ?? []).map((finding) => [finding.id, finding]));
     const askedIds = new Set([...(followUp.findingIds ?? []), ...updatedById.keys()]);
     for (const findingId of askedIds) {
@@ -61,6 +66,7 @@ export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   }
   return {
     findings: [...findingById.values()],
+    questions: [...questionById.values()],
     threadRefsByFindingId: Object.fromEntries(threadRefsByFindingId),
     threadsByFindingId: Object.fromEntries(threadsByFindingId),
     originalByFindingId: Object.fromEntries(originalByFindingId),

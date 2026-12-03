@@ -69,7 +69,7 @@ import { WindowsRemoteSessionLaunchModeSchema, type WindowsRemoteSessionLaunchMo
 import { readBackendTargetRefV2, writePersistedBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRuntimeDescriptorV1, type RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { PluginUiNewSessionActionDefaultV1Schema, type PluginUiNewSessionActionDefaultV1, PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionActionDefaultV1Schema, type PluginUiNewSessionActionDefaultV1, PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1, type PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import { getPersistenceStorage } from './persistenceStorage';
 import { loadLocalSettingsSnapshot } from './settingsPersistence';
@@ -211,6 +211,7 @@ export interface NewSessionDraft {
     targetServerId?: string | null;
     /** Unresolved placement choices seeded by a host, owned by this draft. */
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     /** A placement chosen in this draft, rather than carried over from authoring memory. */
     placementExplicit?: boolean;
     /** Explicit permission intent, including a deliberate Default selection. */

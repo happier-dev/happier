@@ -376,6 +376,8 @@ export async function requestSessionStop(params: Readonly<{
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   /** The Action host supplies its existing exact-Machine dispatch owner. */
   invokeMachineRpc?: typeof callMachineRpc;
+  /** Private physical owner for an admitted recovery already on the Session's Machine. */
+  localOwningMachineStop?: Readonly<{ machineId: string; stop: (sessionId: string) => Promise<StopSessionResult> }>;
   resolveAuthorizationHeaders?: Parameters<typeof recordSessionStopIntent>[0]['resolveAuthorizationHeaders'];
 }>): Promise<RequestSessionStopResult> {
   const actionId = params.externalAction?.effectActionId ?? 'session.stop';
@@ -456,6 +458,10 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
     const machineId = owningMachine.machineId;
+    const localStop = params.localOwningMachineStop;
+    if (localStop && (params.stopIntent !== 'lifecycle_control' || localStop.machineId !== machineId)) {
+      return { ok: false, code: 'unsupported' };
+    }
     const controlIntent = resolveSessionExplicitControlIntent({ rawSession,
       actionContext: params.actionContext ?? params.externalAction?.context,
     });
@@ -485,15 +491,17 @@ export async function requestSessionStop(params: Readonly<{
     });
     if (machineId) {
       phase = 'stop_owning_machine';
-      const physicalStopResult = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.owner_rpc', () => stopSessionOnOwningMachine({
-        credentials: params.credentials,
-        sessionId: resolved.sessionId,
-        machineId,
-        requestId: stopRequestId,
-        ...(params.invokeMachineRpc ? { invokeMachineRpc: params.invokeMachineRpc } : {}),
-        ...(signal ? { signal } : {}),
-        ...(params.externalAction ? { externalAction: params.externalAction } : {}),
-      }));
+      const physicalStopResult = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.owner_rpc', () => localStop
+        ? localStop.stop(resolved.sessionId)
+        : stopSessionOnOwningMachine({
+          credentials: params.credentials,
+          sessionId: resolved.sessionId,
+          machineId,
+          requestId: stopRequestId,
+          ...(params.invokeMachineRpc ? { invokeMachineRpc: params.invokeMachineRpc } : {}),
+          ...(signal ? { signal } : {}),
+          ...(params.externalAction ? { externalAction: params.externalAction } : {}),
+        }));
       if ('ok' in physicalStopResult) return { ...physicalStopResult, code: physicalStopResult.errorCode };
       if (physicalStopResult.status === 'command_result') {
         const result = physicalStopResult.result;

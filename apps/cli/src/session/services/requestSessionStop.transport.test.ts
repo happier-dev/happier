@@ -768,6 +768,21 @@ describe('requestSessionStop machine transport', () => {
     expect(vi.mocked(axios.patch)).not.toHaveBeenCalled();
   });
 
+  it('settles an admitted local lifecycle Stop without relaying an explicit daemon Stop', async () => {
+    boundary.mode = 'delete_stopped';
+    active = true;
+    const stop = vi.fn(async () => {
+      active = false;
+      return { status: 'stopped' as const };
+    });
+    await expect(requestSessionStop({ credentials, idOrPrefix: sessionId, stopIntent: 'lifecycle_control',
+      localOwningMachineStop: { machineId: 'owning-machine', stop },
+    })).resolves.toMatchObject({ ok: true, stopped: true });
+    expect(issuedMethods).toEqual([]);
+    expect(stop).toHaveBeenCalledWith(sessionId);
+    expect(readPersistedStop()).toBeNull();
+  });
+
   it.each(['explicit_stop', 'lifecycle_control'] as const)('classifies the session.stop front door before persisting its %s intent', async stopIntent => {
     boundary.mode = 'stopped';
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });

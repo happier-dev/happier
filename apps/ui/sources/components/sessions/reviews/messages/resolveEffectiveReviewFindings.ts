@@ -2,6 +2,7 @@ import { resolveEffectiveReviewFindingFollowUps, type EffectiveReviewFindings } 
 import { ReviewFollowUpV1Schema, type ReviewFollowUpV1 } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
 import type { ExecutionRunStructuredRunRef } from '@happier-dev/protocol/messages/structured/executionRunStructuredRunRef';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
+import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
@@ -12,6 +13,7 @@ export type { EffectiveReviewFindings, ReviewFindingThreadEntry } from '@happier
 export function resolveEffectiveReviewFindings(params: Readonly<{
     runRef: ExecutionRunStructuredRunRef;
     initialFindings: readonly ReviewFinding[];
+    initialQuestions?: readonly ReviewQuestion[];
     messages: readonly Message[];
 }>): EffectiveReviewFindings {
     const followUps: ReviewFollowUpV1[] = [];

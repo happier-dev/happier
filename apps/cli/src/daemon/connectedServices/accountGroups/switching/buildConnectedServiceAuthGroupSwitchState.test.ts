@@ -112,4 +112,64 @@ describe('buildConnectedServiceAuthGroupSwitchState', () => {
       providerResetsAtMs: 12_000,
     });
   });
+
+  describe('explicit user selection of the active member', () => {
+    // Logged incident (agy pool, 2026-11-28): a member remembered `quota_exhausted` from agy's
+    // "Resets in" message; the user upgraded its plan and switched the pool to it, and every later
+    // pre-turn decision still treated it as exhausted.
+    const failureObservedAtMs = 1_000;
+    const selectedAtMs = 5_000;
+    const rememberedRetryAtMs = 50_000;
+    const limiterState = {
+      quotaExhaustedUntilMs: rememberedRetryAtMs,
+      cooldownUntilMs: rememberedRetryAtMs,
+      lastFailureKind: 'usage_limit',
+      lastObservedAtMs: failureObservedAtMs,
+    };
+    function build(input: Readonly<{
+      lastSwitchReason: string;
+      activeState: ConnectedServiceAuthGroupV1['members'][number]['state'];
+    }>) {
+      const member = (profileId: string, priority: number, state: ConnectedServiceAuthGroupV1['members'][number]['state']) => ({
+        v: 1 as const, serviceId: 'openai-codex' as const, groupId: 'main', profileId, priority, enabled: true,
+        state, createdAt: priority, updatedAt: priority,
+      });
+      return buildConnectedServiceAuthGroupSwitchState({
+        group: {
+          v: 1, serviceId: 'openai-codex', groupId: 'main', displayName: null,
+          policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}),
+          activeProfileId: 'primary', generation: 2, runtimeStateRevision: 0,
+          state: { lastSwitchReason: input.lastSwitchReason, lastSwitchAt: selectedAtMs },
+          createdAt: 1, updatedAt: 2,
+          members: [member('primary', 1, input.activeState), member('backup', 2, limiterState)],
+        },
+        runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+        nowMs: 6_000,
+      });
+    }
+
+    it('overrides limiter cooldowns remembered before the selection and reports the override', () => {
+      const state = build({ lastSwitchReason: 'manual', activeState: limiterState });
+      const active = state.memberStatesByProfileId.get('primary');
+      expect(active?.quotaExhaustedUntilMs ?? null).toBeNull();
+      expect(active?.cooldownUntilMs ?? null).toBeNull();
+      expect(active?.lastFailureKind ?? null).toBeNull();
+      expect(state.userSelectedActiveProfile).toEqual({ profileId: 'primary', overriddenRetryAtMs: rememberedRetryAtMs });
+      expect(state.memberStatesByProfileId.get('backup')).toMatchObject({
+        quotaExhaustedUntilMs: rememberedRetryAtMs, lastFailureKind: 'usage_limit',
+      });
+    });
+
+    it('applies a limiter failure observed after the selection', () => {
+      const state = build({ lastSwitchReason: 'manual', activeState: { ...limiterState, lastObservedAtMs: selectedAtMs + 1 } });
+      expect(state.memberStatesByProfileId.get('primary')).toMatchObject({ quotaExhaustedUntilMs: rememberedRetryAtMs });
+      expect(state.userSelectedActiveProfile).toBeUndefined();
+    });
+
+    it('keeps remembered cooldowns after an automatic switch', () => {
+      const state = build({ lastSwitchReason: 'usage_limit', activeState: limiterState });
+      expect(state.memberStatesByProfileId.get('primary')).toMatchObject({ quotaExhaustedUntilMs: rememberedRetryAtMs });
+      expect(state.userSelectedActiveProfile).toBeUndefined();
+    });
+  });
 });

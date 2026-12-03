@@ -5618,7 +5618,7 @@ export function useSessionComposerController({
                 })),
         }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
             providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
-        const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.multiProviderPoolPinV1;
+        const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
             pinnedPool: activePoolPin && sessionAccountLifetime ? { pin: activePoolPin, lifetime: sessionAccountLifetime } : undefined,
             sessionConfiguration: session,

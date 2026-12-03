@@ -28,6 +28,7 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'placementExplicit'
     | 'permissionModeExplicit'
     | 'placementCandidates'
+    | 'placementProjectQuery'
     | 'teamCredentialBindings'
     | 'composerAttachmentSeeds'
     | 'authoringOrigin'
@@ -69,6 +70,7 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
             targetServerId: draft.targetServerId ?? null,
         }),
         ...(draft.placementCandidates === undefined ? {} : { placementCandidates: draft.placementCandidates }),
+        ...(draft.placementProjectQuery === undefined ? {} : { placementProjectQuery: draft.placementProjectQuery }),
         ...(draft.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: draft.teamCredentialBindings }),
         ...(draft.composerAttachmentSeeds === undefined ? {} : { composerAttachmentSeeds: draft.composerAttachmentSeeds }),
         ...(draft.actionDefault === undefined ? {} : {

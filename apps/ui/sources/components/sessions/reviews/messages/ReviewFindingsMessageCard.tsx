@@ -191,6 +191,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         const effective = resolveEffectiveReviewFindings({
             runRef: member.runRef,
             initialFindings: member.findings,
+            initialQuestions: member.questions,
             messages: sessionMessages,
         });
         const commentByFindingId = new Map<string, ReviewCommentV1>();
@@ -208,7 +209,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
             threadsByFindingId: effective.threadsByFindingId,
             threadRefsByFindingId: effective.threadRefsByFindingId,
             sessionId,
-            questions: member.questions,
+            questions: effective.questions,
             assumptions: member.assumptions,
             normalized: member,
             followUp: resolveReviewFollowUpAvailability(member.runRef),
