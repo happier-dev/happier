@@ -359,12 +359,11 @@ new readers. The projection may be removed only when UIs with these strict enums
 are no longer supported; readers of persisted additive projections remain needed
 while such Session metadata can still be encountered.
 
-The agent-manager terminal host (`agent_manager`) uses the same projection for
-`terminal.mode`: `plain` with `hostKind: 'agent_manager'`, plus an additive
-`agentManager` identity block (`sessionName`, `socketPath`, `terminalId`,
-`paneId`). It has no `requested` value yet, so `requestedHostKind` stays
-Herdr-only. Older UIs read these sessions as plain; no UI offers an attach
-command for them yet.
+The agent-manager terminal host (`agent_manager`) uses the same projection, which
+every released UI needs because none of them knows the value: `plain` with
+`hostKind: 'agent_manager'` and, independently, `requestedHostKind:
+'agent_manager'`, plus an additive `agentManager` identity block (`sessionName`,
+`socketPath`, `terminalId`, `paneId`). Older UIs read these sessions as plain.
 
 ### Terminal-host account settings (development)
 
@@ -384,6 +383,26 @@ do not gain Herdr controls. Current readers normalize the development-only neste
 `terminalHost` shape when the top-level map is absent; an explicit new-map clear
 cannot revive it. Remove this development reader once retained nested development
 settings are no longer encountered.
+
+Released stable `ui-web-v0.2.27` at `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
+parses `sessionTerminalHost` and `sessionTerminalHostByMachineId` with closed
+enums: one unknown value resets the whole field to its default, and its machine
+editor writes the reset map back, erasing other machines' Herdr and Zellij
+choices. The agent-manager host (`agent_manager`) is therefore a machine-only
+choice kept in the additive top-level `sessionExtendedTerminalHostByMachineId`,
+whose values are open strings that readers act on only when they know them.
+Choosing it writes `useTmux: false` and removes the machine's
+`sessionTerminalHostByMachineId` entry in the same patch; any other choice removes
+the machine's agent-manager entry. For a machine, released `useTmux: true` wins,
+then `sessionTerminalHostByMachineId`, then agent-manager, then the existing
+fallback. A released UI can replace agent-manager by choosing tmux, Herdr or
+Zellij for that machine, but its "none" and account-default choices leave the
+entry in effect for current UIs. Released UIs show the machine with no terminal
+host and start their own sessions plain. Synchronized session drafts never carry
+`agent_manager`, which released draft readers reject; new-session spawns read the
+host from these settings. The key can fold back into
+`sessionTerminalHostByMachineId` only when UIs with its closed enum are no longer
+supported.
 
 ### Same-machine session handoff (development)
 

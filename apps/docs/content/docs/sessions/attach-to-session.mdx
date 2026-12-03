@@ -40,6 +40,7 @@ What happens depends on how that session was started:
 
 - **tmux-backed session**: Happier reattaches you to the live tmux session
 - **zellij- or Herdr-hosted session**: Happier opens the existing pane that owns the session
+- **agent-manager-hosted session**: Happier opens the agent-manager terminal row that owns the session. From a shell that already runs inside agent-manager, it switches that view to the row instead of nesting one terminal in another
 - **Windows Terminal session**: Happier focuses the existing Windows Terminal host for that session
 - **Windows Console session**: Happier brings the existing console host to the foreground
 - **provider-native attach session**: Happier uses the provider’s own attach flow for that session
@@ -79,6 +80,10 @@ Requirements:
 
 The host keeps the interactive process available so Happier can reconnect later. Herdr requires a stable release, version `0.9.2` or newer.
 
+Development builds can also host sessions in agent-manager, version `0.50.0` or newer,
+except on native Windows. It is chosen per machine in machine details, not in the
+account-wide list below, and attaching to its rows also needs `tmux` on that machine.
+
 ### Windows interactive-host sessions
 
 On **Windows**, tmux is often not the right answer. Happier also supports Windows-specific remote session modes:
@@ -107,7 +112,7 @@ In the app:
 2. Open **Session**
 3. Choose **Terminal host for new sessions**: **None**, **tmux**, **zellij**, or **Herdr**
 
-New sessions with a real terminal surface start in the selected host. Server-backed Codex and OpenCode sessions open their local TUI against the same provider session. ACP and other headless runtimes stay headless. Machine details can override the account-wide choice.
+New sessions with a real terminal surface start in the selected host. Server-backed Codex and OpenCode sessions open their local TUI against the same provider session. ACP and other headless runtimes stay headless. Machine details can override the account-wide choice, and in development builds that is also where you choose agent-manager for a machine.
 
 For Happier CLI 0.2.16 and later, a server-backed Codex or OpenCode terminal is an optional
 local client. Closing that managed terminal leaves the session available in Happier;
