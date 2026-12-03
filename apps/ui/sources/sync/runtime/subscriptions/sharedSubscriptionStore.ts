@@ -34,12 +34,14 @@ export type SharedSubscriptionRefreshParams<TInput, TState, TSnapshotClient> = R
  * answer. Both re-arm with the same cursor; the daemon window or transport deadline owns the
  * cadence, without a client timer. `unavailable` retires the watch until a user refresh, fresh
  * publication, foreground invalidation or a subscribed transport recovery restarts it.
+ * `closed` also retires, and leaves the last admitted state available.
  */
 export type SharedSubscriptionWatchOutcome<TSnapshot> =
     | Readonly<{ status: 'changed'; snapshot: TSnapshot }>
     | Readonly<{ status: 'idle' }>
     | Readonly<{ status: 'retry' }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable' }>
+    | Readonly<{ status: 'closed' }>;
 
 /**
  * Async transport preparation may finish after the watch client returns its reply promise.
@@ -307,10 +309,10 @@ export function createSharedSubscriptionStore<
     // The push half shares one value-watch series per subscribed entry. Answers re-arm
     // that series within its optional observation lifetime, without a renewal timer.
     // An unavailable watch retires until invalidation, publication or transport recovery.
-    const retireWatch = (entry: Entry): void => {
+    const retireWatch = (entry: Entry, failed = true): void => {
         entry.watchRetired = !entry.watchRecoveryRequested;
         if (entry.watchRetired) stopWatch(entry);
-        if (entry.watchRetired && config.failWatch) setState(entry, config.failWatch(entry.state, entry.input));
+        if (failed && entry.watchRetired && config.failWatch) setState(entry, config.failWatch(entry.state, entry.input));
     };
     const runObservation = (entry: Entry): void => {
         if (!entry.watching || !config.observeWatch || entry.observationAbortController
@@ -366,8 +368,8 @@ export function createSharedSubscriptionStore<
                 if (abortController?.signal.aborted || entry.refCount <= 0) {
                     return;
                 }
-                if (outcome.status === 'unavailable') {
-                    retireWatch(entry);
+                if (outcome.status === 'unavailable' || outcome.status === 'closed') {
+                    retireWatch(entry, outcome.status === 'unavailable');
                 }
                 if (outcome.status === 'changed') {
                     const previous = entry.state;

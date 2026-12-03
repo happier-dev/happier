@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,9 +49,15 @@ describe('createLocalServiceInventoryRoutes', () => {
         let reads = 0;
         let worktreePorts: LocalServiceLauncherSnapshotV1['worktreePorts'];
         let changeDuringRead = false;
+        const targets: LocalServiceLauncherSnapshotV1['targets'] = [{
+            id: 'dev', machineId: 'machine-a', source: 'managed_service', title: 'Dev',
+            subtitle: ' /project ', confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'],
+            terminalView: { kind: 'terminal_view', machineId: 'machine-a', cwd: '/project',
+                terminalId: 'dev', terminalKey: 'dev', sessionId: undefined },
+        }];
         const readSnapshot = async () => {
             reads++;
-            const snapshot = { v: 1 as const, machineId: 'machine-a', updatedAt: reads, targets: [], ...(worktreePorts ? { worktreePorts } : {}) };
+            const snapshot = { v: 1 as const, machineId: 'machine-a', updatedAt: reads, targets, ...(worktreePorts ? { worktreePorts } : {}) };
             if (changeDuringRead) {
                 changeDuringRead = false;
                 worktreePorts = { rootPath: '/workspace', result: { kind: 'ready', assignment: { ports: [5173], listenerPorts: {} } } };
@@ -59,7 +65,10 @@ describe('createLocalServiceInventoryRoutes', () => {
             }
             return snapshot;
         };
-        const pending = routes.watchLauncherSnapshot({ targets: [], readSnapshot, signal: abort.signal });
+        const held = LocalServiceLauncherSnapshotV1Schema.parse(JSON.parse(JSON.stringify({
+            v: 1, machineId: 'machine-a', updatedAt: 0, targets,
+        })));
+        const pending = routes.watchLauncherSnapshot({ targets: held.targets, readSnapshot, signal: abort.signal });
         try {
             await vi.waitFor(() => expect(routes.watcherCount()).toBe(1));
             expect(reads).toBe(1);

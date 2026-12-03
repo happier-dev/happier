@@ -1,6 +1,6 @@
 import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
-import type { LocalServiceLauncherScopeV1, LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
-import { isDeepStrictEqual } from 'node:util';
+import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
 import { logger } from '@/ui/logger';
@@ -125,13 +125,17 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
             let dirty = false;
             const changed = () => { dirty = true; wakePorts?.(); };
             const releaseInventory = input.registry.subscribe(changed);
-            const unchanged = (snapshot: LocalServiceLauncherSnapshotV1) => isDeepStrictEqual(snapshot.targets, request.targets)
-                && isDeepStrictEqual(snapshot.worktreePorts, request.worktreePorts);
+            const wireComparison = { omitUndefinedObjectMembers: true } as const;
             try {
                 while (!request.signal?.aborted) {
                     dirty = false;
-                    const snapshot = await request.readSnapshot();
-                    if (!unchanged(snapshot)) return { changed: true, snapshot };
+                    // The held projection has crossed schema parsing and JSON transport.
+                    // Compare the same facts the client can actually receive and echo.
+                    const snapshot = LocalServiceLauncherSnapshotV1Schema.parse(await request.readSnapshot());
+                    if (!sameStrictJsonValue(snapshot.targets, request.targets, wireComparison)
+                        || !sameStrictJsonValue(snapshot.worktreePorts, request.worktreePorts, wireComparison)) {
+                        return { changed: true, snapshot };
+                    }
                     // The admitted projection supplies the root, never the caller's echoed baseline.
                     // No opted-in selected root means no assignment-owner subscription or work.
                     if (!releasePorts && snapshot.worktreePorts) {

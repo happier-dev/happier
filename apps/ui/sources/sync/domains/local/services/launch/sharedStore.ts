@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import {
@@ -157,11 +158,10 @@ const store = createSharedSubscriptionStore<
         return (current: LocalServiceLauncherState) => {
             if (!result.ok) return readLocalServiceLauncherSnapshotTime(current) !== receivedAt
                 ? current : failRefresh(current, normalized, result.reasonCode ?? result.reason);
-            const previousTime = readLocalServiceLauncherSnapshotTime(current);
             const next = applyLocalServiceLauncherSnapshot(current, result.snapshot);
             // Browser demand may outlive the launcher's scoped watch. Its first
             // fresh read closes that gap before parking at the new cursor.
-            if (readLocalServiceLauncherSnapshotTime(next) !== previousTime) invalidateLocalServicePreviewStore(input);
+            if (next.targetsById !== current.targetsById) invalidateLocalServicePreviewStore(input);
             return next;
         };
     },
@@ -177,11 +177,19 @@ const store = createSharedSubscriptionStore<
     // Preview membership must follow the same daemon change without a manual Reload.
     onWatchSnapshot: input => invalidateLocalServicePreviewStore(input),
     watch: async ({ input, state, watchClient, signal }) => {
+        const targets = [...selectLocalServiceLaunchTargets(state)];
         const result = await watchClient({ ...normalizeInput(input),
-            projection: input.projection ?? undefined, targets: [...selectLocalServiceLaunchTargets(state)],
+            projection: input.projection ?? undefined, targets,
             ...(state.worktreePorts ? { worktreePorts: state.worktreePorts } : {}), signal });
         if (!result.ok) return { status: 'unavailable' };
-        return result.changed ? { status: 'changed', snapshot: result.snapshot } : { status: 'idle' };
+        const wireComparison = { omitUndefinedObjectMembers: true } as const;
+        if (!result.changed || (sameStrictJsonValue(targets, result.snapshot.targets, wireComparison)
+            && sameStrictJsonValue(state.worktreePorts, result.snapshot.worktreePorts, wireComparison))) {
+            // A parked projection has no no-change completion to renew. A reconnect
+            // or explicit invalidation can reestablish demand on an older daemon.
+            return { status: 'closed' };
+        }
+        return { status: 'changed', snapshot: result.snapshot };
     },
     // A scoped mutation can change every demanded projection on this Machine.
     // Scope decides whether its snapshot covers a consumer, not whether that

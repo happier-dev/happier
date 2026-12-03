@@ -20,6 +20,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 import { createLocalServiceInventoryRegistry } from '../../../../../../../cli/src/daemon/local/services/inventory/registry';
 import { createWorktreePortsOwner } from '../../../../../../../cli/src/workspaces/execution/worktreePorts';
+import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '../../../../../../../cli/src/daemon/local/services/preview/registry';
+import { createLocalServicePreviewRoutes } from '../../../../../../../cli/src/daemon/local/services/preview/routes';
+import { getLocalServicePreviewState, resetLocalServicePreviewStoreForTests, subscribeLocalServicePreviewStore } from '../preview/sharedStore';
 import { createLocalServiceInventoryRoutes } from '../../../../../../../cli/src/daemon/local/services/inventory/routes';
 import { getLocalServiceInventoryState, resetLocalServiceInventoryStoreForTests, subscribeLocalServiceInventoryStore } from '../inventory/sharedStore';
 import { getLocalServiceLauncherState, resetLocalServiceLauncherStoreForTests, subscribeLocalServiceLauncherStore } from './sharedStore';
@@ -32,7 +35,87 @@ beforeEach(() => {
 afterEach(() => {
     resetLocalServiceLauncherStoreForTests();
     resetLocalServiceInventoryStoreForTests();
+    resetLocalServicePreviewStoreForTests();
     vi.useRealTimers();
+});
+
+it.each(['current', 'legacy-echo', 'unchanged'] as const)('keeps an idle running Project with Preview quiet on the %s wire', async mode => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const key = { machineId: 'machine-a', serverId: 'server-a', workspaceRoot: '/project' };
+    const registry = createLocalServiceInventoryRegistry();
+    registry.replaceSnapshot({ v: 1, machineId: key.machineId, generatedAt: 1_000,
+        refreshState: 'idle', entries: [], diagnostics: [] });
+    const routes = createLocalServiceInventoryRoutes({ registry });
+    const previews = createLocalServicePreviewRegistry(() => registry.invalidate());
+    const previewRoutes = createLocalServicePreviewRoutes({ machineId: key.machineId, registry: previews });
+    const resource = registerLocalServicePreview(previews, {
+        previewId: 'preview-a', machineId: key.machineId, owner: { kind: 'session', id: 'session-a' },
+        sessionId: 'session-a', target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
+        initialPath: { pathname: '/', search: '' }, originMode: 'host',
+        display: { title: 'Dev', addressLabel: '127.0.0.1:5173' },
+    });
+    if (!resource.ok) throw new Error('Expected registered private Preview');
+    let running = true;
+    const readSnapshot = async (): Promise<LocalServiceLauncherSnapshotV1> => ({
+        v: 1, machineId: key.machineId, updatedAt: Date.now(),
+        targets: running ? [{
+            id: 'dev', source: 'managed_service', machineId: key.machineId, title: 'Dev',
+            sourceClass: { kind: 'managed_service', managedServiceId: 'dev' },
+            confidence: 'high', state: 'available', serviceState: 'running',
+            subtitle: ' /project ', endpointUrl: 'http://127.0.0.1:5173',
+            terminalView: { kind: 'terminal_view', machineId: key.machineId, cwd: '/project',
+                terminalId: 'dev', terminalKey: 'dev', sessionId: undefined },
+            browserTarget: resource.resource.browserTarget, actions: ['manage', 'open_preview'],
+        }] : [],
+    });
+    const throughWire = (reply: object): unknown => JSON.parse(JSON.stringify(reply));
+    let watches = 0;
+    let previewReads = 0;
+    let releasePreview: (() => void) | undefined;
+    rpc.machine.mockImplementation(async (request: { method: string; payload: DaemonLocalServiceInventoryWatchRequestV1; signal: AbortSignal }) => {
+        if (request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT) {
+            previewReads++;
+            return throughWire({ protocolVersion: 1, snapshot: await previewRoutes.getSnapshot() });
+        }
+        if (request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
+            return throughWire({ protocolVersion: 1, snapshot: LocalServiceLauncherSnapshotV1Schema.parse(await readSnapshot()) });
+        }
+        const projection = request.payload.launcherProjection;
+        if (!projection) throw new Error('Expected qualified Project watch');
+        watches++;
+        // Bound broken implementations so the regression fails with counts instead of starving the runner.
+        if (watches > 8) return new Promise(resolve => request.signal.addEventListener('abort', () => resolve({ protocolVersion: 1, changed: false }), { once: true }));
+        if (mode === 'legacy-echo') return throughWire({ protocolVersion: 1, changed: true, snapshot: LocalServiceLauncherSnapshotV1Schema.parse(await readSnapshot()) });
+        if (mode === 'unchanged') return { protocolVersion: 1, changed: false };
+        const result = await routes.watchLauncherSnapshot({ ...projection, readSnapshot, signal: request.signal });
+        return throughWire(result.changed ? { protocolVersion: 1, changed: true, snapshot: LocalServiceLauncherSnapshotV1Schema.parse(result.snapshot) }
+            : { protocolVersion: 1, changed: false });
+    });
+    const subscribe = (listener: () => void) => subscribeLocalServiceLauncherStore(key, listener);
+    const getSnapshot = () => getLocalServiceLauncherState(key);
+    const page = await renderHook(() => React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot));
+    try {
+        expect(page.getCurrent().targetsById.get('dev')?.serviceState).toBe('running');
+        releasePreview = subscribeLocalServicePreviewStore(key, () => {});
+        await flushHookEffects();
+        expect(getLocalServicePreviewState(key).generatedAt).not.toBeNull();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(65_000);
+            registry.invalidate();
+            await flushHookEffects();
+        });
+        expect({ watches, previewReads }).toEqual({ watches: 1, previewReads: 1 });
+        if (mode === 'current') {
+            expect(routes.watcherCount()).toBe(1);
+            await act(async () => {
+                running = false;
+                registry.invalidate();
+                await flushHookEffects();
+            });
+            expect(page.getCurrent().targetIds).toEqual([]);
+            expect({ watches, previewReads }).toEqual({ watches: 2, previewReads: 2 });
+        }
+    } finally { releasePreview?.(); await page.unmount(); }
 });
 
 it('pushes a port-only launcher change through the existing qualified watch and store', async () => {
