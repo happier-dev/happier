@@ -24,6 +24,7 @@ import {
   type AgentSessionRuntime,
   type AgentSessionSkillDelivery,
   type AgentSessionMcpToolPolicy,
+  type AgentSessionOpenRequest,
   type AgentSessionTerminalComposerClearOutcome,
   type AgentSessionProviderBinding,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -48,7 +49,9 @@ import {
   buildClaudeHookPluginHooks,
   buildClaudeHookPluginManifest,
 } from '../../../hooks/settings.js';
-import { buildDefaultPermissionHookResponse } from '../../../hooks/protocol.js';
+import {
+  buildDefaultPermissionHookResponse, buildPreToolUseAskResponse, readPermissionHookEventName, type PermissionHookData,
+} from '../../../hooks/protocol.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import { createClaudeStatuslineApplier, type ClaudeStatuslineRuntimeTruth } from '../../../statusline/apply.js';
 import {
@@ -67,6 +70,8 @@ import { parseClaudeStatuslinePayload } from '../../../statusline/payload.js';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import type { ClaudeRuntimeAccountUsageService } from '../../accountUsage.js';
 import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
+import { CLAUDE_NATIVE_EDIT_TOOLS } from '../../../permissions/permissionChoices.js';
+import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import {
   containsDefinitiveClaudeOAuthRevocationEvidence,
@@ -413,6 +418,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   initialEffort?: string | null;
   initialUltracode?: boolean;
   permissionMode: string | null;
+  machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
   workspaceWrites?: 'allow' | 'deny';
@@ -750,6 +756,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
 ): ClaudeUnifiedTerminalNativeRuntime {
   const runtimeAuthIdentity = createClaudeRuntimeAuthIdentity({launchEnv: params.launchEnv, nativeHome: params.ctx.agentRuntime.nativeHome, logger: params.ctx.logger});
   const state = createClaudeUnifiedTerminalRuntimeState();
+  const machineAllowedModes = params.machineAllowedPermissionIntents;
+  const disableAuto = machineAllowedModes !== undefined && !machineAllowedModes.includes('safe-yolo');
   const handlers = new Set<(message: ClaudeProviderEvent) => void>();
   const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
   const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
@@ -2017,11 +2025,17 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // Ultracode and the statusline forwarder ride ONE --settings overlay (Claude Code keeps
     // only the FIRST --settings). The overlay value is secret-free: the forwarder reads the
     // hook secret from its 0600 secret file, never from the command line.
+    const allowed = machineAllowedModes;
+    const disableBypass = allowed !== undefined && !allowed.includes('yolo');
     const settingsOverlay: Record<string, unknown> = {
       ...(launchUltracode && isClaudeUltracodeSupportedModelId(launchModelId, currentProviderModel)
         ? { ultracode: true }
         : {}),
       ...(statuslineOverlaySettings ? { statusLine: statuslineOverlaySettings } : {}),
+      ...(disableBypass || disableAuto ? { permissions: {
+        ...(disableBypass ? { disableBypassPermissionsMode: 'disable' } : {}),
+        ...(disableAuto ? { disableAutoMode: 'disable' } : {}),
+      } } : {}),
     };
     const sessionName = createClaudeUnifiedTerminalSessionName(params.happierSessionId);
     let handle: TerminalHostHandle;
@@ -2047,9 +2061,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }),
           // Merely enabling bypass in Claude's mode cycle triggers its native warning
           // and relaxes interactive plan enforcement. Require an explicit bypass choice.
-          ...(mapToClaudePermissionMode(launchPermissionMode) === 'bypassPermissions'
+          ...(!disableBypass && mapToClaudePermissionMode(launchPermissionMode) === 'bypassPermissions'
             ? [CLAUDE_TERMINAL_YOLO_ALLOW_FLAG] : []),
-          ...buildClaudePermissionModeArgs(launchPermissionMode),
+          ...buildClaudePermissionModeArgs(launchPermissionMode, { explicitDefault: allowed !== undefined }),
         ],
         interactionKind: 'interactive_terminal',
         skillOverrides: Object.fromEntries((params.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
@@ -2097,7 +2111,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
   async function ensureSessionHookPluginDir(): Promise<string | null> {
     if (hookPluginDir) return hookPluginDir;
     const permissionHookTimeoutSeconds = resolveClaudePermissionHookTimeoutSeconds({ env: params.launchEnv });
+    const askBeforeNativeEdits = disableAuto && params.unlistedTools !== 'deny';
     if (!sessionHookServer) {
+      let ceilingNoticeTurnId: string | null | undefined;
+      const isProtectedEdit = (data: PermissionHookData) => askBeforeNativeEdits
+        && readPermissionHookEventName(data) === 'PreToolUse'
+        && CLAUDE_NATIVE_EDIT_TOOLS.includes(data.tool_name ?? data.toolName ?? '');
+      const askForUnverifiedEdit = () => buildPreToolUseAskResponse('Happier could not check the Machine permission ceiling.');
       const handlePermissionHook = createClaudePermissionHookHandler(params.ctx, {
         unifiedTerminalActive: true,
         responseLocations: params.responseLocations ?? resolveClaudeUnifiedTerminalResponseLocations({}),
@@ -2338,6 +2358,20 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
         },
         onPermissionHook: async (data, options) => {
+          if (isProtectedEdit(data)) {
+            // Ask sends this occurrence through Claude's normal PermissionRequest hook,
+            // which already routes the answer to the configured response location.
+            const reportedMode = readNonEmptyString(data.permission_mode) ?? readNonEmptyString(data.permissionMode);
+            if (!reportedMode) return askForUnverifiedEdit();
+            if (reportedMode !== CLAUDE_NATIVE_PERMISSION_MODES.acceptEdits) {
+              return buildDefaultPermissionHookResponse(data);
+            }
+            const turnId = state.activeTurnId ?? readNonEmptyString(data.prompt_id);
+            const reason = ceilingNoticeTurnId === turnId ? undefined
+              : 'This Machine’s permission ceiling requires approval for edits (permission_exceeds_ceiling).';
+            ceilingNoticeTurnId = turnId;
+            return buildPreToolUseAskResponse(reason);
+          }
           if (data.hook_event_name !== 'UserPromptSubmit') return await handlePermissionHook(data, options);
           try {
             await onSessionHook(readNonEmptyString(data.session_id) ?? '', data);
@@ -2355,7 +2389,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
             return { continue: false, stopReason: 'Happier could not publish the accepted Turn.' };
           }
         },
-        defaultPermissionHookResponse: data => buildDefaultPermissionHookResponse(data, params.unlistedTools),
+        defaultPermissionHookResponse: data => isProtectedEdit(data)
+          ? askForUnverifiedEdit() : buildDefaultPermissionHookResponse(data, params.unlistedTools),
         // Host response ceiling aligned with the installed Claude permission-hook `timeout`
         // (effectively-unlimited 7d, env-overridable via the shared resolver). The ceiling is
         // FINITE and >= the installed hook timeout, so a late answer that arrives after Claude
@@ -2399,6 +2434,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       enableLocalPermissionBridge: true,
       awaitTurnPublication: params.ctx.agentRuntime.awaitTurnPublication !== undefined,
       observeNativeToolPrompts: true,
+      askBeforeNativeEdits,
       unlistedTools: params.unlistedTools,
       ...(sessionHookServer.sessionHookSecretFile ? { sessionHookSecretFile: sessionHookServer.sessionHookSecretFile } : {}),
       ...(sessionHookServer.permissionHookSecretFile ? { permissionHookSecretFile: sessionHookServer.permissionHookSecretFile } : {}),

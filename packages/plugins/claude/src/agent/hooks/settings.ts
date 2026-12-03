@@ -1,6 +1,7 @@
 import { buildShellCommand } from '@happier-dev/plugin-sdk/agents/runtime';
 import { listHappierToolAutoApprovedNameSpellingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { CLAUDE_NATIVE_EDIT_TOOLS } from '../permissions/permissionChoices.js';
 import { resolveClaudePermissionHookTimeoutSeconds } from './permissionHookTimeout.js';
 
 export type ClaudeSessionHookEventName =
@@ -66,6 +67,8 @@ export type BuildClaudeHookPluginHooksParams = Readonly<{
     awaitTurnPublication?: boolean;
     /** Observe exact native tool-use identities through the authenticated session endpoint. */
     observeNativeToolPrompts?: boolean;
+    /** A Machine ceiling requires confirmation before Claude can auto-accept an edit. */
+    askBeforeNativeEdits?: boolean;
     unlistedTools?: 'ask' | 'deny';
     permissionHookSecretFile?: string;
     /**
@@ -183,6 +186,21 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
             matcher: params.unlistedTools === 'deny' ? '*' : 'AskUserQuestion',
             timeout: permissionHookTimeoutSeconds,
         })];
+        if (params.askBeforeNativeEdits === true && params.unlistedTools !== 'deny') {
+            hooks.PreToolUse = [...hooks.PreToolUse, buildCommandHook({
+                command: buildForwarderCommand({
+                    platform: params.platform,
+                    nodeExecutable: params.nodeExecutable,
+                    scriptPath: params.permissionForwarderScript,
+                    port: params.port,
+                    hookEventName: 'PreToolUse',
+                    secretFile: params.permissionHookSecretFile,
+                    askOnUnavailable: true,
+                }),
+                matcher: `^(${CLAUDE_NATIVE_EDIT_TOOLS.join('|')})$`,
+                timeout: permissionHookTimeoutSeconds,
+            })];
+        }
     }
 
     if (params.observeNativeToolPrompts === true) {
@@ -227,6 +245,7 @@ function buildForwarderCommand(params: Readonly<{
     hookEventName: ClaudeSessionHookEventName | ClaudePermissionHookEventName;
     secretFile?: string;
     denyOnUnavailable?: boolean;
+    askOnUnavailable?: boolean;
 }>): string {
     const parts = [
         params.nodeExecutable,
@@ -238,6 +257,7 @@ function buildForwarderCommand(params: Readonly<{
         parts.push('--secret-file', params.secretFile);
     }
     if (params.denyOnUnavailable) parts.push('--deny-on-unavailable');
+    if (params.askOnUnavailable) parts.push('--ask-on-unavailable');
     if ((params.platform ?? process.platform) === 'win32') {
         return buildShellCommand(parts, 'powershell_encoded');
     }

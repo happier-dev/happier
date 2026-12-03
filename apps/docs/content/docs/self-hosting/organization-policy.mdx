@@ -100,7 +100,9 @@ For each supplied Session choice, the priority from highest to lowest is a locke
 
 An explicit permission choice in a draft, profile, or Account takes precedence over unlocked managed defaults. An implicit default remains eligible for Team and Group defaults that arrive after the new-Session screen opens. This machine file still applies only to desktop and CLI/daemon processes that load it.
 
-Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. The permission ceiling also applies when you change a running Session’s permission mode or select a mode for the next prompt. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
+Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. The permission ceiling also applies when you change a running Session’s permission mode through Happier or select a mode for the next prompt. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
+
+In 0.3 development builds, each new [Claude unified terminal](/sessions/claude-unified-terminal) process uses Claude Code’s native settings to disable Bypass Permissions and Auto when the Machine ceiling excludes them. Shift+Tab can still select Accept Edits. When that mode exceeds the Machine ceiling, Claude asks for approval before automatically accepted edits and explains the ceiling on the first such prompt of the turn. Retained terminal processes use the settings and hooks installed at launch.
 
 ## Personal Home creation
 

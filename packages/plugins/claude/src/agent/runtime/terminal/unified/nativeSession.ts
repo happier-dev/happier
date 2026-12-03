@@ -230,6 +230,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
       ? { providerModel: input.request.providerBinding.model }
       : {}),
     permissionMode: resolvePermissionMode(input),
+    machineAllowedPermissionIntents: input.request.machineAllowedPermissionIntents,
     responseLocations: resolveClaudeUnifiedTerminalResponseLocations({
       claudeUnifiedTerminalQuestionResponseLocation: questionLocation,
       claudeUnifiedTerminalPermissionResponseLocation: permissionLocation,

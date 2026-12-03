@@ -21,6 +21,7 @@ function readSecret(args) {
 const options = hookEventName ? process.argv.slice(4) : process.argv.slice(3);
 const secret = readSecret(options);
 const denyOnUnavailable = options.includes('--deny-on-unavailable');
+const askOnUnavailable = hookEventName === 'PreToolUse' && options.includes('--ask-on-unavailable');
 
 function buildFallback() {
     if (hookEventName === 'UserPromptSubmit' && denyOnUnavailable) {
@@ -34,6 +35,9 @@ function buildFallback() {
             ...(denyOnUnavailable ? {
                 permissionDecision: 'deny',
                 decision: { behavior: 'deny', message: 'Happier permission authority is unavailable.' },
+            } : askOnUnavailable ? {
+                permissionDecision: 'ask',
+                permissionDecisionReason: 'Happier could not check the Machine permission ceiling.',
             } : {}),
         },
     });

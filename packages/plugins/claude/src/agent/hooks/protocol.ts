@@ -44,6 +44,7 @@ export interface PermissionHookResponse {
             updatedPermissions?: unknown;
         };
         permissionDecision?: 'allow' | 'ask' | 'deny';
+        permissionDecisionReason?: string;
         updatedInput?: unknown;
         [key: string]: unknown;
     };
@@ -53,6 +54,18 @@ export interface PermissionHookResponse {
 export function readPermissionHookEventName(data: PermissionHookData): 'PermissionRequest' | 'PreToolUse' {
     const hookEventName = data.hook_event_name || data.hookEventName;
     return hookEventName === 'PreToolUse' ? 'PreToolUse' : 'PermissionRequest';
+}
+
+export function buildPreToolUseAskResponse(permissionDecisionReason?: string): PermissionHookResponse {
+    return {
+        continue: true,
+        suppressOutput: true,
+        hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'ask',
+            ...(permissionDecisionReason === undefined ? {} : { permissionDecisionReason }),
+        },
+    };
 }
 
 export function buildDefaultPermissionHookResponse(

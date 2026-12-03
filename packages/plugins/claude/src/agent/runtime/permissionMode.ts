@@ -25,13 +25,16 @@ export function mapToClaudePermissionMode(mode: string | null | undefined): Clau
 }
 
 /**
- * Build an explicit Claude permission override only when Happier selected a non-default mode.
- * Claude's `default` CLI flag overrides `permissions.defaultMode` from settings, so provider
- * default semantics require omitting the flag rather than spelling the default value.
+ * Omit Claude's default override when inheriting native settings. An admitted
+ * Machine policy can require spelling out default so native settings cannot
+ * choose a different starting mode.
  */
-export function buildClaudePermissionModeArgs(mode: string | null | undefined): readonly string[] {
+export function buildClaudePermissionModeArgs(
+    mode: string | null | undefined,
+    { explicitDefault = false } = {},
+): readonly string[] {
     const providerMode = mapToClaudePermissionMode(mode);
-    return providerMode === 'default' ? [] : ['--permission-mode', providerMode];
+    return providerMode === 'default' && !explicitDefault ? [] : ['--permission-mode', providerMode];
 }
 
 export function resolveClaudePermissionModeFromRuntimeMode(mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode {

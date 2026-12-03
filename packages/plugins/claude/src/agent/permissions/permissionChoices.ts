@@ -3,6 +3,8 @@ import { extractShellCommand } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+export const CLAUDE_NATIVE_EDIT_TOOLS: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
+
 /** Claude's existing external MCP tool category. */
 export function isClaudeExternalMcpTool(toolName: string): boolean {
     return toolName.startsWith('mcp__') && !toolName.startsWith('mcp__happier__') && !toolName.startsWith('mcp__happy__');
@@ -34,7 +36,7 @@ export function buildClaudePermissionChoices(input: Readonly<{
         });
         if (catalogChoice) choices.push(catalogChoice);
     }
-    const edit = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(toolName);
+    const edit = CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName);
     if (edit && input.allowSessionPersistence !== false) choices.push({
         id: 'allow_all_edits', label: 'Allow all edits for this session', decision: 'approved', scope: 'session',
         response: { approved: true, decision: 'approved', mode: 'acceptEdits',

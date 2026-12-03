@@ -25,6 +25,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { issueAgentNativeLaunchQualifierForHost, captureAgentNativeLaunchAuthorityForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -1185,6 +1186,7 @@ function buildNativeAgentSessionOpenInputs(
     launchEnvironment: NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
     runtimeDescriptorV1?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
     configuration: AgentSessionConfigurationSnapshot;
+    machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
     stateSharing: NonNullable<AgentSessionOpenRequest['stateSharing']>;
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     providerBinding?: NonNullable<AgentSessionOpenRequest['providerBinding']>;
@@ -5592,9 +5594,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             // All binding sources are resolved now, including late Team custody.
             // Runtime model IDs come from the admitted binding; durable intent stays unchanged.
+            const machineAllowedPermissionIntents = readMachineAllowedPermissionIntents(happierConfiguration.organizationPolicy);
             openInputs = Object.freeze({
                 ...openInputs,
                 configuration: projectNativeAgentProviderBindingConfiguration(openInputs.configuration, openInputs.providerBinding),
+                ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
             });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {

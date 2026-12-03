@@ -12651,6 +12651,13 @@ capability or generic Artifact policy. The scoped 0.2 frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no deployment Action contract at
 `packages/protocol/src/deployments/deploymentActionsV1.ts`.
 
+Unreleased 0.3 native Session opens can carry `machineAllowedPermissionIntents`
+from the host permission admission owner. Claude unified terminal uses that
+list to configure its native Auto and Bypass locks before launching a child.
+Use matching 0.3 host and Claude plugin source for the locks. Requests without
+the field keep the Agent's existing launch behavior. This field exists only in
+the in-process SDK request.
+
 Unreleased 0.3 in-process `AgentSessionOpenRequest` adds optional
 `promptProfile: 'conversation'`. Local Voice selects it for its retained carrier;
 the Codex adapter omits native project instructions and automatic skill

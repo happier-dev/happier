@@ -3,7 +3,7 @@ import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/
 import type { SessionPermissionsService } from '@happier-dev/plugin-sdk/sessions';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { join } from 'node:path';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import {
@@ -53,6 +53,108 @@ function createContext(requestDecision?: SessionPermissionsService['requestDecis
 }
 
 describe('openClaudeNativeUnifiedTerminalSession', () => {
+  it.each([
+    { allowed: ['default', 'read-only', 'plan'], asks: true },
+    { allowed: ['default', 'read-only', 'plan', 'safe-yolo'], asks: false },
+  ] as const)('handles a native Accept Edits tool call under the Machine-admitted $allowed modes', async ({ allowed, asks }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-machine-edit-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const baseContext = createContext();
+    const requestApproval = vi.mocked(baseContext.services.interactions.requestApproval);
+    requestApproval.mockResolvedValue({ status: 'declined' });
+    const accountSettings = baseContext.services.settings.forScope({ kind: 'account' });
+    vi.mocked(baseContext.services.settings.forScope).mockReturnValue({
+      ...accountSettings,
+      get: vi.fn(async key => key === 'claudeUnifiedTerminalPermissionResponseLocation' ? 'app_only' : null),
+    });
+    const hooks = createSessionHooksFixture();
+    const context: AgentSessionRuntimeContext = {
+      ...baseContext,
+      session: {
+        ...baseContext.session,
+        services: {
+          ...baseContext.session.services,
+          terminalHost: createTerminalHostFixture().service,
+          sessionHooks: hooks.service,
+          toolExecution: { before: async ({ input }) => ({ status: 'continue', input }) },
+        },
+      },
+    };
+    const operations = await openClaudeNativeUnifiedTerminalSession({
+      context,
+      request: {
+        kind: 'create', sessionId: 'session', cwd: configDir,
+        launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } },
+        machineAllowedPermissionIntents: allowed,
+      },
+    });
+    try {
+      await operations.startProviderSession();
+      const hookFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files;
+      const editBridge = hookFiles.find((entry: { path: string }) => entry.path === 'hooks/hooks.json').json.hooks.PreToolUse
+        .some((group: { matcher: string; hooks: { command: string }[] }) =>
+          group.hooks.some(entry => entry.command.includes('permission_hook_forwarder'))
+            && (group.matcher === '*' || new RegExp(group.matcher, 'u').test('Edit')));
+      expect(editBridge).toBe(asks);
+      if (!editBridge) return;
+      const hook = hooks.service.startServer.mock.calls[0]?.[0];
+      await hook.onSessionHook('claude-edit-session', {
+        hook_event_name: 'UserPromptSubmit', session_id: 'claude-edit-session', prompt: 'Revise the draft.',
+      });
+      const edit = {
+        hook_event_name: 'PreToolUse', session_id: 'claude-edit-session', permission_mode: 'acceptEdits',
+        tool_name: 'Edit', tool_input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' },
+      };
+      const first = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-1' });
+      const second = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-2' });
+      expect(first?.hookSpecificOutput?.permissionDecision).toBe('ask');
+      expect(second?.hookSpecificOutput?.permissionDecision).toBe('ask');
+      expect(first.hookSpecificOutput.permissionDecisionReason).toContain('permission_exceeds_ceiling');
+      expect(second?.hookSpecificOutput?.permissionDecisionReason).toBeUndefined();
+      const defaultMode = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-3', permission_mode: 'default' });
+      expect(defaultMode?.hookSpecificOutput?.permissionDecision).toBeUndefined();
+      const approval = await hook.onPermissionHook({ ...edit, hook_event_name: 'PermissionRequest', tool_use_id: 'tool-edit-1' });
+      expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+        subject: { kind: 'tool', name: 'Edit', input: edit.tool_input, toolCallId: 'tool-edit-1' },
+      }), expect.anything());
+      expect(approval?.hookSpecificOutput?.decision?.behavior).toBe('deny');
+    } finally {
+      await operations.disposeProviderSession('test_complete');
+    }
+  });
+
+  it.each([
+    { allowed: ['default', 'read-only', 'plan'], disableAuto: true },
+    { allowed: ['default', 'read-only', 'plan', 'safe-yolo'], disableAuto: false },
+  ] as const)('projects the Machine-admitted $allowed modes into Claude launch settings', async ({ allowed, disableAuto }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-machine-mode-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const baseContext = createContext();
+    const terminalHost = createTerminalHostFixture().service;
+    const context: AgentSessionRuntimeContext = { ...baseContext, session: {
+      ...baseContext.session, services: {
+        ...baseContext.session.services, terminalHost, sessionHooks: createSessionHooksFixture().service,
+      },
+    } };
+    const request = {
+      kind: 'create', sessionId: 'session', cwd: configDir,
+      launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } },
+      machineAllowedPermissionIntents: allowed,
+    } as const;
+    const operations = await openClaudeNativeUnifiedTerminalSession({ context, request });
+    try {
+      await operations.startProviderSession();
+      const args = vi.mocked(terminalHost.createOrAttachHost).mock.calls[0]?.[0].launch?.args ?? [];
+      expect(args).not.toContain('--allow-dangerously-skip-permissions');
+      const settings = JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'));
+      expect(settings.permissions.disableBypassPermissionsMode).toBe('disable');
+      expect(settings.permissions.disableAutoMode).toBe(disableAuto ? 'disable' : undefined);
+      expect(args[args.indexOf('--permission-mode') + 1]).toBe('default');
+    } finally {
+      await operations.disposeProviderSession('test_complete');
+    }
+  });
+
   it('captures Code Mode in a new runtime descriptor and retains it on exact resume', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-code-mode-'));
     onTestFinished(() => rm(configDir, { recursive: true, force: true }));

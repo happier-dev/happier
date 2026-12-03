@@ -747,6 +747,8 @@ export type AgentSessionOpenRequest =
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;
     configuration?: AgentSessionConfigurationSnapshot;
+    /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
+    machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
     idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
