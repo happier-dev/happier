@@ -6,6 +6,7 @@ import type { z } from 'zod';
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 
 import type { StoreGet, StoreSet } from './_shared';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -821,6 +822,7 @@ export function mergeWorkflowRunBodies(
     scope: ServerAccountScope | null = getActiveServerAccountScope(),
 ): WorkflowRunsById {
     let next: WorkflowRunsById | null = null;
+    const changedKeys: string[] = [];
     for (const row of incoming) {
         const key = workflowRunStoreKey(row.id, scope);
         const stored = (next ?? previous)[key];
@@ -828,8 +830,9 @@ export function mergeWorkflowRunBodies(
         if (current === stored) continue;
         next = next ?? { ...previous };
         next[key] = current;
+        changedKeys.push(key);
     }
-    return next ?? previous;
+    return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;
 }
 
 /**
@@ -848,6 +851,7 @@ export function releaseWorkflowRunBodies(params: Readonly<{
 }>): WorkflowRunsById {
     const { runsById, releasedRunIds, retainedRunIds } = params;
     let next: WorkflowRunsById | null = null;
+    const changedKeys: string[] = [];
     for (const runId of releasedRunIds) {
         if (retainedRunIds.has(runId)) continue;
         const key = workflowRunStoreKey(runId, params.scope);
@@ -859,8 +863,9 @@ export function releaseWorkflowRunBodies(params: Readonly<{
         } else {
             delete next[key];
         }
+        changedKeys.push(key);
     }
-    return next ?? runsById;
+    return next ? markChangedStorageKeys(next, runsById, changedKeys) : runsById;
 }
 
 /**
@@ -989,6 +994,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             if (!(key in state.workflowRunsById)) return state;
             const workflowRunsById = { ...state.workflowRunsById };
             delete workflowRunsById[key];
+            markChangedStorageKeys(workflowRunsById, state.workflowRunsById, [key]);
             let workflowRunListWindows = state.workflowRunListWindows;
             for (const [id, window] of Object.entries(state.workflowRunListWindows)) {
                 if (!window?.runIds.includes(runId) || !(window.scope

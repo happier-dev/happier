@@ -40,6 +40,23 @@ export function subscribeStoragePaths(paths: readonly (readonly PropertyKey[])[]
     };
 }
 
+type ChangedKeyHint = Readonly<{ previous: unknown; keys: ReadonlySet<PropertyKey> }>;
+const changedKeysByObject = new WeakMap<object, ChangedKeyHint>();
+
+/** Attach the writer's exact changed keys for one `(previous -> next)` record transition. */
+export function markChangedStorageKeys<T extends object>(
+    next: T,
+    previous: unknown,
+    keys: Iterable<PropertyKey>,
+): T {
+    if (next === previous) return next;
+    const existing = changedKeysByObject.get(next);
+    const merged = new Set<PropertyKey>(existing && existing.previous === previous ? existing.keys : undefined);
+    for (const key of keys) merged.add(key);
+    changedKeysByObject.set(next, { previous, keys: merged });
+    return next;
+}
+
 /** Diff only demanded keys; replacement snapshots and ordinary domain writes use exactly this path. */
 export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknown, previous: unknown, event: Notification,
     equal: (path: readonly PropertyKey[], next: unknown, previous: unknown) => boolean = (_path, a, b) => Object.is(a, b)): void {
@@ -52,6 +69,21 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
     const visit = (current: Node, path: readonly PropertyKey[], after: unknown, before: unknown) => {
         if (equal(path, after, before)) return;
         for (const subscription of current.subscriptions) ready.add(subscription);
+        if (current.children.size === 0) return;
+        const hint = after !== null && typeof after === 'object' ? changedKeysByObject.get(after) : undefined;
+        if (hint && hint.previous === before) {
+            if (hint.keys.size <= current.children.size) {
+                for (const key of hint.keys) {
+                    const child = current.children.get(key);
+                    if (child) visit(child, [...path, key], property(after, key), property(before, key));
+                }
+            } else {
+                for (const [key, child] of current.children) {
+                    if (hint.keys.has(key)) visit(child, [...path, key], property(after, key), property(before, key));
+                }
+            }
+            return;
+        }
         for (const [key, child] of current.children) visit(child, [...path, key], property(after, key), property(before, key));
     };
     visit(branch, prefix, next, previous);
