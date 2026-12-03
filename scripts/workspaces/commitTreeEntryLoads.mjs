@@ -520,11 +520,14 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
-  const packages = treeWorkspacePackages(git, tree);
-  const roots = [...packages].filter(([name, { root }]) => graph.commitInputs.workspaceRoots.test(root)
-    && (!root.startsWith('packages/plugins/') || selected.has(name.replace(/^@happier-dev\//u, '')))).map(([name]) => name);
+  // The generator runs as apps/cli code, so its declared workspace closure is captured; unselected
+  // plugins stay out (apps/cli bundles every plugin, and the scoped check judges only the selected ones).
+  const packages = new Map([...treeWorkspacePackages(git, tree)].filter(([name, { root }]) =>
+    !root.startsWith('packages/plugins/') || selected.has(name.replace(/^@happier-dev\//u, ''))));
+  const roots = [...packages].filter(([, { root }]) => graph.commitInputs.workspaceRoots.test(root)
+    || root === graph.preparationComponent).map(([name]) => name);
   const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
-  const harnessPaths = ['apps/cli', 'apps/stack/scripts', 'scripts', '.github/feature-policy',
+  const harnessPaths = ['apps/stack/scripts', 'scripts', '.github/feature-policy',
     'package.json', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json'];
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
   for (const path of harnessPaths) {

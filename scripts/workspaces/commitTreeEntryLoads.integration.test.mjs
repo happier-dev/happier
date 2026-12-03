@@ -40,14 +40,8 @@ test('commit gate catches a missing Prisma runtime binding inside an uncalled re
 
 test('pre-publish refuses a changed bundled manifest input with the old generated asset', async t => {
   const c = await sharedCheckout(t);
-  const generator = 'apps/cli/scripts/build-owned';
-  const base = c.packet(Object.fromEntries([
-    'generateBundledPluginEntries.ts', 'bundledPlugins/options.ts', 'bundledPlugins/registry.ts',
-    'bundledPlugins/manifestAssets.ts', 'bundledPlugins/agentRegistrationBindings.ts',
-  ].map(file => {
-    const name = `${generator}/${file}`;
-    return [name, fs.readFileSync(path.join(real, name), 'utf8')];
-  })));
+  // The generator imports apps/cli workspace dependencies no plugin declares (transfers, 12-03).
+  const base = c.head;
   const input = 'packages/plugins/machine-railway/src/manifest.ts';
   const source = c.read(input);
   const edited = source.replace("displayName: 'Railway Machines'", "displayName: 'Railway gate fixture'");
@@ -69,6 +63,12 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   const accepted = await runCommitGate({ repo: c.dir, base: dirtyBase, tree: sameManifest });
   t.diagnostic(`current candidate: ${timing(accepted)}`);
   assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+
+  // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
+  const claude = 'packages/plugins/claude/src/manifest.ts';
+  const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
+  const projected = await runCommitGate({ repo: c.dir, base: c.head, tree: daemonProjection });
+  assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
 });
 
 async function sharedCheckout(t) {
