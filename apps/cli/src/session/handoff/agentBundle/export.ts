@@ -11,6 +11,7 @@ import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/s
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
+import { readConnectedServiceMaterializationIdentityFromMetadata, resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { resolveConnectedServicesMaterializationBaseDir } from '@/daemon/connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
@@ -146,6 +147,7 @@ export async function prepareSessionHandoffAgentBundleExport(params: ExportPrepa
 }
 
 export async function prepareSessionHandoffSourceExport(params: ExportPreparation & Readonly<{
+  sessionId: string;
   context?: RpcHandlerContext;
   memberHandoffRuntime?: MemberSessionHandoffRuntimeDeps;
 }>): Promise<PreparedSessionHandoffSourceExport> {
@@ -156,10 +158,13 @@ export async function prepareSessionHandoffSourceExport(params: ExportPreparatio
   }
   const member = await prepareSessionHandoffMemberRuntime(context, memberHandoffRuntime);
   if (!member) return prepareHostExport(params, prepared);
+  const materializationKey = resolveSessionMaterializationKey(
+    readConnectedServiceMaterializationIdentityFromMetadata(params.metadata), params.sessionId,
+  );
   return {
     targetPath: prepared.targetPath,
     writeArtifact: (filePath, onProgress) => writeMemberSessionHandoffArtifact({
-      member, agentId: prepared.agentId, request: prepared.request, filePath, onProgress, signal: context.signal,
+      member, agentId: prepared.agentId, materializationKey, request: prepared.request, filePath, onProgress, signal: context.signal,
     }),
   };
 }

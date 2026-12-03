@@ -421,6 +421,17 @@ export function readOrCreateInstallationIdentitySync(
     throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
 }
 
+export async function readInstallationIdentityIfExists(
+    path = configuration.installationIdentityFile,
+): Promise<MachineInstallationIdentityV1 | null> {
+    const stats = await tryStatIdentity(path);
+    if (!stats) {
+        cachedIdentities.delete(path);
+        return null;
+    }
+    return await readExistingInstallationIdentity(path, stats);
+}
+
 export function readInstallationIdentityIfExistsSync(
     path = configuration.installationIdentityFile,
 ): MachineInstallationIdentityV1 | null {

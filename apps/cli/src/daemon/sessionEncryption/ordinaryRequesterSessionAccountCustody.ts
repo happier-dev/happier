@@ -1,13 +1,24 @@
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { isDeepStrictEqual } from 'node:util';
-import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId } from '@/persistence';
+import tweetnacl from 'tweetnacl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
+import { configuration } from '@/configuration';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { selectHostAccountExecutionIdentityForSession } from '../agentIsolation/agentIsolationAccountCustody';
 import type { HostRequesterExecutionIdentityInput } from '../agentIsolation/agentIsolationLaunchPolicy';
 import type { RequesterAccountActionCustody } from './requesterAccountActionProjection';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
+import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
   readRequesterSessionExecutionCustodyForHost,
@@ -67,6 +78,44 @@ export async function readOrdinaryRequesterSessionAccountCustodyForHost(
     isCurrent: async () => await input.isCurrent(), getBoundSessionId: () => input.sessionId });
 }
 
+/** Read the published Settings for the admitted Account on its configured Home.
+ * The Home's encryption witness is authoritative even when Settings are already held. */
+async function readPublishedSettingsForOrdinaryCustody(
+  custody: OrdinaryRequesterSessionAccountCustody,
+  signal?: AbortSignal,
+) {
+  const { credentials, serverHttpBaseUrl } = custody;
+  if (normalizeServerHttpBaseUrl(serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(configuration.apiServerUrl)) return null;
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (snapshot?.source !== 'network' || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)
+    || !isDeepStrictEqual(snapshot.settingsSecretsReadKeys, deriveSettingsSecretsReadKeysForCredentials(credentials))) return null;
+
+  const currentness = await readAccountEncryptionCurrentnessForRead({
+    token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl, signal,
+  }).catch(error => {
+    // Older Homes still qualify mode and material through the Settings envelope.
+    if (classifyServerEndpointError(error).statusCode === 404) return null;
+    throw error;
+  });
+  if (!currentness || (currentness.settingsVersion !== undefined
+    && snapshot.settingsVersion < currentness.settingsVersion)) return null;
+  // A held witness may have been admitted with a different copy of the bearer.
+  await admitCliReportedAccountMode(currentness.mode, credentials);
+  if (currentness.mode === 'e2ee') {
+    if (!credentials.encryption || readAccountE2eeCustody(credentials) !== 'active') return null;
+    const secretKey = resolveAccountContentSecretKey(credentials.encryption);
+    const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey);
+    if (fingerprint !== currentness.contentKeyFingerprint) return null;
+  }
+  signal?.throwIfAborted();
+  if (getActiveAccountSettingsSnapshot() !== snapshot) return null;
+  assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, snapshot.settings);
+  // Match a fresh invocation's Settings base. Catalog reads keep their own
+  // custody and freshness rules.
+  const { source, settings, rawSettings, settingsVersion, loadedAtMs, settingsSecretsReadKeys, scopeKey } = snapshot;
+  return { source, settings, rawSettings, settingsVersion, loadedAtMs, settingsSecretsReadKeys, scopeKey };
+}
+
 /** Borrow the exact ordinary Session Account, never the focused daemon Account.
  * Private birth and guest custody remain the requester runtime's responsibility. */
 export async function readOrdinaryRequesterSessionAccountOperationContextForHost(
@@ -74,13 +123,13 @@ export async function readOrdinaryRequesterSessionAccountOperationContextForHost
 ): Promise<SavedSecretOperationContextV1 | null> {
   const custody = await readOrdinaryRequesterSessionAccountCustodyForHost(input);
   if (!custody) return null;
-  // An invocation owns this snapshot's secret material and its retirement.
-  // Borrowing the active snapshot would let cleanup zero another reader's keys.
-  const snapshot = await runWithServerHttpBaseUrl(custody.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
-    credentials: custody.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
-    honorAccountSettingsModeEnv: false, allowCacheFallback: false,
-    ...(input.signal ? { signal: input.signal } : {}),
-  }));
+  // The invocation context copies mutable catalog keys before it can retire them.
+  const snapshot = await readPublishedSettingsForOrdinaryCustody(custody, input.signal)
+    ?? await runWithServerHttpBaseUrl(custody.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
+      credentials: custody.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+      honorAccountSettingsModeEnv: false, allowCacheFallback: false,
+      ...(input.signal ? { signal: input.signal } : {}),
+    }));
   return createInvocationSavedSecretOperationContextV1({ credentials: custody.credentials, snapshot,
     serverHttpBaseUrl: custody.serverHttpBaseUrl,
     machineAdmission: { actorAccountId: custody.attribution.accountId,

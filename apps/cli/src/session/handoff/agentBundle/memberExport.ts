@@ -8,6 +8,7 @@ import type { MemberSessionExportEffect, MemberSessionExportRecord, WriteMemberS
 export async function writeMemberSessionHandoffArtifact(input: Readonly<{
   member: NonNullable<Awaited<ReturnType<typeof prepareSessionHandoffMemberRuntime>>>;
   agentId: string;
+  materializationKey: string;
   request: Omit<HandoffExportRequestV1, 'directory'>;
   filePath: string;
   signal: AbortSignal;
@@ -37,7 +38,7 @@ export async function writeMemberSessionHandoffArtifact(input: Readonly<{
         completeSessionExport: async (value: MemberSessionExportRecord) => { record = value; },
         writeSessionExportBundleChunk: writeBundleChunk,
       } };
-    });
+    }, input.materializationKey);
     if (outcome.failure !== undefined) throw outcome.failure;
     if (failure) throw failure;
     input.signal.throwIfAborted();

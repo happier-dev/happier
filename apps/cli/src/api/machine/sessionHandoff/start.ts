@@ -82,8 +82,9 @@ export type RegisterSessionHandoffStartRpcHandlerInput = Readonly<{
   /** `requester` is the Account bound to this Session at admission; absent for the Machine's own Sessions. */
   prepareSessionBundleExport?: (
     metadata: Record<string, unknown>,
-    requester?: Readonly<{ accountId: string }>,
-    context?: RpcHandlerContext,
+    requester: Readonly<{ accountId: string }> | undefined,
+    context: RpcHandlerContext | undefined,
+    sessionId: string,
   ) => Promise<PreparedSessionHandoffSourceExport>;
   buildStartPendingStatus: (input: Readonly<{
     handoffId: string;
@@ -253,7 +254,7 @@ export function createSessionHandoffStartActionHandler(
         const bound = context?.requesterSessionBootstrap;
         const requester = bound?.getBoundSessionId() === request.sessionId && !bound.allowNativeAccountCredentials
           ? bound.attribution : undefined;
-        preparedExport = await params.prepareSessionBundleExport(metadata, requester, context);
+        preparedExport = await params.prepareSessionBundleExport(metadata, requester, context, request.sessionId);
       } catch (error) {
         const failureCause = projectActionFailureCauseV1(error, 'session_handoff.source_export');
         logger.warnLocalFile('[session-handoff] source_export_failed', { catch: 'preparation',

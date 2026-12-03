@@ -358,7 +358,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     exportSessionBundle,
     prepareSessionBundleExport: params.exportSessionBundle
       ? async metadata => async () => await exportSessionBundle(metadata)
-      : async (metadata, requester, context) => await prepareSessionHandoffSourceExport({ metadata, requester, context,
+      : async (metadata, requester, context, sessionId) => await prepareSessionHandoffSourceExport({ metadata, requester, context, sessionId,
         activeServerDir: runtimeConfig.activeServerDir, memberHandoffRuntime: params.memberHandoffRuntime }),
     buildStartPendingStatus,
     buildStartRecoveryStatus,

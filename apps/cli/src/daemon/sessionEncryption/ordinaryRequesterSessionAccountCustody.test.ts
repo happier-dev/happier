@@ -12,9 +12,10 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccoun
 
 it.each(['owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome', 'retainedBirth', 'ambientOtherAccount'] as const)(
   'qualifies captured ordinary Session custody and Account context (%s)', async scenario => {
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
-    const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile',
+    const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',
       homeServerIdentityId: 'srv_canonical-owner-home', credentials: { ...credentials },
       ...(scenario === 'guestUse' ? { machineAccess: { custodianAccountId: 'company', role: 'use' as const } } : {}) });
     const attribution = fixture.bootstrap.attribution;
@@ -65,7 +66,7 @@ it.each(['owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome',
       expect(operation?.machineAdmission).toMatchObject({ actorAccountId: attribution.accountId, custodianAccountId: attribution.accountId });
       operation?.withdrawCatalog();
     } else expect(operation).toBeNull();
-    // One Settings read builds the admitted Account's private snapshot. Refused
-    // custody never reads another Account's content.
-    expect(settingsReads() - beforeSettings).toBe(ordinaryOwner ? 1 : 0);
+    // The thin attachment path can borrow ready Settings from its exact Home.
+    // A foreign incumbent still requires a private snapshot for the admitted Account.
+    expect(settingsReads() - beforeSettings).toBe(scenario === 'ambientOtherAccount' ? 1 : 0);
   });

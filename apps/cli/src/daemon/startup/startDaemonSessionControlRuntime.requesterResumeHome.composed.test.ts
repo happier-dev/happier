@@ -1,7 +1,8 @@
-import { access, writeFile } from 'node:fs/promises';
+import { access, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { configuration } from '@/configuration';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
@@ -59,18 +60,28 @@ it('prefetch starts the requester qualification before the first native launch, 
   const credentials = await readStoredCredentialsForServerId('session-home');
   if (!credentials) throw new Error('Missing fixture credentials');
   const homeSessionReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/')).length;
+  const readOrigin = vi.fn(async () => origin);
   const identity = createRunnerIsolationIdentity({ signal: h.signal, serverId: 'session-home',
     serverBaseUrl: 'https://session-home.test', machineId: 'machine', sessionId: h.sessionId,
     credentials, custodianAccountId: 'requester', tracked: h.tracked, origin,
-    readOrigin: async () => origin, isCurrent: () => true, releaseRuntime: async () => {},
+    readOrigin, isCurrent: () => true, releaseRuntime: async () => {},
   });
   const beforePrefetch = homeSessionReads();
   identity.prefetch();
   // The Home qualification read starts at invocation creation, not at the first launch.
   await vi.waitFor(() => expect(homeSessionReads()).toBe(beforePrefetch + 1));
   await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  readOrigin.mockClear();
   await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated' });
+  const readsForNextLaunch = readOrigin.mock.calls.length;
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated' });
+  expect([readsForNextLaunch, readOrigin.mock.calls.length - readsForNextLaunch]).toEqual([1, 1]);
   expect(homeSessionReads()).toBe(beforePrefetch + 1);
+  readOrigin.mockResolvedValue({ ...origin, serverIdentityId: 'other-home' });
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
+  readOrigin.mockResolvedValue(origin);
+  await unlink(configuration.installationIdentityFile);
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
 });
 
 it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as const)('ordinary owner Resume preserves Account binding with %s sign-in', async signIn => {

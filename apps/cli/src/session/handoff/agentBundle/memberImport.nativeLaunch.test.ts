@@ -13,6 +13,7 @@ import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@
 import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -152,13 +153,14 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     resolveHostHomeServerIdentityId: async () => 'home' };
 }
 
-it.skipIf(process.platform !== 'linux').each(['own', 'other member', 'outside', 'symlink'] as const)(
+it.skipIf(process.platform !== 'linux').each(['own', 'native home', 'other member', 'outside', 'symlink'] as const)(
   'exports through the admitted member process only for an authorized transcript (%s)', async source => {
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
     onTestFinished(() => plugins.dispose());
     await withTempDir('handoff-native-export-', async root => {
-      const daemon = memberDaemon(root);
+      const daemon = memberDaemon(root, undefined, { projectChildEnvironment: source === 'native home' });
+      const materializationIdentity = { v: 1 as const, id: 'existing-materialization', createdAt: 1 };
       const activeServerDir = join(root, 'custodian');
       const memberHome = join(root, 'member-home');
       const otherHome = `${daemon.home}-other`;
@@ -166,17 +168,21 @@ it.skipIf(process.platform !== 'linux').each(['own', 'other member', 'outside', 
       const outside = join(root, 'outside');
       const configDir = source === 'outside' ? outside : join(source === 'other member' ? otherHome : daemon.home,
         source === 'symlink' ? 'alias' : '.claude');
-      const configBacking = source === 'outside' || source === 'symlink' ? outside
+      const projectId = source === 'native home' ? daemon.workspaceRoot.replace(/[^a-zA-Z0-9]/g, '-') : 'source';
+      const nativeHomeBacking = join(resolveConnectedServiceMaterializedRootDir({
+        baseDir: memberHome, agentId: 'claude', materializationKey: materializationIdentity.id,
+      }), 'native-home');
+      const configBacking = source === 'native home' ? nativeHomeBacking : source === 'outside' || source === 'symlink' ? outside
         : join(source === 'other member' ? otherBacking : memberHome, '.claude');
       boundary.mounts.push({ path: otherHome, backing: otherBacking, uid: 2402, gid: 2402, mode: 0o40700 });
       await mkdir(activeServerDir, { mode: 0o700 });
       await mkdir(memberHome, { mode: 0o700 });
       await mkdir(otherBacking, { mode: 0o700 });
-      await mkdir(join(configBacking, 'projects', 'source'), { recursive: true });
+      await mkdir(join(configBacking, 'projects', projectId), { recursive: true });
       if (source === 'symlink') await symlink(outside, join(memberHome, 'alias'));
       const body = 'a'.repeat(2 * 1024 * 1024);
       const record = { type: 'assistant', text: body };
-      await writeFile(join(configBacking, 'projects', 'source', 'native.jsonl'), JSON.stringify(record) + '\n');
+      await writeFile(join(configBacking, 'projects', projectId, 'native.jsonl'), JSON.stringify(record) + '\n');
 
       // Admitted Agent modules load outside Vitest. Apply the 0700 UID boundary
       // at their native filesystem API while the real Worker and Agent run.
@@ -215,10 +221,11 @@ it.skipIf(process.platform !== 'linux').each(['own', 'other member', 'outside', 
         const handoffRuntime = {
           rpcHandlerManager, runtimeConfig: { activeServerDir }, runtimeDependencies: { createUuid: () => 'member-export' },
           memberHandoffRuntime: daemon,
-          loadSessionMetadata: async () => ({ machineId, path: daemon.workspaceRoot, externalSessionV1: {
-            v: 1, agentId: 'claude', machineId, remoteSessionId: 'native',
-            source: { kind: 'claudeConfig', configDir, projectId: 'source' },
-          } }),
+          loadSessionMetadata: async () => ({ machineId, path: daemon.workspaceRoot, ...(source === 'native home'
+            ? { flavor: 'claude', claudeSessionId: 'native',
+              connectedServiceMaterializationIdentityV1: materializationIdentity }
+            : { externalSessionV1: { v: 1, agentId: 'claude', machineId, remoteSessionId: 'native',
+              source: { kind: 'claudeConfig', configDir, projectId } } }) }),
           stopSessionForHandoff: async () => 'already_inactive' as const,
           resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({
             features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: {
@@ -229,10 +236,10 @@ it.skipIf(process.platform !== 'linux').each(['own', 'other member', 'outside', 
         registerMachineSessionHandoffRpcHandlers(handoffRuntime);
         const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
           sessionId: 'source-session', sourceMachineId: machineId, targetMachineId: 'target-machine',
-          sessionStorageMode: 'direct', preferredTransportStrategies: ['server_routed_stream'],
+          sessionStorageMode: source === 'native home' ? 'persisted' : 'direct', preferredTransportStrategies: ['server_routed_stream'],
         }, context);
         const published = (await createSessionHandoffSourceExportStore({ activeServerDir }).load('handoff_member-export'))?.agentBundle;
-        if (source === 'own') {
+        if (source === 'own' || source === 'native home') {
           expect(result, JSON.stringify({ phases: boundary.phases, childFailure: boundary.childFailure })).toMatchObject({
             handoffId: 'handoff_member-export', status: { status: 'pending' },
           });
@@ -387,7 +394,7 @@ it.skipIf(process.platform !== 'linux').each([
     await mkdir(dirname(sourceTranscript), { recursive: true, mode: 0o700 });
     await writeFile(sourceTranscript, transcript);
     const bundleFilePath = join(root, 'received-agent-bundle.bin');
-    await writeMemberSessionHandoffArtifact({ member: sourceMember!, agentId, filePath: bundleFilePath, signal: sourceDaemon.context.signal,
+    await writeMemberSessionHandoffArtifact({ member: sourceMember!, agentId, materializationKey: 'native-source', filePath: bundleFilePath, signal: sourceDaemon.context.signal,
       request: { sessionId: 'native', metadata: { externalSessionSource: agentId === 'claude'
         ? { kind: 'claudeConfig', configDir: sourceHome, projectId: 'source' }
         : { kind: 'codexHome', home: 'user', homePath: sourceHome } } } });

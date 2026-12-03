@@ -3,10 +3,9 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { configuration } from '@/configuration';
 import { selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { resolveRequesterSessionExecutionIdentityForHost, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { captureOrdinaryRequesterSessionAccountCustodyForHost } from '@/daemon/sessionEncryption/ordinaryRequesterSessionAccountCustody';
-import type { RequesterAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { TrackedSession } from '@/daemon/types';
 import type { StoredCredentials } from '@/persistence';
 
@@ -30,7 +29,6 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   type Qualification = Readonly<{
     runtime: RequesterSessionRuntimeContext | null;
     identity: HostRequesterExecutionIdentity;
-    ordinaryCustody?: RequesterAccountActionCustody;
   }>;
   let qualification: { runtime: Qualification['runtime']; result: Promise<Qualification> } | undefined;
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'session_requester_unavailable' });
@@ -80,7 +78,6 @@ export function createRunnerIsolationIdentity(input: Readonly<{
       if (!ordinaryCustody) return { runtime: null, identity: unavailable() };
       return {
         runtime: null,
-        ordinaryCustody,
         identity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: context.hostHomeServerIdentityId,
           hostAccountAgent: { ...ordinaryCustody.attribution, custodianAccountId: ordinaryCustody.attribution.accountId } }),
       };
@@ -91,18 +88,16 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   const resolve = async (launchSignal?: AbortSignal): Promise<HostRequesterExecutionIdentity> => {
     const signal = launchSignal ? AbortSignal.any([input.signal, launchSignal]) : input.signal;
     signal.throwIfAborted();
-    const { identity: resolved, runtime, ordinaryCustody } = await waitForObservation(readIdentity(), signal);
+    const { identity: resolved, runtime } = await waitForObservation(readIdentity(), signal);
     signal.throwIfAborted();
+    if (!runtime && resolved.kind === 'isolated') {
+      // Installation withdrawal can leave the Home/Machine binding unchanged.
+      const installation = await waitForObservation(readInstallationIdentityIfExists(), signal).catch(() => null);
+      signal.throwIfAborted();
+      if (installation?.installationId !== resolved.requester.installationId) return unavailable();
+    }
     if (!await isCurrent(signal) || !stillTracks(runtime)) return unavailable();
     if (runtime && (!await waitForObservation(runtime.isCurrent(signal), signal) || !stillTracks(runtime))) return unavailable();
-    if (!runtime && resolved.kind === 'isolated') {
-      try {
-        if (!ordinaryCustody || !await waitForObservation(ordinaryCustody.isCurrent(), signal)
-          || readInstallationIdentityIfExistsSync()?.installationId !== resolved.requester.installationId
-          || !await isCurrent(signal) || !stillTracks(null)) return unavailable();
-      } catch { signal.throwIfAborted(); return unavailable(); }
-      signal.throwIfAborted();
-    }
     return resolved;
   };
   /** Starts the shared read when the invocation is created, so the first native launch
