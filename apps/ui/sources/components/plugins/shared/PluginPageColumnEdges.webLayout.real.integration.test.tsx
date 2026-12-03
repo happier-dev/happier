@@ -27,6 +27,7 @@ import {
   PluginPageColumnEdges,
   pluginPageContentFrameStyle,
 } from './PluginPageIdentityHeader';
+import { pluginPageToolbarFolds } from './pluginPageColumn';
 
 vi.mock('react-native', async () =>
   (
@@ -205,4 +206,38 @@ it("keeps a plugin page's own sections on the page edges: titles on the text edg
   } finally {
     await dispose();
   }
+});
+
+function FoldPage() {
+    const model = useHappierCollection({ items: entries, keyOf, groups, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
+    return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" title="Tasks" presentation="table" detail="none"
+        minListWidth={320} minDetailWidth={320} preferredListRatio={0.5}
+        search={{ label: 'Search tasks', testID: 'fold-search' }}
+        header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
+            primary={{ label: 'New task', onPress: () => {} }} />}
+        testID="collection" listTestID="collection-list" />;
+}
+
+/**
+ * The cold entry skeleton reserves the folded toolbar's search row from `pluginPageToolbarFolds` before the Collection
+ * mounts (r9 P3 #3: it still subtracted the old 16 gutter). At the shared 900 px fold, a main region one pixel either
+ * side of the column gutter must fold the mounted Collection exactly as that verdict says.
+ */
+it('folds the mounted Collection toolbar exactly where the plugin page column says the skeleton folds', async () => {
+    const toolbarHeight = async (width: number) => {
+        const { layout, dispose } = await renderInPluginPage(<FoldPage />, width, []);
+        try {
+            return layout.rect('toolbar').height;
+        } finally {
+            await dispose();
+        }
+    };
+    const wide = await toolbarHeight(1200);
+    const boundary = HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx + 2 * pluginPageContentFrameStyle.paddingHorizontal;
+    for (const width of [boundary - 1, boundary]) {
+        const folded = (await toolbarHeight(width)) > wide;
+        expect.soft(folded, `main region ${width}`).toBe(pluginPageToolbarFolds(width));
+    }
+    expect(pluginPageToolbarFolds(boundary - 1)).toBe(true);
+    expect(pluginPageToolbarFolds(boundary)).toBe(false);
 });

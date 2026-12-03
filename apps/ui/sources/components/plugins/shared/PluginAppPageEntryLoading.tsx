@@ -11,6 +11,7 @@ import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SkeletonRows, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { pluginPageToolbarFolds } from './pluginPageColumn';
 
 const COLUMN_INSET = resolveItemGroupContentHorizontalInsetPx();
 const keepRoute = () => {};
@@ -27,10 +28,9 @@ export function PluginAppPageEntryLoading(props: Readonly<{
     const layout = useOptionalAppPaneScopeLayout();
     const { theme } = useUnistyles();
     const { spacing } = usePluginUiTheme(theme);
-    // The layout owner has already allowed for the other panes and the rail. The Collection
-    // measures its stage inside the page gutter, and folds at the same shared breakpoint.
-    const compact = layout !== null
-        && layout.mainRegionWidthPx - 2 * COLUMN_INSET < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx;
+    // The layout owner has already allowed for the other panes and the rail. The Collection measures its stage inside
+    // the plugin page column's gutter and folds at the shared breakpoint; the skeleton reads that column's verdict.
+    const compact = layout !== null && pluginPageToolbarFolds(layout.mainRegionWidthPx);
     const detail = (
         <View testID={`${props.testID}-detail-skeleton`} style={{
             paddingHorizontal: COLUMN_INSET, paddingTop: HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx,
