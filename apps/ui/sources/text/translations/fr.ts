@@ -9927,6 +9927,7 @@ settingsSession: {
             restarting: 'Redémarrage…',
             restartingService: 'Redémarrage du service en arrière-plan…',
             readyVersion: ({ version }: { version: string }) => `${version} est prête`,
+            cliRestartRequired: ({ version }: { version: string }) => `La version ${version} est installée. Redémarrez le service en arrière-plan sur cette machine pour terminer.`,
             ready: 'Mise à jour prête',
             webNewBuild: 'Une nouvelle version de Happier est prête',
             requiredApp: 'Cette version n’est plus prise en charge. Mets à jour pour continuer à utiliser Happier.',

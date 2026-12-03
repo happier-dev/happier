@@ -28,7 +28,10 @@ function resolveRunningCliInstallSource(params: Readonly<{
   invokedPath: string;
   platform: NodeJS.Platform;
   npmPackageName: string;
-}>): Readonly<{ installSource: CliInstallSource; packageManagerCommand: string | null }> {
+}>): Readonly<
+  | { installSource: 'managed'; installedVersion: string }
+  | { installSource: Exclude<CliInstallSource, 'managed'>; packageManagerCommand: string | null }
+> {
   const layout = resolveFirstPartyInstallLayout({
     componentId: 'happier-cli',
     channel: params.publicReleaseRing,
@@ -39,7 +42,7 @@ function resolveRunningCliInstallSource(params: Readonly<{
     launcher: [params.execPath],
     installationRoots: [layout.installRoot],
   })) {
-    return { installSource: 'managed', packageManagerCommand: null };
+    return { installSource: 'managed', installedVersion: currentVersionId };
   }
   const origin = resolveRunningCliPackageManagerOrigin(params);
   return origin
@@ -101,18 +104,24 @@ export function readCliUpdateFacts(params: Readonly<{
     publicReleaseRing: params.publicReleaseRing,
     currentVersion: params.currentVersion,
   });
-  const { installSource, packageManagerCommand } = resolveRunningCliInstallSource(params);
-  const managed = installSource === 'managed';
+  const installation = resolveRunningCliInstallSource(params);
+  const managed = installation.installSource === 'managed';
+  const lastUpdate = managed
+    ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { HAPPIER_HOME_DIR: params.homeDir } })
+    : null;
+  // The attempt record can outlive an install or rollback performed outside self update.
+  const restartRequired = managed && lastUpdate?.outcome === 'succeeded'
+    && lastUpdate.targetVersion === installation.installedVersion
+    && installation.installedVersion !== params.currentVersion;
   return {
     currentVersion: params.currentVersion,
     latestVersion: cached?.latestVersion ?? null,
     channel: getReleaseRingCatalogEntry(params.publicReleaseRing).publicLabel,
-    installSource,
-    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : packageManagerCommand,
+    installSource: installation.installSource,
+    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : installation.packageManagerCommand,
     canUpdateRemotely: managed && params.platform !== 'win32',
-    lastUpdate: managed
-      ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { HAPPIER_HOME_DIR: params.homeDir } })
-      : null,
+    lastUpdate,
+    ...(restartRequired ? { restartRequiredVersion: installation.installedVersion } : {}),
   };
 }
 

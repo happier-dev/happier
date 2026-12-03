@@ -10133,6 +10133,7 @@ settingsSession: {
       restarting: "正在重启…",
       restartingService: "正在重启后台服务…",
       readyVersion: ({ version }: { version: string }) => `${version} 已准备就绪`,
+      cliRestartRequired: ({ version }: { version: string }) => `已安装 ${version}。请重启此计算机上的后台服务以完成更新。`,
       ready: "更新已就绪",
       webNewBuild: "Happier 的新版本已准备就绪",
       requiredApp: "此版本已不再受支持。请更新以继续使用 Happier。",

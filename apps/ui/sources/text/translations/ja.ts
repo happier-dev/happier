@@ -10727,6 +10727,7 @@ settingsSession: {
       restarting: "再起動中…",
       restartingService: "バックグラウンドサービスを再起動中…",
       readyVersion: ({ version }: { version: string }) => `${version} の準備ができました`,
+      cliRestartRequired: ({ version }: { version: string }) => `${version} はインストール済みです。このマシンのバックグラウンドサービスを再起動して更新を完了してください。`,
       ready: "アップデートの準備完了",
       webNewBuild: "Happier の新しいバージョンの準備ができました",
       requiredApp: "このバージョンはサポートが終了しました。Happier を使い続けるにはアップデートしてください。",
