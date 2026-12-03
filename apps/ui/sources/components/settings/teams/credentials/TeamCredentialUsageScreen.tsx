@@ -390,7 +390,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
             <ItemGroup surface="none">
                 <UsageFilterBar<UsageVolumeMetric>
                     testID="team-credential-usage-filters"
-                    period={period}
+                    period={{ relative: period }}
                     costBasis={costMode}
                     coverageIncomplete={false}
                     scopeFilters={EMPTY_SCOPE_FILTERS}
