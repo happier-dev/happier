@@ -96,6 +96,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   /** Operation epoch, separate from package version and product enablement. */
   providerBroker: z.optional(z.object({
     protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
+    actionProtocolVersions: z.optional(z.tuple([z.literal(3)])),
     quotaProtocolVersions: z.optional(z.tuple([z.literal(4)])),
   })),
   homeSearch: z.optional(HomeSearchCapabilitiesSchema),
