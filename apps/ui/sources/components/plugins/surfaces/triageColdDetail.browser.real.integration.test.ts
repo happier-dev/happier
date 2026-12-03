@@ -9,8 +9,10 @@ import { workflowRouteStartupBrowserOptions } from '@/dev/testkit/render/workflo
 /**
  * Delta check 37 (cut 77b): opened cold, a task's detail first painted "This source's detail view is unavailable", then
  * a four-row Notes placeholder that collapsed about a second later, moving "Add a blocker" 219 px under the pointer (the
- * 1-in-12 swallowed press). This opens the real story with the real Notes body while its source read lands late, and
- * samples every frame from first paint to settled.
+ * 1-in-12 swallowed press). Delta check 39 (cut 79): Notes first painted its heading alone (the targeted child's host
+ * draws nothing on its first commit) and the header's pill row first wrapped on an unmeasured line, so "Add a blocker"
+ * went 361 → 353 → 374 and 2 of 3 presses aimed at its first-paint centre missed. This opens the real header row and
+ * story with Notes in its line placement while the source read lands late, and samples every frame to settled.
  */
 let script: string;
 const server = createWorkspaceBrowserServer(() => script);
@@ -68,15 +70,19 @@ it('keeps Add a blocker still and never says the detail is unavailable while a c
     await page.evaluate(() => {
       const samples: Array<{
         top: number | null;
+        centre: { x: number; y: number } | null;
         unavailable: boolean;
         reading: boolean;
       }> = [];
       Reflect.set(globalThis, 'coldDetailSamples', samples);
       const sample = () => {
         const row = document.querySelector('[data-testid="rel.addRow"]');
+        const add = document.querySelector('[data-testid="rel.add"]');
+        const box = add?.getBoundingClientRect();
         const text = document.body.textContent ?? '';
         samples.push({
           top: row === null ? null : row.getBoundingClientRect().top,
+          centre: box === undefined ? null : { x: box.left + box.width / 2, y: box.top + box.height / 2 },
           unavailable: /unavailable|couldn.t open/i.test(text),
           reading: text.includes('Reading task'),
         });
@@ -98,6 +104,7 @@ it('keeps Add a blocker still and never says the detail is unavailable while a c
       () =>
         Reflect.get(globalThis, 'coldDetailSamples') as Array<{
           top: number | null;
+          centre: { x: number; y: number } | null;
           unavailable: boolean;
           reading: boolean;
         }>,
@@ -109,7 +116,15 @@ it('keeps Add a blocker still and never says the detail is unavailable while a c
     expect(samples.some((sample) => sample.reading)).toBe(true);
     expect(samples.filter((sample) => sample.unavailable)).toEqual([]);
     expect(tops.length).toBeGreaterThan(0);
-    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(3);
+    // "Add a blocker" stands where it first painted: first-paint y equals settled y, and no frame between moves it.
+    expect({ firstPaint: tops[0], settled: tops.at(-1), track: [...new Set(tops)] }).toMatchObject({
+      firstPaint: expect.any(Number), settled: expect.any(Number) });
+    expect(Math.abs(tops[0]! - tops.at(-1)!), `Add a blocker track: ${[...new Set(tops)].join(' → ')}`).toBeLessThanOrEqual(2);
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2);
+    // A press aimed where it first painted opens its picker.
+    const firstCentre = samples.find((sample) => sample.centre !== null)!.centre!;
+    await page.mouse.click(firstCentre.x, firstCentre.y);
+    await expect.poll(() => page.getByTestId('rel.add').getAttribute('aria-expanded'), { timeout: 2_000 }).toBe('true');
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

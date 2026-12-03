@@ -1,7 +1,7 @@
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Platform, View } from 'react-native';
 
 import {
   HappierInputField,
@@ -457,7 +457,9 @@ export function resolvePropertyPillsOnFirstLine(input: Readonly<{
  * of their size sits after the pills that fit beside them, so every later pill wraps to the next line from the first
  * pill's edge. The verbs never move in the tree (a focused verb keeps its focus); only the room changes place, by the
  * pills' measured widths. Until the pills are measured the room follows the state control alone (line 1 holds the
- * state and the verbs, as a narrow column draws it) and the pills that fit join line 1 once measured.
+ * state and the verbs, as a narrow column draws it) and the pills that fit join line 1 once measured. On the web the
+ * first measurement is read before the first paint, so line 1 is decided in the frame the row first draws (delta check
+ * 39: the unmeasured first frame stood the row 8 px taller and moved everything below it).
  */
 function PropertyPillsFlow(props: Readonly<{
   pills: ReadonlyArray<readonly [string, ReactNode]>;
@@ -470,6 +472,31 @@ function PropertyPillsFlow(props: Readonly<{
   const [roomPx, setRoomPx] = useState<number | null>(null);
   const [trailingSize, setTrailingSize] = useState<Readonly<{ width: number; height: number }> | null>(null);
   const trailing = props.trailing == null ? null : props.trailing;
+  const flowRef = useRef<View>(null);
+  const trailingRef = useRef<View>(null);
+  const pillRefs = useRef(new Map<string, unknown>());
+  // The same three measurements `onLayout` reports, read from the laid-out DOM before the browser paints; later
+  // changes still arrive through `onLayout`. Native lays out before its first frame and needs no seed.
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web' || trailing === null || typeof HTMLElement === 'undefined') return;
+    const flow = readWebBox(flowRef.current);
+    const verbs = readWebBox(trailingRef.current);
+    if (flow === null || verbs === null) return;
+    const measured = new Map<string, number>();
+    for (const [key, node] of pillRefs.current) {
+      const box = readWebBox(node);
+      if (box !== null) measured.set(key, box.width);
+    }
+    setRoomPx(current => current ?? flow.width);
+    setTrailingSize(current => current ?? { width: verbs.width, height: verbs.height });
+    setWidths(current => current.size > 0 ? current : measured);
+    // Seeded once per trailing presence; `onLayout` owns every later change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trailing === null]);
+  const pillRef = (key: string) => (node: unknown) => {
+    if (node === null) pillRefs.current.delete(key);
+    else pillRefs.current.set(key, node);
+  };
   const measurePill = (key: string) => (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
     const width = event.nativeEvent.layout.width;
     setWidths(current => current.get(key) === width ? current : new Map(current).set(key, width));
@@ -485,7 +512,7 @@ function PropertyPillsFlow(props: Readonly<{
       style={trailingSize === null ? UNMEASURED_ROOM_STYLE : { flexGrow: 1, width: trailingSize.width, height: trailingSize.height }} />
   );
   return (
-    <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
+    <View ref={flowRef} accessibilityLabel={props.accessibilityLabel} testID={props.testID}
       {...(trailing === null ? {} : { onLayout: (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
         const width = event.nativeEvent.layout.width;
         setRoomPx(current => current === width ? current : width);
@@ -494,12 +521,12 @@ function PropertyPillsFlow(props: Readonly<{
         ...(trailing === null ? { maxWidth: '100%' as const } : { flexGrow: 1, flexBasis: 0, minHeight: trailingSize?.height ?? 0 }) }}>
       {props.pills.flatMap(([key, pill], index) => {
         const node = trailing === null ? <View key={key} style={PILL_CELL_STYLE}>{pill}</View>
-          : <View key={key} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
+          : <View key={key} ref={pillRef(key)} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
         return index === firstLine - 1 || (index === 0 && firstLine === 0) ? (firstLine === 0 ? [room, node] : [node, room]) : [node];
       })}
       {props.pills.length === 0 ? room : null}
       {trailing === null ? null : (
-        <View style={TRAILING_STYLE} onLayout={(event) => {
+        <View ref={trailingRef} style={TRAILING_STYLE} onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
           setTrailingSize(current => current?.width === width && current.height === height ? current : { width, height });
         }}>{trailing}</View>
@@ -509,6 +536,13 @@ function PropertyPillsFlow(props: Readonly<{
 }
 
 const NO_PILL_WIDTHS: ReadonlyMap<string, number> = new Map();
+
+/** A laid-out web element's size (React Native Web hands its DOM node to a View ref); anything else has none. */
+function readWebBox(node: unknown): Readonly<{ width: number; height: number }> | null {
+  if (!(node instanceof HTMLElement)) return null;
+  const { width, height } = node.getBoundingClientRect();
+  return { width, height };
+}
 const UNMEASURED_ROOM_STYLE = Object.freeze({ width: '100%' as const, height: 0 });
 const PILL_CELL_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const });
 const TRAILING_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, flexDirection: 'row' as const,
