@@ -1060,6 +1060,34 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(homes.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toEqual([]);
     });
 
+    it('retains the locally adopted skill and its rule without fetching the new artifact', async () => {
+        servePromptLibraryCatalog('updated');
+        const { createUiSkillActionExecuteV1 } = await import('./skillActionDeps');
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
+            if (!store.organization) throw new Error('Expected Account catalog');
+            const path = '/skills/review';
+            const execute = createUiSkillActionExecuteV1(account, store, { ...store.organization,
+                listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options) }, signal),
+                ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }),
+            }, async () => { throw new Error('Unexpected Session inclusion'); }, async () => ({
+                name: 'review', path, agents: [], pluginOwned: null,
+                files: [{ path: 'SKILL.md', contentKind: 'utf8',
+                    contentBase64: Buffer.from('---\nname: review\ndescription: Review changes\n---\nReview the diff.').toString('base64') }],
+            }));
+            const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.found.adopt'].parse(await execute({
+                actionId: 'skills.found.adopt', input: { machineId: 'machine_1', items: [{ name: 'review', path }] },
+                context: { surface: 'ui', authority: 'present_user' },
+            }));
+            expect(result.skillIds).toHaveLength(1);
+            const skillId = result.skillIds[0]!;
+            expect(storage.getState().artifacts[skillId]).toMatchObject({ isDecrypted: true });
+            expect(homes.requestsFor(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`).filter(request => request.method === 'POST')).toHaveLength(1);
+            expect(homes.requestsFor(`/v1/artifacts/${skillId}`).filter(request => request.method === 'GET')).toHaveLength(0);
+        } finally { account.dispose(); }
+    });
+
     it.each([false, true])('lists external plugin skills through executor B while retaining supplier A provenance for read and local copy (%s)', async selectedOnly => {
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { createPluginUiExecutionOriginCandidatePublication, unionPluginUiProjections, readPluginUiContributionSupplies } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -1173,6 +1201,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             expect(homes.requestsFor('/v1/actions/skills.duplicate')).toHaveLength(0);
             const copiedId = copied.ok && copied.result && typeof copied.result === 'object' && 'skillId' in copied.result ? copied.result.skillId : null;
             expect(catalog.read('skill-rules')).toMatchObject({ value: { rules: expect.arrayContaining([expect.objectContaining({ skillId: copiedId, enabled: true, target: { t: 'allMachines' } })]) } });
+            expect(homes.requestsFor(`/v1/artifacts/${copiedId}`).filter(request => request.method === 'GET')).toHaveLength(0);
             const rule = await executor.execute('skills.rules.set', { items: [{ name: 'acme-review' }], change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } } }, context);
             expect(rule).toMatchObject({ ok: true, result: { ok: true, items: [{ skillId: pluginSkills[1]!.skillId }] } });
             seedSession(false);

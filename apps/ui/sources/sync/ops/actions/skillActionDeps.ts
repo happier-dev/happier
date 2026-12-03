@@ -58,8 +58,6 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             if (actionId === 'skills.updates.apply') await refreshUiSkillActionAcknowledgements(account, [SKILL_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).skillId]);
             return output;
         }
-        const addressed = input && typeof input === 'object' && 'skillId' in input && typeof input.skillId === 'string'
-            && isPluginSkillIdV1(input.skillId) ? input.skillId : null;
         // Finite reads borrow the catalog loader's admitted publication. Only
         // mutations need the fresh rule base supplied by the write port.
         const catalogRules = getActionSpec(actionId).sideEffectClass === 'read'
@@ -96,18 +94,10 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             return { ...local.data, items: [...local.data.items, ...pluginItems],
                 revision: JSON.stringify([local.data.revision, pluginItems.map(item => [item.skillId, item.revision])]) };
         }
-        if (actionId === 'skills.duplicate' && addressed) {
-            const copied = SKILL_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(output);
-            if (copied.success) await refreshUiSkillActionAcknowledgements(account, [copied.data.skillId]);
-        }
         if (actionId === 'skills.found.read') { account.assertCurrent(); context.signal?.throwIfAborted(); }
-        if (actionId === 'skills.found.adopt') {
-            const parsed = SKILL_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(output);
-            if (parsed.success) await refreshUiSkillActionAcknowledgements(account, parsed.data.skillIds);
-            else if (output && typeof output === 'object' && 'details' in output) {
-                const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(output.details);
-                if (effects.success) await refreshUiSkillActionAcknowledgements(account, effects.data.skillIds);
-            }
+        if (actionId === 'skills.found.adopt' && output && typeof output === 'object' && 'details' in output) {
+            const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(output.details);
+            if (effects.success) await refreshUiSkillActionAcknowledgements(account, effects.data.skillIds);
         }
         return output;
     };
