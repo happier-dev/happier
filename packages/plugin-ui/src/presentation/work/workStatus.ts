@@ -8,6 +8,7 @@
  */
 import type { HappierIconName } from '../content/Icon.js';
 import type { HappierTone } from '../semantics.js';
+import { parseHappierRgba } from '../data/colorInk.js';
 
 export type HappierWorkStatusBucket = 'needs_you' | 'working' | 'finished' | 'idle' | 'offline';
 
@@ -108,21 +109,10 @@ export function softenHappierWorkColor(color: string, alpha: number): string | n
   return `rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, ${alpha})`;
 }
 
-function parseRgba(color: string): readonly [number, number, number, number] | null {
-  const value = color.trim();
-  const hex = /^#([0-9a-fA-F]{6})$/u.exec(value);
-  if (hex) {
-    const n = parseInt(hex[1]!, 16);
-    return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff, 1];
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/u.exec(value);
-  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])] : null;
-}
-
 /** A translucent tint laid over an opaque fill, as the one opaque colour it shows; unparseable input keeps the tint. */
 function layOver(tint: string, surface: string | undefined): string {
-  const over = parseRgba(tint);
-  const under = surface === undefined ? null : parseRgba(surface);
+  const over = parseHappierRgba(tint);
+  const under = surface === undefined ? null : parseHappierRgba(surface);
   if (!over || !under || under[3] !== 1) return tint;
   const channel = (index: number) => Math.round(over[index]! * over[3] + under[index]! * (1 - over[3]));
   return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`;
@@ -130,7 +120,7 @@ function layOver(tint: string, surface: string | undefined): string {
 
 /** The needs-you wash for a fill: lighter on light paper, stronger on dark; 5% when the fill is unknown. */
 function attentionWashAlpha(surface: string | undefined): number {
-  const rgba = surface === undefined ? null : parseRgba(surface);
+  const rgba = surface === undefined ? null : parseHappierRgba(surface);
   if (!rgba) return 0.05;
   const luminance = (0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2]) / 255;
   return luminance < 0.5 ? 0.07 : 0.04;

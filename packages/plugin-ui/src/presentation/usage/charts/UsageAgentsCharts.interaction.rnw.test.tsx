@@ -230,6 +230,21 @@ describe('Agent chart exact data targets', () => {
     } finally { chart.unmount(); }
   });
 
+  // Review 78 N7: on a dark theme the band labels took the theme's on-accent ink (dark), low on the blue band.
+  it('inks each inline River label for its own band, whatever the theme', () => {
+    const dark = { ...theme, colors: { ...theme.colors, text: '#f0f0f0', onAccent: '#111111' } };
+    const weeks = Array.from({ length: 6 }, (_, index) => ({ start: `Week ${index}`, end: `End ${index}`, partial: false, total: null,
+      shares: [{ agentId: 'claude', share: 0.55 }, { agentId: 'codex', share: 0.45 }] }));
+    const chart = mount(<UsageAgentRiver {...common} theme={dark} width={720} model={{ width: 'share', weeks }}
+      labels={{ week: String, partialWeek: String, inline: (name: string) => `Inline ${name}`, caption: '', unknownAgent: 'Unknown',
+        values: { ...values, weekColumn: 'Week', percent } }} />);
+    try {
+      const inline = [...chart.container.querySelectorAll('svg text')].filter(label => label.textContent?.startsWith('Inline '));
+      expect(inline.length).toBeGreaterThan(0);
+      for (const label of inline) expect(label.getAttribute('fill'), label.textContent ?? '').toBe('#f0f0f0');
+    } finally { chart.unmount(); }
+  });
+
   it('inspects each River week through the actual sloping band shape', () => {
     const hovered: string[] = [];
     const chart = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _testID, renderTrigger) => renderTrigger

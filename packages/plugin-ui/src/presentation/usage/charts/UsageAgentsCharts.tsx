@@ -463,7 +463,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             const { index, labelX, labels } = placement;
             return labels.map(({ band, text }) => {
               const y = mid - (band.low[index]! + band.high[index]!) / 2;
-              return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', size: 'body', text })}</G>;
+              return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', mark: colour(band.id), size: 'body', text })}</G>;
             });
           })()}
           {(() => {

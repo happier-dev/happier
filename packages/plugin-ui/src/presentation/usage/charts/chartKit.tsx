@@ -10,6 +10,7 @@ import { HappierDataTable } from '../../data/DataRows.js';
 import { mixHappierColorOverPaper, type HappierDataColumn, type HappierDataValue } from '../../data/dataModel.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from '../../data/dataText.js';
 import { HappierDataValuesToggle } from '../../data/ValuesToggle.js';
+import { happierInkOn } from '../../data/colorInk.js';
 
 /**
  * Shared drawing helpers of the Usage chart bodies. Bodies are pure: the host supplies every label, the Agent
@@ -119,6 +120,8 @@ export function usageSmoothPath(points: readonly (readonly [number, number])[]):
 export type UsageChartSvgLabel = Readonly<{
   x: number; y: number; text: string; anchor?: 'start' | 'middle' | 'end';
   tone?: 'muted' | 'secondary' | 'text' | 'strong' | 'onMark'; size?: 'caption' | 'body';
+  /** With `onMark`: the colour of the mark under the label, so its ink reads on that mark in either theme (78 N7). */
+  mark?: string;
   /** Paper behind a label that sits over drawn marks. */
   halo?: string;
 }>;
@@ -135,7 +138,7 @@ export function useUsageChartSvgText(theme: HappierUiTheme) {
     // A label over drawn data sits on a paper halo (a stroked copy behind it), never on the marks.
     return <G key={key}>
       {label.halo ? <SvgText {...common} fill={label.halo} stroke={label.halo} strokeWidth={3} strokeLinejoin="round">{label.text}</SvgText> : null}
-      <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? theme.colors.onAccent : theme.colors.text}>{label.text}</SvgText>
+      <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? (label.mark ? happierInkOn(label.mark, [theme.colors.onAccent, theme.colors.text]) : theme.colors.onAccent) : theme.colors.text}>{label.text}</SvgText>
     </G>;
   };
   return { styles: text, draw, fontSize: text.caption.fontSize ?? theme.typography.body.fontSize };
