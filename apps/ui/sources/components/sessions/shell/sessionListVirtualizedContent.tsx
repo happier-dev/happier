@@ -243,7 +243,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     // Archived is reached from the list title's scope menu, not from a card after the rows.
     const footerComponent = React.useMemo(() => (
         props.emptyBody ?? (props.queryPresentationState ? (
-            <SessionListViewEmptyState {...props.queryPresentationState} />
+            <SessionListViewEmptyState {...props.queryPresentationState} rowHeight={props.rowHeight} />
         ) : props.filteredNoResultsMessage ? (
             <SessionListFilteredNoResultsMessage message={props.filteredNoResultsMessage} />
         ) : null)
@@ -359,7 +359,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         const frame = requestAnimationFrame(() => playSessionListLayoutFlight(layout));
         return () => cancelAnimationFrame(frame);
     }, [isWeb, props.layout, props.nodes]);
-    if (awaitingFirstComposition) return <SessionListSkeletonRows />;
+    if (awaitingFirstComposition) return <SessionListSkeletonRows rowHeight={rowHeight} />;
     return (
         <SessionListSupportingSectionsContext.Provider value={supportingSectionsValue}>
         <SessionListLeadingSectionsShownContext.Provider value={leadingSectionsShown}>

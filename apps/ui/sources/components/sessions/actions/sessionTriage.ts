@@ -12,17 +12,17 @@ export type SessionTriageTarget = Readonly<{
     actionTarget?: SessionActionTarget;
 }>;
 export type SessionTriageVerb = 'settle' | 'snooze' | 'toggleRead' | 'archive';
+export type SessionTriageIntent =
+    | Readonly<{ verb: Exclude<SessionTriageVerb, 'snooze'> }>
+    | Readonly<{ verb: 'snooze'; remindAt: number | null }>;
 export type SessionTriageResult = Readonly<{ target: SessionTriageTarget; result: ActionExecuteResult }>;
 type Execute = (actionId: ActionId, input: unknown, target: SessionTriageTarget) => Promise<ActionExecuteResult>;
 
 /** Every selected row uses the ordinary executor; one row's refusal never prevents the others. */
-export async function executeSessionTriage(params: Readonly<{
-    verb: SessionTriageVerb;
+export async function executeSessionTriage(params: SessionTriageIntent & Readonly<{
     targets: readonly SessionTriageTarget[];
     execute: Execute;
 }>): Promise<readonly SessionTriageResult[]> {
-    const reminder = params.verb === 'snooze' ? await requestSessionSnooze(params.targets[0]) : undefined;
-    if (params.verb === 'snooze' && reminder === undefined) return [];
     const results: SessionTriageResult[] = [];
     for (const target of params.targets) {
         const input = { sessionId: target.sessionId };
@@ -32,8 +32,8 @@ export async function executeSessionTriage(params: Readonly<{
                 result = await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { ...input, standing: false }, target);
                 if (result.ok && !isDeferredApprovalResult(result)) result = await params.execute('session.read_state.set', { ...input, state: 'read' }, target);
             } else if (params.verb === 'snooze') {
-                result = await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { ...input, remindAt: reminder,
-                    ...(target.agentStateVersion === undefined ? {} : { expectedAgentStateVersion: target.agentStateVersion }) }, target);
+                result = await params.execute(SESSION_ATTENTION_SET_ACTION_ID, { ...input, remindAt: params.remindAt,
+                    ...(params.remindAt === null || target.agentStateVersion === undefined ? {} : { expectedAgentStateVersion: target.agentStateVersion }) }, target);
             } else if (params.verb === 'toggleRead') {
                 const action = target.actionTarget?.readStateAction;
                 result = action?.visible ? await params.execute('session.read_state.set', { ...input, state: action.targetState }, target)
@@ -74,12 +74,13 @@ async function archiveSessionTriage(target: SessionTriageTarget): Promise<Action
 }
 
 /** The existing catalog form owns the reminder draft; it dispatches only after the person chooses. */
-async function requestSessionSnooze(target: SessionTriageTarget | undefined): Promise<number | null | undefined> {
+export async function requestSessionSnooze(target: SessionTriageTarget | undefined): Promise<number | null | undefined> {
     if (!target) return undefined;
-    const [{ createActionInputForm }, { presentActionInputForm }, { captureActiveServerAccountScopeLifetime }, { t }] = await Promise.all([
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const [{ createActionInputForm }, { presentActionInputForm }, { t }] = await Promise.all([
         import('@/components/plugins/actions/actionInputForm'),
         import('@/components/plugins/actions/presentActionInputForm'),
-        import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/text'),
     ]);
     const spec = getActionSpec(SESSION_ATTENTION_SET_ACTION_ID);
@@ -89,7 +90,7 @@ async function requestSessionSnooze(target: SessionTriageTarget | undefined): Pr
                 inputHints: { ...spec.inputHints, title: t('sessionsList.reminders.title'), description: undefined,
                     fields: spec.inputHints?.fields.filter(field => field.path === 'remindAt') ?? [] } },
             initialInput: { sessionId: target.sessionId },
-            accountLifetime: captureActiveServerAccountScopeLifetime(),
+            accountLifetime,
             onRetire: () => resolve(undefined),
             submit: async candidate => {
                 const parsed = spec.inputSchema.safeParse(candidate);

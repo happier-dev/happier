@@ -63,6 +63,8 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     attentionStandingPolicy: SessionAttentionStandingPolicy;
     compact: boolean;
     compactMinimal: boolean;
+    rowLayout?: SessionItemProps['rowLayout'];
+    sidebarRow?: boolean;
     currentUserId: string | null;
     dragEnabled: boolean;
     draggingSessionKey: string | null;
@@ -256,7 +258,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.unscopedSelectionIsUnique,
     ]);
 
-    const previewAddress = React.useMemo(() => props.rowDetailLatestMessage && !(props.compact && props.compactMinimal)
+    const previewAddress = React.useMemo(() => props.rowDetailLatestMessage
         ? normalizeSessionAddress(props.item.serverId, props.item.sessionId) : null,
     [props.item.serverId, props.item.sessionId, props.rowDetailLatestMessage, props.compact, props.compactMinimal]);
     const subscribePreview = React.useCallback((listener: () => void) =>
@@ -292,6 +294,8 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             tagsEnabled={props.tagsEnabled}
             compact={props.compact}
             compactMinimal={props.compactMinimal}
+            rowLayout={props.rowLayout}
+            sidebarRow={props.sidebarRow}
             rowAttentionAnimationEnabled={rowAttentionAnimationEnabled}
             forkActionContext={props.forkActionContext}
             onMoveToFolder={props.onMoveToFolder}

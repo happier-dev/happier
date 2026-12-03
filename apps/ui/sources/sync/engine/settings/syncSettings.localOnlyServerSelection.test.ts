@@ -199,9 +199,9 @@ describe('syncSettings local-only settings through the real captured Home and st
         expect(settingsRequests().map(request => request.method)).toEqual(['GET']);
     });
     it('clears only committed pending keys after the actual Settings acknowledgement', async () => {
-        pending = { analyticsOptOut: true, sessionListDensity: 'detailed' };
+        pending = { analyticsOptOut: true, sessionListIdentityDisplay: 'avatar' };
         await run({ analyticsOptOut: true });
-        expect(pending).toEqual({ sessionListDensity: 'detailed' });
+        expect(pending).toEqual({ sessionListIdentityDisplay: 'avatar' });
         expect(opened(posts[0]!)).toMatchObject({ analyticsOptOut: true });
     });
     it('keeps a same-key concurrent pending edit after acknowledging the captured value', async () => {
@@ -267,11 +267,11 @@ describe('applySettingsLocalDelta against the real Settings store', () => {
         expect(local({ analyticsOptOut: true }, null)).toBe(0);
         expect(storage.getState().settings).toBe(before); expect(pending).toEqual({});
     });
-    it('emits tracked Account and derived changes before applying analytics opt-out', () => {
-        storage.setState({ settings: settingsParse({ sessionListDensity: 'detailed', analyticsOptOut: false }) });
-        expect(local({ analyticsOptOut: true, sessionListDensity: 'narrow' })).toBe(1);
+    it('emits tracked Account changes before applying analytics opt-out', () => {
+        storage.setState({ settings: settingsParse({ sessionListIdentityDisplay: 'avatar', analyticsOptOut: false }) });
+        expect(local({ analyticsOptOut: true, sessionListIdentityDisplay: 'none' })).toBe(1);
         expect(analytics.tracking.capture).toHaveBeenCalledWith('setting_changed', expect.objectContaining({ setting_key: 'analyticsOptOut', source: 'ui', prev_value: false, next_value: true }));
-        expect(analytics.tracking.capture).toHaveBeenCalledWith('setting_changed', expect.objectContaining({ setting_key: 'compact_session_view_minimal', scope: 'derived', prev_value: false, next_value: true }));
+        expect(analytics.tracking.capture).toHaveBeenCalledWith('setting_changed', expect.objectContaining({ setting_key: 'sessionListIdentityDisplay', scope: 'account_setting', prev_value: 'avatar', next_value: 'none' }));
         expect(analytics.tracking.identify).toHaveBeenCalledWith('anon-user', { acct_setting__analyticsOptOut: true });
         for (const fact of ['capture', 'identify', 'flush']) {
             expect(analytics.sequence.indexOf(fact)).toBeGreaterThanOrEqual(0);

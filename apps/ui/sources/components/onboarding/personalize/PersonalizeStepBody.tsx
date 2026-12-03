@@ -1,3 +1,5 @@
+import { SESSION_ROW_LAYOUT_PRESETS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { SessionRowLayoutPreview } from '@/components/sessions/shell/row/SessionRowLayoutPreview';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,7 +14,7 @@ import { GlassEffectiveStateLine, GlassPresetPreview } from '@/components/settin
 import { ThemeModePreview } from '@/components/settings/appearance/ThemeModePreview';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { useTauriNotificationPermissionDiagnostics, type TauriNotificationPermissionDiagnosticsStatus } from '@/components/settings/notifications/useTauriNotificationPermissionDiagnostics';
-import { SessionListDensityPreview, SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
+import { SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
 import { ToolStylePreview, TranscriptLayoutPreview } from '@/components/settings/session/SessionSettingPreviews';
 import { THINKING_DISPLAY_CHOICES } from '@/components/settings/session/thinkingDisplayChoice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -370,10 +372,10 @@ function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
                     testIdPrefix={`${props.testID}-rows`}
                     value={flow.draft.listDensity}
                     onChange={(next) => { if (next) flow.update({ listDensity: next }); }}
-                    options={(['detailed', 'cozy', 'narrow'] as const).map((density) => ({
+                    options={SESSION_ROW_LAYOUT_PRESETS.map((density) => ({
                         id: density,
                         title: personalizeLabels.listDensity(density),
-                        preview: <SessionListDensityPreview density={density} />,
+                        preview: <SessionRowLayoutPreview layout={{ preset: density }} />,
                     }))}
                 />
             </ChoiceSection>

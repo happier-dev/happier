@@ -1,3 +1,6 @@
+import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
+import { projectSessionRowStatus, SessionRowLayoutBody } from './row/SessionRowLayoutBody';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
@@ -83,7 +86,7 @@ import { SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRow
 import { SessionRowLineText } from './row/SessionRowLineText';
 import { SessionRowChangesStat, SessionRowPullRequestChip, describeSessionRowScm } from './row/SessionRowScmDetails';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
-import { CollectionRowBadge, CollectionRowBadges, CollectionRowContent, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
+import { CollectionRowBadge, CollectionRowBadges, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 import { WorkflowRunItemBody, type WorkflowRunItemProps } from './row/WorkflowRunItemBody';
 import { useWorkflowSessionOccurrence } from './row/useWorkflowSessionOccurrence';
 import { resolveWorkflowInvocationWorkStatus } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -139,7 +142,8 @@ import {
     useLocalSetting,
     useSetting,
 } from '@/sync/domains/state/storage';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { ExternalSessionIdentityPresentation } from '../presentation/externalSessionIdentityPresentation';
@@ -257,6 +261,9 @@ export type SessionItemBaseProps = Readonly<{
      */
     showTalkAction?: boolean;
     /** The Bots roster's compact More menu (lab `b-rail M`) instead of the list's. */
+    rowLayout?: SessionRowCustomLayout;
+    sidebarRow?: boolean;
+    statusWords?: boolean;
     actionMenuSurface?: 'rowMenu' | 'botsRoster';
     /** A Bot row's `botActivity` from the roster's own reading; its face shows it in the mouth. */
     botActivity?: BotActivity;
@@ -602,6 +609,7 @@ const SessionItemContent = React.memo(
         onNativeContextMenuOpenChange,
         agentSwitchingEnabled = false,
         showTalkAction = false,
+        rowLayout, sidebarRow = true, statusWords,
         actionMenuSurface = 'rowMenu',
         botActivity,
         onOpened,
@@ -727,9 +735,8 @@ const SessionItemContent = React.memo(
             sessionStatus.isConnected,
         ]);
         const isActiveSession = sessionActionTarget.isActive;
-        // Lines 1 | 2 | 3, the stored density narrow | cozy | detailed (lab ideas-1118-shell scene 7): every row draws the
-        // one-line title anatomy, and Lines 2 and 3 add detail lines from the leading edge, as tall as what they say.
-        const rowLines: 1 | 2 | 3 = compact ? compactMinimal ? 1 : 2 : 3;
+        // All layouts start with the shared title row. The additional lanes fit the facts they have.
+        const rowLines = rowLayout ? readSessionRowLines(rowLayout) : compact ? compactMinimal ? 1 : 2 : 3;
         const canStopSession = sessionActionTarget.canStop;
         const canArchiveSession = sessionActionTarget.canArchive;
         const [isRowHovered, setIsRowHovered] = React.useState(false);
@@ -738,6 +745,7 @@ const SessionItemContent = React.memo(
         const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
         const [tagMenuEverOpened, setTagMenuEverOpened] = React.useState(false);
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [snoozeOpen, setSnoozeOpen] = React.useState(false);
         const copyFeedback = useHappierCopyFeedback();
         const [rowWidth, setRowWidth] = React.useState<number | null>(null);
         const isWeb = Platform.OS === 'web';
@@ -799,12 +807,13 @@ const SessionItemContent = React.memo(
         const closeRowMenus = React.useCallback(() => {
             setMoreMenuOpen(false);
             setContextMenuOpen(false);
+            setSnoozeOpen(false);
         }, [setContextMenuOpen]);
         const writeClipboard = useClipboardWrite(serverId ?? null, { enabled: contextMenuOpen || moreMenuOpen });
         const setAttentionMenuHeld = useSessionListAttentionActivity();
         React.useLayoutEffect(() => {
-            setAttentionMenuHeld(tagMenuOpen || moreMenuOpen || contextMenuOpen);
-        }, [contextMenuOpen, moreMenuOpen, setAttentionMenuHeld, tagMenuOpen]);
+            setAttentionMenuHeld(tagMenuOpen || moreMenuOpen || contextMenuOpen || snoozeOpen);
+        }, [contextMenuOpen, moreMenuOpen, setAttentionMenuHeld, snoozeOpen, tagMenuOpen]);
         const suppressNextPressRef = React.useRef(false);
         const contextMenuWasOpenRef = React.useRef(false);
         const clearSuppressionTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1102,6 +1111,7 @@ const SessionItemContent = React.memo(
         });
         const appearanceStripeColor = resolveSessionAppearanceColor(appearanceColor, theme);
         const {
+            settle, reminderMenu,
             tagMenuItems,
             handleTagMenuSelect,
             handleTagMenuCreate,
@@ -1114,6 +1124,7 @@ const SessionItemContent = React.memo(
             appearance: appearanceMenu,
             closeMenus: closeRowMenus,
             target: sessionActionTarget,
+            showTriageShortcuts: rowLayout !== undefined,
             onOpenFollowEditor: followEditor.openEditor,
             sessionName: sessionNameResolved,
             hideInactiveSessions: Boolean(hideInactiveSessions),
@@ -1132,7 +1143,7 @@ const SessionItemContent = React.memo(
             onMoveToFolder,
             sectionMove,
             spaceMembership,
-            menuOpen: moreMenuOpen || contextMenuOpen,
+            menuOpen: moreMenuOpen || contextMenuOpen || snoozeOpen,
             selectionModeAvailable: Boolean(resolvedSelectionKey),
             selectionModeActive: rowSelection.isSelectionMode,
             onEnterSelectionMode: handleEnterSelectionMode,
@@ -1192,6 +1203,8 @@ const SessionItemContent = React.memo(
             }
         }, [confirmDeleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
 
+        const canSettle = Boolean(rowLayout && settle);
+        const canSnooze = Boolean(rowLayout && reminderMenu?.submenu);
         const {
             swipeEnabled,
             showDragGrip,
@@ -1203,6 +1216,7 @@ const SessionItemContent = React.memo(
             isActiveSession,
             canStopSession,
             canArchiveSession,
+            hasLeadingActions: canSettle || canSnooze,
             contextMenuItemCount: contextMenuItems.length,
             contextMenuOpen,
             contextMenuWasOpen: contextMenuWasOpenRef.current,
@@ -1210,6 +1224,8 @@ const SessionItemContent = React.memo(
             organizeMode,
         }), [
             canArchiveSession,
+            canSettle,
+            canSnooze,
             canStopSession,
             contextMenuItems.length,
             contextMenuOpen,
@@ -1346,7 +1362,7 @@ const SessionItemContent = React.memo(
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
             botPausedLine,
             nowLine ? [nowLine, noteAgeLabel].filter(Boolean).join(', ') : null,
-            rowLines > 1 ? latestMessage : null,
+            (rowLayout ? !rowLayout.hidden.includes('latestMessage') : rowLines > 1) ? latestMessage : null,
             !progressChip && runningWorkCount ? t('sessionWork.strip.stillWorking', { count: runningWorkCount }) : null,
             rowProgress ? describeSessionRowProgress(rowProgress) : null,
             isSessionIdentityLoading ? null : describeSessionRowScm(rowContext?.pullRequest ?? null, rowContext?.changes ?? null),
@@ -1362,11 +1378,17 @@ const SessionItemContent = React.memo(
         const needsYouHighlight = React.useMemo(() => needsYouHighlighted
             ? { unopened: rowHasUnreadAttention, visible: rowAttentionAnimationEnabled !== false } : null,
         [needsYouHighlighted, rowAttentionAnimationEnabled, rowHasUnreadAttention]);
-        // Status words (the Account's `session.list.statusWords`, opt-in): a state with a word of its own says it,
+        // With status words enabled, a state with a word of its own says it,
         // in its tone, before its mark; a calm row then shows its word instead of its age.
-        const showTrailingStatusWord = workStatus.quietManualStanding === true
-            || (rowContext?.statusWords === true && Boolean(workStatus.word) && Boolean(workStatus.glyph));
-        const showTrailingAttentionIndicator = rowStatusMark !== 'none' || showTrailingStatusWord;
+        const openSnooze = () => {
+            swipeableRef.current?.close();
+            setSnoozeOpen(true);
+        };
+        const actionableStatus = Boolean(rowPresentation.requestRef) || isWorkStatusNeedsYou(workStatus);
+        const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
+            projectSessionRowStatus(rowLayout, workStatus, (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+        const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
+            || ((statusVisible || actionableStatus) && showTrailingStatusWord);
         // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
         const trailingAttentionReplacesTime = showTrailingAttentionIndicator;
         const trailingStatusWord = showTrailingStatusWord ? (
@@ -1382,13 +1404,13 @@ const SessionItemContent = React.memo(
         const trailingStatusGlyph = showTrailingAttentionIndicator ? (
             <View style={[styles.trailingStatusGroup, trailingStatusWord ? styles.trailingStatusGroupWithWord : null]}>
                 {trailingStatusWord}
-                <WorkStatusRowMark
+                {showTrailingMark ? <WorkStatusRowMark
                     status={workStatus}
                     testIDSuffix={`${occurrenceTestId}-trailing`}
                     hasUnreadMessages={rowHasUnreadAttention}
                     animationEnabled={attentionIndicatorAnimationEnabled}
                     needsYouHighlight={needsYouHighlight}
-                />
+                /> : null}
             </View>
         ) : null;
         // An amber slot answers (lab `clstatus`): it opens the request itself, beside the row's navigation.
@@ -1408,7 +1430,7 @@ const SessionItemContent = React.memo(
         // A one-line row has no line for its end reason, so the reason takes the age's place (fix 7, 138).
         const showTrailingEndReason = rowLines === 1 && rowPresentation.endReason !== null && !trailingAttentionReplacesTime
             && !showTrailingGuardWord;
-        const showTrailingActivityTime = activityAt !== null && !trailingAttentionReplacesTime && !showTrailingGuardWord
+        const showTrailingActivityTime = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null && !trailingAttentionReplacesTime && !showTrailingGuardWord
             && !showTrailingEndReason;
         const hasTrailingMeta = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord
             || showTrailingEndReason;
@@ -1602,7 +1624,15 @@ const SessionItemContent = React.memo(
                 />
             ) : null}
         </>) : null;
-        const rowActionCount = (showTagAction ? 1 : 0) + (talkActionVisible ? 1 : 0) + (supportsPin ? 1 : 0)
+        const triageButtons = rowLayout ? <>
+            {canSettle ? <IconButton {...rowActionButtonProps} testID="session-row-settle"
+                accessibilityLabel={t('inbox.work.rows.settle')} icon={<Icon name="check-circle" size={14} color={rowActionIconColor} />}
+                onPress={event => { stopRowPressPropagation(event); void settle?.(); }} /> : null}
+            {canSnooze ? <IconButton {...rowActionButtonProps} testID="session-row-snooze"
+                accessibilityLabel={t('sessionsList.reminders.title')} icon={<Icon name="clock" size={14} color={rowActionIconColor} />}
+                onPress={event => { stopRowPressPropagation(event); openSnooze(); }} /> : null}
+        </> : null;
+        const rowActionCount = Number(canSettle) + Number(canSnooze) + (showTagAction ? 1 : 0) + (talkActionVisible ? 1 : 0) + (supportsPin ? 1 : 0)
             + (moreMenuItems.length > 0 ? 1 : 0);
         // Where it runs, beyond what its group and leading mark already say (lab `clctx`; owner 11-19: a mark that
         // shows the Project is not repeated in words).
@@ -1629,16 +1659,18 @@ const SessionItemContent = React.memo(
         // Where it runs, as one text detail: the checkout, the Machine when it differs from the group, a plugin's context.
         const contextMachine = !isSessionIdentityLoading ? rowContext?.machine ?? null : null;
         const contextPlugin = !isSessionIdentityLoading ? rowContext?.pluginContext ?? null : null;
-        const checkoutText = contextCheckout || contextMachine || contextPlugin ? (
+        const branchSlot = contextCheckout ? (
+            <SessionRowLineText testID={`session-list-row-context-checkout-${occurrenceTestId}`} tone="quiet"
+                icon={contextCheckout.kind === 'branch' ? 'git-branch' : 'folder'}>{contextCheckout.label}</SessionRowLineText>
+        ) : null;
+        const machineSlot = contextMachine ? (
+            <SessionRowLineText testID={`session-list-row-context-machine-${occurrenceTestId}`} tone="quiet" icon="laptop"
+                afterDot={!rowLayout && contextCheckout !== null}>{contextMachine}</SessionRowLineText>
+        ) : null;
+        const checkoutText = branchSlot || machineSlot || contextPlugin ? (
             <>
-                {contextCheckout ? (
-                    <SessionRowLineText testID={`session-list-row-context-checkout-${occurrenceTestId}`} tone="quiet"
-                        icon={contextCheckout.kind === 'branch' ? 'git-branch' : 'folder'}>{contextCheckout.label}</SessionRowLineText>
-                ) : null}
-                {contextMachine ? (
-                    <SessionRowLineText testID={`session-list-row-context-machine-${occurrenceTestId}`} tone="quiet" icon="laptop"
-                        afterDot={contextCheckout !== null}>{contextMachine}</SessionRowLineText>
-                ) : null}
+                {branchSlot}
+                {machineSlot}
                 {contextPlugin ? (
                     <SessionRowLineText testID={`session-list-row-plugin-context-${occurrenceTestId}`} tone="quiet"
                         afterDot={contextCheckout !== null || contextMachine !== null}>{contextPlugin}</SessionRowLineText>
@@ -1665,15 +1697,11 @@ const SessionItemContent = React.memo(
             {workText}
             <SessionRowLineText tone="secondary" afterDot>{latestMessage}</SessionRowLineText>
         </> : workText ?? latestMessageText ?? checkoutText;
-        const lineTwoStart = contextProjectLabel || lineTwoText ? (
-            <>
-                {contextProjectLabel ? (
-                    <SessionRowLineText testID={`session-list-row-context-project-${occurrenceTestId}`} tone="quiet"
-                        separated={lineTwoText !== null}>{contextProjectLabel}</SessionRowLineText>
-                ) : null}
-                {lineTwoText}
-            </>
+        const projectSlot = contextProjectLabel ? (
+            <SessionRowLineText testID={`session-list-row-context-project-${occurrenceTestId}`} tone="quiet"
+                separated={!rowLayout && lineTwoText !== null}>{contextProjectLabel}</SessionRowLineText>
         ) : null;
+        const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
         // Lines 2: line 2 is one text and the count. Lines 3: the count still ends line 2, and line 3 takes the branch
         // when the work took line 2. A row with nothing to say stays one line (D3: rows grow and shrink).
         // Lines 2 and 3 always pass their list (empty when the row has nothing to say), so a line coming or going keeps
@@ -1691,12 +1719,49 @@ const SessionItemContent = React.memo(
             ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
             ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
         ];
+        const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
+            <View style={styles.trailingMetaRow}>
+                {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
+                {showTrailingEndReason ? (
+                    <Text testID={`session-list-end-reason-${occurrenceTestId}`} variant="meta" numberOfLines={1}
+                        style={[styles.trailingStatusWord, styles.statusTextQuiet]}>{rowPresentation.endReason}</Text>
+                ) : null}
+                {showTrailingActivityTime || showTrailingGuardWord ? (
+                    <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
+                        {showTrailingGuardWord && guardState ? <SessionRowGuardWord guardState={guardState} />
+                            : activityAt !== null ? <SessionRowActivityTime activityAt={activityAt}
+                                selected={rowSurfaceState === 'selected'} style={styles.activityTime} /> : null}
+                    </WordCrossFade>
+                ) : null}
+            </View>
+        ) : null;
+        const engineVisible = rowLayout?.hidden.includes('engine') === false;
+        const modelId = engineVisible && 'agentTargetKey' in resolvedSession && resolvedSession.agentTargetKey
+            ? readSessionModelSelectionFromMetadata(
+                resolvedSession[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView,
+                resolvedSession.agentTargetKey,
+            )?.ref.modelId
+            : null;
         const itemContent = (
-            <CollectionRowContent
+            <SessionRowLayoutBody
+                layout={rowLayout}
+                status={rowPresentation.requestRef ? null : statusSlot}
+                parts={rowLayout ? {
+                    currentWork: workText ?? (contextPlugin ? <SessionRowLineText tone="quiet">{contextPlugin}</SessionRowLineText> : null),
+                    progress: progressChip,
+                    project: projectSlot,
+                    branch: branchSlot,
+                    machine: machineSlot,
+                    engine: modelId && modelId !== 'default' ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
+                    pullRequest: pullRequestChip,
+                    changes: changesStat,
+                    latestMessage: latestMessageText,
+                    tags: showTagChips ? renderTagChipRow('inline') : null,
+                } : undefined}
                 density={collectionRowDensity}
                 touchCompact={touchCompactRow}
                 // The session list's rows are the sidebar's own rows (owner, 2026-12-01: 28, grouping by proximity).
-                sidebar
+                sidebar={sidebarRow}
                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
                 selected={Boolean(selected || rowSelection.isSelected)}
                 hovered={isWeb && isRowHovered && isBeingDragged !== true}
@@ -1856,25 +1921,25 @@ const SessionItemContent = React.memo(
                         ) : null}
                         {/* One line (lab ideas-1118-shell scene 7, Lines 1): the title, then its one count; the Project's name
                             only where the leading mark cannot show the Project (owner 11-19). */}
-                        {rowLines === 1 ? progressChip : null}
-                        {rowLines === 1 && contextProjectLabel ? (
+                        {!rowLayout && rowLines === 1 ? progressChip : null}
+                        {!rowLayout && rowLines === 1 && contextProjectLabel ? (
                             <CollectionRowBadges>
                                 <CollectionRowBadge testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} />
                             </CollectionRowBadges>
                         ) : null}
                 </>}
                 children={<>
-                    {showBelowTagChips ? renderTagChipRow('below') : null}
+                    {!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 </>}
-                lines={detailLines}
-                engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: rowActionButtons, actionCount: rowActionCount } : null}
+                fallbackLines={rowLayout ? undefined : detailLines}
+                engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
                 trailingProps={{
                     testID: 'session-item-right-area',
                     onPointerEnter: isWeb ? handleActionsHoverIn : undefined,
                     onPointerLeave: isWeb ? handleActionsHoverOut : undefined,
                 }}
                 trailing={<>
-                    {showInlineTagChips ? renderTagChipRow('inline') : null}
+                    {!rowLayout && showInlineTagChips ? renderTagChipRow('inline') : null}
                     {copyFeedback.isCopied(resolvedSession.id) ? (
                         <CopiedPill
                             visible
@@ -1883,27 +1948,11 @@ const SessionItemContent = React.memo(
                     ) : null}
                     {touchRosterActions && showRowActions ? (
                         <View style={styles.rowActionsRow}>
+                            {triageButtons}
                             {rowActionButtons}
-                            {showTrailingAttentionIndicator && workStatus.tone !== 'neutral' ? trailingStatusKeyedSlot : null}
+                            {!rowLayout && showTrailingAttentionIndicator && workStatus.tone !== 'neutral' ? trailingStatusKeyedSlot : null}
                         </View>
-                    ) : showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
-                        <View style={styles.trailingMetaRow}>
-                            {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
-                            {showTrailingEndReason ? (
-                                <Text testID={`session-list-end-reason-${occurrenceTestId}`} variant="meta" numberOfLines={1}
-                                    style={[styles.trailingStatusWord, styles.statusTextQuiet]}>{rowPresentation.endReason}</Text>
-                            ) : null}
-                            {showTrailingActivityTime || showTrailingGuardWord ? (
-                                <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
-                                    {showTrailingGuardWord && guardState ? (
-                                        <SessionRowGuardWord guardState={guardState} />
-                                    ) : activityAt !== null ? (
-                                        <SessionRowActivityTime activityAt={activityAt} selected={rowSurfaceState === 'selected'} style={styles.activityTime} />
-                                    ) : null}
-                                </WordCrossFade>
-                            ) : null}
-                        </View>
-                    ) : null}
+                    ) : !rowLayout || !statusVisible || rowPresentation.requestRef ? statusSlot : null}
                     {showDragGrip && dragGripGesture ? (
                         <GestureDetector gesture={dragGripGesture}>
                             <EntityDragGrip
@@ -1925,7 +1974,7 @@ const SessionItemContent = React.memo(
 
         // Closed menus mount nothing per row: ContextMenu draws only while open (it has no closing
         // animation), so a list of rows pays for a menu only when someone opens it.
-        const menuNodes = touchPrimaryPointer ? (
+        const touchMenus = touchPrimaryPointer ? (
             <>
                 {contextMenuOpen && contextMenuItems.length > 0 ? (
                     <ContextMenu
@@ -1979,6 +2028,16 @@ const SessionItemContent = React.memo(
             </>
         ) : null;
 
+        const menuNodes = <>
+            {touchMenus}
+            {snoozeOpen && reminderMenu?.submenu ? (
+                <ContextMenu open={snoozeOpen} onOpenChange={setSnoozeOpen}
+                    anchorRef={contextMenuAnchorRef} items={reminderMenu.submenu.items}
+                    onSelect={(id, selection) => { setSnoozeOpen(false); void handleMoreMenuSelect(id, selection); }}
+                    placement="auto" variant="slim" showCategoryTitles={false} maxWidthCap={260} />
+            ) : null}
+        </>;
+
         if (!swipeEnabled) {
             return (
                 <GlassSurface
@@ -2002,6 +2061,14 @@ const SessionItemContent = React.memo(
             );
         }
 
+        const renderLeftActions = () => (
+            <View style={styles.rowActionsRow}>
+                {canSettle ? <RowSwipeAction icon="check-circle" label={t('inbox.work.rows.settle')}
+                    onPress={() => { swipeableRef.current?.close(); void settle?.(); }} disabled={mutatingSession} /> : null}
+                {canSnooze ? <RowSwipeAction icon="clock" label={t('sessionsList.reminders.title')}
+                    onPress={openSnooze} disabled={mutatingSession} /> : null}
+            </View>
+        );
         const renderRightActions = () => (
             <RowSwipeAction icon="archive" label={t('sessionInfo.archive')} onPress={handleSwipeAction} disabled={mutatingSession} />
         );
@@ -2023,9 +2090,11 @@ const SessionItemContent = React.memo(
             >
                 <Swipeable
                     ref={swipeableRef}
-                    renderRightActions={renderRightActions}
+                    renderLeftActions={canSettle || canSnooze ? renderLeftActions : undefined}
+                    renderRightActions={canArchiveSession ? renderRightActions : undefined}
+                    overshootLeft={false}
                     overshootRight={false}
-                    enabled={!mutatingSession}
+                    enabled={!mutatingSession && !organizeMode && !isBeingDragged}
                 >
                     {itemContent}
                 </Swipeable>

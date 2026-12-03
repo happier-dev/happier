@@ -1451,6 +1451,30 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const ru: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Настроить строки",
+        description: "Выберите, что и где показывает каждая строка сессии. Действует на всех устройствах.",
+        arrange: "Расположение",
+        arrangeDescription: "Перетащите элемент вдоль строки, чтобы изменить порядок, или нажмите на него, чтобы перенести в другую строку.",
+        preset: "Шаблон",
+        compact: "Компактный",
+        calm: "Спокойный",
+        detailed: "Подробный",
+        custom: "Свой",
+        top: "Верх",
+        middle: "Середина",
+        bottom: "Низ",
+        hidden: "Скрыто",
+        keepLines: "Одинаковая высота",
+        slotTitle: "Заголовок",
+        slotStatus: "Статус",
+        slotEngine: "Движок и модель",
+        slotSpacer: "Пробел",
+        default: "По умолчанию",
+        hideAge: "Скрыть время",
+        hideDecoration: "Скрыть оформление",
+        previewTitle: "Подготовить заметки о выпуске",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия уходит', few: 'сессии уходят', many: 'сессий уходят' })}`,
         footLeavingDetail: ({ date }: { date: string }) => `из облака с ${date}`,

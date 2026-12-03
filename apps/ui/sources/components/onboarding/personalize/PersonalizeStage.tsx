@@ -55,7 +55,7 @@ export const PersonalizeStage = React.memo(function PersonalizeStage(props: Read
     const ring = { borderColor: theme.colors.state.active.foreground };
     const sessions = (
         <GlassSurface surfaceGroup="sidebar" testID={props.testID ? `${props.testID}-sessions` : undefined} style={[styles.sessions, props.presentation !== 'card' ? styles.sessionsSidebar : null, focus === 'sessions' ? [styles.ring, ring] : null]}>
-            <SessionListSample density={draft.listDensity} groups={groups} />
+            <SessionListSample rowLayout={{ preset: draft.listDensity }} groups={groups} />
         </GlassSurface>
     );
     const transcript = (

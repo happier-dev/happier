@@ -1216,6 +1216,30 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  * - New translation keys must be added to ALL language files
  */
 export const de: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Zeilen anpassen",
+        description: "Wähle, was jede Sitzungszeile zeigt und wo. Gilt auf allen Geräten.",
+        arrange: "Anordnen",
+        arrangeDescription: "Ziehe ein Element entlang seiner Zeile, um es umzusortieren, oder tippe darauf, um es in eine andere Zeile zu verschieben.",
+        preset: "Vorlage",
+        compact: "Kompakt",
+        calm: "Ruhig",
+        detailed: "Detailliert",
+        custom: "Benutzerdefiniert",
+        top: "Oben",
+        middle: "Mitte",
+        bottom: "Unten",
+        hidden: "Ausgeblendet",
+        keepLines: "Gleiche Höhe",
+        slotTitle: "Titel",
+        slotStatus: "Status",
+        slotEngine: "Engine und Modell",
+        slotSpacer: "Abstand",
+        default: "Standard",
+        hideAge: "Zeit ausblenden",
+        hideDecoration: "Dekoration ausblenden",
+        previewTitle: "Versionshinweise vorbereiten",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 Session verlässt' : `${count} Sessions verlassen`),
         footLeavingDetail: ({ date }: { date: string }) => `die Cloud ab ${date}`,

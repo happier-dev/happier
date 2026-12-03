@@ -4,13 +4,11 @@ import {
     type SessionReminderPresetIntent,
     type SessionReminderPresetV1,
 } from '@/sync/domains/session/organization/sessionReminderPreset';
-import { Modal } from '@/modal';
-import { t } from '@/text';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { resolveSessionAttentionReminderSelection, SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 import { showSessionReminderDateTimeModal, showSessionReminderPresetManagerModal } from './sessionReminderModals';
-
-export type SessionReminderWriteResult = Readonly<{ success: boolean; message?: string }>;
 
 export function isSessionReminderMenuItemId(itemId: string): boolean {
     return itemId.startsWith(`${SESSION_ATTENTION_REMINDER_MENU_ID}:`);
@@ -27,8 +25,8 @@ export async function handleSessionReminderMenuSelection(params: Readonly<{
     canClear: boolean;
     presets: readonly SessionReminderPresetV1[];
     applyPresetIntent: (intent: SessionReminderPresetIntent) => Promise<void>;
-    schedule: (remindAt: number) => Promise<SessionReminderWriteResult>;
-    clear: () => Promise<SessionReminderWriteResult>;
+    schedule: (remindAt: number, signal?: AbortSignal) => Promise<ActionExecuteResult>;
+    clear: () => Promise<ActionExecuteResult>;
 }>): Promise<void> {
     const nowMs = Date.now();
     const selection = resolveSessionAttentionReminderSelection(params.itemId, nowMs);
@@ -36,7 +34,7 @@ export async function handleSessionReminderMenuSelection(params: Readonly<{
     if (selection?.kind === 'remove') {
         if (!params.canClear) return;
         const result = await params.clear();
-        if (!result.success) Modal.alert(t('common.error'), result.message ?? t('errors.unknownError'));
+        if (!result.ok) alertActionExecutionFailure(result);
         return;
     }
     if (!params.canSchedule) return;
@@ -45,7 +43,7 @@ export async function handleSessionReminderMenuSelection(params: Readonly<{
         // keeps the chosen instant and the Add-to-presets switch for a retry.
         await showSessionReminderDateTimeModal(
             nowMs,
-            async (value) => await params.schedule(value.remindAt),
+            (value, signal) => params.schedule(value.remindAt, signal),
             async (preset) => await params.applyPresetIntent({ kind: 'upsert', preset }),
         );
         return;
@@ -63,6 +61,6 @@ export async function handleSessionReminderMenuSelection(params: Readonly<{
     }
     if (remindAt !== null) {
         const result = await params.schedule(remindAt);
-        if (!result.success) Modal.alert(t('common.error'), result.message ?? t('errors.unknownError'));
+        if (!result.ok) alertActionExecutionFailure(result);
     }
 }

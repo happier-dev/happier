@@ -4,9 +4,8 @@ import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings'
 import { CollectionSpacesSettingsSection } from '@/components/settings/session/CollectionSpacesSettingsView';
 import { SessionSectionsSettingsSection } from '@/components/settings/session/SessionSectionsSettingsView';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
-import { SessionListDensityPreview, SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
+import { SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
 import React from 'react';
-import { SESSION_COLLECTION_ROW_DETAILS, useSessionCollectionRowDetails, useSessionCollectionRowDetailWriter } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
@@ -25,7 +24,6 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SessionGestureSettingsRows } from '@/components/settings/session/SessionGestureSettingsRows';
 import {
-    resolveSessionListIdentityItems,
     resolveSessionListViewOptionsPresentation,
 } from '@/components/sessions/shell/sessionListViewOptionsPresentation';
 import { useSessionListViewOptionWriter } from '@/components/sessions/shell/useSessionListViewOptionWriter';
@@ -38,7 +36,6 @@ import { normalizeSessionListActiveColorMode } from '@/components/sessions/shell
 // View tiles are half the sheet and show a readable list; placement and density tiles are a third of it.
 const LAYOUT_PREVIEW_ASPECT_RATIO = 1.7;
 const ATTENTION_PREVIEW_ASPECT_RATIO = 1.5;
-const DENSITY_PREVIEW_ASPECT_RATIO = 1.9;
 
 export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const preferredLanguage = usePreferredLanguage();
@@ -55,11 +52,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     // Session list settings (moved from Appearance)
     const deviceType = useDeviceType();
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
-    const [sessionListDensity, setSessionListDensity] = useSettingMutable('sessionListDensity');
-    const [sessionListIdentityDisplay] = useSettingMutable('sessionListIdentityDisplay');
-    const collectionRowDetails = useSessionCollectionRowDetails();
-    const setCollectionRowDetail = useSessionCollectionRowDetailWriter();
-    const [sessionListStatusWords] = useSettingMutable('sessionListStatusWords');
     const [sessionHeaderIdentityDisplay, setSessionHeaderIdentityDisplay] = useSettingMutable('sessionHeaderIdentityDisplay');
     const [sessionListActiveColorMode, setSessionListActiveColorMode] = useSettingMutable('sessionListActiveColorModeV1');
     const [sessionListAttentionPlacement] = useSettingMutable('sessionListAttentionPlacementV1');
@@ -76,7 +68,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const [sessionsRightPaneDefaultOpen, setSessionsRightPaneDefaultOpen] = useLocalSettingMutable('sessionsRightPaneDefaultOpen');
     const [uiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
 
-    const [openSessionListIdentityDisplayMenu, setOpenSessionListIdentityDisplayMenu] = React.useState(false);
     const [openSessionHeaderIdentityDisplayMenu, setOpenSessionHeaderIdentityDisplayMenu] = React.useState(false);
     const [openSessionListActiveColorModeMenu, setOpenSessionListActiveColorModeMenu] = React.useState(false);
     const [openSessionListBackgroundWorkAttentionModeMenu, setOpenSessionListBackgroundWorkAttentionModeMenu] = React.useState(false);
@@ -124,34 +115,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const sessionListViewOptions = resolveSessionListViewOptionsPresentation({
         sessionListAttentionPlacementV1: sessionListAttentionPlacement,
     }, sessionListLayoutChoice);
-    const sessionListDensityItems = React.useMemo(() => [
-        {
-            id: 'detailed' as const,
-            title: t('settingsAppearance.sessionListDensity.detailed'),
-            subtitle: t('settingsAppearance.sessionListDensity.detailedDescription'),
-        },
-        {
-            id: 'cozy' as const,
-            title: t('settingsAppearance.sessionListDensity.cozy'),
-            subtitle: t('settingsAppearance.sessionListDensity.cozyDescription'),
-        },
-        {
-            id: 'narrow' as const,
-            title: t('settingsAppearance.sessionListDensity.narrow'),
-            subtitle: t('settingsAppearance.sessionListDensity.narrowDescription'),
-        },
-    ], [preferredLanguage]);
-
-    const sessionListPreviewDensity = sessionListDensity === 'detailed' || sessionListDensity === 'cozy' ? sessionListDensity : 'narrow';
-    const handleSessionListDensitySelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'detailed' && itemId !== 'cozy' && itemId !== 'narrow') return;
-        setSessionListDensity(itemId);
-    }, [setSessionListDensity]);
-
-    // The list's View menu and this page offer the same leading-mark choices from one owner.
-    const sessionListIdentityItems = React.useMemo(() => resolveSessionListIdentityItems(), [preferredLanguage]);
-    const selectedSessionListIdentity = sessionListIdentityItems.find((item) => item.id === `identity:${sessionListIdentityDisplay}`)?.id
-        ?? sessionListIdentityItems[0]!.id;
     const sessionHeaderIdentityDisplayItems = React.useMemo(() => [
         {
             id: 'avatar',
@@ -258,36 +221,15 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                                     id: item.id,
                                     title: item.title,
                                     subtitle: t(item.id === 'layout:recent_activity' ? 'settingsSession.sessionList.layoutRecentActivitySubtitle' : 'settingsSession.sessionList.layoutProjectsSubtitle'),
-                                    preview: <SessionListLayoutPreview layout={item.id} attention={normalizedSessionListAttentionPromotionMode} density={sessionListPreviewDensity} />,
+                                    preview: <SessionListLayoutPreview layout={item.id} attention={normalizedSessionListAttentionPromotionMode} />,
                                 }))}
                             />}
                         />
                     </SettingAnchor>
-                    <SettingAnchor setting={SESSION_SETTINGS.settings.listDensity}>
-                        <Item
-                            testID="settings-session-sessionListDensity"
-                            title={t(SESSION_SETTINGS.settings.listDensity.titleKey)}
-                            subtitle={t('settingsAppearance.sessionListDensity.subtitle')}
-                            accessoryLayout="stacked"
-                            showChevron={false}
-                            rightElement={
-                                <SelectionTiles
-                                    variant="visual"
-                                    tileSizing="fill"
-                                    previewAspectRatio={DENSITY_PREVIEW_ASPECT_RATIO}
-                                    accessibilityLabel={t('settingsAppearance.sessionListDensity.title')}
-                                    testIdPrefix="settings-session-sessionListDensity"
-                                    value={sessionListDensity}
-                                    onChange={(next) => { if (next) handleSessionListDensitySelect(next); }}
-                                    options={sessionListDensityItems.map((item) => ({
-                                        id: item.id,
-                                        title: item.title,
-                                        preview: <SessionListDensityPreview density={item.id} />,
-                                    }))}
-                                />
-                            }
-                        />
-                    </SettingAnchor>
+                    <Item title={t('sessionRowLayout.title')} onPress={async () => {
+                        const { showSessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
+                        showSessionRowLayoutEditor();
+                    }} />
                     <SettingAnchor setting={SESSION_SETTINGS.settings.hideInactive}>
                         <Item
                             title={t(SESSION_SETTINGS.settings.hideInactive.titleKey)}
@@ -325,44 +267,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                         rightElement={<Switch value={Boolean(sessionTagsEnabled)} onValueChange={setSessionTagsEnabled} />}
                         showChevron={false}
                         onPress={() => setSessionTagsEnabled(!sessionTagsEnabled)}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.rowContext}>
-                    <>
-                        {SESSION_COLLECTION_ROW_DETAILS.map(({ id, labelKey }) => (
-                            <Item key={id}
-                                testID={`settings-session:row-detail:${id}`}
-                                title={t(labelKey)}
-                                rightElement={<Switch
-                                    value={collectionRowDetails[id]}
-                                    onValueChange={next => { void setCollectionRowDetail(id, next); }}
-                                />}
-                                showChevron={false}
-                                onPress={() => { void setCollectionRowDetail(id, !collectionRowDetails[id]); }}
-                            />
-                        ))}
-                    </>
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.identityDisplay}>
-                    <DropdownMenu
-                        open={openSessionListIdentityDisplayMenu}
-                        onOpenChange={setOpenSessionListIdentityDisplayMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={selectedSessionListIdentity}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.identityDisplay.titleKey),
-                            subtitle: t('settingsSession.sessionList.identityDisplaySubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-sessionListIdentityDisplay-trigger' },
-                        }}
-                        items={sessionListIdentityItems}
-                        onSelect={applySessionListViewOption}
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.headerIdentityDisplay}>
@@ -506,20 +410,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                 title={t('settingsSession.rootGroups.activitySignals.title')}
                 description={t('settingsSession.rootGroups.activitySignals.footer')}
             >
-                <SettingAnchor setting={SESSION_SETTINGS.settings.statusWords}>
-                    <Item
-                        testID="settings-session-statusWords-item"
-                        title={t(SESSION_SETTINGS.settings.statusWords.titleKey)}
-                        subtitle={t('settingsSession.sessionList.statusWordsSubtitle')}
-                        rightElement={<Switch
-                            testID="settings-session-statusWords-toggle"
-                            value={sessionListStatusWords === true}
-                            onValueChange={(next) => { void applySessionListViewOption(`statusWords:${Boolean(next)}`); }}
-                        />}
-                        showChevron={false}
-                        onPress={() => { void applySessionListViewOption(`statusWords:${sessionListStatusWords !== true}`); }}
-                    />
-                </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.attentionPromotion}>
                     <Item
                         testID="settings-session-attentionPromotionMode"
@@ -541,7 +431,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                                 preview: <SessionListLayoutPreview
                                     layout={sessionListViewOptions.selectedLayout}
                                     attention={item.id === 'attention:top' ? 'top' : item.id === 'attention:inPlace' ? 'inPlace' : 'both'}
-                                    density={sessionListPreviewDensity}
                                 />,
                             }))}
                         />}

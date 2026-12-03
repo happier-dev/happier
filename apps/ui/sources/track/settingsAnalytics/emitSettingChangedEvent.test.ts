@@ -294,32 +294,6 @@ describe('emitAccountSettingChangedEvents', () => {
         expect(mocks.tracking.flush).not.toHaveBeenCalled();
     });
 
-    it('captures derived compact-view analytics with the correct boolean value kind', () => {
-        emitAccountSettingChangedEvents({
-            previousSettings: {
-                ...settingsDefaults,
-                sessionListDensity: 'detailed',
-            },
-            nextSettings: {
-                ...settingsDefaults,
-                sessionListDensity: 'cozy',
-            },
-            source: 'ui',
-        });
-
-        expect(mocks.tracking.capture).toHaveBeenCalledWith(
-            'setting_changed',
-            expect.objectContaining({
-                setting_key: 'compact_session_view',
-                scope: 'derived',
-                identity_scope: 'person',
-                source: 'ui',
-                value_kind: 'boolean',
-                prev_value: false,
-                next_value: true,
-            }),
-        );
-    });
 });
 
 describe('emitLocalSettingChangedEvents', () => {

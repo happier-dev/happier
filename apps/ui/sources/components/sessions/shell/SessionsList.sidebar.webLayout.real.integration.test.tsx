@@ -3,7 +3,9 @@
 import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Pressable, Text } from 'react-native';
 import { expect, it, vi } from 'vitest';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -54,6 +56,7 @@ function CurrentList({ interactive, botFacesLayout }: { interactive: boolean; bo
 
 it('fits rows to content and scrolls boards, Bots and windowed sessions together under the pinned heading', async () => {
     installWebLayoutBridge();
+    const { SESSION_ROW_LAYOUT_SLOTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
     const { storage } = await import('@/sync/domains/state/storage');
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -62,10 +65,17 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
     await loadSyncSingletonForTests();
     const serverUrl = 'https://column-layout.test';
     const serverId = await home.addHome({ name: 'Column layout', serverUrl, accountId: 'u1' });
+    const rowLayout: import('@happier-dev/protocol/account/settings/accountSettings').SessionRowLayout = {
+        preset: 'custom',
+        custom: {
+            top: ['title', 'status'], middle: ['branch'], bottom: [], keepLines: false,
+            hidden: SESSION_ROW_LAYOUT_SLOTS.filter(slot => slot !== 'title' && slot !== 'status' && slot !== 'branch' && slot !== 'spacer'),
+        },
+    };
     const settings = {
         sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'inPlace',
-        sessionListDensity: 'cozy', sessionListRowContextV1: true, hideInactiveSessions: false,
-        collectionDisplayPreferencesV1: { sessionWork: { details: { project: false, branch: true, machine: false } } },
+        hideInactiveSessions: false,
+        collectionDisplayPreferencesV1: { sessionWork: { rowLayout } },
     } as const;
     const account = await restoreServerAccountForTest({
         serverUrl, accountId: 'u1', request: async (input, init) => {
@@ -109,11 +119,9 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
             { source: 'ordinary', mode: 'replace' });
         await render(true);
         const layout = await measureWebLayout(container, { viewport, settle: act, texts: ['second-line'] });
-        // Adjacent title positions measure the full row, including padding outside the press target.
-        const oneLineHeight = layout.rect(rowId(1)).top - layout.rect(rowId(0)).top;
         const titleOnlyPressHeight = layout.rect(rowId(0)).height;
         const detailPressHeight = layout.rect(rowId(1)).height;
-        expect.soft(layout.rect('pinned-board').height).toBe(oneLineHeight);
+        expect.soft(layout.rect('pinned-board').height).toBe(titleOnlyPressHeight);
         expect.soft(detailPressHeight).toBeGreaterThan(titleOnlyPressHeight);
         expect.soft(layout.textRects('second-line')).not.toHaveLength(0);
         expect.soft(layout.rects.get('happier-list-row-rule') ?? []).toHaveLength(0);
@@ -133,7 +141,7 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         const mounted = scroller.querySelectorAll('[data-testid^="session-list-item-"]').length;
         expect(mounted).toBeGreaterThan(1);
         expect(mounted).toBeLessThan(100);
-        console.info('[sidebar-layout]', { oneLineHeight, titleOnlyPressHeight, detailPressHeight, mounted, census: sessions.length, scrollOwners: scrollOwners.length });
+        console.info('[sidebar-layout]', { titleOnlyPressHeight, detailPressHeight, mounted, census: sessions.length, scrollOwners: scrollOwners.length });
         const focusTarget = [...layout.rects.keys()].filter(id => id.startsWith('session-list-item-'))
             .sort((left, right) => layout.rect(right).top - layout.rect(left).top)[0]!;
         expect(layout.rect(focusTarget).bottom).toBeGreaterThan(viewport.height);
@@ -164,5 +172,29 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         await account.dispose();
         storage.setState(previous, true);
         await home.reset();
+    }
+});
+
+it('gives the single-line Session its full desktop and touch hit target', async () => {
+    const { SessionRowLayoutBody } = await import('./row/SessionRowLayoutBody');
+    const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
+    const layout = resolveSessionRowLayout({ preset: 'compact' });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<>
+            {(['desktop', 'touch'] as const).map(mode => <SessionRowLayoutBody key={mode}
+                layout={layout} sidebar density="compact" touchCompact={mode === 'touch'}
+                title={<Text>Session</Text>}
+                renderContainer={(content, style) => <Pressable testID={`compact-${mode}`} onPress={ignore} style={style}>{content}</Pressable>}
+            />)}
+        </>));
+        const measurement = await measureWebLayout(container, { viewport });
+        expect(measurement.rect('compact-desktop').height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.sidebar);
+        expect(measurement.rect('compact-touch').height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
     }
 });

@@ -92,6 +92,12 @@ describe('resolveSessionRowInteractionPolicy', () => {
         dragEnabled: true,
     } as const;
 
+    it('reveals native triage for a row without an Archive action', () => {
+        const input = { ...phoneRow, platformOs: 'ios', touchPrimaryPointer: true, canArchiveSession: false, hasLeadingActions: true };
+        expect(resolveSessionRowInteractionPolicy({ ...input, organizeMode: false }).swipeEnabled).toBe(true);
+        expect(resolveSessionRowInteractionPolicy({ ...input, organizeMode: true }).swipeEnabled).toBe(false);
+    });
+
     it.each(['ios', 'android'])('keeps long-press for the menu on %s and shows no grip outside Organize mode (K1)', (platformOs) => {
         const policy = resolveSessionRowInteractionPolicy({ ...phoneRow, platformOs, touchPrimaryPointer: true, organizeMode: false });
 

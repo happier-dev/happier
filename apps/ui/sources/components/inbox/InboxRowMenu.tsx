@@ -14,6 +14,7 @@ import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriter
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { canSetAccountNoticeReminderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { Modal } from '@/modal';
+import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 
 /**
@@ -105,9 +106,13 @@ export const InboxDismissRowMenu = React.memo(function InboxDismissRowMenu(
           if (itemId === DISMISS_ID) await onDismiss();
           else if (props.reminder) {
             const reminder = props.reminder;
-            const writeReminder = async (remindAt: number | null) => {
-              try { await reminder.onSetReminder(remindAt); return { success: true }; }
-              catch { return { success: false }; }
+            const writeReminder = async (remindAt: number | null): Promise<ActionExecuteResult> => {
+              try {
+                await reminder.onSetReminder(remindAt);
+                return { ok: true, result: null };
+              } catch (error) {
+                return parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+              }
             };
             await handleSessionReminderMenuSelection({ itemId, canSchedule: canRemind,
               canClear: canRemind && reminder.entry.header.remindAt !== undefined,

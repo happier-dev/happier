@@ -1,3 +1,5 @@
+import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { Platform } from 'react-native';
 import {
     HAPPIER_COLLECTION_LIST_METRICS,
@@ -98,6 +100,7 @@ export type ResolveSessionListDensityViewStateOptions = Readonly<{
     uiFontScale?: number;
     /** Web's narrow window, not a short desktop window, uses phone row anatomy. */
     windowWidth?: number;
+    sidebar?: boolean;
 }>;
 
 function scaleRowHeight(height: number, uiFontScale: number | undefined): number {
@@ -159,22 +162,27 @@ export function shouldUseReadablePhoneMinimalSessionRow(
 }
 
 export function resolveSessionListDensityViewState(
-    sessionListDensity: string | null | undefined,
+    selection: SessionRowCustomLayout | string | null | undefined,
     options?: ResolveSessionListDensityViewStateOptions,
 ): SessionListDensityViewState {
+    const lines = typeof selection === 'object' && selection !== null ? readSessionRowLines(selection)
+        : selection === 'narrow' ? 1 : selection === 'cozy' ? 2 : 3;
+    const touch = shouldUseReadablePhoneMinimalSessionRow(options);
     const scale = (state: SessionListDensityViewState): SessionListDensityViewState => {
-        const rowHeight = scaleRowHeight(state.rowHeight, options?.uiFontScale);
+        const rowHeight = scaleRowHeight(typeof selection === 'object' && selection !== null
+            ? lines === 1 ? resolveHappierCollectionRowHeight('compact', touch, options?.sidebar)
+                : lines === 2 ? HAPPIER_COLLECTION_ROW_METRICS.height.comfortable : HAPPIER_COLLECTION_ROW_METRICS.height.detailed
+            : state.rowHeight, options?.uiFontScale);
         return rowHeight === state.rowHeight ? state : { ...state, rowHeight };
     };
-    if (sessionListDensity === 'narrow') {
-        if (shouldUseReadablePhoneMinimalSessionRow(options)) {
+    if (lines === 1) {
+        if (touch) {
             return scale(SESSION_LIST_DENSITY_VIEW_STATE_MINIMAL_NATIVE_PHONE);
         }
         return scale(SESSION_LIST_DENSITY_VIEW_STATE_MINIMAL);
     }
 
-    const touch = shouldUseReadablePhoneMinimalSessionRow(options);
-    if (sessionListDensity === 'cozy') {
+    if (lines === 2) {
         return scale(touch ? SESSION_LIST_DENSITY_VIEW_STATE_COMPACT_TOUCH : SESSION_LIST_DENSITY_VIEW_STATE_COMPACT);
     }
 

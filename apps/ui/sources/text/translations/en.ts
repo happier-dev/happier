@@ -25484,6 +25484,30 @@ const enKeepOrLetGo = {
     };
 
 export const en: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Customize rows",
+        description: "Choose what each session row shows, and where. Applies to every device.",
+        arrange: "Arrange",
+        arrangeDescription: "Drag an item along its line to reorder it, or press it to move it to another line.",
+        preset: "Preset",
+        compact: "Compact",
+        calm: "Calm",
+        detailed: "Detailed",
+        custom: "Custom",
+        top: "Top",
+        middle: "Middle",
+        bottom: "Bottom",
+        hidden: "Hidden",
+        keepLines: "Same height",
+        slotTitle: "Title",
+        slotStatus: "Status",
+        slotEngine: "Engine and model",
+        slotSpacer: "Spacer",
+        default: "Default",
+        hideAge: "Hide age",
+        hideDecoration: "Hide decoration",
+        previewTitle: "Prepare release notes",
+    },
     keepOrLetGo: enKeepOrLetGo,
   collectionColumns: {
     title: "Columns",

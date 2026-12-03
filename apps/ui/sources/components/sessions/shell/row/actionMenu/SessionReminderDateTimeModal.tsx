@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
@@ -27,8 +29,6 @@ export type SessionReminderDateTimeResult = Readonly<{
     preset?: SessionReminderPresetV1;
 }>;
 
-export type SessionReminderDateTimeSubmitResult = Readonly<{ success: boolean; message?: string }>;
-
 export function SessionReminderDateTimeModal(props: Readonly<{
     nowMs: number;
     /**
@@ -36,7 +36,7 @@ export function SessionReminderDateTimeModal(props: Readonly<{
      * chosen date, time and Add-to-presets switch and can be retried, instead of discarding the
      * draft into an alert.
      */
-    onSubmit: (value: SessionReminderDateTimeResult) => Promise<SessionReminderDateTimeSubmitResult>;
+    onSubmit: (value: SessionReminderDateTimeResult) => Promise<ActionExecuteResult>;
     onSavePreset: (preset: SessionReminderPresetV1) => Promise<void>;
     onResolve: (value: SessionReminderDateTimeResult | null) => void;
 }> & CustomModalInjectedProps) {
@@ -49,7 +49,7 @@ export function SessionReminderDateTimeModal(props: Readonly<{
     const [draft, setDraft] = React.useState<HappierLocalDateTimeDraft>(() => toHappierLocalDateTimeDraft(initial));
     const [savePreset, setSavePreset] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<ActionExecuteFailure | string | null>(null);
     const [savedReminder, setSavedReminder] = React.useState<SessionReminderDateTimeResult | null>(null);
     // `props.nowMs` is the instant the menu action opened this modal. A submit re-reads the clock,
     // so a chosen time that expired while the modal was open is refused and explained here instead
@@ -92,8 +92,8 @@ export function SessionReminderDateTimeModal(props: Readonly<{
                         try {
                             if (!reminderIsSaved) {
                                 const result = await props.onSubmit(value);
-                                if (!result.success) {
-                                    setError(result.message ?? t('errors.unknownError'));
+                                if (!result.ok) {
+                                    setError(result);
                                     return;
                                 }
                                 reminderIsSaved = true;
@@ -122,6 +122,7 @@ export function SessionReminderDateTimeModal(props: Readonly<{
         footer,
     }), [footer]));
 
+    const failure = typeof error === 'object' && error ? presentActionExecutionFailure(error) : null;
     return (
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 18, gap: theme.space.s16 }}>
             {savedReminder ? <Item
@@ -167,8 +168,10 @@ export function SessionReminderDateTimeModal(props: Readonly<{
 
             {error ? <Item
                 testID="session-reminder-error"
-                title={error}
+                title={failure?.reason ?? (typeof error === 'string' ? error : t('common.requestFailed'))}
                 titleLines={0}
+                subtitle={failure?.technicalDetails?.map(detail => `${detail.label} – ${detail.value}`).join('\n')}
+                subtitleLines={0}
                 mode="info"
                 accessibilityLiveRegion="polite"
                 showChevron={false}

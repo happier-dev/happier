@@ -360,12 +360,13 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         const persisted = voicePersistence && Object.hasOwn(delta, 'voice')
           ? voicePersistence.projectVoiceSettingsServerDelta(voicePersistence.normalizeVoiceSettingsLocalDelta(delta, settings), raw, providerSettings)
           : { delta, removedPersistedKeys: [] };
-        return AccountSettingMutationV1Schema.parse({ operations: [
+        const operations = [
           ...Object.entries(persisted.delta).map(([key, value]) =>
             resetExpected !== undefined && storage.key === key && !storage.path?.length
               ? { op: 'reset', key } : { op: 'set', key, value }),
           ...persisted.removedPersistedKeys.map(key => ({ op: 'reset', key })),
-        ] });
+        ];
+        return operations.length ? AccountSettingMutationV1Schema.parse({ operations }) : null;
       };
       try {
         if (requested.reversal || resetExpected !== undefined) {

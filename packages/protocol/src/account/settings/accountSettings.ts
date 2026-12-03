@@ -877,7 +877,6 @@ export const DEFAULT_SESSION_HANDOFF_DEFAULTS_V1: SessionHandoffDefaultsV1 = Obj
 export const SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES = ['most_constrained', 'daily', 'weekly', 'primary', 'secondary', 'session'] as const;
 export const CollectionTableCardPresentationSchema = lazyZodSchema(() => z.enum(['table', 'grid']));
 export type CollectionTableCardPresentation = z.infer<typeof CollectionTableCardPresentationSchema>;
-
 export const CollectionArtifactPresentationSchema = lazyZodSchema(() => z.enum(['grid', 'list', 'folders']));
 export type CollectionArtifactPresentation = z.infer<typeof CollectionArtifactPresentationSchema>;
 export const CollectionWorkflowGroupingSchema = lazyZodSchema(() => z.enum(['source', 'project']));
@@ -886,17 +885,35 @@ export const CollectionWorkflowRunGroupingSchema = lazyZodSchema(() => z.enum(['
 export type CollectionWorkflowRunGrouping = z.infer<typeof CollectionWorkflowRunGroupingSchema>;
 export const CollectionLinesSchema = lazyZodSchema(() => z.union([z.literal(1), z.literal(2), z.literal(3)]));
 export type CollectionLines = z.infer<typeof CollectionLinesSchema>;
-export const SessionCollectionRowDetailsSchema = lazyZodSchema(() => z.strictObject({
-    currentWork: z.optional(z.boolean()),
-    progress: z.optional(z.boolean()),
-    latestMessage: z.optional(z.boolean()),
-    project: z.optional(z.boolean()),
-    machine: z.optional(z.boolean()),
-    branch: z.optional(z.boolean()),
-    pullRequest: z.optional(z.boolean()),
-    changes: z.optional(z.boolean()),
-}));
-export type SessionCollectionRowDetails = Readonly<Required<z.infer<typeof SessionCollectionRowDetailsSchema>>>;
+export const SESSION_ROW_LAYOUT_PRESETS = ['compact', 'calm', 'detailed'] as const;
+export type SessionRowLayoutPreset = typeof SESSION_ROW_LAYOUT_PRESETS[number];
+export const SESSION_ROW_LAYOUT_STATUS_FORMS = ['default', 'hideAge', 'hideDecoration'] as const;
+export const SESSION_ROW_LAYOUT_LANES = ['top', 'middle', 'bottom', 'hidden'] as const;
+export const SESSION_ROW_LAYOUT_SLOTS = [
+    'title', 'status', 'currentWork', 'progress', 'project', 'machine', 'branch',
+    'engine', 'pullRequest', 'changes', 'latestMessage', 'tags', 'spacer',
+] as const;
+export type SessionRowLayoutSlot = typeof SESSION_ROW_LAYOUT_SLOTS[number];
+export const SessionRowLayoutPresetSchema = lazyZodSchema(() => z.enum([...SESSION_ROW_LAYOUT_PRESETS, 'custom']));
+export const SessionRowCustomLayoutSchema = lazyZodSchema(() => {
+    const lane = z.array(z.enum(SESSION_ROW_LAYOUT_SLOTS));
+    return z.strictObject({
+        top: lane, middle: lane, bottom: lane, hidden: lane,
+        keepLines: z.boolean(),
+        statusForm: z.optional(z.enum(SESSION_ROW_LAYOUT_STATUS_FORMS)),
+    }).check(z.refine(layout => {
+        if (!layout.top.includes('title') || layout.hidden.includes('spacer')) return false;
+        const placed = SESSION_ROW_LAYOUT_LANES.flatMap(name => layout[name]).filter(slot => slot !== 'spacer');
+        return new Set(placed).size === placed.length;
+    }));
+});
+export type SessionRowCustomLayout = z.infer<typeof SessionRowCustomLayoutSchema>;
+export const SessionRowLayoutSchema = lazyZodSchema(() => z.strictObject({
+    preset: SessionRowLayoutPresetSchema,
+    custom: z.optional(SessionRowCustomLayoutSchema),
+}).check(z.refine(value => value.preset !== 'custom' || value.custom !== undefined)));
+export type SessionRowLayout = z.infer<typeof SessionRowLayoutSchema>;
+
 export const CollectionPluginDetailPreferencesSchema = lazyZodSchema(() => z.record(z.string(), z.boolean()));
 
 function withAccountSettingAnalytics<TDefinition extends object>(definition: TDefinition, analytics: SettingAnalyticsMetadata) {
@@ -1319,21 +1336,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     agentInputHistoryScope: withAccountSettingAnalytics(accountPreference(z.enum(['perSession', 'global']), 'perSession', 'composer history presentation'), trackAccountEnum),
     agentInputActionBarLayout: withAccountSettingAnalytics(accountPreference(AgentInputActionBarLayoutSchema, 'auto', 'composer presentation'), trackAccountEnum),
     agentInputChipDensity: withAccountSettingAnalytics(accountPreference(z.enum(['auto', 'labels', 'icons']), 'auto', 'composer presentation'), trackAccountEnum),
-    sessionListDensity: withAccountSettingAnalytics(accountPreference((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw): unknown => raw === 'compact' ? 'cozy' : raw), z.enum(['detailed', 'cozy', 'narrow'])), 'narrow', 'session list presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'enum',
-        privacy: 'safe',
-        identityScope: 'person',
-        derivedPropertyValueKinds: {
-            compact_session_view: 'boolean',
-            compact_session_view_minimal: 'boolean',
-        },
-        serializeDerivedProperties: (value: 'detailed' | 'cozy' | 'narrow') => ({
-            compact_session_view: value === 'cozy' || value === 'narrow',
-            compact_session_view_minimal: value === 'narrow',
-        }),
-    }),
     collectionSpacesV1: accountPreference(CollectionSpacesV1Schema, { v: 1, spaces: [] }, 'collection saved filters', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
     // Presentation host owns column policy; Account storage carries its keyed JSON preferences.
     collectionColumnPreferencesV1: accountPreference(z.record(z.string(), StrictJsonValueSchema), {}, 'collection column presentation', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
@@ -1349,7 +1351,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
             lines: z.optional(CollectionLinesSchema),
             details: z.optional(CollectionPluginDetailPreferencesSchema),
         })),
-        sessionWork: z.optional(z.looseObject({ details: z.optional(SessionCollectionRowDetailsSchema) })),
+        sessionWork: z.optional(z.object({ rowLayout: z.optional(SessionRowLayoutSchema) })),
         artifact: z.optional(z.looseObject({ presentation: z.optional(CollectionArtifactPresentationSchema) })),
     }), {}, 'collection display'),
     collectionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),
@@ -1362,7 +1364,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     deploymentEnvironmentSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),
     sessionListLayoutV1: withAccountSettingAnalytics(accountPreference(z.enum(['projects', 'recent_activity']), 'projects', 'session list presentation'), trackAccountEnum),
     sessionListAttentionPlacementV1: withAccountSettingAnalytics(accountPreference(z.enum(['both', 'top', 'inPlace']), 'both', 'session list presentation'), trackAccountEnum),
-    sessionListRowContextV1: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session list presentation'), trackAccountBoolean),
     sessionListStatusWords: accountPreference(z.boolean(), false, 'work status presentation'),
     // Restored 0.2 choices (owner amendment 2026-11-01): the working row mark as a spinner or a pulsing dot, and
     // a playful working word when status words are on.
@@ -1532,6 +1533,7 @@ const RETIRED_SESSION_LIST_SETTING_KEYS = new Set([
     'sessionFolderViewModeV1', 'sessionListFolderSortModeV1', 'groupInactiveSessionsByProject',
     'sessionListSeparateBackgroundWorkV1', 'sessionListSeparateBackgroundWork',
     'workspaceMachineSubtitlesEnabled', 'workspacePathDisplayModeV1',
+    'sessionListDensity', 'compactSessionView', 'compactSessionViewMinimal', 'sessionListRowContextV1',
 ]);
 
 function projectSessionListPreferenceIngress(raw: Record<string, unknown>): Record<string, unknown> {
@@ -1547,6 +1549,36 @@ function projectSessionListPreferenceIngress(raw: Record<string, unknown>): Reco
         next.sessionListAttentionPlacementV1 = attention === 'off' && working === 'off' ? 'inPlace'
             : attention === 'global' && working === 'global' ? 'top' : 'both';
     }
+    const display = raw.collectionDisplayPreferencesV1;
+    const preferences = display && typeof display === 'object' && !Array.isArray(display)
+        ? { ...display } as Record<string, unknown> : {};
+    const sessionWork = preferences.sessionWork;
+    const rowLayout = sessionWork && typeof sessionWork === 'object' && 'rowLayout' in sessionWork
+        ? sessionWork.rowLayout : undefined;
+    // Remove unknown stored slots before validating the known layout. Action inputs use the strict schema directly.
+    const normalized = rowLayout && typeof rowLayout === 'object' && 'custom' in rowLayout
+        && rowLayout.custom && typeof rowLayout.custom === 'object'
+        ? {
+            ...rowLayout,
+            custom: Object.fromEntries(Object.entries(rowLayout.custom).map(([key, value]) => [
+                key, SESSION_ROW_LAYOUT_LANES.some(lane => lane === key) && Array.isArray(value)
+                    ? value.filter(slot => typeof slot !== 'string' || SESSION_ROW_LAYOUT_SLOTS.some(known => known === slot))
+                    : value,
+            ])),
+        } : rowLayout;
+    const canonical = SessionRowLayoutSchema.safeParse(normalized);
+    const density = raw.sessionListDensity;
+    const predecessor = density === 'narrow' ? 'compact'
+        : density === 'cozy' || density === 'compact' ? 'calm'
+        : density === 'detailed' ? 'detailed'
+        : !Object.hasOwn(raw, 'sessionListDensity') && typeof raw.compactSessionView === 'boolean'
+            ? !raw.compactSessionView ? 'detailed'
+                : raw.compactSessionViewMinimal === true ? 'compact' : 'calm'
+            : undefined;
+    if (canonical.success) preferences.sessionWork = { rowLayout: canonical.data };
+    else if (predecessor) preferences.sessionWork = { rowLayout: { preset: predecessor } };
+    else delete preferences.sessionWork;
+    if (display !== undefined || predecessor) next.collectionDisplayPreferencesV1 = preferences;
     for (const key of RETIRED_SESSION_LIST_SETTING_KEYS) delete next[key];
     return next;
 }

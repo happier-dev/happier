@@ -58,7 +58,18 @@ import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID } from '@/components/sessions/ac
 import { readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
 import type { SessionRowSectionMove, SessionRowSpaceMembership } from '../../useSessionListRowMoveActionHandlers';
 import { Icon } from '@/components/ui/icons/Icon';
-import { sessionClearAttentionReminderWithServerScope, sessionSetAttentionReminderWithServerScope } from '@/sync/ops/sessionOrganization';
+import { executeSessionTriage, type SessionTriageIntent, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
+
+const executeRowAction = createFrontDoorActionExecute();
+const SETTLE_MENU_ID = 'row-settle';
+const executeRowTriage = (actionId: Parameters<typeof executeRowAction>[0], input: unknown, target: SessionTriageTarget, signal?: AbortSignal) =>
+    executeRowAction(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        defaultSessionId: target.sessionId, serverId: target.serverId ?? undefined, signal,
+    });
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
 import {
     SESSION_ROW_ACTION_OPEN_ID,
@@ -143,6 +154,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     sectionMove?: SessionRowSectionMove;
     spaceMembership?: SessionRowSpaceMembership;
     menuOpen?: boolean;
+    showTriageShortcuts?: boolean;
     selectionModeAvailable?: boolean;
     selectionModeActive?: boolean;
     onEnterSelectionMode?: () => void;
@@ -158,6 +170,11 @@ export function useSessionRowActionMenu(params: Readonly<{
     closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
+    const openedTarget = React.useRef<SessionActionTarget | null>(null);
+    React.useLayoutEffect(() => {
+        if (!params.menuOpen) openedTarget.current = null;
+        else openedTarget.current ??= target;
+    }, [params.menuOpen, target]);
     const spaceMembershipMenu = React.useMemo(
         () => params.menuOpen && params.surface !== 'botsRoster' ? params.spaceMembership?.readMenu(params.iconColor) ?? null : null,
         [params.iconColor, params.menuOpen, params.spaceMembership, params.surface],
@@ -310,7 +327,27 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [performDeleteMutation, target]);
 
+    const runTriage = React.useCallback(async (intent: SessionTriageIntent, selectedTarget = target, signal?: AbortSignal) => {
+        const [outcome] = await executeSessionTriage({
+            ...intent,
+            targets: [{ sessionId: selectedTarget.sessionId, serverId: selectedTarget.serverId,
+                agentStateVersion: selectedTarget.session.agentStateVersion, actionTarget: selectedTarget }],
+            execute: (actionId, input, triageTarget) => executeRowTriage(actionId, input, triageTarget, signal),
+        });
+        return outcome!.result;
+    }, [target]);
+    const settle = React.useCallback(async () => {
+        presentActionExecutionResult(await runTriage({ verb: 'settle' }));
+    }, [runTriage]);
+    const submitReminder = React.useCallback(async (remindAt: number | null, selectedTarget: SessionActionTarget, signal?: AbortSignal) => {
+        const result = await runTriage({ verb: 'snooze', remindAt }, selectedTarget, signal);
+        if (result.ok && !signal?.aborted) presentActionExecutionResult(result);
+        return result;
+    }, [runTriage]);
+    const canSettle = params.showTriageShortcuts === true && target.reminderAction.canSchedule;
     const moreMenuItems = React.useMemo(() => {
+        const settleItems = canSettle ? [{ id: SETTLE_MENU_ID, title: t('inbox.work.rows.settle'),
+            icon: <Icon name="check-circle" size={16} color={params.iconColor} /> }] : [];
         const selectItem = (
             !params.touchPrimaryPointer
             && params.selectionModeAvailable === true
@@ -324,14 +361,16 @@ export function useSessionRowActionMenu(params: Readonly<{
             }]
             : [];
         if (params.surface === 'botsRoster') {
-            return [...pluginActions.items,
-                ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending })];
+            return [...pluginActions.items, ...settleItems,
+                ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending,
+                    reminderPresets, reminder: params.reminder })];
         }
         return buildSessionRowMoreMenuItems({
             target,
             archivePending,
             iconColor: params.iconColor,
             leadingItems: [
+                ...settleItems,
                 ...selectItem,
                 ...(params.leadingMenuItems ?? []),
                 ...pluginActions.items,
@@ -349,6 +388,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         appearanceMenu,
         spaceMembershipMenu,
         archivePending,
+        canSettle,
         pluginActions.items,
         params.iconColor,
         params.touchPrimaryPointer,
@@ -367,6 +407,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     ]);
 
     const handleMoreMenuSelect = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection) => {
+        const reminderTarget = openedTarget.current ?? target;
         const membershipChoice = spaceMembershipMenu?.choices.get(itemId);
         if (membershipChoice) {
             spaceMembershipMenu?.choose(membershipChoice);
@@ -394,6 +435,10 @@ export function useSessionRowActionMenu(params: Readonly<{
             }
             return;
         }
+        if (itemId === SETTLE_MENU_ID) {
+            await settle();
+            return;
+        }
         if (isSessionReminderMenuItemId(itemId)) {
             await handleSessionReminderMenuSelection({
                 itemId,
@@ -401,12 +446,8 @@ export function useSessionRowActionMenu(params: Readonly<{
                 canClear: target.reminderAction.canClear,
                 presets: reminderPresets ?? [],
                 applyPresetIntent: applyReminderPresetIntent,
-                schedule: async (remindAt) => await sessionSetAttentionReminderWithServerScope(
-                    target.sessionId,
-                    remindAt,
-                    { serverId: target.serverId, expectedAgentStateVersion: target.session.agentStateVersion },
-                ),
-                clear: async () => await sessionClearAttentionReminderWithServerScope(target.sessionId, { serverId: target.serverId }),
+                schedule: (remindAt, signal) => submitReminder(remindAt, reminderTarget, signal),
+                clear: () => submitReminder(null, reminderTarget),
             });
             return;
         }
@@ -520,6 +561,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.flightOriginRef,
         reminderPresets,
         applyReminderPresetIntent,
+        settle, submitReminder,
     ]);
 
     const contextMenuItems = React.useMemo((): DropdownMenuItem[] => {
@@ -592,6 +634,9 @@ export function useSessionRowActionMenu(params: Readonly<{
     }, [contextMenuItems, handleMoreMenuSelect, params, target]);
 
     return {
+        settle: canSettle ? settle : undefined,
+        reminderMenu: moreMenuItems.find(item => item.id === SESSION_ATTENTION_REMINDER_MENU_ID),
+
         tagMenuItems,
         handleTagMenuSelect,
         handleTagMenuCreate,

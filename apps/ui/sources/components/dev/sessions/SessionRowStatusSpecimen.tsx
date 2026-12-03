@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { createSessionItemRowViewModel } from '@/components/sessions/shell/sessionItemRowViewModelTestFixture';
 import type { SessionListRowContextPresentation, SessionListRowViewModel } from '@/components/sessions/shell/sessionListRowViewModels';
@@ -94,9 +95,9 @@ function buildRow(state: RowState): Readonly<{ session: Session; rowViewModel: S
 }
 
 const LINES = [
-    { lines: 1, compact: true, compactMinimal: true, label: '1 line' },
-    { lines: 2, compact: true, compactMinimal: false, label: '2 lines' },
-    { lines: 3, compact: false, compactMinimal: false, label: '3 lines' },
+    { lines: 1, preset: 'compact', label: '1 line' },
+    { lines: 2, preset: 'calm', label: '2 lines' },
+    { lines: 3, preset: 'detailed', label: '3 lines' },
 ] as const;
 
 export function SessionRowStatusSpecimen(props: Readonly<{ only: string | null }>) {
@@ -114,8 +115,8 @@ export function SessionRowStatusSpecimen(props: Readonly<{ only: string | null }
                                 session={session}
                                 rowViewModel={rowViewModel}
                                 serverId="row-status-specimen"
-                                compact={column.compact}
-                                compactMinimal={column.compactMinimal}
+                                rowLayout={resolveSessionRowLayout({ preset: column.preset })}
+                                sidebarRow
                             />
                         ))}
                     </View>

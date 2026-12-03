@@ -429,9 +429,8 @@ describe('session list web window while row and header heights change', () => {
       projectKey: 'row-choices', active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
       latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now, updatedAt: now,
       metadata: { host: 'dev', name: 'Live choices', path: '/repo/choices', machineId: 'machine-choices', branch: 'live-branch', flavor: 'claude' } });
-    // Lines 2: the branch is a detail line (Lines 1 is the title and its count, lab ideas-1118-shell scene 7).
     const settings = { sessionListLayoutV1: 'projects', sessionListAttentionPlacementV1: 'inPlace',
-      sessionListDensity: 'cozy', sessionListRowContextV1: true, sessionListIdentityDisplay: 'avatar',
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, sessionListIdentityDisplay: 'avatar',
       sessionListStatusWords: false, hideInactiveSessions: false } as const;
     const http = createHomeHubArtifactHttpBoundary('u1');
     const account = await restoreServerAccountForTest({ serverUrl: 'https://web-row-choices.test', accountId: 'u1', request: async (input, init) => {
@@ -470,10 +469,10 @@ describe('session list web window while row and header heights change', () => {
       expect(query('session-list-row-context-checkout')?.textContent).toContain('live-branch');
       expect(query('session-list-agent-logo')).toBeNull();
       expect(query('session-list-status-word')).toBeNull();
-      await act(async () => { storage.getState().applySettingsLocal({ sessionListRowContextV1: false }); });
+      await act(async () => { storage.getState().applySettingsLocal({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' } } } }); });
       await settle();
       expect(query('session-list-row-context-checkout')).toBeNull();
-      await act(async () => { storage.getState().applySettingsLocal({ sessionListRowContextV1: true,
+      await act(async () => { storage.getState().applySettingsLocal({ collectionDisplayPreferencesV1: settings.collectionDisplayPreferencesV1,
         sessionListIdentityDisplay: 'projectWithAgent', sessionListStatusWords: true }); });
       await settle();
       expect(query('session-list-row-context-checkout')?.textContent).toContain('live-branch');
@@ -492,7 +491,7 @@ describe('session list web window while row and header heights change', () => {
     }
   });
 
-  it.each(['narrow', 'detailed'] as const)('mounts pre-turn manual standing only in the base list at phone width (%s)', async (density) => {
+  it.each(['compact', 'detailed'] as const)('mounts pre-turn manual standing only in the base list at phone width (%s)', async (density) => {
     vi.useRealTimers();
     const { storage } = await import('@/sync/domains/state/storage');
     const { SessionListVirtualizedContent } = await import('./sessionListVirtualizedContent');
@@ -514,7 +513,7 @@ describe('session list web window while row and header heights change', () => {
       }),
     });
     const settings = { sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'both',
-      sessionListDensity: density, hideInactiveSessions: false } as const;
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: density } } }, hideInactiveSessions: false } as const;
     const http = createHomeHubArtifactHttpBoundary('u1');
     const account = await restoreServerAccountForTest({ serverUrl, accountId: 'u1', request: async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -567,7 +566,7 @@ describe('session list web window while row and header heights change', () => {
     }
   });
 
-  it('draws the Machine, and the pull request and changes on line 3 only from an SCM value already held for the checkout', async () => {
+  it('draws Detailed checkout and SCM facts together, and keeps Machine hidden by default', async () => {
     vi.useRealTimers();
     const { storage } = await import('@/sync/domains/state/storage');
     const { SessionListVirtualizedContent } = await import('./sessionListVirtualizedContent');
@@ -586,9 +585,9 @@ describe('session list web window while row and header heights change', () => {
     const cold = sessionAt('scm-cold', '/repo/cold', 'feat/dark-toggle');
     // Lines 3 with Pull request and Changes on (lab ideas-1118-shell scene 7).
     const settings = { sessionListLayoutV1: 'projects', sessionListAttentionPlacementV1: 'inPlace',
-      sessionListDensity: 'detailed', sessionListRowContextV1: true, sessionListIdentityDisplay: 'avatar',
+      sessionListIdentityDisplay: 'avatar',
       sessionListStatusWords: false, hideInactiveSessions: false,
-      collectionDisplayPreferencesV1: { sessionWork: { details: { pullRequest: true, changes: true } } } } as const;
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } } } as const;
     const http = createHomeHubArtifactHttpBoundary('u1');
     const account = await restoreServerAccountForTest({ serverUrl: 'https://web-row-scm.test', accountId: 'u1', request: async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -646,13 +645,10 @@ describe('session list web window while row and header heights change', () => {
       expect(pullRequest?.textContent).toContain('2490');
       expect(pullRequest!.querySelector('[data-testid$=":checks-running"], [testid$=":checks-running"]')).not.toBeNull();
       expect(changes?.textContent).toMatch(/118[\s\S]*21/);
-      // Line 2 is the branch (no current work); the pull request and changes sit on line 3 after it.
-      expect(checkout!.parentElement!.parentElement!.contains(pullRequest)).toBe(false);
+      // Detailed places the branch, pull request and changes together in the bottom lane.
+      expect(checkout!.parentElement).toBe(pullRequest!.parentElement);
       expect(checkout!.compareDocumentPosition(pullRequest!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      // The Machine (on by default with row context) follows the branch on the same text detail.
-      const machine = query('session-list-row-context-machine', held.id);
-      expect(machine?.textContent).toContain('·');
-      expect(checkout!.parentElement).toBe(machine!.parentElement);
+      expect(query('session-list-row-context-machine', held.id)).toBeNull();
       expect(heldRow?.getAttribute('aria-label')).toContain('2490');
       // A cold checkout says nothing for these details: no placeholder, no spinner.
       expect(query('session-list-row-context-checkout', cold.id)?.textContent).toContain('feat/dark-toggle');

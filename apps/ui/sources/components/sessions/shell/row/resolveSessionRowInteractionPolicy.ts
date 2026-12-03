@@ -9,6 +9,7 @@ export type SessionRowInteractionPolicyParams = Readonly<{
     isActiveSession: boolean;
     canStopSession: boolean;
     canArchiveSession: boolean;
+    hasLeadingActions?: boolean;
     contextMenuItemCount: number;
     contextMenuOpen: boolean;
     contextMenuWasOpen: boolean;
@@ -48,6 +49,7 @@ export function resolveSessionRowInteractionPolicy(
         params.isActiveSession,
         params.canStopSession,
         params.canArchiveSession,
+        params.hasLeadingActions === true,
         params.contextMenuItemCount,
         params.contextMenuOpen,
         params.contextMenuWasOpen,
@@ -65,6 +67,7 @@ export function resolveSessionRowInteractionPolicy(
         isActiveSession,
         canStopSession,
         canArchiveSession,
+        hasLeadingActions,
         contextMenuItemCount,
         contextMenuOpen,
         contextMenuWasOpen,
@@ -77,7 +80,7 @@ export function resolveSessionRowInteractionPolicy(
     const suppressNextPressOnNativeContextMenuOpen = contextMenuItemCount > 0 && contextMenuOpen && !contextMenuWasOpen;
 
     const next = {
-        swipeEnabled: !isWeb && !phoneOrganizing && canArchiveSession,
+        swipeEnabled: !isWeb && !phoneOrganizing && (canArchiveSession || hasLeadingActions === true),
         wholeRowDrag: !touchPrimaryPointer && dragEnabled,
         showDragGrip: phoneOrganizing && dragEnabled,
         enableLongPressContextMenu: touchPrimaryPointer && !phoneOrganizing && contextMenuItemCount > 0,

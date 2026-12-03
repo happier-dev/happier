@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import {
@@ -21,12 +21,13 @@ let previousState = storage.getState();
 function renderRowMenu(params: Readonly<{
     attentionStandingEnabled: boolean;
     attentionStanding: boolean;
+    agentStateVersion?: number;
     reminder?: Readonly<{ state: 'scheduled' | 'due'; remindAt: number }>;
 }>) {
     const target = createSessionActionTarget({
         session: createSessionListRenderableSessionFixture({
             id: SESSION_ID, active: false, owner: 'user_1', metadata: null,
-            seq: 4, lastViewedSessionSeq: 4, latestTurnStatus: 'completed',
+            seq: 4, lastViewedSessionSeq: 4, latestTurnStatus: 'completed', agentStateVersion: params.agentStateVersion ?? 0,
         }),
         serverId,
         currentUserId: 'user_1',
@@ -96,6 +97,61 @@ describe('session row action menu attention standing', () => {
         expect(ids).not.toContain(SESSION_ACTION_SET_ATTENTION_STANDING_ID);
         expect(ids).not.toContain(SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID);
         expect(home.requestsFor(route)).toEqual([]);
+    });
+
+    it('closes Custom snooze when its Account Scope retires and refuses the stale submit', async () => {
+        const { Modal } = await import('@/modal');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } =
+            await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://row-menu-standing.test', generation: 1 });
+        storage.setState({ profileScope: { serverId, accountId: 'user_1' } });
+        expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('user_1');
+        const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        try {
+            const pending = menu.getCurrent().handleMoreMenuSelect('attention-reminder:custom');
+            await vi.waitFor(() => expect(show).toHaveBeenCalled());
+            const opened = show.mock.calls[0]?.[0];
+            expect(opened?.component).toBe(SessionReminderDateTimeModal);
+            const submit = (opened?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>).onSubmit;
+            retireActiveServerAccountScopeLifetime();
+            expect(hide).toHaveBeenCalledWith('custom-snooze');
+            await pending;
+            expect(await submit({ remindAt: Date.now() + 60_000 })).toMatchObject({
+                ok: false, errorCode: 'action_account_scope_changed',
+            });
+            expect(home.requestsFor(route)).toEqual([]);
+        } finally {
+            show.mockRestore();
+            hide.mockRestore();
+        }
+    });
+
+    it('keeps the typed refusal when new Agent work invalidates a Custom snooze', async () => {
+        const { Modal } = await import('@/modal');
+        const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
+        const { SESSION_ATTENTION_CHANGED } = await import('@happier-dev/protocol/sessions/organization/standings');
+        home.answer(serverId, route, { status: 409, body: { error: SESSION_ATTENTION_CHANGED } });
+        const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true, agentStateVersion: 7 });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
+        try {
+            const pending = menu.getCurrent().handleMoreMenuSelect('attention-reminder:custom');
+            await vi.waitFor(() => expect(show).toHaveBeenCalled());
+            const opened = show.mock.calls[0]?.[0];
+            const remindAt = Date.now() + 60_000;
+            const form = opened?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;
+            expect(await form.onSubmit({ remindAt })).toMatchObject({
+                ok: false, errorCode: SESSION_ATTENTION_CHANGED, error: SESSION_ATTENTION_CHANGED,
+            });
+            expect(home.requestsFor(route)).toMatchObject([{ serverId, input: { remindAt, expectedAgentStateVersion: 7 } }]);
+            opened?.onRequestClose?.();
+            await pending;
+        } finally {
+            show.mockRestore();
+        }
     });
 
     it('clears the current reminder through the real standing mutation', async () => {

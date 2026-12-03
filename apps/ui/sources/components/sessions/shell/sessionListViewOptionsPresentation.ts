@@ -1,3 +1,4 @@
+import { SESSION_ROW_LAYOUT_PRESETS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { t } from '@/text';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionListLayoutChoice, SessionListLayoutSettings } from '@/sync/domains/session/listing/sessionListLayout';
@@ -39,13 +40,9 @@ export function resolveSessionListIdentityItems(): readonly SessionListViewOptio
     ];
 }
 
-/** Lines 1 | 2 | 3 (lab ideas-1118-shell scene 7), the stored density narrow | cozy | detailed. */
-export function resolveSessionListDensityItems(): readonly SessionListViewOptionDescriptor[] {
-    return [
-        { id: 'density:narrow', title: t('settingsAppearance.sessionListDensity.narrow') },
-        { id: 'density:cozy', title: t('settingsAppearance.sessionListDensity.cozy') },
-        { id: 'density:detailed', title: t('settingsAppearance.sessionListDensity.detailed') },
-    ];
+export function resolveSessionListDensityItems(hasCustom: boolean): readonly SessionListViewOptionDescriptor[] {
+    const presets = hasCustom ? [...SESSION_ROW_LAYOUT_PRESETS, 'custom' as const] : SESSION_ROW_LAYOUT_PRESETS;
+    return presets.map(preset => ({ id: `preset:${preset}`, title: t(`sessionRowLayout.${preset}`) }));
 }
 
 export { resolveSessionListViewOptionSelectionDelta } from '@happier-dev/protocol/actions/settings/accountSettingChoiceReducers';

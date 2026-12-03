@@ -30,6 +30,8 @@ export type SessionRowMoreMenuBuildParams = Readonly<{
 }>;
 
 export type SessionRowActionMenuState = Readonly<{
+    settle?: () => Promise<void>;
+    reminderMenu?: DropdownMenuItem;
     tagMenuItems: readonly DropdownMenuItem[];
     handleTagMenuSelect: (tagId: string) => void;
     handleTagMenuCreate: (query: string) => void;

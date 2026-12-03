@@ -1,10 +1,11 @@
 import * as React from 'react';
-import type { CollectionArtifactPresentation, CollectionLines, CollectionTableCardPresentation, CollectionWorkflowGrouping, CollectionWorkflowRunGrouping, SessionCollectionRowDetails } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { CollectionArtifactPresentation, CollectionLines, CollectionTableCardPresentation, CollectionWorkflowGrouping, CollectionWorkflowRunGrouping, SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useSettingActionFeedback, type DeclaredSettingsWrite } from '@/components/settings/shell/useSettingActionFeedback';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 
-import { COLLECTION_DISPLAY_SETTING_ANCHOR, readSessionCollectionLines, readSessionCollectionRowDetails } from './collectionDisplaySettings';
+import { COLLECTION_DISPLAY_SETTING_ANCHOR, readSessionWorkDisplay, resolveSessionRowLayout } from './collectionDisplaySettings';
 
 const DISPLAY_KEYS = ['collectionDisplayPreferencesV1'] as const;
 const readWorkflowPresentation = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflow?.presentation ?? 'table';
@@ -13,54 +14,40 @@ const readWorkflowGroupBy = (settings: Settings) => settings.collectionDisplayPr
 const readWorkflowLines = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflow?.lines ?? 2;
 const readRunGroupBy = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflowRun?.groupBy ?? 'date';
 const readRunLines = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflowRun?.lines ?? 2;
-const readSessionDetails = (settings: Settings) => settings.collectionDisplayPreferencesV1.sessionWork?.details;
-const readSessionLines = (settings: Settings) => readSessionCollectionLines(settings.sessionListDensity);
-const readSessionDensity = (settings: Settings) => settings.sessionListDensity;
+const SESSION_DISPLAY_KEYS = ['collectionDisplayPreferencesV1', 'sessionListLayoutV1', 'sessionListIdentityDisplay', 'sessionListStatusWords'] as const;
 const readSessionGroupBy = (settings: Settings) => settings.sessionListLayoutV1;
-const readSessionRowContext = (settings: Settings) => settings.sessionListRowContextV1;
-const readSessionStatusWords = (settings: Settings) => settings.sessionListStatusWords;
 const readWorkflowDetails = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflow?.details;
 const readRunDetails = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflowRun?.details;
 const readArtifactPresentation = (settings: Settings) => settings.collectionDisplayPreferencesV1.artifact?.presentation;
 
-/** Settings and View offer the details Session rows can draw. Stored details can include other keys. */
-export const SESSION_COLLECTION_ROW_DETAILS = [
-    { id: 'currentWork', labelKey: 'settingsSession.sessionList.detailCurrentWork' },
-    { id: 'progress', labelKey: 'settingsSession.sessionList.detailProgress' },
-    { id: 'latestMessage', labelKey: 'settingsSession.sessionList.detailLatestMessage' },
-    { id: 'project', labelKey: 'settingsSession.sessionList.detailProject' },
-    { id: 'machine', labelKey: 'newSession.wizardSection.machine' },
-    { id: 'branch', labelKey: 'settingsSession.sessionList.detailBranch' },
-    { id: 'pullRequest', labelKey: 'files.sourceControlOperations.update.pullRequest.title' },
-    { id: 'changes', labelKey: 'sessionGitPane.subTabs.changes' },
-] as const satisfies readonly Readonly<{ id: keyof SessionCollectionRowDetails; labelKey: string }>[];
-
-export function useSessionCollectionRowDetails(): SessionCollectionRowDetails {
-    const details = useSettingsSelector(readSessionDetails, DISPLAY_KEYS, 'collection.display.sessionWork.details');
-    const rowContext = useSettingsSelector(readSessionRowContext, ['sessionListRowContextV1'], 'collection.display.sessionWork.rowContext');
-    return React.useMemo(() => readSessionCollectionRowDetails(details, rowContext), [details, rowContext]);
+export function useSessionRowDisplay() {
+    const select = React.useMemo(() => {
+        let previous: ReturnType<typeof readSessionWorkDisplay> | undefined;
+        return (settings: Settings) => {
+            previous = retainDeep(previous, readSessionWorkDisplay(settings));
+            return previous;
+        };
+    }, []);
+    const display = useSettingsSelector(select, SESSION_DISPLAY_KEYS, 'collection.display.sessionWork');
+    const lanes = React.useMemo(() => resolveSessionRowLayout(display.rowLayout), [display.rowLayout]);
+    return React.useMemo(() => ({ ...display, lanes }), [display, lanes]);
 }
 
-export function useSessionCollectionRowDetailWriter() {
-    const { setSetting } = useSettingActionFeedback();
-    return React.useCallback((id: keyof SessionCollectionRowDetails, enabled: boolean) =>
-        setSetting({ anchor: COLLECTION_DISPLAY_SETTING_ANCHOR }, { kind: 'sessionWork', details: { [id]: enabled } }, { confirmed: true }), [setSetting]);
-}
+export type SessionRowDetailFields = Readonly<Record<
+    'currentWork' | 'progress' | 'latestMessage' | 'project' | 'machine' | 'branch' | 'pullRequest' | 'changes', boolean>>;
 
-export function useSessionCollectionLines(): CollectionLines {
-    return useSettingsSelector(readSessionLines, ['sessionListDensity'], 'collection.display.sessionWork.lines');
-}
-
-export function useSessionCollectionDensity(): Settings['sessionListDensity'] {
-    return useSettingsSelector(readSessionDensity, ['sessionListDensity'], 'collection.display.sessionWork.density');
+export function projectSessionRowDetailFields(lanes: SessionRowCustomLayout): SessionRowDetailFields {
+    const visible = new Set([...lanes.top, ...lanes.middle, ...lanes.bottom]);
+    return {
+        currentWork: visible.has('currentWork'), progress: visible.has('progress'),
+        latestMessage: visible.has('latestMessage'), project: visible.has('project'),
+        machine: visible.has('machine'), branch: visible.has('branch'),
+        pullRequest: visible.has('pullRequest'), changes: visible.has('changes'),
+    };
 }
 
 export function useSessionCollectionGroupBy(): Settings['sessionListLayoutV1'] {
     return useSettingsSelector(readSessionGroupBy, ['sessionListLayoutV1'], 'collection.display.sessionWork.groupBy');
-}
-
-export function useSessionCollectionStatusWords(): boolean {
-    return useSettingsSelector(readSessionStatusWords, ['sessionListStatusWords'], 'collection.display.sessionWork.statusWords');
 }
 
 function usePluginDetailOptions(kind: 'workflow' | 'workflowRun', setSetting: DeclaredSettingsWrite) {

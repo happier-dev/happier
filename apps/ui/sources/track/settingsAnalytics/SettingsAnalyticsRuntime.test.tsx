@@ -77,7 +77,7 @@ describe('SettingsAnalyticsRuntime', () => {
             analyticsOptOut: false,
             crashReportsOptOut: false,
             experiments: true,
-            sessionListDensity: 'cozy',
+            sessionListIdentityDisplay: 'avatar',
             featureToggles: { voice: true },
         };
         analyticsRuntimeState.localSettings = {
@@ -108,7 +108,7 @@ describe('SettingsAnalyticsRuntime', () => {
             'anon-user',
             expect.objectContaining({
                 acct_setting__analyticsOptOut: false,
-                acct_setting__sessionListDensity: 'cozy',
+                acct_setting__sessionListIdentityDisplay: 'avatar',
                 feature_pref__voice: true,
             }),
         );
@@ -172,12 +172,12 @@ describe('SettingsAnalyticsRuntime', () => {
         expect(commits.mock.calls.length).toBe(baseline);
         expect(buildSnapshot.mock.calls.length).toBe(computationBaseline);
         await act(async () => {
-            storage.getState().applySettingsLocal({ sessionListDensity: 'narrow' });
+            storage.getState().applySettingsLocal({ sessionListIdentityDisplay: 'none' });
         });
         expect(commits.mock.calls.length).toBe(baseline + 1);
         expect(buildSnapshot.mock.calls.length).toBe(computationBaseline + 1);
         expect(trackingMock.identify).toHaveBeenLastCalledWith('anon-user', expect.objectContaining({
-            acct_setting__sessionListDensity: 'narrow',
+            acct_setting__sessionListIdentityDisplay: 'none',
         }));
     });
 
@@ -269,14 +269,14 @@ describe('SettingsAnalyticsRuntime', () => {
         it('sends only the changed values on the next launch', async () => {
             await launch();
             await act(async () => {
-                storage.getState().applySettingsLocal({ sessionListDensity: 'narrow' });
+                storage.getState().applySettingsLocal({ sessionListIdentityDisplay: 'none' });
             });
 
             await launch();
 
             expect(trackingMock.identify).toHaveBeenCalledTimes(2);
             const [, sent] = trackingMock.identify.mock.calls[1] ?? [];
-            expect(sent).toMatchObject({ acct_setting__sessionListDensity: 'narrow' });
+            expect(sent).toMatchObject({ acct_setting__sessionListIdentityDisplay: 'none' });
             expect(sent).not.toHaveProperty('acct_setting__analyticsOptOut');
             expect(trackingMock.group).toHaveBeenCalledTimes(1);
         });
@@ -290,7 +290,7 @@ describe('SettingsAnalyticsRuntime', () => {
             expect(trackingMock.identify).toHaveBeenCalledTimes(2);
             expect(trackingMock.identify).toHaveBeenLastCalledWith('anon-user', expect.objectContaining({
                 acct_setting__analyticsOptOut: false,
-                acct_setting__sessionListDensity: 'cozy',
+                acct_setting__sessionListIdentityDisplay: 'avatar',
             }));
             expect(trackingMock.group).toHaveBeenCalledTimes(2);
         });

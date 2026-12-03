@@ -4,6 +4,37 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { buildSettingArtifacts } from '../../settings/registry/buildSettingArtifacts.js';
 
+describe('released Session row layout ingress', () => {
+  it.each([
+    [{ sessionListDensity: 'narrow' }, 'compact'],
+    [{ sessionListDensity: 'compact' }, 'calm'],
+    [{ sessionListDensity: 'cozy' }, 'calm'],
+    [{ sessionListDensity: 'detailed' }, 'detailed'],
+    [{ compactSessionView: true, compactSessionViewMinimal: true }, 'compact'],
+    [{ compactSessionView: true }, 'calm'],
+    [{ compactSessionView: false }, 'detailed'],
+  ] as const)('projects %j to %s', (input, preset) => {
+    const settings = accountSettingsParse(input);
+    expect(settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout).toEqual({ preset });
+    for (const key of Object.keys(input)) expect(settings).not.toHaveProperty(key);
+  });
+
+  it('keeps canonical layout and ignores retired presentation fields', () => {
+    expect(accountSettingsParse({
+      sessionListDensity: 'detailed', sessionListRowContextV1: false,
+      sessionListIdentityDisplay: 'none', sessionListStatusWords: true,
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' }, details: { progress: false } } },
+    })).toMatchObject({
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' } } },
+      sessionListIdentityDisplay: 'none', sessionListStatusWords: true,
+    });
+    expect(accountSettingsParse({}).collectionDisplayPreferencesV1.sessionWork).toBeUndefined();
+    expect(accountSettingsParse({
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'unknown' } }, artifact: { presentation: 'grid' } },
+    }).collectionDisplayPreferencesV1).toEqual({ artifact: { presentation: 'grid' } });
+  });
+});
+
 import {
   ACCOUNT_SETTING_DEFINITIONS,
   AccountSettingsSchema,
@@ -110,9 +141,9 @@ describe('composer presentation preferences', () => {
 });
 
 describe('Session list scalar preference ingress', () => {
-  it('defaults to Projects, mirrored attention, context and automatic identity', () => {
+  it('defaults to Projects, mirrored attention and automatic identity', () => {
     expect(accountSettingsParse({})).toMatchObject({ sessionListLayoutV1: 'projects',
-      sessionListAttentionPlacementV1: 'both', sessionListRowContextV1: true, sessionListIdentityDisplay: 'auto' });
+      sessionListAttentionPlacementV1: 'both', sessionListIdentityDisplay: 'auto' });
   });
   it.each([
     [{ sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'date' }, 'recent_activity'],

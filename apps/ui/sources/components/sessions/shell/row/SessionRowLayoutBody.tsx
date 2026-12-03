@@ -1,0 +1,65 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import type { SessionRowCustomLayout, SessionRowLayoutSlot } from '@happier-dev/protocol/account/settings/accountSettings';
+import { CollectionRowContent } from '@/components/ui/lists/collection/CollectionRowContent';
+import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+
+export function projectSessionRowStatus(
+    layout: SessionRowCustomLayout | undefined,
+    status: WorkStatusPresentation,
+    words: boolean,
+    actionable: boolean,
+) {
+    const visible = layout?.hidden.includes('status') !== true;
+    return {
+        visible,
+        showMark: actionable || (visible && layout?.statusForm !== 'hideDecoration'),
+        showWord: status.quietManualStanding === true || (words && Boolean(status.word) && Boolean(status.glyph)),
+    };
+}
+
+type Chrome = React.ComponentProps<typeof CollectionRowContent>;
+type Parts = Readonly<Partial<Record<Exclude<SessionRowLayoutSlot, 'title' | 'spacer'>, React.ReactNode>>>;
+
+export type SessionRowLayoutBodyProps = Omit<Chrome, 'title' | 'lines' | 'trailing'> & Readonly<{
+    layout?: SessionRowCustomLayout;
+    title: React.ReactNode;
+    status?: React.ReactNode;
+    parts?: Parts;
+    trailing?: React.ReactNode;
+    fallbackLines?: Chrome['lines'];
+}>;
+
+/** Place the host's already available facts in the selected lanes. Shared Collection paints the geometry. */
+export function SessionRowLayoutBody({
+    layout, title, status, parts, trailing, fallbackLines, sidebar, ...chrome
+}: SessionRowLayoutBodyProps) {
+    if (!layout) return <CollectionRowContent {...chrome} sidebar={sidebar} title={title} trailing={trailing} lines={fallbackLines} />;
+
+    const statusAtEnd = layout.top.at(-1) === 'status';
+    const renderSlot = (slot: SessionRowLayoutSlot, index: number) => {
+        const node = slot === 'title' ? title : slot === 'spacer' ? <View style={{ flex: 1 }} />
+            : slot === 'status' ? status : parts?.[slot];
+        return node == null ? null : <React.Fragment key={slot === 'spacer' ? `spacer-${index}` : slot}>{node}</React.Fragment>;
+    };
+    // A spacer only aligns the parts beside it; a line with no other part present stays empty.
+    const renderLine = (slots: readonly SessionRowLayoutSlot[]) => {
+        const nodes = slots.map(renderSlot);
+        return slots.some((slot, index) => slot !== 'spacer' && nodes[index] !== null) ? nodes.filter(Boolean) : [];
+    };
+    const middle = renderLine(layout.middle);
+    const bottom = renderLine(layout.bottom);
+    const lines: NonNullable<Chrome['lines']> = [
+        ...(middle.length || (layout.keepLines && (layout.middle.length || layout.bottom.length))
+            ? [{ key: 'middle', start: middle }] : []),
+        ...(bottom.length || (layout.keepLines && layout.bottom.length)
+            ? [{ key: 'bottom', start: bottom }] : []),
+    ];
+    return <CollectionRowContent
+        {...chrome}
+        sidebar={sidebar && lines.length === 0}
+        title={layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null : renderSlot(slot, index))}
+        trailing={<>{statusAtEnd ? status : null}{trailing}</>}
+        lines={lines.length > 0 ? lines : undefined}
+    />;
+}

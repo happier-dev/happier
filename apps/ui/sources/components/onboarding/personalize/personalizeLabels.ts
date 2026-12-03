@@ -40,8 +40,7 @@ export const personalizeLabels = {
         : t('settingsSession.toolRendering.activityFeed.tapAction.expandTitle'),
     listLayout: (value: SessionListLayoutChoice) => value === 'projects' ? t('settingsSession.sessionList.layoutProjectsTitle')
         : t('settingsSession.sessionList.layoutRecentActivityTitle'),
-    listDensity: (value: ListDensityChoice) => value === 'detailed' ? t('settingsAppearance.sessionListDensity.detailed')
-        : value === 'cozy' ? t('settingsAppearance.sessionListDensity.cozy') : t('settingsAppearance.sessionListDensity.narrow'),
+    listDensity: (value: ListDensityChoice) => t(`sessionRowLayout.${value}`),
     attention: (value: AttentionPlacementChoice) => value === 'inPlace' ? t('settingsSession.sessionList.placementInPlaceTitle')
         : value === 'both' ? t('settingsSession.sessionList.placementBothTitle') : t('settingsSession.sessionList.placementAtTopTitle'),
     style: (value: StartingStyleId) => value === 'activity' ? t('personalize.styleActivity')

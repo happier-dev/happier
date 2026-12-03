@@ -94,14 +94,15 @@ describe('headless settings conditional writes', () => {
         expect(await action({ actionId: 'settings.set', input: { anchor, value }, context }))
             .toMatchObject({ anchor });
         expect(await action({ actionId: 'settings.get', input: { anchor }, context })).toMatchObject({
-            anchor, value: { workflow, workflowRun: { lines: 2 }, sessionWork: { lines: 2 } },
+            anchor, value: { workflow, workflowRun: { lines: 2 }, sessionWork: { rowLayout: { preset: 'calm' } } },
         });
         expect(content).toEqual({ t: 'plain', v: { ...baseline, collectionDisplayPreferencesV1: {
-            ...baseline.collectionDisplayPreferencesV1, workflow,
+            ...baseline.collectionDisplayPreferencesV1, workflow, sessionWork: { rowLayout: { preset: 'calm' } },
         } } });
     });
-    it('reads and writes the opt-in latest Session message without changing other Row details', async () => {
-        const baseline = { collectionDisplayPreferencesV1: { sessionWork: { details: { progress: false } } } };
+    it('saves Custom, keeps it while switching presets and skips a repeated write', async () => {
+        const artifact = { presentation: 'grid' };
+        const baseline = { collectionDisplayPreferencesV1: { artifact } };
         let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: baseline };
         let version = 1;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -123,19 +124,15 @@ describe('headless settings conditional writes', () => {
         const context = { surface: 'agent' } as const;
         const read = () => action({ actionId: 'settings.get', input: { anchor }, context });
 
-        expect(await read()).toMatchObject({
-            value: { sessionWork: { details: { latestMessage: false, currentWork: true, progress: false } } },
-        });
-        for (const latestMessage of [true, false]) {
-            const value = { kind: 'sessionWork', details: { latestMessage } };
-            expect(await action({ actionId: 'settings.set', input: { anchor, value }, context })).toMatchObject({ anchor });
-            expect(await read()).toMatchObject({
-                value: { sessionWork: { details: { latestMessage, currentWork: true, progress: false } } },
-            });
-            expect(content).toEqual({ t: 'plain', v: { collectionDisplayPreferencesV1: {
-                sessionWork: { details: { progress: false, latestMessage } },
-            } } });
-        }
+        expect(await read()).toMatchObject({ value: { artifact, sessionWork: { rowLayout: { preset: 'calm' } } } });
+        const layout = { top: ['title', 'status'], middle: ['latestMessage'], bottom: [], hidden: ['progress'], keepLines: false };
+        const patch = (value: unknown) => action({ actionId: 'settings.set', input: { anchor, value }, context });
+        expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'custom', custom: layout } })).toMatchObject({ anchor });
+        expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'compact' } })).toMatchObject({ anchor });
+        expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'compact' } })).toMatchObject({ anchor });
+        const rowLayout = { preset: 'compact', custom: layout };
+        expect(await read()).toMatchObject({ value: { artifact, sessionWork: { rowLayout } } });
+        expect(content).toEqual({ t: 'plain', v: { collectionDisplayPreferencesV1: { artifact, sessionWork: { rowLayout } } } });
         expect(write).toHaveBeenCalledTimes(2);
     });
 

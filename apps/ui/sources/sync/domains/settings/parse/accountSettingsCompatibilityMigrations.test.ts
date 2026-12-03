@@ -67,7 +67,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
     it('retains sparse defaults and refuses malformed-present legacy boolean aliases', () => {
         const sparseSettings = accountSettingsParse({});
         const expected = {
-            sessionListDensity: settingsDefaults.sessionListDensity,
             useMachinePickerSearch: settingsDefaults.useMachinePickerSearch,
             usePathPickerSearch: settingsDefaults.usePathPickerSearch,
             transcriptMessageTimestampDisplayMode: settingsDefaults.transcriptMessageTimestampDisplayMode,
@@ -98,18 +97,18 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
             usePickerSearch: false,
             transcriptMessageTimestampsEnabled: false,
         })).toMatchObject({
-            sessionListDensity: 'detailed',
+            collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
             useMachinePickerSearch: false,
             usePathPickerSearch: false,
             transcriptMessageTimestampDisplayMode: settingsDefaults.transcriptMessageTimestampDisplayMode,
         });
-        expect(settingsParse({ compactSessionView: true })).toMatchObject({ sessionListDensity: 'cozy' });
+        expect(settingsParse({ compactSessionView: true })).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } });
         expect(settingsParse({ compactSessionView: true, compactSessionViewMinimal: 'invalid' }))
-            .toMatchObject({ sessionListDensity: 'cozy' });
+            .toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } });
         expect(settingsParse({ compactSessionViewMinimal: true }))
-            .toMatchObject({ sessionListDensity: settingsDefaults.sessionListDensity });
+            .toMatchObject({ collectionDisplayPreferencesV1: settingsDefaults.collectionDisplayPreferencesV1 });
         expect(settingsParse({
-            sessionListDensity: 'detailed',
+            collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
             compactSessionView: true,
             compactSessionViewMinimal: true,
             useMachinePickerSearch: false,
@@ -117,7 +116,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
             transcriptMessageTimestampDisplayMode: 'never',
             transcriptMessageTimestampsEnabled: true,
         })).toMatchObject({
-            sessionListDensity: 'detailed',
+            collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
             useMachinePickerSearch: false,
             usePathPickerSearch: settingsDefaults.usePathPickerSearch,
             transcriptMessageTimestampDisplayMode: 'never',
@@ -150,7 +149,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         });
 
         expect(migrated.preferredLanguage).toBe('zh-Hans');
-        expect(migrated.sessionListDensity).toBe('narrow');
         expect(migrated).not.toHaveProperty('compactSessionView');
         expect(migrated).not.toHaveProperty('compactSessionViewMinimal');
         expect(migrated.useMachinePickerSearch).toBe(true);
@@ -166,13 +164,13 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         const predecessor = { compactSessionView: true, compactSessionViewMinimal: false, usePickerSearch: true };
         const migrated = applyAccountSettingsCompatibilityMigrations({ input: predecessor,
             settings: accountSettingsParse(predecessor), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
-        expect(migrated).toMatchObject({ sessionListDensity: 'cozy', useMachinePickerSearch: true, usePathPickerSearch: true });
+        expect(migrated).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } }, useMachinePickerSearch: true, usePathPickerSearch: true });
         expect(migrated).not.toHaveProperty('compactSessionView');
         expect(migrated).not.toHaveProperty('compactSessionViewMinimal');
-        const input = { ...predecessor, sessionListDensity: 'detailed', useMachinePickerSearch: false, usePathPickerSearch: false };
+        const input = { ...predecessor, collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false };
         const current = applyAccountSettingsCompatibilityMigrations({ input,
             settings: accountSettingsParse(input), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
-        expect(current).toMatchObject({ sessionListDensity: 'detailed', useMachinePickerSearch: false, usePathPickerSearch: false });
+        expect(current).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false });
     });
 
     it('carries the legacy tab-bar blur preference into the generalized glass surface keys', () => {

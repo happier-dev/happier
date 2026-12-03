@@ -1424,6 +1424,30 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
+    sessionRowLayout: {
+        title: "自訂列",
+        description: "選擇每個工作階段列顯示什麼、顯示在哪裡。適用於所有裝置。",
+        arrange: "排列",
+        arrangeDescription: "沿所在列拖曳項目以調整順序，或按下它將其移到另一列。",
+        preset: "預設",
+        compact: "緊湊",
+        calm: "簡潔",
+        detailed: "詳細",
+        custom: "自訂",
+        top: "頂部",
+        middle: "中部",
+        bottom: "底部",
+        hidden: "隱藏",
+        keepLines: "等高",
+        slotTitle: "標題",
+        slotStatus: "狀態",
+        slotEngine: "引擎和模型",
+        slotSpacer: "間隔",
+        default: "預設",
+        hideAge: "隱藏時間",
+        hideDecoration: "隱藏裝飾",
+        previewTitle: "準備版本資訊",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 個工作階段即將離開`,
         footLeavingDetail: ({ date }: { date: string }) => `${date} 起離開雲端`,

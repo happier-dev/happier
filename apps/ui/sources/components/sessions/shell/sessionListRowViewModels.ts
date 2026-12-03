@@ -36,7 +36,8 @@ import { getTagsForSession, sessionTagKey } from './sessionTagUtils';
 import { resolveSessionListRowContext, type SessionListRowContextFacts, type SessionListRowParentContextFacts } from '@/sync/domains/session/listing/sessionListRowContext';
 import { projectGroupIdentityKey, readSessionListProjectDisplay, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { SessionCollectionRowDetails, SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { SessionRowDetailFields } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import type { SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readSessionListShellCacheMaxEntriesFromEnv } from './sessionListShellCacheConfig';
 import {
     readExternalAgentObservationPresentationInput,
@@ -179,12 +180,12 @@ export type SessionListRowContextInput = Readonly<{
     identityDisplay: SessionListIdentityDisplay;
     projectDisplayByKey: ReadonlyMap<string, ProjectGroupDisplay>;
     groupProjectByGroupKey: ReadonlyMap<string, QualifiedProjectKeyV1>;
-    /** The Account's `session.list.statusWords` choice: a state word beside the status glyph. */
+    /** The Account's Words form: a state word beside the status glyph. */
     statusWords?: boolean;
     /** The device's favicon preference; off leaves every row Project mark on its fallback. */
     faviconsEnabled?: boolean;
-    /** The person's Row details, read once by the list (`useSessionCollectionRowDetails`); absent keeps every detail on. */
-    details?: SessionCollectionRowDetails;
+    /** The person's Row details, read once by the list (`useSessionRowDisplay`); absent keeps every detail on. */
+    details?: SessionRowDetailFields;
 }>;
 
 /** Only the facts this occurrence consumes may cross its mounted row boundary. */

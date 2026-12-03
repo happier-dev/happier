@@ -108,9 +108,10 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
   /**
    * Detail lines under the title line (lab ideas-1118-shell scene 7): each a meta line at least this tall (a 12 px
    * progress ring beside meta text), one `gap` below the line before it. The row closes under the last as it does
-   * under its title line alone, so each line adds exactly one pitch (32, 52, 72 at 100% text).
+   * under its title line alone, so each line adds exactly one pitch (32, 52, 72 at 100% text). A line's parts (a
+   * branch, a pull request, its changes) stand `itemGap` apart, the title line's own rhythm, so they never touch.
    */
-  detailLine: Object.freeze({ minHeight: 18, gap: 2, role: 'meta' as const }),
+  detailLine: Object.freeze({ minHeight: 18, gap: 2, itemGap: 8, role: 'meta' as const }),
 });
 
 const TITLE_ROLES: Readonly<
@@ -326,7 +327,7 @@ const linedLines: ViewStyle = { position: 'absolute', left: 0, right: 0, bottom:
 const linedStack: ViewStyle = { flex: 1, minWidth: 0 };
 const linedTitleRow: ViewStyle = { minWidth: 0, flexDirection: 'row', alignItems: 'center' };
 const detailLineRow: ViewStyle = { flexDirection: 'row', alignItems: 'center', minWidth: 0 };
-const detailLineStart: ViewStyle = { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', overflow: 'hidden' };
+const detailLineStart: ViewStyle = { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', columnGap: M.detailLine.itemGap, overflow: 'hidden' };
 const detailLineEnd: ViewStyle = { flexShrink: 0, marginLeft: M.trailingGap, flexDirection: 'row', alignItems: 'center' };
 const restingTrailing: ViewStyle = {
   flexDirection: 'row',

@@ -1386,6 +1386,30 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const fr: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Personnaliser les lignes",
+        description: "Choisissez ce que chaque ligne de session affiche, et où. S'applique à tous les appareils.",
+        arrange: "Organiser",
+        arrangeDescription: "Faites glisser un élément le long de sa ligne pour le réordonner, ou appuyez dessus pour le déplacer vers une autre ligne.",
+        preset: "Préréglage",
+        compact: "Compact",
+        calm: "Calme",
+        detailed: "Détaillé",
+        custom: "Personnalisé",
+        top: "Haut",
+        middle: "Milieu",
+        bottom: "Bas",
+        hidden: "Masqué",
+        keepLines: "Même hauteur",
+        slotTitle: "Titre",
+        slotStatus: "État",
+        slotEngine: "Moteur et modèle",
+        slotSpacer: "Espace",
+        default: "Par défaut",
+        hideAge: "Masquer le temps",
+        hideDecoration: "Masquer la décoration",
+        previewTitle: "Préparer les notes de version",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 session sur le départ' : `${count} sessions sur le départ`),
         footLeavingDetail: ({ date }: { date: string }) => `du cloud à partir du ${date}`,

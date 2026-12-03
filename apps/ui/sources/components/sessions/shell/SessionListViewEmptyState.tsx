@@ -16,7 +16,7 @@ import {
     sessionListSubjectCopyKey,
     type SessionListViewEmptyStateAction,
 } from './sessionListViewEmptyStateModel';
-import { SessionListSkeletonRows } from './SessionListSkeletonRows';
+import { SessionListSidebarSkeletonRows, SessionListSkeletonRows } from './SessionListSkeletonRows';
 
 const stylesheet = StyleSheet.create(() => ({
     line: {
@@ -25,6 +25,7 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 type SessionListViewEmptyStateProps = Readonly<{
+    rowHeight?: number;
     presentation: SessionListQueryPresentation;
     visibleSessionCount: number;
     selectedHomeServerIds?: readonly string[];
@@ -71,7 +72,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
         // A Home that does not answer ends the wait with "Can't reach {Home}. Retry".
         return <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}
             onUnavailable={phoneTabShell && presented ? markLaunchDestinationBodyMounted : undefined}>
-            <SessionListSkeletonRows />
+            {props.rowHeight === undefined ? <SessionListSidebarSkeletonRows /> : <SessionListSkeletonRows rowHeight={props.rowHeight} />}
         </HomeReachabilityGate>;
     }
     if (model.mode === 'none') return null;

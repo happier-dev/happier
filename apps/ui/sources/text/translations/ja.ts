@@ -1421,6 +1421,30 @@ const settingsSessionHandoffTranslationExtensions = {
 
 
 export const ja: TranslationStructure = {
+    sessionRowLayout: {
+        title: "行をカスタマイズ",
+        description: "各セッション行に何をどこに表示するかを選びます。すべてのデバイスに適用されます。",
+        arrange: "配置",
+        arrangeDescription: "項目を行に沿ってドラッグして並べ替えるか、押して別の行へ移動します。",
+        preset: "プリセット",
+        compact: "コンパクト",
+        calm: "すっきり",
+        detailed: "詳細",
+        custom: "カスタム",
+        top: "上段",
+        middle: "中段",
+        bottom: "下段",
+        hidden: "非表示",
+        keepLines: "高さをそろえる",
+        slotTitle: "タイトル",
+        slotStatus: "状態",
+        slotEngine: "エンジンとモデル",
+        slotSpacer: "スペーサー",
+        default: "既定",
+        hideAge: "経過時間を非表示",
+        hideDecoration: "装飾を非表示",
+        previewTitle: "リリースノートを準備",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 件のセッションがクラウドを離れます`,
         footLeavingDetail: ({ date }: { date: string }) => `${date} から`,

@@ -45,8 +45,8 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
     | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
-    | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'sessionListDensity' | 'sessionListLayoutV1'
-    | 'sessionListRowContextV1' | 'sessionListStatusWords'>;
+    | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
+    | 'sessionListStatusWords'>;
 
 export type PortableAccountSettingBindingV1 = Readonly<{
     scope: 'account'; kind: 'owner'; access: 'read_write' | 'read_only' | 'sensitive';

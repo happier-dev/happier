@@ -331,13 +331,20 @@ describe("private viewer read state (SQLite integration)", () => {
         });
         await db.session.update({ where: { id: session.id }, data: { seq: 9 } });
 
-        const marked = await applyViewerReadCursorOperation({
-            accountId: collaborator.id,
-            sessionId: session.id,
-            operation: { kind: "mark-read" },
-            authentication,
-        });
-        expect(marked.ok).toBe(true);
+        let frontierReads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === "AccountSessionReadState" && request.action === "findUnique") frontierReads += 1;
+        } });
+        try {
+            const marked = await applyViewerReadCursorOperation({
+                accountId: collaborator.id,
+                sessionId: session.id,
+                operation: { kind: "mark-read" },
+                authentication,
+            });
+            expect(marked).toMatchObject({ ok: true, didChange: true, lastViewedSessionSeq: 9 });
+            expect(frontierReads).toBe(1);
+        } finally { stop(); }
 
         const rows = await db.accountSessionReadState.findMany({
             where: { sessionId: session.id },

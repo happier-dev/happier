@@ -3,7 +3,9 @@ import { Platform, useWindowDimensions } from 'react-native';
 
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { useSessionCollectionDensity } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import { useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
+import type { CollectionLines } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useIsTablet } from '@/utils/platform/responsive';
 
 import { resolveSessionListDensityViewState } from './resolveSessionListDensityViewState';
@@ -21,24 +23,29 @@ const sessionListSkeletonRowTestID = (index: number) => `session-list-skeleton-r
  * title), at the user's row density, instead of a "Loading sessions…" message. The whole block is hidden
  * from assistive technology, since the list's live region announces the result instead.
  */
-export const SessionListSkeletonRows = React.memo(function SessionListSkeletonRows() {
+export function SessionListSidebarSkeletonRows() {
     const isTablet = useIsTablet();
     const { width: windowWidth } = useWindowDimensions();
-    const sessionListDensity = useSessionCollectionDensity();
+    const { lanes } = useSessionRowDisplay();
     const uiFontScale = useLocalSetting('uiFontScale');
     // Same resolver and inputs as the list's own rows, so loading → loaded does not shift.
-    const { rowHeight } = resolveSessionListDensityViewState(sessionListDensity, {
+    const { rowHeight } = resolveSessionListDensityViewState(lanes, {
         isTablet,
+        sidebar: true,
         platform: Platform.OS,
         uiFontScale,
         windowWidth,
     });
+    return <SessionListSkeletonRows rowHeight={rowHeight} lines={readSessionRowLines(lanes)} />;
+}
+
+export const SessionListSkeletonRows = React.memo(function SessionListSkeletonRows({ rowHeight, lines }: Readonly<{ rowHeight: number; lines?: CollectionLines }>) {
     return (
         <SkeletonRows
             testID="session-list-skeleton"
             rows={SKELETON_ROW_COUNT}
             rowHeight={rowHeight}
-            lines={1}
+            lines={lines === 1 || lines === undefined ? 1 : 2}
             geometry={SESSION_LIST_SKELETON_GEOMETRY}
             rowTestID={sessionListSkeletonRowTestID}
             style={SKELETON_LIST_STYLE}

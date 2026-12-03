@@ -1404,6 +1404,30 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  * Must match the exact structure of the English translations
  */
 export const ca: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Personalitza les files",
+        description: "Tria què mostra cada fila de sessió i on. S'aplica a tots els dispositius.",
+        arrange: "Organitza",
+        arrangeDescription: "Arrossega un element per la seva línia per reordenar-lo, o prem-lo per moure'l a una altra línia.",
+        preset: "Predefinit",
+        compact: "Compacte",
+        calm: "Calmat",
+        detailed: "Detallat",
+        custom: "Personalitzat",
+        top: "A dalt",
+        middle: "Al mig",
+        bottom: "A baix",
+        hidden: "Ocult",
+        keepLines: "Mateixa alçada",
+        slotTitle: "Títol",
+        slotStatus: "Estat",
+        slotEngine: "Motor i model",
+        slotSpacer: "Separador",
+        default: "Per defecte",
+        hideAge: "Amaga el temps",
+        hideDecoration: "Amaga la decoració",
+        previewTitle: "Prepara les notes de versió",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessió marxa' : `${count} sessions marxen`),
         footLeavingDetail: ({ date }: { date: string }) => `del núvol a partir del ${date}`,

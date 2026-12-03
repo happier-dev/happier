@@ -245,21 +245,15 @@ export async function initializeSessionOwnerReadStateInTx(
 }
 
 /**
- * Seeds a fresh baseline at the current visible ceiling. Deliberately private:
- * a caller-selected tracking writer would be a second way to enroll somebody in
- * unread state, which is exactly the split-brain this lane removes.
+ * Seeds a fresh baseline from the Session snapshot held by the tracking or
+ * cursor admission owner.
  */
-async function seedViewerReadStateAtCurrentCeilingInTx(
-    tx: ReadStateClient & SessionReader,
-    params: Readonly<{ accountId: string; sessionId: string }>,
-): Promise<void> {
-    const session = await tx.session.findUnique({
-        where: { id: params.sessionId },
-        select: withSessionContentSelect(SESSION_READ_CEILING_SELECT),
-    }).then(decodeSessionStoredContent);
-    if (!session) return;
-    const lastViewedSessionSeq = resolveVisibleSessionSeq(session);
-    await tx.accountSessionReadState.upsert({
+async function seedViewerReadStateAtCeilingInTx(
+    tx: ReadStateClient,
+    params: Readonly<{ accountId: string; sessionId: string; lastViewedSessionSeq: number }>,
+): Promise<ViewerReadStateRow> {
+    const { lastViewedSessionSeq } = params;
+    return await tx.accountSessionReadState.upsert({
         where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
         create: {
             accountId: params.accountId,
@@ -268,6 +262,7 @@ async function seedViewerReadStateAtCurrentCeilingInTx(
             unreadSince: null,
         },
         update: { lastViewedSessionSeq, unreadSince: null },
+        select: { lastViewedSessionSeq: true, unreadSince: true },
     });
 }
 
@@ -290,9 +285,15 @@ export async function beginViewerReadTrackingOnFollowEntryInTx(params: Readonly<
     authentication?: SessionAccessAuthentication;
 }>): Promise<void> {
     if (params.wasTracked) return;
-    await seedViewerReadStateAtCurrentCeilingInTx(params.tx, {
+    const session = await params.tx.session.findUnique({
+        where: { id: params.sessionId },
+        select: withSessionContentSelect(SESSION_READ_CEILING_SELECT),
+    }).then(decodeSessionStoredContent);
+    if (!session) return;
+    await seedViewerReadStateAtCeilingInTx(params.tx, {
         accountId: params.accountId,
         sessionId: params.sessionId,
+        lastViewedSessionSeq: resolveVisibleSessionSeq(session),
     });
 }
 
@@ -496,20 +497,9 @@ export async function applyViewerReadCursorOperation(params: Readonly<{
             // Follow entry and this reader's frontier share the existing Account
             // publication fence, acquired before baseline/tracking admission.
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [accountId]);
-            if (operation.kind !== "advance") {
-                const admitted = await admitViewerReadCursorOperation(tx, { accountId, sessionId, authentication: params.authentication });
-                if (!admitted.ok) return admitted;
-                if (admitted.current === null) {
-                    // A cursor-only mark is not a Follow transition: it gives this reader
-                    // its own main frontier and nothing else. The combined tracking entry,
-                    // which also baselines every Discussion cursor, stays reserved for the
-                    // Follow owner that can prove an inactive-to-active transition.
-                    await seedViewerReadStateAtCurrentCeilingInTx(tx, { accountId, sessionId });
-                }
-            }
-            return await applyViewerReadCursorOperationInTx(tx, {
+            return await applyReadCursorOperationInTx(tx, {
                 accountId, sessionId, operation, latestMainMessageSeq, initialVisibleSeq, authentication: params.authentication,
-                actorSocketsReceiveUpdate: true,
+                explicitActorAction: true,
             });
         });
     } catch {
@@ -531,21 +521,37 @@ export async function applyViewerReadCursorOperationInTx(
         sessionId: string;
         operation: SessionReadCursorOperation;
         authentication: SessionAccessAuthentication;
+    }>,
+): Promise<ViewerReadCursorOperationInTxResult> {
+    return await applyReadCursorOperationInTx(tx, params);
+}
+
+async function applyReadCursorOperationInTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        sessionId: string;
+        operation: SessionReadCursorOperation;
+        authentication: SessionAccessAuthentication;
         /** Canonical main-transcript scan, prepared outside the mutation transaction. */
         latestMainMessageSeq?: number | null;
         initialVisibleSeq?: number | null;
         /**
-         * Only the released route/socket entry: its callers push the new frontier through
-         * `publishSessionReadCursorUpdate`, which replaces the actor's duplicate Session wake.
+         * The released route/socket entry can seed a main frontier on an explicit
+         * mark and publishes its own actor update.
          */
-        actorSocketsReceiveUpdate?: true;
+        explicitActorAction?: true;
     }>,
 ): Promise<ViewerReadCursorOperationInTxResult> {
     const { accountId, sessionId, operation, latestMainMessageSeq = null, initialVisibleSeq = null } = params;
     const admission = await admitViewerReadCursorOperation(tx, { accountId, sessionId, authentication: params.authentication });
     if (!admission.ok) return admission;
-    const { session, tracked, current } = admission;
+    const { session, tracked } = admission;
     const visibleSessionSeq = resolveVisibleSessionSeq(session);
+    let { current } = admission;
+    if (current === null && params.explicitActorAction && operation.kind !== "advance") {
+        current = await seedViewerReadStateAtCeilingInTx(tx, { accountId, sessionId, lastViewedSessionSeq: visibleSessionSeq });
+    }
     if (current === null) return { ok: false, error: tracked ? "internal" : "session-not-tracked" };
 
     const conservativeMainMessageSeq = operation.kind === "mark-unread"
@@ -595,7 +601,7 @@ export async function applyViewerReadCursorOperationInTx(
             sessionId,
             accountIds: [accountId],
             hint: { lastViewedSessionSeq: nextLastViewedSessionSeq, teamSharedResourcesAffect: false },
-            ...(params.actorSocketsReceiveUpdate ? { currentViewForAccount: () => true } : {}),
+            ...(params.explicitActorAction ? { currentViewForAccount: () => true } : {}),
         });
         return publication;
     };

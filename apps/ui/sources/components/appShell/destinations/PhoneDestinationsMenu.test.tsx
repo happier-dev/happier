@@ -101,7 +101,7 @@ function setCatalog(input: Readonly<{
     projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
         surfacePlacementsById: Object.fromEntries(placements.map(entry => [entry.id, entry])) };
     storage.setState({
-        settings: { ...storage.getState().settings, sessionListDensity: 'narrow',
+        settings: { ...storage.getState().settings,
             featureToggles: { ...storage.getState().settings.featureToggles, 'sessions.direct': input.externalSessions ?? true } },
         localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(input.navigationPlacements ?? {}) },

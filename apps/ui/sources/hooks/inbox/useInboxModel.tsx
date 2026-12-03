@@ -44,7 +44,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -74,7 +74,7 @@ import type { InboxMachineSignInItem, InboxMachineSignInTarget } from '@/compone
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionControls';
-import { executeSessionTriage } from '@/components/sessions/actions/sessionTriage';
+import { executeSessionTriage, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
 import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
@@ -150,19 +150,15 @@ export type InboxModel = Readonly<{
     /** Settle: `session.attention.set {standing:false}` + `session.read_state.set read`. */
     settle: (session: Pick<Session, 'id' | 'serverId'>) => Promise<void>;
     /** Snooze (`remindAt`) or clear it (`null`) through `session.attention.set`. */
-    setReminder: (session: Session, remindAt: number | null) => Promise<void>;
+    setReminder: (session: Session, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
 }>;
 
 const executeInboxAction = createFrontDoorActionExecute();
 
-async function runInboxAction(actionId: 'session.attention.set' | 'session.read_state.set', input: Readonly<Record<string, unknown>>, serverId: string | null): Promise<void> {
-    const result = await executeInboxAction(actionId, input, {
-        surface: 'ui',
-        authority: 'present_user',
-        ...(serverId ? { serverId } : {}),
+const executeInboxTriage = (actionId: Parameters<typeof executeInboxAction>[0], input: unknown, target: SessionTriageTarget, signal?: AbortSignal) =>
+    executeInboxAction(actionId, input, {
+        surface: 'ui', authority: 'present_user', signal, ...(target.serverId ? { serverId: target.serverId } : {}),
     });
-    requireActionSuccess(result);
-}
 
 const NO_SIGN_IN_ROWS: readonly Readonly<{ item: InboxMachineSignInItem; name: string | null }>[] = Object.freeze([]);
 
@@ -461,20 +457,22 @@ function useCreateInboxModel(
         const serverId = session.serverId ?? null;
         try {
             const results = await executeSessionTriage({ verb: 'settle', targets: [{ sessionId: session.id, serverId }],
-                execute: (actionId, input, target) => executeInboxAction(actionId, input, {
-                    surface: 'ui', authority: 'present_user', ...(target.serverId ? { serverId: target.serverId } : {}),
-                }) });
+                execute: executeInboxTriage });
             for (const { result } of results) presentActionExecutionResult(result);
         } catch {
             Modal.alert(t('common.error'), t('inbox.work.settleFailed'));
         }
     }, []);
-    const setReminder = React.useCallback(async (session: Session, remindAt: number | null) => {
-        await runInboxAction('session.attention.set', {
-            sessionId: session.id,
-            remindAt,
-            ...(remindAt === null ? {} : { expectedAgentStateVersion: session.agentStateVersion }),
-        }, session.serverId ?? null);
+    const setReminder = React.useCallback(async (session: Session, remindAt: number | null, signal?: AbortSignal) => {
+        const results = await executeSessionTriage({
+            verb: 'snooze', remindAt,
+            targets: [{ sessionId: session.id, serverId: session.serverId, agentStateVersion: session.agentStateVersion }],
+            execute: (actionId, input, target) => executeInboxTriage(actionId, input, target, signal),
+        });
+        for (const { result } of results) {
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            if (!signal?.aborted) presentActionExecutionResult(result);
+        }
     }, []);
 
     const model = React.useMemo(() => ({

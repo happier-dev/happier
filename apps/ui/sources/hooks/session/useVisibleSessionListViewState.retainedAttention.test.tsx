@@ -537,8 +537,8 @@ describe('visible session-list retained attention through real state', () => {
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         await getSyncSingleton().refreshSessions({ awaitSessionListHydration: true });
         storage.getState().applySettingsLocal({ sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'inPlace',
-            sessionListDensity: 'cozy', sessionListRowContextV1: true, sessionListIdentityDisplay: 'auto', hideInactiveSessions: false,
-            collectionDisplayPreferencesV1: { sessionWork: { details: { machine: false } } } });
+            sessionListIdentityDisplay: 'auto', hideInactiveSessions: false,
+            collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } } });
         storage.getState().applyMachines([createMachineFixture({ id: 'shared-machine' }), createMachineFixture({ id: 'other-machine' })], true);
         storage.getState().applySessions(sessions);
         storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(session =>

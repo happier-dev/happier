@@ -249,7 +249,7 @@ function SessionsList(props: React.ComponentProps<typeof SessionsListView>) {
 }
 async function renderSessionsList() {
     storage.getState().applySettingsLocal({
-        sessionListDensity: 'detailed', sessionTagsEnabled: true,
+        collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, sessionTagsEnabled: true,
         sessionListLayoutV1, hideInactiveSessions,
     });
     await applySessionOrganizationLegacyTestSettings({

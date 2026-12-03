@@ -76,13 +76,12 @@ describe('settings', () => {
             expect(settingsParse({})).toEqual(parsedSettingsDefaults);
         });
 
-        it('defaults session list presentation to narrow automatic marks with mirrored attention', () => {
+        it('leaves the Session row preset unset on a fresh Account with automatic marks and mirrored attention', () => {
             const settings = settingsParse({});
-            expect((settings as any).sessionListDensity).toBe('narrow');
+            expect(settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout).toBeUndefined();
             expect(settings.sessionListIdentityDisplay).toBe('auto');
             expect(settings.sessionListLayoutV1).toBe('projects');
             expect(settings.sessionListAttentionPlacementV1).toBe('both');
-            expect(settings.sessionListRowContextV1).toBe(true);
             expect(settings.sessionListAttentionStandingDefaultV1).toBe(false);
             expect(settings).not.toHaveProperty('compactSessionView');
             expect(settings).not.toHaveProperty('compactSessionViewMinimal');
@@ -376,30 +375,6 @@ describe('settings', () => {
 
             expect((parsed as any).filesDiffPresentationStyle).toBe('split');
             expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
-        });
-
-        it('migrates legacy sessionListDensity=compact to cozy', () => {
-            const parsed = settingsParse({
-                sessionListDensity: 'compact',
-            } as any);
-
-            expect((parsed as any).sessionListDensity).toBe('cozy');
-        });
-
-        it('derives sessionListDensity from legacy compact session view flags when the enum is missing', () => {
-            expect(settingsParse({
-                compactSessionView: true,
-                compactSessionViewMinimal: false,
-            } as any).sessionListDensity).toBe('cozy');
-
-            expect(settingsParse({
-                compactSessionView: true,
-                compactSessionViewMinimal: true,
-            } as any).sessionListDensity).toBe('narrow');
-
-            expect(settingsParse({
-                compactSessionView: false,
-            } as any).sessionListDensity).toBe('detailed');
         });
 
         it('defaults a missing identity to Auto independently of density', () => {

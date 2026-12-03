@@ -18,6 +18,7 @@ import { readSessionPresentationControl, type SessionPresentationRecord,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
+import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const INBOX_SETTLE_MENU_ID = 'inbox.settle';
 
@@ -64,20 +65,22 @@ export const InboxSessionRowMenu = React.memo(function InboxSessionRowMenu(props
             return;
         }
         if (!isSessionReminderMenuItemId(itemId)) return;
+        const writeReminder = async (remindAt: number | null, signal?: AbortSignal): Promise<ActionExecuteResult> => {
+            try {
+                await setReminder(readControlSession(), remindAt, signal);
+                return { ok: true, result: null };
+            } catch (error) {
+                return parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+            }
+        };
         void handleSessionReminderMenuSelection({
             itemId,
             canSchedule: true,
             canClear: typeof standing?.remindAt === 'number',
             presets: reminderPresets ?? [],
             applyPresetIntent: applyReminderPresetIntent,
-            schedule: async (remindAt) => {
-                await setReminder(readControlSession(), remindAt);
-                return { success: true };
-            },
-            clear: async () => {
-                await setReminder(readControlSession(), null);
-                return { success: true };
-            },
+            schedule: writeReminder,
+            clear: () => writeReminder(null),
         });
     }, [applyReminderPresetIntent, settle, setReminder, reminderPresets, session, props.presentationSource, standing?.remindAt]);
 

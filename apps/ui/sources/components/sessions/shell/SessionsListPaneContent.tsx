@@ -22,7 +22,7 @@ import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptyStateKind';
-import { SessionListSkeletonRows } from './SessionListSkeletonRows';
+import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
 import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { markLaunchDestinationBodyMounted, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
@@ -189,7 +189,7 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
             <PhoneTabNavRowWithoutList />
             <View style={styles.loadingContainerWrapper}>
                 <HomeReachabilityGate variant="line" onUnavailable={presentsPhoneSessions ? markLaunchDestinationBodyMounted : undefined}>
-                    <SessionListSkeletonRows />
+                    <SessionListSidebarSkeletonRows />
                 </HomeReachabilityGate>
             </View>
             </>

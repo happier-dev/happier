@@ -20,17 +20,17 @@ describe('Account setting analytics presentation', () => {
     });
 
     it('attaches metadata to Protocol definitions without rebuilding persistence artifacts', () => {
-        const definition = ACCOUNT_SETTING_ANALYTICS_ARTIFACTS.definitions.sessionListDensity;
+        const definition = ACCOUNT_SETTING_ANALYTICS_ARTIFACTS.definitions.sessionListIdentityDisplay;
 
-        expect(definition.schema).toBe(ACCOUNT_SETTING_DEFINITIONS.sessionListDensity.schema);
-        expect(definition.default).toBe(ACCOUNT_SETTING_DEFINITIONS.sessionListDensity.default);
-        expect(definition.analytics).toBe(ACCOUNT_SETTING_ANALYTICS.sessionListDensity);
+        expect(definition.schema).toBe(ACCOUNT_SETTING_DEFINITIONS.sessionListIdentityDisplay.schema);
+        expect(definition.default).toBe(ACCOUNT_SETTING_DEFINITIONS.sessionListIdentityDisplay.default);
+        expect(definition.analytics).toBe(ACCOUNT_SETTING_ANALYTICS.sessionListIdentityDisplay);
         expect(ACCOUNT_SETTING_ANALYTICS_ARTIFACTS).not.toHaveProperty('shape');
         expect(ACCOUNT_SETTING_ANALYTICS_ARTIFACTS).not.toHaveProperty('defaults');
     });
 
     it('reads privacy policy and pure serializers from the canonical Account setting definitions', () => {
-        expect(ACCOUNT_SETTING_DEFINITIONS.sessionListDensity.analytics).toBe(ACCOUNT_SETTING_ANALYTICS.sessionListDensity);
+        expect(ACCOUNT_SETTING_DEFINITIONS.sessionListIdentityDisplay.analytics).toBe(ACCOUNT_SETTING_ANALYTICS.sessionListIdentityDisplay);
         expect(ACCOUNT_SETTING_DEFINITIONS.workspaceFileViewerPreferencesV1.analytics).toMatchObject({
             privacy: 'forbidden', identityScope: 'person',
         });

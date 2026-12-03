@@ -45,6 +45,14 @@ export type SessionOrganizationListTag = Readonly<{
     display: HumanDisplayState;
 }>;
 
+export function projectAvailableSessionTagLabels(
+    tagsBySessionKey: Readonly<Record<string, readonly SessionOrganizationListTag[]>>,
+): Record<string, string[]> {
+    return Object.fromEntries(Object.entries(tagsBySessionKey).map(([key, tags]) => [
+        key, tags.flatMap(tag => tag.display.status === 'available' ? [tag.display.value] : []),
+    ]));
+}
+
 /**
  * Exact owning Home and Home-local identity behind one list order item key. List keys are
  * opaque composites, so every write resolves them through this projection instead of

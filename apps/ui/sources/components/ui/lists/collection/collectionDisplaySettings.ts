@@ -1,8 +1,10 @@
 export {
     artifactCollectionDisplayStorageBinding,
     collectionDisplayStorageBinding,
-    readSessionCollectionLines,
-    readSessionCollectionRowDetails,
+    readSessionRowLayout,
+    readSessionRowLines,
+    readSessionWorkDisplay,
+    resolveSessionRowLayout,
 } from '@happier-dev/protocol/actions/settings/collectionDisplaySettingBinding';
 
 export const COLLECTION_DISPLAY_SETTING_ANCHOR = 'appearance.collectionDisplay';

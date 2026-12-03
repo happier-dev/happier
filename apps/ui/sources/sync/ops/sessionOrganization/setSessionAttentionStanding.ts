@@ -84,18 +84,6 @@ async function sessionSetAttentionIntentWithServerScope(
     }
 }
 
-export async function sessionSetAttentionReminderWithServerScope(sessionId: string, remindAt: number,
-    opts?: Readonly<{ serverId?: string | null; expectedAgentStateVersion?: number }>): Promise<SessionSetAttentionStandingResult> {
-    return sessionSetAttentionIntentWithServerScope(sessionId, {
-        remindAt,
-        ...(opts?.expectedAgentStateVersion !== undefined ? { expectedAgentStateVersion: opts.expectedAgentStateVersion } : {}),
-    }, opts);
-}
-
-export async function sessionClearAttentionReminderWithServerScope(sessionId: string, opts?: Readonly<{ serverId?: string | null }>): Promise<SessionSetAttentionStandingResult> {
-    return sessionSetAttentionIntentWithServerScope(sessionId, { remindAt: null }, opts);
-}
-
 export type SessionSetAttentionStandingResult = Readonly<{
     success: boolean;
     message?: string;

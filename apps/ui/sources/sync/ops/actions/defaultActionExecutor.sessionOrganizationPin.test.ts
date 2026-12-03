@@ -7,9 +7,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { CurrentCursorResponseSchema} from '@happier-dev/protocol/changes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { SESSION_ATTENTION_CHANGED } from '@happier-dev/protocol/sessions/organization/standings';
 import { SetSessionPinRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, createSessionListRenderableSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { executeSessionTriage } from '@/components/sessions/actions/sessionTriage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -95,6 +97,40 @@ describe('default UI session.organization.pin.set transport', () => {
         expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { pin } });
         expect(writes).toEqual([{ pinned: true, surface: 'rail' }]);
         expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey(organizationServerId, 'bot')]).toEqual(pin);
+    });
+
+    it('reconciles a selected Snooze through the UI Action and keeps its typed conflict', async () => {
+        const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+        const serverId = connection!.home.id;
+        const key = buildSessionOrganizationSessionKey(resolveServerProfileScopeIdForIdentifier(serverId), 'bot');
+        const issued = createDeferred<void>();
+        const answer = createDeferred<Response>();
+        answerWrite = async (path, init) => {
+            expect(path).toBe('/v2/session-organization/attention-standings/bot');
+            writes.push(JSON.parse(String(init.body)));
+            issued.resolve();
+            return answer.promise;
+        };
+        const run = createFrontDoorActionExecute();
+        const snooze = (remindAt: number, version: number) => executeSessionTriage({
+            verb: 'snooze', remindAt, targets: [{ sessionId: 'bot', serverId, agentStateVersion: version }],
+            execute: (actionId, input, target) => run(actionId, input, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: target.serverId ?? undefined,
+            }),
+        });
+        const pending = snooze(20_000, 7);
+        await Promise.race([issued.promise, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+        const readStanding = () => storage.getState().sessionOrganizationAttentionStandingsBySessionKey[key];
+        expect(readStanding()).toMatchObject({ remindAt: 20_000 });
+        const standing = { sessionId: 'bot', standing: false, remindAt: 21_000, updatedAt: 2 };
+        answer.resolve(Response.json({ standing }));
+        expect((await pending)[0]?.result).toMatchObject({ ok: true, result: { standing } });
+        expect(readStanding()).toEqual(standing);
+        expect(writes).toEqual([{ remindAt: 20_000, expectedAgentStateVersion: 7 }]);
+
+        answerWrite = async () => Response.json({ error: SESSION_ATTENTION_CHANGED }, { status: 409 });
+        expect((await snooze(30_000, 7))[0]?.result).toMatchObject({ ok: false, errorCode: SESSION_ATTENTION_CHANGED });
+        expect(readStanding()).toEqual(standing);
     });
 
     it('settles same-page tag assignment through the real UI Action and scoped store', async () => {

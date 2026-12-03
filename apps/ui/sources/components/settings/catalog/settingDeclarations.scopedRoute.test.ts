@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildSettingHref, collectDeclaredFeatureIds, defineSettingsPage } from './settingDeclarations';
+import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearanceSettings';
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
 import { COORDINATION_SETTINGS } from '@/components/settings/coordination/coordinationSettings';
@@ -15,11 +16,11 @@ describe('scoped setting links', () => {
             storage: { scope: 'home', kind: 'sessionAutoFollowPreferences', field, access: 'read_write' } });
         expect(buildSettingHref('/settings/coordination', ref!)).toBe(`/settings/coordination?setting=${anchor}`);
     });
-    it('places Sessions attention and status controls in their declared sections without changing search anchors', () => {
+    it('places Sessions attention and tag controls in their declared sections without changing search anchors', () => {
         for (const [setting, section, titleKey] of [
             [SESSION_SETTINGS.settings.attentionPromotion, SESSION_SETTINGS.sectionRefs.listOrganization,
                 'settingsSession.rootGroups.listOrganization.title'],
-            [SESSION_SETTINGS.settings.statusWords, SESSION_SETTINGS.sectionRefs.rowDetails,
+            [SESSION_SETTINGS.settings.tags, SESSION_SETTINGS.sectionRefs.rowDetails,
                 'settingsSession.rootGroups.rowDetails.title'],
         ] as const) {
             expect(setting.sectionId).toBe(section.id);
@@ -29,8 +30,10 @@ describe('scoped setting links', () => {
         }
         expect(buildSettingHref('/settings/session', SESSION_SETTINGS.settings.attentionPromotion))
             .toBe('/settings/session?setting=session.list.attentionPlacement');
-        expect(buildSettingHref('/settings/session', SESSION_SETTINGS.settings.statusWords))
-            .toBe('/settings/session?setting=session.list.statusWords');
+        expect(buildSettingHref('/settings/session', SESSION_SETTINGS.settings.tags))
+            .toBe('/settings/session?setting=session.list.tags');
+        expect(buildSettingHref('/settings/appearance', APPEARANCE_SETTINGS.settings.collectionDisplay))
+            .toBe('/settings/appearance?setting=appearance.collectionDisplay');
     });
     it('keeps a mixed section’s feature decisions per row regardless of row order', () => {
         const mixed = defineSettingsPage({ pageId: 'sourceControl', sections: { files: { settings: {

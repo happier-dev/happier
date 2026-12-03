@@ -216,23 +216,45 @@ describe('restored session-list indicator preferences (owner amendment 2026-11-0
   });
 });
 
-describe('status words Settings declaration', () => {
-  it('owns one opt-in Account boolean for every host work column', () => {
-    const anchor = 'session.list.statusWords';
-    expect(BUILT_IN_SETTINGS_DECLARATIONS_V1.filter(value => value.anchor === anchor)).toHaveLength(1);
-    const declaration = readBuiltInSettingDeclarationV1(anchor);
-    expect(declaration).toMatchObject({ pageId: 'session', sectionId: 'session.rowDetails',
-      sectionTitleKey: 'settingsSession.rootGroups.rowDetails.title', agentSafety: 'safe',
-      sensitive: false,
-      storage: { scope: 'account', key: 'sessionListStatusWords', access: 'read_write' } });
-    if (!declaration) throw new Error('Status words setting unavailable');
+describe('Session work Collection display', () => {
+  it('reads Calm, patches a layout with existing shared forms, and preserves unrelated preferences', () => {
+    const declaration = readBuiltInSettingDeclarationV1('appearance.collectionDisplay')!;
+    const baseline = accountSettingsParse({ collectionDisplayPreferencesV1: { artifact: { presentation: 'grid' } } });
+    expect(declaration.agentSafety).toBe('safe');
+    expect(readBuiltInAccountSettingValueV1(declaration, baseline)).toMatchObject({
+      sessionWork: { rowLayout: { preset: 'calm' }, mark: 'auto', words: false, groupBy: 'projects' },
+    });
+    const mutation = buildBuiltInAccountSettingMutationV1(declaration, baseline, {
+      kind: 'sessionWork', rowLayout: { preset: 'detailed' }, mark: 'none', words: true, groupBy: 'recent_activity',
+    });
+    expect(mutation).toEqual({
+      collectionDisplayPreferencesV1: { artifact: { presentation: 'grid' }, sessionWork: { rowLayout: { preset: 'detailed' } } },
+      sessionListIdentityDisplay: 'none', sessionListStatusWords: true, sessionListLayoutV1: 'recent_activity',
+    });
+    expect(buildBuiltInAccountSettingMutationV1(declaration, baseline, { kind: 'sessionWork', rowLayout: { preset: 'calm' } })).toEqual({});
+    expect(declaration.description).toContain('latestMessage');
+    expect(declaration.description).toContain('hideAge');
+    expect(declaration.titleKey).toBe('sessionRowLayout.title');
+    expect(buildBuiltInAccountSettingMutationV1(declaration, baseline, { kind: 'sessionWork', lines: 2 })).toBeNull();
+    for (const id of ['density', 'identity', 'rowContext', 'statusWords']) {
+      expect(readBuiltInSettingDeclarationV1(`session.list.${id}`)).toBeNull();
+    }
+  });
+
+  it('remembers Custom while trying a preset and rejects duplicate or misplaced Title', () => {
+    const declaration = readBuiltInSettingDeclarationV1('appearance.collectionDisplay')!;
+    const layout = { top: ['title', 'status'], middle: ['currentWork'], bottom: [], hidden: ['machine'], keepLines: false };
     const baseline = accountSettingsParse({});
-    expect(readBuiltInAccountSettingValueV1(declaration, baseline)).toBe(false);
-    expect(buildBuiltInAccountSettingMutationV1(declaration, baseline, true)).toEqual({ sessionListStatusWords: true });
-    expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ sessionListStatusWords: true }))).toBe(true);
-    expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ sessionListStatusWords: 'true' }))).toBe(false);
-    expect(buildBuiltInAccountSettingMutationV1(declaration, baseline, 'true')).toBeNull();
-    expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: false });
+    const mutation = buildBuiltInAccountSettingMutationV1(declaration, baseline, { kind: 'sessionWork', rowLayout: { preset: 'custom', custom: layout } });
+    const custom = accountSettingsParse({ ...baseline, ...mutation });
+    const compact = buildBuiltInAccountSettingMutationV1(declaration, custom, { kind: 'sessionWork', rowLayout: { preset: 'compact' } });
+    expect(compact?.collectionDisplayPreferencesV1?.sessionWork?.rowLayout).toMatchObject({
+      preset: 'compact', custom: layout,
+    });
+    expect(buildBuiltInAccountSettingMutationV1(declaration, custom, { kind: 'sessionWork', rowLayout: { preset: 'custom', custom: layout } })).toEqual({});
+    for (const invalid of [{ ...layout, top: ['status'] }, { ...layout, middle: ['status'] }]) {
+      expect(buildBuiltInAccountSettingMutationV1(declaration, baseline, { kind: 'sessionWork', rowLayout: { preset: 'custom', custom: invalid } })).toBeNull();
+    }
   });
 });
 

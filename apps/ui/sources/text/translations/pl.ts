@@ -1450,6 +1450,30 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const pl: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Dostosuj wiersze",
+        description: "Wybierz, co pokazuje każdy wiersz sesji i gdzie. Dotyczy wszystkich urządzeń.",
+        arrange: "Rozmieść",
+        arrangeDescription: "Przeciągnij element wzdłuż jego wiersza, aby zmienić kolejność, lub naciśnij go, aby przenieść do innego wiersza.",
+        preset: "Ustawienie wstępne",
+        compact: "Kompaktowe",
+        calm: "Spokojne",
+        detailed: "Szczegółowe",
+        custom: "Własne",
+        top: "Góra",
+        middle: "Środek",
+        bottom: "Dół",
+        hidden: "Ukryte",
+        keepLines: "Ta sama wysokość",
+        slotTitle: "Tytuł",
+        slotStatus: "Stan",
+        slotEngine: "Silnik i model",
+        slotSpacer: "Odstęp",
+        default: "Domyślne",
+        hideAge: "Ukryj czas",
+        hideDecoration: "Ukryj ozdobniki",
+        previewTitle: "Przygotuj informacje o wydaniu",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })}`,
         footLeavingDetail: ({ date }: { date: string }) => `chmurę od ${date}`,

@@ -10,7 +10,6 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveSessionListDensityViewState } from './resolveSessionListDensityViewState';
 
@@ -116,7 +115,7 @@ describe('SessionsListStorageChrome', () => {
         expect(pressableStyle.minHeight).toBeUndefined();
         const browseRowStyle = flattenStyle(browseItem.props.style);
         const sessionRowHeight = resolveSessionListDensityViewState(
-            settingsDefaults.sessionListDensity,
+            'narrow',
             { isTablet: false, platform: Platform.OS },
         ).rowHeight;
         expect(browseRowStyle.height).toBe(sessionRowHeight);

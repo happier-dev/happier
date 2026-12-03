@@ -6,15 +6,13 @@ import { settingsDefaults, settingsParse } from '@/sync/domains/settings/setting
 import { buildAccountSettingsSnapshot } from './buildAccountSettingsSnapshot';
 
 describe('buildAccountSettingsSnapshot', () => {
-    it('tracks canonical session density and derives compact view flags from it', () => {
-        const snapshot = buildAccountSettingsSnapshot({
+    it('does not send Session layout contents or retired density carriers to analytics', () => {
+        const snapshot = buildAccountSettingsSnapshot(settingsParse({
             ...settingsDefaults,
             sessionListDensity: 'narrow',
-        });
-
-        expect(snapshot.properties.acct_setting__sessionListDensity).toBe('narrow');
-        expect(snapshot.properties.derived__compact_session_view).toBe(true);
-        expect(snapshot.properties.derived__compact_session_view_minimal).toBe(true);
+        }));
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__collectionDisplayPreferencesV1');
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__sessionListDensity');
     });
 
     it('does not expose legacy compatibility fields or raw feature toggle storage in current-state account analytics', () => {

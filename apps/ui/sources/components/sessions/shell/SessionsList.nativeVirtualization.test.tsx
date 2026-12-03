@@ -105,7 +105,7 @@ let previousWarmCacheAccountScope: string | null;
 let sessionTagsV1: Record<string, string[]> = {};
 let sessionListIdentityDisplay: 'avatar' | 'agentLogo' | 'none' | 'project' = 'avatar';
 let sessionListStatusWords = false;
-let sessionListRowContextV1 = true;
+let layoutFixture: 'calm' | 'compact' | 'detailed' = 'calm';
 let collectionSpacesV1: CollectionSpacesV1 = { v: 1, spaces: [] };
 const virtualizedListCommits = vi.hoisted(() => ({ count: 0 }));
 const virtualizedListState = vi.hoisted(() => ({
@@ -490,7 +490,8 @@ function NativeListProviders({ children }: React.PropsWithChildren) {
 function publishPresentationFixture() {
     realStorage.getState().applySettingsLocal({ collectionSpacesV1: CollectionSpacesV1Schema.parse(collectionSpacesV1),
         sessionListIdentityDisplay, sessionListStatusWords,
-        sessionListRowContextV1, sessionTagsEnabled: true,
+        collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: layoutFixture } } },
+        sessionTagsEnabled: true,
     });
 }
 
@@ -509,7 +510,7 @@ describe('SessionsList (native virtualization)', () => {
         virtualizedListState.current?.reset();
         sessionListIdentityDisplay = 'avatar';
         sessionListStatusWords = false;
-        sessionListRowContextV1 = true;
+        layoutFixture = 'calm';
         nativeBoundary.pathname = '';
         pinnedSessionKeysV1 = [];
         sessionMruState.set('order', []);
@@ -675,7 +676,7 @@ describe('SessionsList (native virtualization)', () => {
             : item);
         const screen = await renderSessionsList();
         try {
-            await act(async () => { realStorage.getState().applySettingsLocal({ sessionListDensity: 'cozy' }); });
+            await act(async () => { realStorage.getState().applySettingsLocal({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } }); });
             await screen.update(<AppShellPluginUiProjectionValueProvider value={{
                 pluginUiProjection: projection,
                 pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
@@ -693,11 +694,13 @@ describe('SessionsList (native virtualization)', () => {
     });
 
     it('reads one screen of latest messages on demand in a 620-Session Account and updates one row', async () => {
+        const { SESSION_ROW_LAYOUT_SLOTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
         const { AES256Encryption } = await import('@/sync/encryption/encryptor');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { readScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { SessionEncryption } = await import('@/sync/encryption/sessionEncryption');
+        const { getSessionListScrollActive } = await import('@/sync/domains/session/listing/sessionListScrollActivity');
         const key = new Uint8Array(32).fill(29);
         const cipher = new AES256Encryption(key);
         const serverId = 'srv_server_a';
@@ -896,12 +899,7 @@ describe('SessionsList (native virtualization)', () => {
                 baseBranch: 'main', headBranch: 'fix/held', state: 'open', isDraft: true, checks: { state: 'pending' },
             } },
         };
-        await act(async () => {
-            realStorage.getState().applySettingsLocal({
-                sessionListDensity: 'detailed',
-                collectionDisplayPreferencesV1: { sessionWork: { details: { pullRequest: true, changes: true } } },
-            });
-        });
+        layoutFixture = 'detailed';
         const screen = await renderSessionsList();
         try {
             await flushHookEffects();
@@ -1922,7 +1920,7 @@ describe('SessionsList (native virtualization)', () => {
         expect(virtualizedListState.current?.props?.extraData?.sessionListIdentityDisplay).toBe('none');
     });
 
-    it('invalidates mounted native rows when a row-context choice changes (status words, context, identity mode)', async () => {
+    it('invalidates mounted native rows when a layout choice changes (status words, preset, identity mode)', async () => {
         // The recycler redraws a mounted cell only when its data or extraData changes, so every
         // input the row context reads must reach extraData or a toggle shows only after reload.
         const screen = await renderSessionsList();
@@ -1930,7 +1928,7 @@ describe('SessionsList (native virtualization)', () => {
         await screen.update(<SessionsList />);
         const changes: ReadonlyArray<readonly [string, () => void]> = [
             ['status words', () => { sessionListStatusWords = true; }],
-            ['row context', () => { sessionListRowContextV1 = false; }],
+            ['layout', () => { layoutFixture = 'compact'; }],
             ['identity mode', () => { sessionListIdentityDisplay = 'project'; }],
         ];
         for (const [name, change] of changes) {
@@ -2304,7 +2302,7 @@ describe('SessionsList (native virtualization)', () => {
     });
 
     it('classifies native virtualized-list items by row kind', async () => {
-        realStorage.getState().applySettingsLocal({ sessionListDensity: 'detailed' });
+        layoutFixture = 'detailed';
         mockVisibleSessionListViewData = [
             {
                 type: 'header',
@@ -2339,7 +2337,8 @@ describe('SessionsList (native virtualization)', () => {
         expect(getItemType?.(data?.[0], 0)).toBe('supporting_sections');
         expect(getItemType?.(data?.[1], 1)).toBe('header:active');
         expect(getItemType?.(data?.[2], 2)).toBe('header:project');
-        expect(getItemType?.(data?.[3], 3)).toBe('session:default:body');
+        // Detailed adds layout lanes on top of the same compact base anatomy.
+        expect(getItemType?.(data?.[3], 3)).toBe('session:minimal:body');
     });
 
     it('passes path secondary-line mode for date-grouped rows', async () => {

@@ -41,6 +41,31 @@ vi.mock('@/text', async () => {
 const { InboxWorkItemRow } = await import('./InboxWorkItemRow');
 
 describe('Inbox Work row stability', () => {
+    it('passes the complete typed snooze refusal from Inbox to the Custom form', async () => {
+        const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
+        const { InboxRowMenu } = await import('../InboxRowMenu');
+        const { SessionReminderDateTimeModal } = await import('@/components/sessions/shell/row/actionMenu/SessionReminderDateTimeModal');
+        const { Modal } = await import('@/modal');
+        const refusal = {
+            ok: false as const, errorCode: 'session_attention_changed', error: 'session_attention_changed',
+            details: { reason: 'new_agent_work' }, requestId: 'inbox-snooze-refusal',
+        };
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
+        const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'later', serverId: 'home' })}
+            settle={async () => {}} setReminder={async () => { throw createActionExecuteFailureError(refusal); }} />);
+        try {
+            await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onSelect('attention-reminder:custom'));
+            const modal = show.mock.calls[0]?.[0];
+            const form = modal?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;
+            expect(await form.onSubmit({ remindAt: Date.now() + 60_000 })).toEqual(refusal);
+            modal?.onRequestClose?.();
+        } finally {
+            await screen.unmount();
+            show.mockRestore();
+        }
+    });
+
     it('presents an interrupted run without a hold as an Update through the shared Work mapping', async () => {
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'interrupted', state: 'interrupted' }), null);
         const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,

@@ -12,6 +12,36 @@ function readableTarget(id: string, read: boolean) {
 }
 
 describe('Session triage', () => {
+    it('schedules a selected reminder once with the captured version and clears without a version check', async () => {
+        const target = { sessionId: 'session', serverId: 'home', agentStateVersion: 4 };
+        const calls: unknown[] = [];
+        const refusal = { ok: false, errorCode: 'SESSION_ATTENTION_CHANGED', error: 'Attention changed' } as const;
+        const execute = async (id: string, input: unknown, scoped: typeof target) => {
+            calls.push([id, input, scoped]);
+            return refusal;
+        };
+        const schedule = await executeSessionTriage({ verb: 'snooze', remindAt: 1234, targets: [target], execute });
+        await executeSessionTriage({ verb: 'snooze', remindAt: null, targets: [target], execute });
+        expect(calls).toEqual([
+            ['session.attention.set', { sessionId: 'session', remindAt: 1234, expectedAgentStateVersion: 4 }, target],
+            ['session.attention.set', { sessionId: 'session', remindAt: null }, target],
+        ]);
+        expect(schedule[0]?.result).toBe(refusal);
+    });
+
+    it('returns the typed read refusal after the standing clear has committed', async () => {
+        const refusal = { ok: false, errorCode: 'forbidden', error: 'Read refused' } as const;
+        let standing = true;
+        const results = await executeSessionTriage({ verb: 'settle', targets: [{ sessionId: 'session' }],
+            execute: async id => {
+                if (id !== 'session.attention.set') return refusal;
+                standing = false;
+                return { ok: true, result: {} };
+            },
+        });
+        expect(standing).toBe(false);
+        expect(results[0]?.result).toBe(refusal);
+    });
     it('preserves the read owner absent action instead of guessing an unread row', async () => {
         const target = createSessionActionTarget({ session: createSessionFixture({ id: 'empty', seq: 0 }) });
         const inputs: unknown[] = [];

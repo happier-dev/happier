@@ -1027,6 +1027,24 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it('finds the localized Customize rows control at the Collection display anchor', async () => {
+        searchWordsState.overrides = { 'sessionRowLayout.title': 'Personnaliser les lignes' };
+        const { loadSettingsPagePresentation } = await import('../loadSettingsPagePresentation');
+        await loadSettingsPagePresentation();
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(hook.getCurrent().search('Personnaliser les lignes')).toContainEqual(expect.objectContaining({
+                id: 'appearance',
+                route: '/settings/appearance?setting=appearance.collectionDisplay',
+                setting: expect.objectContaining({ anchor: 'appearance.collectionDisplay' }),
+            }));
+        } finally {
+            await hook.unmount();
+            searchWordsState.overrides = {};
+        }
+    });
+
     it('finds Customize composer and opens the Composer sub-page at its row', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());

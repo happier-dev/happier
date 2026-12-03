@@ -38,7 +38,7 @@ describe('Personalize choices', () => {
             toolDetail: 'default',
             toolTap: 'expand',
             listLayout: 'projects',
-            listDensity: 'narrow',
+            listDensity: 'calm',
             attention: 'both',
             notifyNeedsYou: true,
             notifyFinished: true,
@@ -52,8 +52,8 @@ describe('Personalize choices', () => {
 
         expect(resolvePersonalizeStepWrite('conversation', { ...choices, transcriptLayout: 'linear', thinking: 'inline_full' }, account, local).settings)
             .toEqual([{ anchor: 'transcript.layoutPicker', value: 'linear' }, { anchor: 'transcript.displayMode', value: 'inline_full' }]);
-        expect(resolvePersonalizeStepWrite('work', { ...choices, listLayout: 'recent_activity', listDensity: 'cozy' }, account, local).settings)
-            .toEqual([{ anchor: 'session.list.layout', value: 'recent_activity' }, { anchor: 'session.list.density', value: 'cozy' }]);
+        expect(resolvePersonalizeStepWrite('work', { ...choices, listLayout: 'recent_activity', listDensity: 'detailed' }, account, local).settings)
+            .toEqual([{ anchor: 'session.list.layout', value: 'recent_activity' }, { anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', rowLayout: { preset: 'detailed' } } }]);
         expect(resolvePersonalizeStepWrite('attention', { ...choices, attention: 'top' }, account, local).settings)
             .toEqual([{ anchor: 'session.list.attentionPlacement', value: 'top' }]);
         expect(resolvePersonalizeStepWrite('tools', { ...choices, toolChrome: 'cards', toolTap: 'open' }, account, local).settings)
@@ -95,7 +95,7 @@ describe('Starting styles', () => {
     });
 
     it('pre-fills only the conversation, tools and work choices and lists exactly what changes', () => {
-        const choices = { ...readPersonalizeChoices(account, local), theme: 'dark' as const, attention: 'top' as const, listDensity: 'cozy' as const };
+        const choices = { ...readPersonalizeChoices(account, local), theme: 'dark' as const, attention: 'top' as const, listDensity: 'calm' as const };
         const detail = applyStartingStyle(choices, 'detail');
         expect(detail).toEqual({ ...choices, transcriptLayout: 'linear', thinking: 'inline_full', toolChrome: 'cards', toolDetail: 'full', listDensity: 'detailed' });
         expect(listStartingStyleChanges(choices, 'detail')).toEqual([
@@ -103,7 +103,7 @@ describe('Starting styles', () => {
             { field: 'thinking', from: 'inline_summary', to: 'inline_full' },
             { field: 'toolChrome', from: 'activity_feed', to: 'cards' },
             { field: 'toolDetail', from: 'default', to: 'full' },
-            { field: 'listDensity', from: 'cozy', to: 'detailed' },
+            { field: 'listDensity', from: 'calm', to: 'detailed' },
         ]);
         expect(listStartingStyleChanges(detail, 'detail')).toEqual([]);
     });

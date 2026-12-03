@@ -1437,6 +1437,30 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const es: TranslationStructure = {
+    sessionRowLayout: {
+        title: "Personalizar filas",
+        description: "Elige qué muestra cada fila de sesión y dónde. Se aplica en todos los dispositivos.",
+        arrange: "Organizar",
+        arrangeDescription: "Arrastra un elemento por su línea para reordenarlo, o púlsalo para moverlo a otra línea.",
+        preset: "Preajuste",
+        compact: "Compacto",
+        calm: "Calmado",
+        detailed: "Detallado",
+        custom: "Personalizado",
+        top: "Superior",
+        middle: "Centro",
+        bottom: "Inferior",
+        hidden: "Oculto",
+        keepLines: "Misma altura",
+        slotTitle: "Título",
+        slotStatus: "Estado",
+        slotEngine: "Motor y modelo",
+        slotSpacer: "Espaciador",
+        default: "Predeterminado",
+        hideAge: "Ocultar antigüedad",
+        hideDecoration: "Ocultar decoración",
+        previewTitle: "Preparar notas de la versión",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sesión se va' : `${count} sesiones se van`),
         footLeavingDetail: ({ date }: { date: string }) => `de la nube desde el ${date}`,

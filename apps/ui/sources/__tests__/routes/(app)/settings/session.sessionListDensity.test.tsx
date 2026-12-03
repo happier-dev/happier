@@ -17,7 +17,6 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import {
     resetSessionSettingsEntryState,
-    sessionSettingsEntryState,
 } from './sessionSettingsEntryTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,7 +43,10 @@ async function renderSettingsView(element: React.ReactElement, options?: Paramet
         storage.setState({ localSettings: localSettingsParse({ sessionsRightPaneDefaultOpen: false, uiMultiPanePanelsEnabled: true }) });
     }
     const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
+    const { ModalProvider } = await import('@/modal');
+    const wrapper = ({ children }: React.PropsWithChildren) => (
+        <InjectedAuthProvider credentials={credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>
+    );
     return renderBaseSettingsView(element, { ...options, wrapper });
 }
 
@@ -62,6 +64,7 @@ const translation = vi.hoisted(() => ({ prefix: 'en' }));
 await vi.hoisted(async () => {
     const { installSessionSettingsEntryModuleMocks } = await import('./sessionSettingsEntryTestHelpers');
     installSessionSettingsEntryModuleMocks({
+        modalModule: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
         textModule: async () => {
             const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
             return createTextModuleMock({
@@ -76,7 +79,6 @@ await vi.hoisted(async () => {
 /** The Account settings this screen reads, with the setter each test observes; `undefined` when not fixed here. */
 function readSessionSettingFixture(key: string): unknown {
     if (key === 'sessionTagsEnabled') return true;
-    if (key === 'sessionListDensity') return 'narrow';
     if (key === 'sessionListIdentityDisplay') return 'agentLogo';
     if (key === 'sessionHeaderIdentityDisplay') return 'avatar';
     if (key === 'sessionListActiveColorModeV1') return 'activityAndAttention';
@@ -116,64 +118,65 @@ afterEach(async () => {
     commitPreferredLanguage('en');
 });
 
-describe('Session settings session list density', () => {
-    it('changes a Session row for every displayed Row details switch', async () => {
+describe('Session list settings', () => {
+    it('previews without a write, discards a canceled draft, and applies one combined layout edit', async () => {
         const { default: SessionSettingsScreen } = await import('../../../../app/(app)/settings/session');
-        const { buildSessionListRowViewModel, selectSessionListRowContextInput } = await import('@/components/sessions/shell/sessionListRowViewModels');
-        const { readSessionCollectionRowDetails } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
-        const { projectGroupIdentityKey } = await import('@/sync/domains/workspaces/projectGroupDisplay');
-        const { buildSessionListServerScopedRowKey } = await import('@/sync/domains/session/listing/sessionListKeyNormalization');
-        const project = { serverId: 'home', projectKey: 'example' };
-        const sessionId = 'row-details';
-        const item = { type: 'session', sessionId, serverId: 'home', projectKey: project } as const;
-        const rowKey = buildSessionListServerScopedRowKey(item.serverId, item.sessionId)!;
-        const row = () => {
-            const settings = storage.getState().settings;
-            return buildSessionListRowViewModel({
-                item, reachableSessionDisplayById: new Map([[sessionId, {
-                    machineId: 'machine-a', machineLabel: 'Dev box', workspaceSubtitle: '/repo/example',
-                    workspaceSubtitleEllipsizeMode: 'tail',
-                }]]),
-                rowRenderableByKey: new Map([[rowKey, {
-                    id: sessionId, encryptionMode: 'plain', seq: 1, createdAt: 100, updatedAt: 200,
-                    active: false, activeAt: 0, metadataVersion: 1, agentStateVersion: 1,
-                    metadata: { name: 'Example session', path: '/repo/example', homeDir: '/repo',
-                        host: 'localhost', machineId: 'machine-a', branch: 'fix/details',
-                        work: { statusReason: 'Running tests', statusProgress: { done: 1, total: 2 } } },
-                    thinking: false, thinkingAt: 0, presence: 'online',
-                }]]),
-                pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
-                showServerBadge: false, showPinnedServerBadge: false, relativeNowMs: 1_000, runtimeNowMs: 1_000,
-                scm: { pullRequestNumber: 42, pullRequestState: 'draft', pullRequestChecks: 'pending',
-                    changedFiles: 2, linesAdded: 12, linesRemoved: 3 },
-                rowContext: selectSessionListRowContextInput(item, {
-                    enabled: true, identityDisplay: 'agentLogo', groupProjectByGroupKey: new Map(),
-                    projectDisplayByKey: new Map([[projectGroupIdentityKey(project), {
-                        project, baseline: null, title: 'Example project', hasCustomLabel: true,
-                    }]]),
-                    details: readSessionCollectionRowDetails(settings.collectionDisplayPreferencesV1.sessionWork?.details,
-                        settings.sessionListRowContextV1),
-                }),
-            }).rowContext;
-        };
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
+        const { SessionListIdentity } = await import('@/components/sessions/shell/SessionListIdentity');
+        const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+        const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        const { SessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
         const screen = await renderSettingsView(<SessionSettingsScreen />);
-        const prefix = 'settings-session:row-detail:';
-        const details = screen.findAllByType(Item)
-            .map(item => item.props.testID)
-            .filter((id): id is string => typeof id === 'string' && id.startsWith(prefix));
-        expect(details).toEqual(expect.arrayContaining(['machine', 'pullRequest', 'changes'].map(id => `${prefix}${id}`)));
-        expect(row()).toMatchObject({ currentWork: true, progress: true });
-        for (const testID of details) {
-            const id = testID.slice(prefix.length);
-            const before = row();
-            expect(before).toBeTruthy();
-            const control = screen.findAllByType(Item).find(item => item.props.testID === testID)!.props.rightElement;
-            const enabled = !control.props.value;
-            await act(async () => { control.props.onValueChange(enabled); });
-            await expectPersistedSettings({ collectionDisplayPreferencesV1: { sessionWork: { details: { [id]: enabled } } } });
-            expect(row(), id).not.toEqual(before);
-            if (id === 'machine') expect(row()).toMatchObject({ machine: enabled ? 'Dev box' : null });
-        }
+        const open = () => act(async () => {
+            await screen.findAllByType(Item).find(node => node.props.title === 'en:sessionRowLayout.title')!.props.onPress();
+        });
+        const presets = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'session-row-layout-preset')!;
+        const choosePreset = (preset: string) => act(async () => { presets().props.onChange(preset); });
+        const preview = () => screen.findAllByType(SessionRowLayoutPreview).find(node => node.props.layout.preset === presets().props.value)?.props.layout;
+        const choose = (title: string, value: string) => act(async () => {
+            screen.findAllByType(SegmentedChoiceItem).find(node => node.props.title === title)!.props.onChange(value);
+        });
+        // Custom's lanes draw each slot as a chip; choosing a line moves the slot there.
+        const place = (title: string, lane: string) => act(async () => {
+            screen.findAllByType(SelectionListFilterChip).find(node => node.props.filter.label === title)!.props.filter.onChange(lane);
+        });
+        // The card's close control: it leaves without saving, as Cancel did.
+        const close = () => act(async () => { screen.findAllByType(SessionRowLayoutEditor)[0]!.props.onClose(); });
+        const press = (title: string) => act(async () => {
+            screen.findAllByType(RoundButton).find(node => node.props.title === title)!.props.onPress();
+        });
+        await open();
+        expect(preview()).toEqual({ preset: 'calm' });
+        const previewMarks = () => screen.findAllByType(SessionListIdentity)
+            .filter(node => node.props.testID === 'session-row-layout-preview-mark');
+        expect(previewMarks().length).toBeGreaterThan(0);
+        await choosePreset('detailed');
+        expect(preview()?.preset).toBe('detailed');
+        expect(account?.settingsWrites).toHaveLength(0);
+        await close();
+        await open();
+        expect(preview()).toEqual({ preset: 'calm' });
+
+        await choosePreset('custom');
+        await place('en:settingsSession.sessionList.tagsTitle', 'middle');
+        await choose('en:settingsSession.sessionList.leadingMarkTitle', 'none');
+        const words = screen.findAllByType(Item).find(node => node.props.title === 'en:settingsSession.sessionList.statusWordsTitle');
+        await act(async () => words?.props.rightElement.props.onValueChange(true));
+        expect(screen.findAllByType(SessionRowLayoutPreview)[0]?.props).toMatchObject({ mark: 'none', words: true });
+        expect(previewMarks()).toHaveLength(0);
+        expect(screen.findByTestId('session-row-layout-preview-status-word')).not.toBeNull();
+        const rowLayout = preview();
+        expect(rowLayout).toMatchObject({ preset: 'custom', custom: { middle: expect.arrayContaining(['tags']) } });
+        expect(account?.settingsWrites).toHaveLength(0);
+        await press('en:common.done');
+        await expectPersistedSettings({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout } },
+            sessionListIdentityDisplay: 'none', sessionListStatusWords: true, sessionTagsEnabled: true });
+        expect(account?.settingsWrites).toHaveLength(1);
+        await open();
+        await press('en:common.done');
+        expect(account?.settingsWrites).toHaveLength(1);
     });
 
     it('persists all background-work attention choices through the declared setting', async () => {
@@ -189,92 +192,6 @@ describe('Session settings session list density', () => {
             await expectPersistedSettings({ sessionListBackgroundWorkAttentionModeV1: value });
             expect(dropdown()!.props.selectedId).toBe(value);
         }
-    });
-
-    it('defaults to the narrow density option and updates only the canonical density setting', async () => {
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-        const { readSessionCollectionLines } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const densityTiles = screen.findByProps({ testID: 'settings-session-sessionListDensity' }).props.rightElement;
-        const headerIdentityDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionHeaderIdentityDisplay-trigger');
-        const orderingDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListOrderingMode-trigger');
-        const folderDisplayDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionFolderViewMode-trigger');
-        const folderSortDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListFolderSortMode-trigger');
-        expect(densityTiles.props.variant).toBe('visual');
-        expect(headerIdentityDropdown).toBeTruthy();
-        expect(densityTiles.props.value).toBe('narrow');
-        // P5-R05/U2: one layout scalar replaces ordering, grouping and folder-sort controls.
-        expect(orderingDropdown).toBeUndefined();
-        expect(folderDisplayDropdown).toBeUndefined();
-        expect(folderSortDropdown).toBeUndefined();
-
-        expect(densityTiles.props.options.map((option: any) => option.id)).toEqual(['detailed', 'cozy', 'narrow']);
-
-        for (const [density, lines] of [['cozy', 2], ['detailed', 3], ['narrow', 1]] as const) {
-            await act(async () => { densityTiles.props.onChange(density); });
-            await expectPersistedSettings({ sessionListDensity: density });
-            expect(readSessionCollectionLines(storage.getState().settings.sessionListDensity)).toBe(lines);
-        }
-
-        await act(async () => {
-            headerIdentityDropdown!.props.onSelect('agentLogo');
-        });
-        await expectPersistedSettings({ sessionHeaderIdentityDisplay: 'agentLogo' });
-
-        expect(storage.getState().settings.sessionListLayoutV1).toBe('projects');
-    });
-
-    it('refreshes density and canonical layout labels when the language changes and the screen rerenders', async () => {
-        translation.prefix = 'en';
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const readDropdowns = () => {
-            const dropdowns = screen.findAllByType(DropdownMenu);
-            return {
-                density: screen.findByProps({ testID: 'settings-session-sessionListDensity' }).props.rightElement,
-                layout: screen.findByProps({ testID: 'settings-session-sessionListLayout' }).props.rightElement,
-            };
-        };
-
-        expect(readDropdowns().density?.props?.options?.map((option: { title: string }) => option.title)).toEqual([
-            'en:settingsAppearance.sessionListDensity.detailed',
-            'en:settingsAppearance.sessionListDensity.cozy',
-            'en:settingsAppearance.sessionListDensity.narrow',
-        ]);
-        expect(readDropdowns().layout.props.options.map((item: { title: string }) => item.title)).toEqual([
-            'en:settingsSession.sessionList.layoutProjectsTitle',
-            'en:settingsSession.sessionList.layoutRecentActivityTitle',
-        ]);
-        const preview = await renderSettingsView(readDropdowns().density);
-        expect(preview.getTextContent()).toContain('en:settingsSessionPages.preview.userMessage');
-
-        translation.prefix = 'fr';
-        const { sync } = await import('@/sync/sync');
-        await act(async () => {
-            sync.applySettings({ preferredLanguage: 'fr' }, { expectedSettingsScope: account!.scope });
-            commitPreferredLanguage('fr');
-        });
-        await expectPersistedSettings({ preferredLanguage: 'fr' });
-        await act(async () => {
-            await preview.update(readDropdowns().density);
-        });
-        expect(preview.getTextContent()).toContain('fr:settingsSessionPages.preview.userMessage');
-        expect(preview.getTextContent()).not.toContain('en:settingsSessionPages.preview.userMessage');
-
-        expect(readDropdowns().density?.props?.options?.map((option: { title: string }) => option.title)).toEqual([
-            'fr:settingsAppearance.sessionListDensity.detailed',
-            'fr:settingsAppearance.sessionListDensity.cozy',
-            'fr:settingsAppearance.sessionListDensity.narrow',
-        ]);
-        expect(readDropdowns().layout.props.options.map((item: { title: string }) => item.title)).toEqual([
-            'fr:settingsSession.sessionList.layoutProjectsTitle',
-            'fr:settingsSession.sessionList.layoutRecentActivityTitle',
-        ]);
     });
 
     it('has no retired folder-sort control and does not rewrite organization on mount', async () => {
@@ -312,27 +229,6 @@ describe('Session settings session list density', () => {
         await expectPersistedSettings({ workspaceFaviconsEnabled: false });
 
 
-    });
-
-    it('persists the list menu’s leading marks and status-word choices', async () => {
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const identityDropdown = screen.findAllByType(DropdownMenu).find((node: any) =>
-            node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListIdentityDisplay-trigger');
-        expect(identityDropdown?.props?.selectedId).toBe('identity:agentLogo');
-        expect(identityDropdown?.props?.items?.map((item: any) => item.id)).toEqual([
-            'identity:auto', 'identity:agentLogo', 'identity:project', 'identity:projectWithAgent',
-            'identity:agentWithTrailingProject', 'identity:avatar', 'identity:none',
-        ]);
-        await act(async () => { identityDropdown!.props.onSelect('identity:projectWithAgent'); });
-        await expectPersistedSettings({ sessionListIdentityDisplay: 'projectWithAgent' });
-
-        const statusWords = screen.findAllByType(Item).find((node: any) => node.props?.testID === 'settings-session-statusWords-item');
-        expect(statusWords?.props.rightElement.props.value).toBe(false);
-        await act(async () => { statusWords!.props.onPress(); });
-        await expectPersistedSettings({ sessionListStatusWords: true });
     });
 
     it('exposes the session list active color mode selector', async () => {

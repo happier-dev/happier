@@ -88,7 +88,7 @@ describe('compound Settings controls through declared Action ingress', () => {
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
         let layout: string | undefined;
-        function Probe() { layout = useSessionListLayoutChoice(); return <SessionListViewOptionsButton />; }
+        function Probe() { layout = useSessionListLayoutChoice(); return <SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />; }
         try {
             const screen = await renderSettingsView(<SessionListLayoutIntentProvider choice="recent_activity"><Probe /></SessionListLayoutIntentProvider>);
             const choose = (value: string) => screen.findAll(node => typeof node.props.onSelect === 'function'
@@ -119,7 +119,7 @@ describe('compound Settings controls through declared Action ingress', () => {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
         try {
-            const screen = await renderSettingsView(<SessionListViewOptionsButton />);
+            const screen = await renderSettingsView(<SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />);
             const choose = (value: string) => screen.findAll(node => typeof node.props.onSelect === 'function'
                 && node.props.items?.some((item: { id: string }) => item.id === value))[0]!.props.onSelect(value);
             expect(account.persistedSettings.botFacesLayout).toBe('row');

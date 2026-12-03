@@ -88,6 +88,17 @@ describe('resolveSessionListDensityViewState', () => {
         });
     });
 
+    it('keeps bound Compact sidebar rows readable on a phone and tight on desktop', async () => {
+        const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
+        const compact = resolveSessionRowLayout({ preset: 'compact' });
+        expect(resolveSessionListDensityViewState(compact, {
+            sidebar: true, isTablet: false, platform: 'ios',
+        }).rowHeight).toBe(SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE);
+        expect(resolveSessionListDensityViewState(compact, {
+            sidebar: true, isTablet: false, platform: 'web', windowWidth: 1200,
+        }).rowHeight).toBe(SESSION_LIST_ROW_HEIGHT_MINIMAL);
+    });
+
     it('raises the row floor for large UI text without changing the density choice', () => {
         expect(resolveSessionListDensityViewState('detailed', {
             isTablet: false,

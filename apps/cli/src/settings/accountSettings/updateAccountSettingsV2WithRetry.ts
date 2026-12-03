@@ -305,7 +305,7 @@ export type UpdateAccountSettingsV2OnceAgainstLatestParams = UpdateAccountSettin
   prepareMutation?: never;
 }> | Readonly<{
   /** Prepare an explicit sparse operation once, after dependent resources are retained. */
-  prepareMutation: (raw: Readonly<Record<string, unknown>>) => AccountSettingMutationV1 | Promise<AccountSettingMutationV1>;
+  prepareMutation: (raw: Readonly<Record<string, unknown>>) => AccountSettingMutationV1 | null | Promise<AccountSettingMutationV1 | null>;
   mutate?: never;
   mutation?: never;
 }>);
@@ -558,6 +558,10 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
   let mutation: AccountSettingMutationV1 | null = null;
   if (params.application.kind === 'immutable' || params.application.kind === 'prepared_immutable') {
     mutation = params.application.kind === 'immutable' ? params.application.mutation : await params.application.prepareMutation(parsed.raw);
+    if (mutation === null) return {
+      didChange: false, content: params.content, raw: parsed.raw, envelopeKind: parsed.envelopeKind,
+      settings: baselineSettings ?? accountSettingsParse(parsed.raw), mutation: null,
+    };
     const applied = applyAccountSettingMutationV1(parsed.raw, mutation);
     if (applied.status === 'invalid') {
       throw new AccountSettingMutationInvalidError(applied.reason);

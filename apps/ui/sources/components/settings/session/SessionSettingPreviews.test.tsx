@@ -16,6 +16,8 @@ import { installMessageViewCommonModuleMocks } from '@/components/sessions/trans
  * (a size cap that never changes a short sample). Any other setting would make the tile follow the
  * account's live choices instead of the option it shows.
  */
+const DETAILED_ROW_LAYOUT = { preset: 'detailed' } as const;
+
 const RENDERING_ENVIRONMENT_READS = new Set([
     'useLocalSetting:uiFontScale',
     'useLocalSetting:uiContentWidthMode',
@@ -83,7 +85,7 @@ describe('Session settings previews', () => {
             const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>;
             const screen = await renderSettingsView(<WorkspaceRouteBody />, { wrapper });
             const paintedText = () => screen.getTextContent();
-            const english = t('settingsAppearance.sessionListDensity.detailed');
+            const english = t('sessionRowLayout.title');
             expect(paintedText()).toContain(english);
             const { sync } = await import('@/sync/sync');
             await sync.prepareAccountSettingsForDaemonSpawn();
@@ -98,7 +100,7 @@ describe('Session settings previews', () => {
             await vi.waitFor(() => expect(getPreferredLanguage()).toBe('fr'));
             await vi.waitFor(() => expect(languageWriteIssued).toBe(true));
             expect(account.persistedSettings.preferredLanguage).toBe('en');
-            const french = t('settingsAppearance.sessionListDensity.detailed');
+            const french = t('sessionRowLayout.title');
             expect(french).not.toBe(english);
             await vi.waitFor(() => expect(paintedText()).toContain(french));
             expect(paintedText()).not.toContain(english);
@@ -112,19 +114,20 @@ describe('Session settings previews', () => {
         }
     });
 
-    it.each(['density', 'layout'] as const)('updates the mounted %s preview after the canonical preferred language changes without a parent rerender', async kind => {
-        const { SessionListDensityPreview, SessionListLayoutPreview } = await import('./SessionListPreview');
+    it.each(['row', 'layout'] as const)('updates the mounted %s preview after the canonical preferred language changes without a parent rerender', async kind => {
+        const { SessionListLayoutPreview } = await import('./SessionListPreview');
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
         const { getStorage } = await import('@/sync/domains/state/storage');
         const { getPreferredLanguage, t } = await import('@/text');
         const store = getStorage();
         const previous = store.getState().settings.preferredLanguage;
         try {
             await act(async () => { store.getState().applySettingsLocal({ preferredLanguage: 'en' }); });
-            const screen = await renderScreen(kind === 'density'
-                ? <SessionListDensityPreview density="detailed" />
+            const screen = await renderScreen(kind === 'row'
+                ? <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
                 : <SessionListLayoutPreview layout="layout:projects" />);
-            // Density draws placeholder rows; the layout preview draws the arrangement's sample sessions.
-            const probeKey = kind === 'density' ? 'settingsSessionPages.preview.userMessage' : 'personalize.sampleSessionReconnect';
+            // The row preview draws placeholder facts. The arrangement preview draws its sample sessions.
+            const probeKey = kind === 'row' ? 'sessionRowLayout.previewTitle' : 'personalize.sampleSessionReconnect';
             const english = t(probeKey);
             expect(screen.getTextContent()).toContain(english);
             await act(async () => { store.getState().applySettingsLocal({ preferredLanguage: 'fr' }); });
@@ -138,12 +141,13 @@ describe('Session settings previews', () => {
         }
     });
 
-    it.each(['density', 'layout'] as const)('does not repeat real %s preview work when a parent recreates unchanged tile props', async (kind) => {
-        const { SessionListDensityPreview, SessionListLayoutPreview } = await import('./SessionListPreview');
+    it.each(['row', 'layout'] as const)('does not repeat real %s preview work when a parent recreates unchanged tile props', async (kind) => {
+        const { SessionListLayoutPreview } = await import('./SessionListPreview');
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
         // A selection-ring update recreates JSX at both real callers. Observe
         // descendant hooks without replacing their store or presentation logic.
-        const preview = () => kind === 'density'
-            ? <SessionListDensityPreview density="detailed" />
+        const preview = () => kind === 'row'
+            ? <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
             : <SessionListLayoutPreview layout="layout:projects" />;
         const screen = await renderScreen(preview());
         expect(readSettingsKeys()).toContain('useLocalSetting:uiFontScale');
@@ -155,7 +159,8 @@ describe('Session settings previews', () => {
     });
 
     it('keeps changed list-preview choices and descendant font-scale subscriptions responsive', async () => {
-        const { SessionListDensityPreview, SessionListLayoutPreview } = await import('./SessionListPreview');
+        const { SessionListLayoutPreview } = await import('./SessionListPreview');
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
         const { getStorage } = await import('@/sync/domains/state/storage');
         const { Platform, StyleSheet } = await import('react-native');
         const originalPlatform = Platform.OS;
@@ -166,7 +171,7 @@ describe('Session settings previews', () => {
         try {
             await act(async () => { getStorage().getState().applyLocalSettings({ uiFontScale: 1 }, { persist: false }); });
             const screen = await renderScreen(<>
-                <SessionListDensityPreview density="detailed" />
+                <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
                 <SessionListLayoutPreview layout="layout:projects" />
             </>);
             const text = () => screen.findAllByType('Text')[0];
@@ -175,7 +180,7 @@ describe('Session settings previews', () => {
             expect(screen.getTextContent()).toContain('website');
 
             await screen.update(<>
-                <SessionListDensityPreview density="narrow" />
+                <SessionRowLayoutPreview layout={{ preset: 'compact' }} />
                 <SessionListLayoutPreview layout="layout:recent_activity" />
             </>);
             expect(screen.getTextContent()).not.toContain('website');
@@ -199,12 +204,13 @@ describe('Session settings previews', () => {
     it('renders real list, transcript and composer pieces from static props without reading display settings', async () => {
         const previews = await import('./SessionSettingPreviews');
         const listPreviews = await import('./SessionListPreview');
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
         const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
         const screen = await renderScreen(
             <>
-                <listPreviews.SessionListDensityPreview density="detailed" />
-                <listPreviews.SessionListDensityPreview density="cozy" />
-                <listPreviews.SessionListDensityPreview density="narrow" />
+                <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
+                <SessionRowLayoutPreview layout={{ preset: 'calm' }} />
+                <SessionRowLayoutPreview layout={{ preset: 'compact' }} />
                 <listPreviews.SessionListLayoutPreview layout="layout:projects" />
                 <listPreviews.SessionListLayoutPreview layout="layout:recent_activity" />
                 <previews.TranscriptLayoutPreview layout="linear" />

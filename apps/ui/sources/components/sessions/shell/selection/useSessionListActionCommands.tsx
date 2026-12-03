@@ -3,7 +3,7 @@ import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/stora
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { registerFocusedSessionActionTargets } from '@/components/sessions/actions/focusedSessionActionTargets';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
-import { executeSessionTriage, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
+import { executeSessionTriage, requestSessionSnooze, type SessionTriageIntent, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -56,11 +56,20 @@ export function useSessionListActionCommands(params: Readonly<{
     const activeEntries = params.focused ? entries : lastSelection.current.entries;
 
     const triage = React.useCallback(async (verb: SessionTriageVerb) => {
-        const results = await executeSessionTriage({ verb, targets: activeTargets.map(target => ({
+        const targets = activeTargets.map(target => ({
             sessionId: target.sessionId, serverId: target.serverId,
             actionTarget: target,
             agentStateVersion: 'agentStateVersion' in target.session ? target.session.agentStateVersion : undefined,
-        })), execute: (actionId, input, target) => execute(actionId, input, {
+        }));
+        let intent: SessionTriageIntent;
+        if (verb === 'snooze') {
+            const remindAt = await requestSessionSnooze(targets[0]);
+            if (remindAt === undefined) return;
+            intent = { verb, remindAt };
+        } else {
+            intent = { verb };
+        }
+        const results = await executeSessionTriage({ ...intent, targets, execute: (actionId, input, target) => execute(actionId, input, {
             surface: 'ui', defaultSessionId: target.sessionId, serverId: target.serverId ?? undefined,
         }) });
         for (const { target, result } of results) if (result.ok) presentActionExecutionResult(result);

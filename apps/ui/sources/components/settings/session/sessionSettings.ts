@@ -30,7 +30,6 @@ const SESSION_PAGE = defineSettingsPage({
         listOrganization: {
             titleKey: 'settingsSession.rootGroups.listOrganization.title',
             settings: {
-                listDensity: { anchor: 'session.list.density' },
                 recordingHiddenTags: { anchor: 'session.list.recordingHiddenTags' },
                 layout: { anchor: 'session.list.layout' },
                 attentionPromotion: { anchor: 'session.list.attentionPlacement' },
@@ -42,9 +41,6 @@ const SESSION_PAGE = defineSettingsPage({
             titleKey: 'settingsSession.rootGroups.rowDetails.title',
             settings: {
                 tags: { anchor: 'session.list.tags' },
-                rowContext: { anchor: 'session.list.rowContext' },
-                statusWords: { anchor: 'session.list.statusWords' },
-                identityDisplay: { anchor: 'session.list.identity' },
                 headerIdentityDisplay: {},
                 activeColor: { anchor: 'session.list.activeColor' },
                 workspaceFavicons: { anchor: 'session.list.workspaceFavicons' },

@@ -168,15 +168,15 @@ describe('buildNewSessionAgentPickerOptionInteractions', () => {
 
     it('keeps mounted detail work local to its declared Agent keys without rebuilding its option', async () => {
         const previous = storage.getState().settings;
-        storage.setState({ settings: { ...previous, sessionListDensity: 'narrow' } });
+        storage.setState({ settings: { ...previous, sessionListLayoutV1: 'projects' } });
         publishProjectedAgentUiBehaviorDescriptors({
             machineId: 'picker-machine',
             accountLifetime: { isCurrent: () => true },
             descriptorsByAgentId: { [pluginEntry.agentId]: {
                 kind: 'plugin.ui.v1', version: 1, pluginId: 'fixture.agent', agentId: pluginEntry.agentId,
                 behavior: { payload: { sessionExtras: {
-                    providerId: pluginEntry.agentId, outputKey: 'mode', values: ['narrow', 'cozy'],
-                    settingKey: { scope: 'host', localId: 'sessionListDensity' },
+                    providerId: pluginEntry.agentId, outputKey: 'mode', values: ['projects', 'recent_activity'],
+                    settingKey: { scope: 'host', localId: 'sessionListLayoutV1' },
                 } } },
             } },
         });
@@ -205,13 +205,13 @@ describe('buildNewSessionAgentPickerOptionInteractions', () => {
             {renderDetail({ onRequestClose: vi.fn() })}
         </React.Profiler>);
         try {
-            expect(screen.tree.root.findByType(NewSessionEngineOptionDetail).props.capabilityProbeContext?.cacheKeySuffixParts ?? []).toContain('narrow');
+            expect(screen.tree.root.findByType(NewSessionEngineOptionDetail).props.capabilityProbeContext?.cacheKeySuffixParts ?? []).toContain('projects');
             const before = commits;
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
                 experiments: !storage.getState().settings.experiments } }));
             expect(commits).toBe(before);
-            await act(async () => storage.setState({ settings: { ...storage.getState().settings, sessionListDensity: 'cozy' } }));
-            expect(screen.tree.root.findByType(NewSessionEngineOptionDetail).props.capabilityProbeContext?.cacheKeySuffixParts ?? []).toContain('cozy');
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings, sessionListLayoutV1: 'recent_activity' } }));
+            expect(screen.tree.root.findByType(NewSessionEngineOptionDetail).props.capabilityProbeContext?.cacheKeySuffixParts ?? []).toContain('recent_activity');
         } finally {
             await screen.unmount();
             clearProjectedAgentUiBehaviorDescriptors();

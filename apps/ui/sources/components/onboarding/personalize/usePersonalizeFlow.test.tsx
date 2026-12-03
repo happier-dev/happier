@@ -89,7 +89,7 @@ describe('Personalize mounted visit', () => {
         ['look', { glass: 'solid' }],
         ['conversation', { transcriptLayout: 'linear', thinking: 'hidden' }],
         ['tools', { toolChrome: 'cards', toolDetail: 'full', toolTap: 'open' }],
-        ['work', { listLayout: 'recent_activity', listDensity: 'cozy' }],
+        ['work', { listLayout: 'recent_activity', listDensity: 'detailed' }],
         ['attention', { attention: 'top' }],
         ['notifications', { notifyNeedsYou: false, notifyFinished: false, notifyPreview: false }],
     ] satisfies readonly (readonly [PersonalizeStepId, Partial<PersonalizeChoices>])[])
@@ -170,7 +170,7 @@ describe('Personalize mounted visit', () => {
         const hook = await renderHook(() => usePersonalizeFlow({ initialPage, onExit }));
         await act(async () => { hook.getCurrent().update({ thinking: 'hidden' }); });
         const held = hook.getCurrent();
-        await act(async () => { storage.setState({ settingsScope: ACCOUNT_B, settings: { ...settingsDefaults, sessionListDensity: 'cozy' } }); });
+        await act(async () => { storage.setState({ settingsScope: ACCOUNT_B, settings: { ...settingsDefaults, collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } } }); });
         expect(onExit).toHaveBeenCalledTimes(1);
         const accountB = storage.getState().settings;
         const localB = storage.getState().localSettings;

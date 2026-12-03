@@ -453,6 +453,12 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
             {/* The pane rows exist on web and tablets only; on a phone the section answers for them. */}
             <SettingSection section={APPEARANCE_SETTINGS.sectionRefs.display}>
             <ItemGroup title={t('settingsAppearance.display')}>
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.collectionDisplay}>
+                    <Item title={t(APPEARANCE_SETTINGS.settings.collectionDisplay.titleKey)} onPress={async () => {
+                        const { showSessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
+                        showSessionRowLayoutEditor();
+                    }} />
+                </SettingAnchor>
                 <SettingAnchor setting={APPEARANCE_SETTINGS.settings.contentWidth}>
                     <SegmentedChoiceItem
                         title={t(APPEARANCE_SETTINGS.settings.contentWidth.titleKey)}

@@ -1,4 +1,5 @@
 import { resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
+import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
     normalizeSessionAddress,
     sessionAddressKey as audienceSessionAddressKey,
@@ -81,7 +82,7 @@ import {
 } from './surface/sessionListSurfaceOwnership';
 import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
-import { useSessionCollectionDensity, useSessionCollectionRowDetails, useSessionCollectionStatusWords } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import { projectSessionRowDetailFields, useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import {
     areSessionListIndexItemsEqual,
     buildSessionListIndexEntityId,
@@ -176,6 +177,7 @@ import { openSessionFolderSelection } from '@/components/sessions/organization/S
 import {
     buildSessionOrganizationListViewStateForServers,
     completeSessionOrganizationOrderItemAddresses,
+    projectAvailableSessionTagLabels,
 } from '@/sync/domains/session/organization/viewState';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { readSessionListProjectDisplay, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
@@ -613,12 +615,9 @@ export function useSessionListViewStateFromPaneState(
         folderViewModeV1: sessionFolderViewModeV1,
         foldersFeatureEnabled: folderActionsEnabled,
     });
-    const sessionListDensity = useSessionCollectionDensity();
+    const { rowLayout, lanes: sessionRowLayout, mark: sessionListIdentityDisplay, words: sessionListStatusWords } = useSessionRowDisplay();
+    const sessionRowDetails = React.useMemo(() => projectSessionRowDetailFields(sessionRowLayout), [sessionRowLayout]);
     const uiFontScale = useLocalSetting('uiFontScale');
-    const sessionListIdentityDisplay = useSetting('sessionListIdentityDisplay');
-    const sessionListRowContextV1 = useSetting('sessionListRowContextV1');
-    const sessionListStatusWords = useSessionCollectionStatusWords();
-    const sessionRowDetails = useSessionCollectionRowDetails();
     const sessionListActiveColorMode = useSetting('sessionListActiveColorModeV1');
     const hideInactiveSessions = useSetting('hideInactiveSessions');
     const sessionReplayEnabled = useSetting('sessionReplayEnabled');
@@ -654,9 +653,8 @@ export function useSessionListViewStateFromPaneState(
         uiFontScale,
         windowWidth,
     };
-    const densityViewState = resolveSessionListDensityViewState(sessionListDensity, densityGeometry);
-    // The sidebar uses the title-only estimate for cold cells. Mounted rows supply their intrinsic detail height.
-    const rowHeight = isSidebar ? resolveSessionListDensityViewState('narrow', densityGeometry).rowHeight : densityViewState.rowHeight;
+    const densityViewState = resolveSessionListDensityViewState(sessionRowLayout, { ...densityGeometry, sidebar: isSidebar });
+    const rowHeight = densityViewState.rowHeight;
     // The exact Homes this surface can present rows for. Resolved through the one
     // organization owner both here and in the index hook, so a legacy/ordinary corpus
     // cannot show a Home's rows while their organization state is never read.
@@ -696,17 +694,7 @@ export function useSessionListViewStateFromPaneState(
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1 as Record<string, string[]>;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1 as Record<string, string[]>;
     const sessionTagsV1 = React.useMemo(
-        () => Object.fromEntries(
-            Object.entries(organizationListViewState.sessionTagsV1).map(
-                ([sessionKey, tags]) => [
-                    sessionKey,
-                    tags.flatMap((tag) =>
-                        tag.display.status === 'available'
-                            ? [tag.display.value]
-                            : []),
-                ],
-            ),
-        ),
+        () => projectAvailableSessionTagLabels(organizationListViewState.sessionTagsV1),
         [organizationListViewState.sessionTagsV1],
     );
     // Home-local tag ids per loaded Session. The legacy adapter filters by these
@@ -1220,6 +1208,7 @@ export function useSessionListViewStateFromPaneState(
     const showMissingHomesNotice = filterController.fixedShow !== 'runs'
         && filterController.activeSpace !== null && filterController.savedSpaceHasUnavailableHomes;
     const searchChrome = React.useMemo(() => ({
+        rowLayout,
         filterControl,
         subject: filterController.filters.show,
         spacesStrip: spaceChrome.strip,
@@ -1247,6 +1236,7 @@ export function useSessionListViewStateFromPaneState(
             ? handleOpenUniversalSearch
             : undefined,
     }), [
+        rowLayout,
         filterControl,
         spaceChrome,
         showMissingHomesNotice,
@@ -1619,7 +1609,8 @@ export function useSessionListViewStateFromPaneState(
         viewportId: statusDemandViewportId,
         itemsBySelectionKey: sessionListItemBySelectionKey,
         dataActive: surfaceOwnership.dataActive,
-        latestMessageEnabled: sessionRowDetails.latestMessage && !(densityViewState.compact && densityViewState.compactMinimal),
+        rowLayout: sessionRowLayout,
+        latestMessageEnabled: sessionRowDetails.latestMessage,
         priorityRowKeys: prioritySessionRowKeys,
         totalRows: renderPaneState.summary.sessionCount,
     }), [
@@ -1629,9 +1620,8 @@ export function useSessionListViewStateFromPaneState(
         sessionListItemBySelectionKey,
         statusDemandViewportId,
         surfaceOwnership.dataActive,
+        sessionRowLayout,
         sessionRowDetails.latestMessage,
-        densityViewState.compact,
-        densityViewState.compactMinimal,
     ]);
     const selectedSessionListItems = React.useMemo(() => {
         if (!sessionListSelectionSnapshot.isSelectionMode || sessionListSelectionSnapshot.selectedKeys.size === 0) {
@@ -2204,14 +2194,13 @@ export function useSessionListViewStateFromPaneState(
     ]);
 
     const rowContextChoices = React.useMemo(() => ({
-        enabled: sessionListRowContextV1 !== false,
+        enabled: true,
         identityDisplay: normalizeSessionListIdentityDisplay(sessionListIdentityDisplay),
         statusWords: sessionListStatusWords === true,
         faviconsEnabled: workspaceFaviconsEnabled,
         details: sessionRowDetails,
     }), [
         sessionListIdentityDisplay,
-        sessionListRowContextV1,
         sessionListStatusWords,
         sessionRowDetails,
         workspaceFaviconsEnabled,
@@ -2271,6 +2260,8 @@ export function useSessionListViewStateFromPaneState(
                     ? sessionListIdentityDisplay
                     : 'avatar'}
                 draftScope={draftScope}
+                rowLayout={sessionRowLayout}
+                sidebarRow={isSidebar}
                 rowContextChoices={rowContextChoices}
                 pinnedSessionKeys={orderingPersistenceState.pinnedKeySet}
                 rowViewport={rowViewport}
@@ -2298,10 +2289,11 @@ export function useSessionListViewStateFromPaneState(
         densityViewState.compact,
         densityViewState.compactMinimal,
         rowHeight,
+        sessionRowLayout,
+        isSidebar,
         draftScope,
         rowContextChoices,
         rowViewport,
-        sessionListRowContextV1,
         sessionListStatusWords,
         sessionRowDetails,
         workspaceFaviconsEnabled,
@@ -2537,10 +2529,10 @@ export function useSessionListViewStateFromPaneState(
         // Row-context choices (P5 U5): mounted cells redraw only when extraData changes, so every
         // choice the row context reads is here, or a toggle shows after reload. The Project display
         // index and reachable displays are row lookups and reach rows through the row facts instead.
-        rowContextEnabled: sessionListRowContextV1 !== false,
+        rowContextEnabled: true,
         rowContextIdentityDisplay: normalizeSessionListIdentityDisplay(sessionListIdentityDisplay),
         rowContextStatusWords: sessionListStatusWords === true,
-        rowDetails: sessionRowDetails,
+        rowLayout: sessionRowLayout,
         sessionTagsEnabled: sessionTagsEnabled === true,
         sessionTagsSignature,
         workspaceLabelsSignature,
@@ -2564,9 +2556,8 @@ export function useSessionListViewStateFromPaneState(
         renderModels.hasMultipleMachines,
         rowInteractions.draggingSessionKey,
         rowInteractions.nativeContextMenuSessionKey,
-        sessionListRowContextV1,
         sessionListStatusWords,
-        sessionRowDetails,
+        sessionRowLayout,
         sessionListActiveColorMode,
         sessionListIdentityDisplay,
         sessionFoldersSignature,
@@ -2586,12 +2577,12 @@ export function useSessionListViewStateFromPaneState(
         const item = nodeByIdRef.current.get(params.item.id) ?? null;
         if (!item) return null;
         if (item.type === 'header') return renderHeaderItemRef.current(item, item === listItemsRef.current[0], firstInSectionHeadersRef.current.has(item));
-        // The one list-row rule (owner 2026-11-15): under a row another row of its section follows, never beside the
-        // selected Session. Selection reaches mounted cells through the row facts, which only the rows it
-        // changes (the old and new selected rows and the row above each) read differently.
+        const row = item.type === 'workflow_run' ? renderWorkflowRunItemRef.current(item) : renderSessionItemRef.current(item);
+        if (isSidebar) return row;
         const followed = params.item.followed === true;
         const nodes = virtualizedNodesRef.current;
-        const nextNode = followed ? nodes[params.index + 1]?.kind === 'supporting_sections' ? nodes[params.index + 2] : nodes[params.index + 1] : undefined;
+        const immediateNext = followed ? nodes[params.index + 1] : undefined;
+        const nextNode = immediateNext?.kind === 'supporting_sections' ? nodes[params.index + 2] : immediateNext;
         const next = nextNode ? nodeByIdRef.current.get(nextNode.id) : undefined;
         return (
             <SessionListRowOrderWithFacts
@@ -2599,10 +2590,10 @@ export function useSessionListViewStateFromPaneState(
                 nextSessionId={next?.type === 'session' ? next.sessionId : null}
                 nextServerId={next?.type === 'session' ? (next.serverId ?? null) : null}
             >
-                {item.type === 'workflow_run' ? renderWorkflowRunItemRef.current(item) : renderSessionItemRef.current(item)}
+                {row}
             </SessionListRowOrderWithFacts>
         );
-    }, [toggleOlderGroup]);
+    }, [isSidebar, toggleOlderGroup]);
     const handleTreeViewportLayout = React.useCallback((event: { nativeEvent?: { layout?: { y?: number; height?: number } } }) => {
         rowInteractions.handleTreeListLayout(event);
         rowInteractions.handleTreeViewportMeasure(treeViewportRef.current);
@@ -2715,6 +2706,7 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
     viewportId: string;
     itemsBySelectionKey: ReadonlyMap<string, Extract<SessionListIndexItem, { type: 'session' }>>;
     dataActive: boolean;
+    rowLayout: SessionRowCustomLayout;
     latestMessageEnabled: boolean;
     priorityRowKeys: ReadonlySet<string>;
     totalRows: number;
@@ -2754,21 +2746,31 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
         return addresses;
     }, [props.itemsBySelectionKey, visibleRowKeys]);
     const nativeViewport = Platform.OS === 'ios' || Platform.OS === 'android';
-    const followScroll = props.dataActive && nativeViewport;
+    const followScroll = props.dataActive;
     const scrolling = React.useSyncExternalStore(
         followScroll ? subscribeSessionListScrollActivity : subscribeIdleScroll,
         followScroll ? getSessionListScrollActive : readIdleScroll,
         readIdleScroll,
     );
+    const previewViewport = React.useRef<{
+        id: string;
+        resetVersion: number;
+        layout: SessionRowCustomLayout;
+        admitted: ReadonlySet<string>;
+    } | null>(null);
+    const previousViewport = previewViewport.current;
+    // Visible cells can change without scrolling. Adopt the new layout at the next scroll or entry.
+    const stationaryReflow = previousViewport !== null && previousViewport.id === props.viewportId
+        && previousViewport.resetVersion === visibilityResetVersion && previousViewport.layout !== props.rowLayout && !scrolling;
     const rowHydration = useSessionContentDemand(visibleAddresses, {
         tag: 'sessionsList.hydrateVisibleRows',
         hydrate: 'viewport',
         contentDemand: nativeViewport ? 'list-display' : undefined,
         active: props.dataActive,
-        pauseHydration: scrolling,
+        pauseHydration: stationaryReflow || (nativeViewport && scrolling),
         resetVersion: visibilityResetVersion,
     });
-    const draftLifetime = useActiveServerAccountScopeLifetime(props.dataActive && !scrolling);
+    const draftLifetime = useActiveServerAccountScopeLifetime(props.dataActive && !(nativeViewport && scrolling));
     React.useEffect(() => {
         if (!draftLifetime) return;
         const addresses = visibleAddresses
@@ -2785,15 +2787,19 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
         return () => { current = false; };
     }, [draftLifetime, visibleAddresses, visibilityResetVersion, rowHydration]);
     React.useEffect(() => {
-        const entered = replaceSessionListLatestMessageViewport(
-            props.viewportId,
-            props.dataActive && props.latestMessageEnabled ? visibleAddresses : [],
-            !scrolling,
-            { retainDeparted: props.latestMessageEnabled },
-        );
+        const addresses = !props.dataActive || !props.latestMessageEnabled ? [] : stationaryReflow
+            ? visibleAddresses.filter(address => previousViewport.admitted.has(audienceSessionAddressKey(address)))
+            : visibleAddresses;
+        previewViewport.current = props.dataActive && visibleAddresses.length > 0 ? {
+            id: props.viewportId,
+            resetVersion: visibilityResetVersion,
+            layout: stationaryReflow ? previousViewport.layout : props.rowLayout,
+            admitted: new Set(addresses.map(audienceSessionAddressKey)),
+        } : null;
+        const entered = replaceSessionListLatestMessageViewport(props.viewportId, addresses, !scrolling, { retainDeparted: true });
         if (entered.length > 0) fireAndForget(sync.readSessionListLatestMessages(entered, rowHydration.current),
             { tag: 'sessionsList.latestMessages' });
-    }, [props.viewportId, props.dataActive, props.latestMessageEnabled, scrolling, visibleAddresses, visibilityResetVersion, rowHydration]);
+    }, [props.viewportId, props.dataActive, props.rowLayout, props.latestMessageEnabled, scrolling, visibleAddresses, visibilityResetVersion, rowHydration, stationaryReflow]);
     React.useEffect(() => () => {
         replaceSessionListLatestMessageViewport(props.viewportId, []);
     }, [props.viewportId]);

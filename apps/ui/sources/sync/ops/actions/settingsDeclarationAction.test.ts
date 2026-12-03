@@ -111,7 +111,6 @@ import type { LocalDaemonStatusData } from '@/components/settings/machines/local
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { resolveNavigationPlacements } from '@/sync/domains/settings/navigationPlacement';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
-import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
 import { changeComputerUseSettings } from '@/sync/domains/computer/computerProviderSettings';
 import { readComputerUseSettingsForMachine } from '@happier-dev/protocol/computer/v1';
 
@@ -212,37 +211,23 @@ describe('personal list Settings approval defaults', () => {
             .toEqual({ ok: true, result: { anchor, value: [] } });
     });
 
-    it('shares the opt-in status words preference through safe agent Actions and the Account writer', async () => {
+    it('uses the declared Account display Action for the Session preset, Mark and Words', async () => {
         const owner = createOwner();
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
         const context = { surface: 'agent', authority: 'account_automation' } as const;
-        const anchor = 'session.list.statusWords';
-        expect(await executor.execute('settings.get', { anchor }, context))
-            .toEqual({ ok: true, result: { anchor, value: false } });
-        expect(SESSION_SETTINGS.settings.statusWords).toMatchObject({ anchor,
-            storage: { scope: 'account', key: 'sessionListStatusWords', access: 'read_write' } });
-        expect(await executor.execute('settings.set', { anchor, value: true }, context))
-            .toMatchObject({ ok: true, result: { value: true } });
-        expect(owner.account()).toHaveProperty('sessionListStatusWords', true);
-        expect(await executor.execute('settings.set', { anchor, value: 'true' }, context))
+        const anchor = 'appearance.collectionDisplay';
+        const value = { kind: 'sessionWork', rowLayout: { preset: 'detailed' }, mark: 'none', words: true };
+        expect(await executor.execute('settings.set', { anchor, value }, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({
+            ok: true, result: { anchor, value: { sessionWork: { rowLayout: { preset: 'detailed' }, mark: 'none', words: true } } },
+        });
+        expect(owner.account()).toMatchObject({ sessionListIdentityDisplay: 'none', sessionListStatusWords: true });
+        expect(await executor.execute('settings.set', { anchor, value: { ...value, words: 'true' } }, context))
             .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
-        expect(await executor.execute('settings.get', { anchor }, context))
-            .toEqual({ ok: true, result: { anchor, value: true } });
-        expect(await executor.execute('settings.reset', { anchor }, context))
-            .toMatchObject({ ok: true, result: { value: false } });
-        expect(owner.account()).toHaveProperty('sessionListStatusWords', false);
-    });
-
-    it('executes agent set and reset through the real declaration and executor without a waiver', async () => {
-        const owner = createOwner();
-        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
-        const context = { surface: 'agent', authority: 'account_automation' } as const;
-        expect(await executor.execute('settings.set', { anchor: 'session.list.density', value: 'detailed' }, context))
-            .toMatchObject({ ok: true, result: { value: 'detailed' } });
-        expect(owner.account().sessionListDensity).toBe('detailed');
-        expect(await executor.execute('settings.reset', { anchor: 'session.list.density' }, context))
-            .toMatchObject({ ok: true });
-        expect(owner.account().sessionListDensity).toBe(settingsDefaults.sessionListDensity);
+        expect(await executor.execute('settings.set', { anchor, value: { kind: 'sessionWork', rowLayout: { preset: 'calm' }, words: false } }, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({
+            ok: true, result: { value: { sessionWork: { rowLayout: { preset: 'calm' }, words: false } } },
+        });
     });
 
     it('round-trips explicit privacy tag preferences through the Account Settings Action', async () => {

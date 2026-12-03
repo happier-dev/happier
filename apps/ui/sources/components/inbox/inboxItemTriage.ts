@@ -1,7 +1,7 @@
 import type { InboxItem } from './inboxItems';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { InboxItemTriageActions } from '@/hooks/inbox/useInboxItemNavigation';
-import { executeSessionTriage, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
+import { executeSessionTriage, requestSessionSnooze, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { readSessionPresentationControl } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -32,10 +32,14 @@ export function createInboxItemTriageActions(item: InboxItem | undefined, model:
                     baseSession: candidate.presentationSource?.baseSession });
                 const actionTarget = createSessionActionTarget({ session, serverId: item.source.serverId,
                     currentUserId: storage.getState().profile.id });
-                const results = await executeSessionTriage({ verb, targets: [{ sessionId: item.source.id,
+                const targets = [{ sessionId: item.source.id,
                     serverId: item.source.serverId, agentStateVersion: session.agentStateVersion,
                     actionTarget,
-                }], execute: (actionId, input, target) => execute(actionId, input, {
+                }];
+                const remindAt = verb === 'snooze' ? await requestSessionSnooze(targets[0]) : undefined;
+                if (verb === 'snooze' && remindAt === undefined) return false;
+                const intent = verb === 'snooze' ? { verb, remindAt: remindAt! } as const : { verb };
+                const results = await executeSessionTriage({ ...intent, targets, execute: (actionId, input, target) => execute(actionId, input, {
                     surface: 'ui', authority: 'present_user', defaultSessionId: target.sessionId,
                     serverId: target.serverId ?? undefined,
                 }) });

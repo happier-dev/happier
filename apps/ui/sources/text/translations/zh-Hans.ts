@@ -1437,6 +1437,30 @@ function plural({
 
 
 export const zhHans: TranslationStructure = {
+    sessionRowLayout: {
+        title: "自定义行",
+        description: "选择每个会话行显示什么、显示在哪里。适用于所有设备。",
+        arrange: "排列",
+        arrangeDescription: "沿所在行拖动项目以调整顺序，或按下它将其移到另一行。",
+        preset: "预设",
+        compact: "紧凑",
+        calm: "简洁",
+        detailed: "详细",
+        custom: "自定义",
+        top: "顶部",
+        middle: "中部",
+        bottom: "底部",
+        hidden: "隐藏",
+        keepLines: "等高",
+        slotTitle: "标题",
+        slotStatus: "状态",
+        slotEngine: "引擎和模型",
+        slotSpacer: "间隔",
+        default: "默认",
+        hideAge: "隐藏时间",
+        hideDecoration: "隐藏装饰",
+        previewTitle: "准备发行说明",
+    },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 个会话即将离开`,
         footLeavingDetail: ({ date }: { date: string }) => `${date} 起离开云端`,

@@ -139,24 +139,6 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
         next.preferredLanguage = 'zh-Hans';
     }
 
-    if (next.sessionListDensity === 'compact') {
-        next.sessionListDensity = 'cozy';
-    }
-
-    if (!('sessionListDensity' in input)) {
-        const legacyCompact = 'compactSessionView' in input
-            ? z.boolean().safeParse(input.compactSessionView)
-            : null;
-        const legacyMinimal = 'compactSessionViewMinimal' in input
-            ? z.boolean().safeParse(input.compactSessionViewMinimal)
-            : null;
-        if (legacyCompact?.success) {
-            next.sessionListDensity = legacyCompact.data
-                ? (legacyMinimal?.success && legacyMinimal.data ? 'narrow' : 'cozy')
-                : 'detailed';
-        }
-    }
-
     Object.assign(next, normalizeAccountSettingsServerSelection(next));
 
     const hasMachineSearch = 'useMachinePickerSearch' in input;

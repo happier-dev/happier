@@ -49,6 +49,8 @@ type SessionListSessionItemProps = Readonly<{
     tagsEnabled: boolean;
     compact: boolean;
     compactMinimal: boolean;
+    rowLayout?: React.ComponentProps<typeof SessionItem>['rowLayout'];
+    sidebarRow?: boolean;
     rowAttentionAnimationEnabled: boolean;
     agentSwitchingEnabled?: boolean;
     forkActionContext?: SessionItemProps['forkActionContext'];
@@ -133,6 +135,8 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             secondaryLineMode={rowViewModel.secondaryLineMode}
             compact={props.compact}
             compactMinimal={props.compactMinimal}
+            rowLayout={props.rowLayout}
+            sidebarRow={props.sidebarRow}
             rowAttentionAnimationEnabled={props.rowAttentionAnimationEnabled}
             forkActionContext={props.forkActionContext}
             onMoveToFolder={props.onMoveToFolder}

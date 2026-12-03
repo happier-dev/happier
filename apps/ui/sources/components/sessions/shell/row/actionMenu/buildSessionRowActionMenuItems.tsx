@@ -117,6 +117,11 @@ function placeMoveToSection(items: readonly DropdownMenuItem[], move: DropdownMe
 }
 
 export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildParams): DropdownMenuItem[] {
+    const reminderItems = (params.target.reminderAction.canSchedule
+        || (params.reminder && params.target.reminderAction.canClear)) ? [buildSessionReminderMenuItem(
+            params.iconColor, params.reminderPresets, params.reminder,
+            params.reminderNowMs ?? Date.now(), params.target.reminderAction.canSchedule,
+        )] : [];
     if (params.surface === 'botsRoster') return buildBotsRosterRowMenuItems(params);
     const selectItems = (params.leadingItems ?? []).filter((item) => item.id === SESSION_ROW_ACTION_SELECT_ID);
     const contextualItems = (params.leadingItems ?? []).filter((item) => item.id !== SESSION_ROW_ACTION_SELECT_ID);
@@ -189,13 +194,7 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
         ...selectItems,
         ...primaryItems,
         ...(appearanceItem ? [appearanceItem] : []),
-        ...(params.target.reminderAction.canSchedule || (params.reminder && params.target.reminderAction.canClear) ? [buildSessionReminderMenuItem(
-            params.iconColor,
-            params.reminderPresets,
-            params.reminder,
-            params.reminderNowMs ?? Date.now(),
-            params.target.reminderAction.canSchedule,
-        )] : []),
+        ...reminderItems,
         ...contextualItems,
         ...(params.spaceMembershipMenu?.items ?? []),
         ...placeMoveToSection(remainingItems, moveToFolderItem),

@@ -144,7 +144,7 @@ it.each([
     const baseline = computations;
     counter.reset();
     let releaseUnrelated!: () => void;
-    await act(async () => { releaseUnrelated = holdSettingWrite({ anchor: 'session.list.density' }, 'cozy'); });
+    await act(async () => { releaseUnrelated = holdSettingWrite({ anchor: 'appearance.collectionDisplay' }, { kind: 'sessionWork', rowLayout: { preset: 'compact' } }); });
     expect(computations).toBe(baseline);
     expect(counter.read()).toEqual({ renders: 0, commits: 0 });
     let release!: () => void;
@@ -290,11 +290,11 @@ it('withdraws inactive local-setting and preview demand and resumes the current 
 
 it('does not recompute settings projections for other store domains', async () => {
     let computations = 0;
-    const selectDensity = (settings: Settings) => {
+    const selectMark = (settings: Settings) => {
         computations++;
-        return { density: settings.sessionListDensity };
+        return { mark: settings.sessionListIdentityDisplay };
     };
-    const hook = await renderHook(() => useSettingsSelector(selectDensity, ['sessionListDensity']));
+    const hook = await renderHook(() => useSettingsSelector(selectMark, ['sessionListIdentityDisplay']));
     const baseline = computations;
     await act(async () => {
         storage.setState({ machines: { ...storage.getState().machines } });
@@ -302,11 +302,11 @@ it('does not recompute settings projections for other store domains', async () =
     expect(computations).toBe(baseline);
     await act(async () => { storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers }); });
     expect(computations).toBe(baseline);
-    const nextDensity = hook.getCurrent().density === 'narrow' ? 'cozy' : 'narrow';
+    const nextMark = hook.getCurrent().mark === 'none' ? 'avatar' : 'none';
     await act(async () => {
-        storage.getState().applySettingsLocal({ sessionListDensity: nextDensity });
+        storage.getState().applySettingsLocal({ sessionListIdentityDisplay: nextMark });
     });
-    expect(hook.getCurrent().density).toBe(nextDensity);
+    expect(hook.getCurrent().mark).toBe(nextMark);
     expect(computations).toBe(baseline + 1);
     await hook.unmount();
 });
@@ -314,13 +314,13 @@ it('does not recompute settings projections for other store domains', async () =
 it('does no consumer projection or render work for unrelated accepted Settings keys', async () => {
     let computations = 0;
     const counter = createRenderCommitCounter();
-    const selectDensity = (settings: Settings) => {
+    const selectMark = (settings: Settings) => {
         computations++;
-        return { density: settings.sessionListDensity };
+        return { mark: settings.sessionListIdentityDisplay };
     };
     const hook = await renderHook(() => {
         useRenderCommitCounter(counter);
-        return useSettingsSelector(selectDensity, ['sessionListDensity']);
+        return useSettingsSelector(selectMark, ['sessionListIdentityDisplay']);
     });
     const baseline = computations;
     counter.reset();
@@ -332,9 +332,9 @@ it('does no consumer projection or render work for unrelated accepted Settings k
     }
     expect(computations - baseline).toBe(0);
     expect(counter.read()).toEqual({ renders: 0, commits: 0 });
-    const nextDensity = hook.getCurrent().density === 'narrow' ? 'cozy' : 'narrow';
-    await act(async () => { storage.getState().applySettingsLocal({ sessionListDensity: nextDensity }); });
-    expect(hook.getCurrent().density).toBe(nextDensity);
+    const nextMark = hook.getCurrent().mark === 'none' ? 'avatar' : 'none';
+    await act(async () => { storage.getState().applySettingsLocal({ sessionListIdentityDisplay: nextMark }); });
+    expect(hook.getCurrent().mark).toBe(nextMark);
     expect(computations - baseline).toBe(1);
     expect(counter.read()).toEqual({ renders: 1, commits: 1 });
     await hook.unmount();
@@ -410,8 +410,8 @@ it('takes dependency keys from the effective Machine behavior and honors setting
     const descriptor = (scope: 'host' | 'account' | 'daemon') => ({
         kind: 'plugin.ui.v1', version: 1, pluginId: 'fixture.agent', agentId: 'codex',
         behavior: { payload: { sessionExtras: {
-            providerId: 'codex', outputKey: 'mode', values: ['narrow', 'cozy'],
-            settingKey: { scope, localId: 'sessionListDensity' },
+            providerId: 'codex', outputKey: 'mode', values: ['none', 'avatar'],
+            settingKey: { scope, localId: 'sessionListIdentityDisplay' },
         } } },
     });
     try {
@@ -422,7 +422,7 @@ it('takes dependency keys from the effective Machine behavior and honors setting
                 descriptorsByAgentId: { codex: descriptor(scope) },
             });
             expect(getAgentUiSettingsKeys({ agentIds: ['codex'], machineId: 'settings-machine',
-                accountScope: collectionScope, domain: 'runtime' })).toEqual(scope === 'host' ? ['sessionListDensity'] : []);
+                accountScope: collectionScope, domain: 'runtime' })).toEqual(scope === 'host' ? ['sessionListIdentityDisplay'] : []);
         }
     } finally {
         clearProjectedAgentUiBehaviorDescriptors();

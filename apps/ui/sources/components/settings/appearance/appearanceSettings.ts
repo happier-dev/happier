@@ -64,6 +64,7 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 paneArrangement: {},
                 rightPanelPlacement: {},
                 settingsSidebar: {},
+                collectionDisplay: { anchor: 'appearance.collectionDisplay' },
                 navigationPlacements: { storage: navigationPlacementStorageBinding,
                     operation: { kind: 'invoke', requiresHumanInteraction: false, requiresApproval: false,
                         invoke: invokeNavigationPlacementCustomizer } },

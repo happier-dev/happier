@@ -104,7 +104,7 @@ function setCatalog(input: Readonly<{
     projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
         surfacePlacementsById: Object.fromEntries(placements.map(entry => [entry.id, entry])) };
     storage.setState({
-        settings: { ...storage.getState().settings, sessionListDensity: 'narrow',
+        settings: { ...storage.getState().settings,
             featureToggles: { ...storage.getState().settings.featureToggles, 'sessions.direct': input.externalSessions ?? true } },
         localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(input.navigationPlacements ?? {}) },
@@ -211,17 +211,14 @@ describe('ColumnDestinationRows', () => {
             expect(compactHeight).toBe(resolveSessionListDensityViewState('narrow', { isTablet: false, platform: 'web', windowWidth: 1440 }).rowHeight);
             await act(async () => {
                 expect(await executor.execute('settings.set', {
-                    anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', lines: 3, details: { currentWork: false } },
+                    anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', rowLayout: { preset: 'detailed' } },
                 }, context)).toMatchObject({ ok: true });
             });
-            expect(storage.getState().settings.sessionListDensity).toBe('detailed');
-            expect(await executor.execute('settings.set', {
-                anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', details: { progress: false } },
-            }, context)).toMatchObject({ ok: true });
+            expect(storage.getState().settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout?.preset).toBe('detailed');
             expect(await executor.execute('settings.get', {
                 anchor: 'appearance.collectionDisplay',
             }, context)).toMatchObject({ ok: true, result: { value: { sessionWork: {
-                lines: 3, details: { currentWork: false, progress: false },
+                rowLayout: { preset: 'detailed' },
             } } } });
             expect(height()).toBe(compactHeight);
         } finally {

@@ -1,3 +1,4 @@
+import { projectSessionRowDetailFields, useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -16,7 +17,6 @@ import {
   resolveSessionListViewContextDefaults,
 } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
-import { useSessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -24,6 +24,8 @@ import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelati
 import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
 import {
   buildSessionListRowViewModel,
+  selectSessionListRowContextInput,
+  type SessionListRowContextInput,
   type SessionListRowViewModel,
 } from '@/components/sessions/shell/sessionListRowViewModels';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -40,6 +42,7 @@ import {
   useSessionListRuntimeNowMs,
 } from '@/hooks/session/sessionListRuntimeClock';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
+import { useSessionAttentionStandingInputs, type SessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -47,7 +50,8 @@ import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayNam
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionListQueryHomeSupportByServerId, useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { storage, useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
+import { buildSessionOrganizationListViewStateForServers, projectAvailableSessionTagLabels } from '@/sync/domains/session/organization/viewState';
+import { storage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay,
@@ -75,6 +79,7 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { requestBotFaceWear } from './botFaceWearIntent';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 
 type SessionIndexItem = Extract<SessionListIndexItem, { type: 'session' }>;
 type BotRosterRow = SessionListRowViewModel & Readonly<{ botActivity: BotActivity }>;
@@ -131,23 +136,28 @@ function readRosterCounts(
   return { needsYou, working };
 }
 
-function useRosterRows(items: readonly SessionIndexItem[]) {
+const NO_PROJECTS = new Map<never, never>();
+
+function useRosterRows(
+  items: readonly SessionIndexItem[],
+  rowContext: SessionListRowContextInput,
+  attention: SessionAttentionStandingInputs,
+  sessionTags: Record<string, string[]>,
+) {
   const renderables = useSessionListRowRenderablesForItems(items);
   const relativeNowMs = useSessionListRelativeNowMs(true);
   const runtimeNowMs = useSessionListRuntimeNowMs(true);
-  // The rows draw the identity the person chose for the Sessions list, not a roster-only mark.
-  const identityDisplay = useSessionListIdentityDisplay();
-  const rows = React.useMemo(() => items.map((item) => {
-    const row = buildSessionListRowViewModel({
+  const rows = React.useMemo(() => items.map((item) => buildSessionListRowViewModel({
     item,
     unscopedSelectionIsUnique: false, reachableSessionDisplayById: NO_REACHABLE_DISPLAY,
     rowRenderableByKey: renderables, relativeNowMs, runtimeNowMs,
-    identityDisplay, 
-    pinnedSessionKeys: NO_PINNED_KEYS, sessionTags: NO_TAGS, selectedSessionId: null,
+    identityDisplay: rowContext.identityDisplay,
+    rowContext: selectSessionListRowContextInput(item, rowContext),
+    attentionStandingPolicy: attention.policy,
+    attentionStandingEnabled: attention.actionEnabled,
+    pinnedSessionKeys: NO_PINNED_KEYS, sessionTags, selectedSessionId: null,
     showServerBadge: false, showPinnedServerBadge: false,
-    });
-    return row;
-  }), [identityDisplay, items, relativeNowMs, renderables, runtimeNowMs]);
+  })), [attention, items, relativeNowMs, renderables, rowContext, runtimeNowMs, sessionTags]);
   return { rows, runtimeNowMs };
 }
 
@@ -202,11 +212,26 @@ export function BotsPopoverContent(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const { lanes, mark, words } = useSessionRowDisplay();
   const styles = stylesheet;
   const setCollapsed = React.useCallback((nodeId: string, value: boolean) => {
     collapsedGroupsState.set(nodeId, value);
   }, []);
   const queryHomes = useBotsRosterQueryHomes();
+  const serverIds = React.useMemo(() => queryHomes.map(({ serverId }) => serverId), [queryHomes]);
+  const projections = useSessionOrganizationProjections(serverIds);
+  const organization = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
+    serverIds, projectionsByServerId: projections,
+  }), [projections, serverIds]);
+  const attention = useSessionAttentionStandingInputs(organization.attentionStandingOverridesBySessionKey);
+  const tagsEnabled = useSetting('sessionTagsEnabled');
+  const showTagSlot = tagsEnabled && !lanes.hidden.includes('tags');
+  const sessionTags = React.useMemo(() => showTagSlot ? projectAvailableSessionTagLabels(organization.sessionTagsV1) : NO_TAGS,
+    [organization.sessionTagsV1, showTagSlot]);
+  const rowContext = React.useMemo<SessionListRowContextInput>(() => ({
+    enabled: true, identityDisplay: mark, statusWords: words, details: projectSessionRowDetailFields(lanes),
+    projectDisplayByKey: NO_PROJECTS, groupProjectByGroupKey: NO_PROJECTS,
+  }), [lanes, mark, words]);
   const pane = useVisibleSessionListPaneState('all', {
     botsRoster: true,
     queryHomes,
@@ -218,7 +243,7 @@ export function BotsPopoverContent(
   const botItems = React.useMemo(() => orderedBots.map((bot): SessionIndexItem => ({
     type: 'session', serverId: bot.serverId, sessionId: bot.sessionId,
   })), [orderedBots]);
-  const { rows: loadedBotRows } = useRosterRows(botItems);
+  const { rows: loadedBotRows } = useRosterRows(botItems, rowContext, attention, sessionTags);
   const botRows = React.useMemo(() => loadedBotRows.map((row, index): BotRosterRow => ({
     ...row, botActivity: orderedBots[index]!.activity,
   })), [loadedBotRows, orderedBots]);
@@ -290,7 +315,7 @@ export function BotsPopoverContent(
       buildSessionListIndexNodeId({ type: 'session', serverId: serverId ?? undefined, sessionId }),
     ) ?? null), collapsed).filter((item): item is SessionIndexItem => item.type === 'session');
   }, [botItems, botRows, collapsed, descendants]);
-  const presentedRows = useRosterRows(items);
+  const presentedRows = useRosterRows(items, rowContext, attention, sessionTags);
   const rows = React.useMemo(() => presentedRows.rows.map((row): BotRosterRow => ({ ...row,
     botActivity: row.session ? readBotActivity(row.session, presentedRows.runtimeNowMs, row.sessionStatus ?? undefined) : 'quiet',
   })), [presentedRows.rows, presentedRows.runtimeNowMs]);
@@ -586,7 +611,8 @@ export function BotsPopoverContent(
                 rowViewModel={row}
                 session={session}
                 serverId={items[index]!.serverId ?? undefined}
-                compact
+                rowLayout={lanes} sidebarRow={false} statusWords={words}
+                tagsEnabled={tagsEnabled}
                 embedded
                 actionMenuSurface="botsRoster"
                 botActivity={row.botActivity}
@@ -600,7 +626,8 @@ export function BotsPopoverContent(
               rowViewModel={row}
               session={row.session}
               serverId={items[index]!.serverId ?? undefined}
-              compact
+              rowLayout={lanes} sidebarRow={false} statusWords={words}
+              tagsEnabled={tagsEnabled}
               embedded
               showTalkAction
               actionMenuSurface="botsRoster"

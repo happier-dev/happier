@@ -636,7 +636,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     for (const actionId of ['settings.set', 'settings.reset'] as const) {
       for (const surface of ['agent', 'mcp', 'cli'] as const) {
       const context = { surface, authority: 'account_automation' as const };
-      for (const anchor of ['session.list.density', 'session.list.statusWords', 'appearance.navigationPlacements']) {
+      for (const anchor of ['appearance.collectionDisplay', 'session.list.tags', 'appearance.navigationPlacements']) {
       const input = { anchor, value: 'narrow' };
       expect(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, context, undefined, undefined, input), `${actionId} ${anchor} ${surface}`).toBe(false);
       const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
