@@ -4,6 +4,7 @@ import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import {
   Button,
   CodeBlock,
+  ContentInset,
   Metric,
   Row,
   Stack,
@@ -58,107 +59,112 @@ export function StatementDetail(
           )}
           copiedLabel={translate('plugins.database.insights.copied', 'Copied')}
         />
-      ) : (
-        <Text
-          tone="secondary"
-          value={translate(
-            'plugins.database.insights.shapeHidden',
-            'The database didn’t share this statement’s text.',
-          )}
-        />
-      )}
-      <Row gap="large" wrap>
-        {mean ? (
-          <Metric
-            size="stat"
-            showLabel
-            label={translate('plugins.database.insights.mean', 'Mean')}
-            value={mean}
-            {...(changedMean
-              ? {
-                  caption: translate(
-                    'plugins.database.insights.meanSince',
-                    '{mean} since your last look',
-                    { mean: changedMean },
-                  ),
-                }
-              : {})}
-          />
-        ) : null}
-        <Metric
-          size="stat"
-          showLabel
-          label={translate('plugins.database.insights.calls', 'Calls')}
-          value={formatCount(row.calls) ?? row.calls}
-          {...(change
-            ? {
-                caption: translate(
-                  'plugins.database.insights.callsSince',
-                  '{calls} since your last look',
-                  { calls: formatCount(change.calls) ?? change.calls },
-                ),
-              }
-            : props.view.isNew
-              ? {
-                  caption: translate(
-                    'plugins.database.insights.new',
-                    'New since your last look',
-                  ),
-                }
-              : {})}
-        />
-        {props.view.rowsPerCall !== null ? (
-          <Metric
-            size="stat"
-            showLabel
-            label={translate(
-              'plugins.database.insights.rowsPerCall',
-              'Rows per call',
-            )}
-            value={formatCount(Math.round(props.view.rowsPerCall)) ?? '0'}
-          />
-        ) : null}
-        {hit !== null ? (
-          <Metric
-            size="stat"
-            showLabel
-            label={translate(
-              'plugins.database.insights.memory',
-              'Read from memory',
-            )}
-            value={formatPercent(hit) ?? ''}
-            caption={translate(
-              'plugins.database.insights.memoryCaption',
-              'of the blocks it read',
-            )}
-          />
-        ) : null}
-      </Row>
-      {/* Explain lives in the Console: the hint promises it only where the Console opens from here. */}
-      {openConsole ? (
-        <Text
-          tone="secondary"
-          variant="meta"
-          value={translate(
-            'plugins.database.insights.explainHint',
-            'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.',
-          )}
-        />
       ) : null}
-      <FindingBrief
-        key={detailKey}
-        target={target}
-        recordKey={row.key}
-        lead={openConsole ? (
-          <Button
-            variant="primary"
-            size="small"
-            title={translate('plugins.database.insights.openConsole', 'Open in Console')}
-            onPress={openConsole}
+      <ContentInset testID="statement-detail-content">
+        <Stack gap="large">
+          {!shape ? (
+            <Text
+              tone="secondary"
+              value={translate(
+                'plugins.database.insights.shapeHidden',
+                'The database didn’t share this statement’s text.',
+              )}
+            />
+          ) : null}
+          <Row gap="large" wrap>
+            {mean ? (
+              <Metric
+                size="stat"
+                showLabel
+                label={translate('plugins.database.insights.mean', 'Mean')}
+                value={mean}
+                {...(changedMean
+                  ? {
+                      caption: translate(
+                        'plugins.database.insights.meanSince',
+                        '{mean} since your last look',
+                        { mean: changedMean },
+                      ),
+                    }
+                  : {})}
+              />
+            ) : null}
+            <Metric
+              size="stat"
+              showLabel
+              label={translate('plugins.database.insights.calls', 'Calls')}
+              value={formatCount(row.calls) ?? row.calls}
+              {...(change
+                ? {
+                    caption: translate(
+                      'plugins.database.insights.callsSince',
+                      '{calls} since your last look',
+                      { calls: formatCount(change.calls) ?? change.calls },
+                    ),
+                  }
+                : props.view.isNew
+                  ? {
+                      caption: translate(
+                        'plugins.database.insights.new',
+                        'New since your last look',
+                      ),
+                    }
+                  : {})}
+            />
+            {props.view.rowsPerCall !== null ? (
+              <Metric
+                size="stat"
+                showLabel
+                label={translate(
+                  'plugins.database.insights.rowsPerCall',
+                  'Rows per call',
+                )}
+                value={formatCount(Math.round(props.view.rowsPerCall)) ?? '0'}
+              />
+            ) : null}
+            {hit !== null ? (
+              <Metric
+                size="stat"
+                showLabel
+                label={translate(
+                  'plugins.database.insights.memory',
+                  'Read from memory',
+                )}
+                value={formatPercent(hit) ?? ''}
+                caption={translate(
+                  'plugins.database.insights.memoryCaption',
+                  'of the blocks it read',
+                )}
+              />
+            ) : null}
+          </Row>
+          {/* Explain lives in the Console: the hint promises it only where the Console opens from here. */}
+          {openConsole ? (
+            <Text
+              tone="secondary"
+              variant="meta"
+              value={translate(
+                'plugins.database.insights.explainHint',
+                'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.',
+              )}
+            />
+          ) : null}
+          <FindingBrief
+            key={detailKey}
+            target={target}
+            recordKey={row.key}
+            lead={openConsole ? (
+              <Button
+                variant="primary"
+                size="small"
+                title={translate('plugins.database.insights.openConsole', 'Open in Console')}
+                onPress={openConsole}
+              />
+            ) : null}
           />
-        ) : null}
-      />
-      {engine === 'postgresql' && shape ? <StatementIndexAdvice key={`advice:${detailKey}`} target={target} statementKey={row.key} /> : null}
+          {engine === 'postgresql' && shape ? <StatementIndexAdvice key={`advice:${detailKey}`} target={target} statementKey={row.key} /> : null}
+        </Stack>
+      </ContentInset>
     </Stack>
   );
 }

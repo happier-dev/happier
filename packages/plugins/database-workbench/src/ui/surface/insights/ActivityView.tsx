@@ -15,6 +15,7 @@ import {
   Action,
   ErrorState,
   FreshnessLine,
+  ContentInset,
   Metric,
   Row,
   Stack,
@@ -400,13 +401,15 @@ export function ActivityView(props: Readonly<{
       : undefined;
   if (!activity.supported) {
     return (
-      <Text
-        tone="secondary"
-        value={translate(
-          'plugins.database.activity.unsupported',
-          'Live activity isn’t available in this window.',
-        )}
-      />
+      <ContentInset>
+        <Text
+          tone="secondary"
+          value={translate(
+            'plugins.database.activity.unsupported',
+            'Live activity isn’t available in this window.',
+          )}
+        />
+      </ContentInset>
     );
   }
   const offlineReason = activity.offline
@@ -448,7 +451,7 @@ export function ActivityView(props: Readonly<{
       {metadataUnavailable ? <ErrorState kind="unavailable"
         title={translate('plugins.database.activity.metadataUnavailable', 'Metadata lock activity is unavailable')}
         details={metadataUnavailable} /> : null}
-      {available ? <Summary views={views} /> : null}
+      {available ? <ContentInset><Summary views={views} /></ContentInset> : null}
       <Collection
         accessibilityLabel={translate(
           'plugins.database.activity.runningNow',

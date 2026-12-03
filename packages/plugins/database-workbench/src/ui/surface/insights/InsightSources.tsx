@@ -25,7 +25,7 @@ import {
   type PluginUiTargetedContributionOperationV1,
   type PluginUiTargetedContributionsV1,
 } from '@happier-dev/plugin-sdk/ui';
-import { Action, Button, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Button, ContentInset, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import { useExecutePluginAction, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { formatCount } from './format.js';
@@ -220,13 +220,15 @@ function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly
   const { finding } = read.state.result;
   const dismissal = 'verification' in finding ? buildProductionCaptureFindingDismissalInputV1(finding) : undefined;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : undefined;
-  return <Stack gap="small">
-    {shape || finding.omittedTextReason ? <Text>{shape ?? finding.omittedTextReason}</Text> : null}
-    {finding.exercise ? <Text tone="secondary">{finding.exercise}</Text> : null}
-    {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>
-      <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />
-    </ProductionFindingActions> : <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />}
-  </Stack>;
+  return <ContentInset>
+    <Stack gap="small">
+      {shape || finding.omittedTextReason ? <Text>{shape ?? finding.omittedTextReason}</Text> : null}
+      {finding.exercise ? <Text tone="secondary">{finding.exercise}</Text> : null}
+      {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>
+        <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />
+      </ProductionFindingActions> : <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />}
+    </Stack>
+  </ContentInset>;
 }
 
 function ProductionFindingActions({ input, children }: Readonly<{

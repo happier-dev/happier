@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
+  ContentInset,
   Button,
   EmptyState,
   LoadingState,
@@ -267,7 +268,9 @@ function RailTab(
       header={props.chooseTable ? (
         <Stack gap="small">
           {pickerHeader}
-          <Text tone="secondary" variant="meta" value={translate('plugins.database.rail.chooseTable', 'Choose a table')} />
+          <ContentInset>
+            <Text tone="secondary" variant="meta" value={translate('plugins.database.rail.chooseTable', 'Choose a table')} />
+          </ContentInset>
         </Stack>
       ) : pickerHeader}
       selected={selected}
@@ -312,14 +315,16 @@ function DatabaseRailSurface(context: RenderContext) {
   useMountedWorkbenchAddress(context, instance, inDetails && !insightsDetails ? targetKey : null);
   if (!instance || !launch) {
     return (
-      <Text
-        tone="secondary"
-        variant="meta"
-        value={translate(
-          'plugins.database.rail.noCheckout',
-          'Open a project checkout to see its databases.',
-        )}
-      />
+      <ContentInset>
+        <Text
+          tone="secondary"
+          variant="meta"
+          value={translate(
+            'plugins.database.rail.noCheckout',
+            'Open a project checkout to see its databases.',
+          )}
+        />
+      </ContentInset>
     );
   }
   return (

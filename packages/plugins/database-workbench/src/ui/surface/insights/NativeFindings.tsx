@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { Action, Button, EmptyState, ErrorState, Item, ItemGroup, Row, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ContentInset, EmptyState, ErrorState, Item, ItemGroup, Row, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { useWorkbenchInstance } from '../../hooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
@@ -126,8 +126,12 @@ function FindingsGroup({ target, request }: Readonly<{
   const findings = parsed.data.findings.filter(finding => !finding.dismissalKey || !hidden.has(finding.dismissalKey));
   const selected = findings.find(finding => finding.recordKey === recordKey);
   return <Stack gap="medium" grow>
-    <Text tone="secondary">{formatMoment(observation.observedWindow.toMs)}</Text>
-    <Button size="small" variant="secondary" title={t('plugins.database.refresh', 'Refresh')} onPress={refresh} />
+    <ContentInset>
+      <Stack gap="medium">
+        <Text tone="secondary">{formatMoment(observation.observedWindow.toMs)}</Text>
+        <Button size="small" variant="secondary" title={t('plugins.database.refresh', 'Refresh')} onPress={refresh} />
+      </Stack>
+    </ContentInset>
     {findings.length === 0 ? <EmptyState layout="line" title={t('plugins.database.insights.sourceEmpty', 'No findings')} /> : <ItemGroup>
       {findings.map(finding => {
         const { object, summary } = finding;
@@ -187,13 +191,17 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
     }
   };
   return <Stack gap="small">
-    {shape ? <Text>{shape}</Text> : null}
-    {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
-    <Row gap="small" wrap>
-      <FindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding} />
-      {dismissalKey ? <Button size="small" variant="secondary" busy={dismiss.execution.status === 'pending'}
-        title={t('plugins.database.insights.dismissFinding', 'Dismiss finding')} onPress={dismissFinding} /> : null}
-    </Row>
+    <ContentInset>
+      <Stack gap="small">
+        {shape ? <Text>{shape}</Text> : null}
+        {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
+        <Row gap="small" wrap>
+          <FindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding} />
+          {dismissalKey ? <Button size="small" variant="secondary" busy={dismiss.execution.status === 'pending'}
+            title={t('plugins.database.insights.dismissFinding', 'Dismiss finding')} onPress={dismissFinding} /> : null}
+        </Row>
+      </Stack>
+    </ContentInset>
     {typeof dismissError === 'string' ? <ErrorState layout="line" title={dismissError} />
       : dismissError && <Action.Failure execution={dismissError} />}
   </Stack>;

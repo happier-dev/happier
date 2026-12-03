@@ -10,6 +10,7 @@ import {
   type CollectionField,
 } from '@happier-dev/plugin-ui/components';
 import {
+  ContentInset,
   Metric,
   Row,
   Stack,
@@ -90,46 +91,48 @@ function SinceLastLook(
     'Statements seen both times',
   );
   return (
-    <Row gap="large" wrap>
-      <Metric
-        size="stat"
-        showLabel
-        label={translate('plugins.database.insights.calls', 'Calls')}
-        value={
-          formatCount(summary.calls.toString()) ?? summary.calls.toString()
-        }
-        // Said once for the facts beside it: both compare only the statements seen both times.
-        caption={scope}
-      />
-      {summary.meanMs !== null ? (
+    <ContentInset>
+      <Row gap="large" wrap>
         <Metric
           size="stat"
           showLabel
-          label={translate('plugins.database.insights.meanTime', 'Mean time')}
-          value={formatDuration(summary.meanMs) ?? ''}
+          label={translate('plugins.database.insights.calls', 'Calls')}
+          value={
+            formatCount(summary.calls.toString()) ?? summary.calls.toString()
+          }
+          // Said once for the facts beside it: both compare only the statements seen both times.
+          caption={scope}
         />
-      ) : null}
-      <Metric
-        size="stat"
-        showLabel
-        label={translate(
-          'plugins.database.insights.topShare',
-          'Costliest statement',
-        )}
-        value={formatPercent(top.share) ?? ''}
-        caption={
-          props.complete
-            ? translate(
-                'plugins.database.insights.ofStatementTime',
-                'of statement time',
-              )
-            : translate(
-                'plugins.database.insights.ofShownTime',
-                'of the time shown',
-              )
-        }
-      />
-    </Row>
+        {summary.meanMs !== null ? (
+          <Metric
+            size="stat"
+            showLabel
+            label={translate('plugins.database.insights.meanTime', 'Mean time')}
+            value={formatDuration(summary.meanMs) ?? ''}
+          />
+        ) : null}
+        <Metric
+          size="stat"
+          showLabel
+          label={translate(
+            'plugins.database.insights.topShare',
+            'Costliest statement',
+          )}
+          value={formatPercent(top.share) ?? ''}
+          caption={
+            props.complete
+              ? translate(
+                  'plugins.database.insights.ofStatementTime',
+                  'of statement time',
+                )
+              : translate(
+                  'plugins.database.insights.ofShownTime',
+                  'of the time shown',
+                )
+          }
+        />
+      </Row>
+    </ContentInset>
   );
 }
 

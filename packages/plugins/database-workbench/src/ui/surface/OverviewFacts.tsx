@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { DatabaseStatsObservationV1, DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
-import { Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { ContentInset, Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseActivitySnapshot, useDatabaseInsights } from '../hooks.js';
 import { ACTIVITY_READ, ConnectionsMetric } from './insights/ActivityView.js';
@@ -64,42 +64,44 @@ export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
           )
       : undefined;
   return (
-    <Row gap="large" wrap>
-      <Metric
-        size="stat"
-        showLabel
-        label={translate('plugins.database.overview.size', 'Size')}
-        value={bytes ?? unknown}
-      />
-      {sessions ? (
-        <ConnectionsMetric sessions={sessions} />
-      ) : (
+    <ContentInset>
+      <Row gap="large" wrap>
         <Metric
           size="stat"
-        showLabel
-          label={translate(
-            'plugins.database.activity.connections',
-            'Connections',
-          )}
-          value={unknown}
+          showLabel
+          label={translate('plugins.database.overview.size', 'Size')}
+          value={bytes ?? unknown}
         />
-      )}
-      <Metric
-        size="stat"
-        showLabel
-        label={translate(
-          'plugins.database.overview.statements',
-          'Statement statistics',
+        {sessions ? (
+          <ConnectionsMetric sessions={sessions} />
+        ) : (
+          <Metric
+            size="stat"
+          showLabel
+            label={translate(
+              'plugins.database.activity.connections',
+              'Connections',
+            )}
+            value={unknown}
+          />
         )}
-        value={
-          statements === undefined
-            ? unknown
-            : statementsOn
-              ? translate('plugins.database.overview.on', 'On')
-              : translate('plugins.database.overview.off', 'Off')
-        }
-        {...(statementsCaption ? { caption: statementsCaption } : {})}
-      />
-    </Row>
+        <Metric
+          size="stat"
+          showLabel
+          label={translate(
+            'plugins.database.overview.statements',
+            'Statement statistics',
+          )}
+          value={
+            statements === undefined
+              ? unknown
+              : statementsOn
+                ? translate('plugins.database.overview.on', 'On')
+                : translate('plugins.database.overview.off', 'Off')
+          }
+          {...(statementsCaption ? { caption: statementsCaption } : {})}
+        />
+      </Row>
+    </ContentInset>
   );
 }

@@ -1435,7 +1435,9 @@ describe('Database Insights surfaces', () => {
       identity: { instanceId: `detail-actions-${shared}`, mountNonce: `detail-actions-${shared}` },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
-        presentationHost={findingActionPresentation}>{renderRail(context)}</PluginUiHostPresentationScope>,
+        presentationHost={{ ...findingActionPresentation, renderCodeBlock: ({ code }) => <pre>{code}</pre> }}>
+        {renderRail(context)}
+      </PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
       surfaceContext: createSurfaceContextFixture({
         mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
@@ -1452,6 +1454,13 @@ describe('Database Insights surfaces', () => {
       const names = (await details.getAllByRole('button')).map(button => button.name);
       if (shared) {
         expect(await details.queryByText(hint)).toBeTruthy();
+        const content = document.querySelector('[data-testid="statement-detail-content"]');
+        const sql = document.querySelector('pre');
+        expect(sql?.textContent).toBe(SLOW);
+        expect(content?.textContent).toContain(hint);
+        expect(content?.querySelector('[role="group"][aria-label^="Calls:"]')).toBeTruthy();
+        expect(content?.textContent).toContain('Open in Console');
+        expect(content?.contains(sql)).toBe(false);
         // One lead, then the brief, then the quiet actions, in that order.
         const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Create workflow from finding', 'Check for index suggestions'];
         expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
@@ -1459,6 +1468,8 @@ describe('Database Insights surfaces', () => {
         // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
         expect(await details.queryByText(hint)).toBeUndefined();
         expect(await details.queryByText('The database didn’t share this statement’s text.')).toBeTruthy();
+        expect(document.querySelector('[data-testid="statement-detail-content"]')?.textContent)
+          .toContain('The database didn’t share this statement’s text.');
         expect(names).not.toContain('Open in Console');
         expect(names).toContain('Ask for investigation');
       }

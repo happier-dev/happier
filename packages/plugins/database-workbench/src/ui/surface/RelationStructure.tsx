@@ -7,6 +7,7 @@ import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/session
 import {
   Action,
   CodeBlock,
+  ContentInset,
   EmptyState,
   ErrorState,
   Icon,
@@ -201,15 +202,19 @@ export function RelationStructure(
             language="sql"
             copyLabel={translate('plugins.database.structure.copyDefinition', 'Copy definition')}
           />
-          <Text
-            tone="secondary"
-            variant="meta"
-            value={translate(
-              'plugins.database.structure.viewNote',
-              'Rows come from this query. To change what it shows, change the view in a migration.',
-            )}
-          />
-          <ViewMigrationAction relation={props.relation} targetKey={structure.targetKey} />
+          <ContentInset>
+            <Stack gap="small">
+              <Text
+                tone="secondary"
+                variant="meta"
+                value={translate(
+                  'plugins.database.structure.viewNote',
+                  'Rows come from this query. To change what it shows, change the view in a migration.',
+                )}
+              />
+              <ViewMigrationAction relation={props.relation} targetKey={structure.targetKey} />
+            </Stack>
+          </ContentInset>
         </Stack>
       ) : null}
       {structure.viewDefinition ? null : (

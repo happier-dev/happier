@@ -21,7 +21,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { Button, ErrorState, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Button, ContentInset, ErrorState, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { CaptureQueries, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
@@ -171,7 +171,7 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
     return <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} />;
   }
   return <Stack gap="medium" grow>
-    {gap ? <Text tone="warning" value={gap} /> : null}
+    {gap ? <ContentInset><Text tone="warning" value={gap} /></ContentInset> : null}
     <CaptureQueries items={items} loading={!baseline} locale={locale} detail={detail} more={more} />
     {head.error ? <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} /> : null}
     {held && state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}
