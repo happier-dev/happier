@@ -9,6 +9,7 @@ vi.mock('@/app/plugins/availability/currentDeclaration', () => ({
 }));
 
 import { admitTeamCredentialActionDeclarationInTx } from './actionDeclarationAdmission';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 const railwayService = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
 
@@ -68,6 +69,33 @@ const source = {
     kind: 'connected_account' as const,
     target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } },
 };
+
+it('admits declared managed broker roles without lending Delete authority to Inspect', async () => {
+    const managedManifest = {
+        ...manifest,
+        contributes: {
+            ...manifest.contributes,
+            machineProvisioners: [{ actions: { inspect: 'targets-inspect-v1', destroy: 'targets-deploy-v1' },
+                reconciliation: { action: 'targets-observe-v1' } }],
+        },
+    } as unknown as ParsedPluginManifestV2;
+    mockDeclaration.current = { manifest: managedManifest };
+    const admit = (rootActionId: string, localId: string) => admitTeamCredentialActionDeclarationInTx({} as never, {
+        accountId: 'custodian',
+        machineId: 'broker-machine',
+        consumer: { kind: 'action_operation', operationId: 'managed-op', pluginVersion: manifest.version,
+            actionId: `${manifest.id}/actions/${localId}`,
+            purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'railway-manage' } },
+        rootActionId,
+        pluginVersion: manifest.version,
+        source,
+        preparedDeclaration: mockDeclaration.current as never,
+    });
+
+    await expect(admit(MANAGED_INSPECT_ACTION_ID_V1, 'targets-observe-v1')).resolves.toMatchObject({ ok: true });
+    await expect(admit(MANAGED_DELETE_ACTION_ID_V1, 'targets-deploy-v1')).resolves.toMatchObject({ ok: true });
+    await expect(admit(MANAGED_INSPECT_ACTION_ID_V1, 'targets-deploy-v1')).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+});
 
 describe('admitTeamCredentialActionDeclarationInTx for deployments.* reviewed children', () => {
     it('admits deployments.deploy and deployments.targets.link reviewed children declared in deploymentTargets', async () => {

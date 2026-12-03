@@ -1,4 +1,12 @@
-import { readManagedProvisionerCredentialRootRoleV1 } from '../../machines/managed/actionIdsV1.js';
+import {
+  MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
+  MANAGED_DELETE_ACTION_ID_V1,
+  MANAGED_INSPECT_ACTION_ID_V1,
+  MANAGED_POWER_SET_ACTION_ID_V1,
+  MANAGED_RESIZE_ACTION_ID_V1,
+  readManagedProvisionerCredentialRootRoleV1,
+  type ManagedMachineActionIdV1,
+} from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { HomeApplicationOriginV1Schema } from '../../auth/accountDirectory.js';
 import { isNormalizedPluginJsonSchema, isRecursivelyClosedPluginJsonSchemaV2 as isClosedSchema } from './jsonSchema.js';
@@ -1101,15 +1109,27 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
   });
 }
 
-/** Native provisioning admits only the selected plugin's declared provider roles. */
+const managedLifecycleCredentialRoles = new Map<string, readonly MachineProvisionerRoleV1[]>([
+  [MANAGED_INSPECT_ACTION_ID_V1, ['inspect', 'reconcile']],
+  [MANAGED_DELETE_ACTION_ID_V1, ['reconcile', 'inspect', 'destroy', 'cleanup']],
+  [MANAGED_POWER_SET_ACTION_ID_V1, ['inspect', 'reconcile', 'power', 'bootstrap', 'exec']],
+  [MANAGED_RESIZE_ACTION_ID_V1, ['inspect', 'resize', 'power', 'bootstrap', 'exec']],
+  ['machines.managed.rebuild', ['inspect', 'reconcile', 'rebuild', 'bootstrap', 'exec', 'putFile']],
+  [MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, ['reconcile', 'inspect', 'check', 'options', 'preparationInspect', 'acquire', 'bootstrap', 'exec', 'putFile']],
+] satisfies ReadonlyArray<readonly [ManagedMachineActionIdV1, readonly MachineProvisionerRoleV1[]]>);
+
+/** Match the declared Action and the roles its signed root may spend. */
 export function isManagedProvisionerOperationActionForRootV1(
   rootActionId: string,
   action: Readonly<{ pluginId: string; localId: string }>,
   manifest: Pick<import('../manifest/v2.js').ParsedPluginManifestV2, 'id' | 'contributes'>,
 ): boolean {
-  const role = readManagedProvisionerCredentialRootRoleV1(rootActionId);
-  if (!role || manifest.id !== action.pluginId) return false;
+  if (manifest.id !== action.pluginId) return false;
+  const originationRole = readManagedProvisionerCredentialRootRoleV1(rootActionId);
+  const lifecycleRoles = managedLifecycleCredentialRoles.get(rootActionId);
+  if (!originationRole && !lifecycleRoles) return false;
   return manifest.contributes.machineProvisioners?.some(descriptor =>
     readMachineProvisionerActionRolesV1(descriptor).some(binding =>
-      binding.action === action.localId && (role === 'all' || binding.role === role))) ?? false;
+      binding.action === action.localId && (originationRole === 'all' || binding.role === originationRole
+        || lifecycleRoles?.includes(binding.role)))) ?? false;
 }

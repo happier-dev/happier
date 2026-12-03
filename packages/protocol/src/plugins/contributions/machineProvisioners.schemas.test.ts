@@ -289,6 +289,35 @@ it('admits a preparation artifact path to complete launch choices and rejects un
     reference: { ...nativeOperation, value: { timeoutMs: 'invalid' } }, kind: 'nativeOperation' }).success).toBe(false);
 });
 
+it('limits managed lifecycle broker opens to the root action’s provisioner roles', () => {
+  const manifest = PluginManifestV2Schema.parse(nativeDurationManifest());
+  const descriptor = manifest.contributes.machineProvisioners![0]!;
+  const provider = { ...manifest, contributes: { ...manifest.contributes, machineProvisioners: [{
+    ...descriptor,
+    actions: { ...descriptor.actions, power: 'power', rebuild: 'rebuild', resize: 'resize', snapshot: 'snapshot', renew: 'renew' },
+    reconciliation: { action: 'reconcile', cleanup: 'cleanup', nativeOperationSchema: descriptor.resourceSchema },
+    bootstrapTransport: { kind: 'native' as const, exec: 'exec', putFile: 'put-file' },
+  }] } };
+  const admitted = (root: string, localId: string, pluginId = manifest.id) =>
+    provisioners.isManagedProvisionerOperationActionForRootV1(root, { pluginId, localId }, provider);
+  const allowed = (root: string) => provisioners.readMachineProvisionerActionRolesV1(provider.contributes.machineProvisioners[0]!)
+    .filter(({ action }) => admitted(root, action)).map(({ role }) => role).sort();
+
+  expect(allowed('machines.managed.inspect')).toEqual(['inspect', 'reconcile']);
+  expect(allowed('machines.managed.delete')).toEqual(['cleanup', 'destroy', 'inspect', 'reconcile']);
+  expect(allowed('machines.managed.power.set')).toEqual(['bootstrap', 'exec', 'inspect', 'power', 'reconcile']);
+  expect(allowed('machines.managed.resize')).toEqual(['bootstrap', 'exec', 'inspect', 'power', 'resize']);
+  expect(allowed('machines.managed.rebuild')).toEqual(['bootstrap', 'exec', 'inspect', 'putFile', 'rebuild', 'reconcile']);
+  expect(allowed('machines.managed.bootstrap.retry')).toEqual(['acquire', 'bootstrap', 'check', 'exec', 'inspect', 'options', 'putFile', 'reconcile']);
+  expect(allowed('machines.managed.cancel')).toEqual([]);
+  expect(allowed('machines.managed.prepare')).toEqual([]);
+  expect(allowed('machines.managed.snapshot')).toEqual([]);
+  expect(allowed('machines.provisioners.check')).toEqual(['check']);
+  expect(allowed('machines.provisioners.options')).toEqual(['options']);
+  expect(admitted('machines.managed.inspect', 'inspect', 'test.other-provider')).toBe(false);
+  expect(admitted('machines.managed.inspect', 'undeclared')).toBe(false);
+});
+
 it('resolves declared local launch variants independently of billing and native transport', () => {
   const descriptor = nativeDurationManifest().contributes.machineProvisioners[0]!;
   const local = provisioners.MachineProvisionerContributionV1Schema.parse({ ...descriptor,

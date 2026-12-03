@@ -57,6 +57,7 @@ import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machin
 import { reloadConfiguration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -292,7 +293,9 @@ describe('two-Account Team provisioner managed entry point', () => {
         '/v1/pricing': { pricing: { currency: 'EUR' } },
       };
       const hetznerResponse = Object.entries(hetznerCatalogPaths).find(([catalogPath]) => catalogPath === path)?.[1];
-      const supported = creatingCloudGuest || (origin === 'https://api.hetzner.cloud' ? method === 'GET' && hetznerResponse !== undefined
+      const hetznerRecovery = role === 'acquire' && brokerRealm && origin === 'https://api.hetzner.cloud' && method === 'GET'
+        && (path === '/v1/servers' || path === '/v1/primary_ips');
+      const supported = creatingCloudGuest || hetznerRecovery || (origin === 'https://api.hetzner.cloud' ? method === 'GET' && hetznerResponse !== undefined
         : origin === 'https://api.agent37.com'
         ? path === '/v1/instances' && (method === 'GET' || method === 'POST')
         : method === 'GET' && ['/api/v1/limits', '/api/v1/saved-snapshots', '/api/v1/sandboxes'].includes(path)
@@ -314,6 +317,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         expect(cloudInit.users[0].ssh_authorized_keys).toEqual([sshPublicKey(sshCredential.bootstrapPrivateKey)]);
         return Response.json(origin === 'https://api.hetzner.cloud' ? { server: { id: 42 } } : { droplet: { id: 42 } }, { status: 201 });
       }
+      if (hetznerRecovery) return Response.json(path === '/v1/servers' ? { servers: [], meta } : { primary_ips: [], meta });
       if (origin === 'https://api.hetzner.cloud') return Response.json(hetznerResponse);
       const creating = init?.method === 'POST';
       return Response.json(manifest.id === AGENT37.id ? creating ? { id: 'ab12cd34ef', status: 'running' } : { data: [] }
@@ -338,6 +342,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       let accountCompositions = 0;
       let brokerAdmissions = 0;
       let firstBrokerOpen: ProviderBrokerActionOpenRequestV3 | undefined;
+      let latestBrokerOpen: ProviderBrokerActionOpenRequestV3 | undefined;
       let brokerExecute: Parameters<typeof resolveAccountExecutionRuntime>[0]['executeTeamCredentialBrokerAction'];
       let brokerHost: ReturnType<typeof readHostSelection> | undefined;
       let publishBrokerIngress: (() => Promise<void>) | undefined;
@@ -368,6 +373,7 @@ describe('two-Account Team provisioner managed entry point', () => {
             localMachineId: shared.machine.id, runtime: source, resolveTrustRoots: () => trustRoots }),
           openBroker: (request, signal, requestHeaders) => {
             firstBrokerOpen ??= request;
+            latestBrokerOpen = request;
             return runWithServerHttpBaseUrl(
               serverUrl, () => requesterApi.openTeamCredentialProviderBroker(request, { signal, requestHeaders }));
           },
@@ -726,6 +732,77 @@ describe('two-Account Team provisioner managed entry point', () => {
         expect(ProviderBrokerActionOpenResponseV3Schema.parse(absent.json()))
           .toEqual({ ok: false, reasonCode: 'action_not_declared' });
         expect(brokerAdmissions).toBe(1);
+      }
+      if (manifest.id === HETZNER.id && role === 'acquire' && brokerRealm) {
+        const signedContext = async (actionId: typeof MANAGED_ACQUIRE_ACTION_ID_V1 | typeof MANAGED_INSPECT_ACTION_ID_V1 | typeof MANAGED_DELETE_ACTION_ID_V1,
+          actionInput: unknown): Promise<ActionExecutorContext> => {
+          const actionRequestId = crypto.randomUUID();
+          const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+            headers: { authorization: `Bearer ${credentials.token}` }, payload: { v: 1, machineId: controller.machineId,
+              envelope: { v: 1, requestId: actionRequestId, target: authorization.binding.target, input: actionInput } } });
+          expect(response.statusCode, response.body).toBe(200);
+          const grant = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+          Object.defineProperty(grant, 'requesterHttpProjection', { value: {
+            ...authorization.requesterHttpProjection!,
+            createRequestHeaders: async (request: Parameters<NonNullable<typeof grant.requesterHttpProjection>['createRequestHeaders']>[0]) =>
+              createExternalActionAuthorizedRequestHeaders({ authorization: grant, target: grant.binding.target,
+                installationId, privateKey: signing.secretKey, ...request }),
+          } satisfies NonNullable<typeof grant.requesterHttpProjection> });
+          return { ...context, actionRequestId, externalActionExecutionAuthorization: grant,
+            operationAcceptance: { operationId: actionRequestId, accept() {} } };
+        };
+        const interruptedAcquire = async () => {
+          const acquireContext = await signedContext(MANAGED_ACQUIRE_ACTION_ID_V1, acquireInput);
+          const requestId = acquireContext.actionRequestId!;
+          const client = createManagedMachineControllerClient(driverInput, { ...options, requestId, context: acquireContext }, MANAGED_ACQUIRE_ACTION_ID_V1);
+          const admitted = await client.post('/v1/machines/managed/controller/admit', {
+            input: acquireInput, requestId, continuationPresent: false,
+          }, ManagedAdmissionOutputV1Schema);
+          const { machine } = await client.submit(admitted.machine);
+          expect(machine).toMatchObject({ allocation: 'may-exist' });
+          // Reproduce the cut's retained canceled row before any vendor resource is created.
+          return db.managedMachine.update({ where: { id: machine.id }, data: {
+            creationState: 'canceled', desired: 'delete', desiredWhen: 'now',
+            cleanup: { disposition: 'pending', reason: 'delete_requested' },
+          } });
+        };
+        const inspectMachine = await interruptedAcquire();
+        const inspectInput = { homeId, managedId: inspectMachine.id };
+        const inspectContext = await signedContext(MANAGED_INSPECT_ACTION_ID_V1, inspectInput);
+        const runInspect = () => adapter({ actionId: MANAGED_INSPECT_ACTION_ID_V1, input: inspectInput,
+          context: inspectContext, signal: options.signal });
+        await expect(runInspect()).resolves.toMatchObject({ machine: { id: inspectMachine.id,
+          allocation: 'confirmed-absent', observation: { availability: 'absent' } } });
+        const inspectOpen = latestBrokerOpen;
+        if (!inspectOpen) throw new Error('Inspect did not open the broker');
+        expect(inspectOpen.consumer.actionId).toBe(`${manifest.id}/actions/reconcile`);
+
+        const deleteMachine = await interruptedAcquire();
+        const deleteInput = { homeId, managedId: deleteMachine.id, intent: 'delete' as const, when: 'now' as const,
+          expectedRevision: deleteMachine.intentRevision, reviewedDependencies: true as const };
+        const deleteContext = await signedContext(MANAGED_DELETE_ACTION_ID_V1, deleteInput);
+        await adapter({ actionId: MANAGED_DELETE_ACTION_ID_V1, input: deleteInput, context: deleteContext, signal: options.signal });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: deleteMachine.id } })).toMatchObject({
+          allocation: 'confirmed-absent', cleanup: null, resource: null, nativeOperationRef: null,
+        });
+
+        const openAsInspect = async (payload: ProviderBrokerActionOpenRequestV3) => {
+          const grant = inspectContext.externalActionExecutionAuthorization!;
+          const url = PROVIDER_BROKER_OPEN_HTTP_PATH_V1;
+          const headers = createExternalActionAuthorizedRequestHeaders({ authorization: grant, target: grant.binding.target,
+            installationId, privateKey: signing.secretKey, effectActionId: MANAGED_INSPECT_ACTION_ID_V1, method: 'POST', path: url, body: payload });
+          const response = await app.inject({ method: 'POST', url, headers, payload });
+          expect(response.statusCode, response.body).toBe(200);
+          return ProviderBrokerActionOpenResponseV3Schema.parse(response.json());
+        };
+        const beforeRefusal = provider.request.mock.calls.length;
+        expect(await openAsInspect({ ...inspectOpen, consumer: { ...inspectOpen.consumer, actionId: `${manifest.id}/actions/destroy`,
+          purpose: { ...inspectOpen.consumer.purpose, consumer: { pluginId: manifest.id, localId: 'destroy' } } } }))
+          .toEqual({ ok: false, reasonCode: 'action_not_declared' });
+        await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { memberGrants: { deleteMany: {} } } });
+        expect(await openAsInspect(inspectOpen)).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect(provider.request).toHaveBeenCalledTimes(beforeRefusal);
+        return;
       }
       await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { memberGrants: { deleteMany: {} } } });
       const effectsBeforeRevocation = provider.request.mock.calls.length;

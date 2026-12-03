@@ -5473,6 +5473,14 @@ Managed bootstrap requires a fresh minimum-version Settings read. The canonical 
 
 For SSH acquire with a broker-only Team credential, the managed controller sends the admitted guest host private key over the authenticated peer Action carrier. The custodian verifies the loaded provisioner acquire role and matches the private key to the public host pin in the signed Action input before exposing the existing guest host credential lease. The controller retains the SSH login private key. The custodian opens the vendor credential locally and uses it to send cloud-init to the provisioner.
 
+In 0.3 development source, Home admits broker Opens for retained managed
+lifecycles through the provisioner declaration. Check now can inspect a known
+resource or reconcile an acquisition whose native identity is unknown.
+Reviewed Delete can also destroy a resource or check an outstanding cleanup.
+The signed root binds the request to its controller and operation. Home checks
+the current Team grant and the declared Action, credential purpose, and source
+before opening the broker.
+
 Native tools requiring a fixed SSH-key path can use the same implicit credential through `withBootstrapCredentialFile({ relativePath }, callback)`. The protected, plugin-scoped file owner delivers the private key and derived `.pub` file under its existing generic file lock, awaits the callback's native reader, and removes only those files, preserving native claim and recovery state. A queued invocation reopens the retained credential after acquiring custody; cleanup retries use that same lock. Invocation completion joins unawaited callbacks, and only the existing validated paid-result completion path can preserve an acquisition result despite reported cleanup failure. This is temporary delivery, not another secret store. If a dead host's lock is reclaimed while an orphan native reader survives, its operation may fail; uncertainty proceeds through ordinary reconciliation/recovery rather than a new native-reader custody protocol.
 
 The same admitted credential-role contract covers retained inspect, reconcile
