@@ -150,6 +150,7 @@ export function buildUsageWidgetQueryPlan(
 }
 
 const INACTIVE_STANDALONE_PLAN = buildUsageWidgetQueryPlan(null, new Map());
+const EMPTY_WIDGET_ROWS: ReadonlyMap<string, BoundRegistration> = new Map();
 
 /** Mounted by a page that shows several Usage widgets: their distinct requests travel in one `usage.query`. */
 export function UsageWidgetBatchProvider(
@@ -231,8 +232,10 @@ export function UsageWidgetBatchProvider(
     || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
     && (placement.visible === null || placement.visible && !rows.has(id) && !refusals.has(id)));
   const plannedInventory = rows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
-  const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, rows, plannedInventory, collecting),
-    [scope, rows, plannedInventory, collecting]);
+  const planRows = collecting ? EMPTY_WIDGET_ROWS : rows;
+  const planInventory = collecting ? undefined : plannedInventory;
+  const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, planRows, planInventory, collecting),
+    [scope, planRows, planInventory, collecting]);
   const resource = useUsageWidgetResource({
     credentials: auth.credentials,
     enabled: props.enabled !== false && auth.credentials != null,
@@ -430,10 +433,10 @@ export function useUsageWidgetDemand(
   return React.useMemo(() => ({ id, registration, acquireExactHistory }), [id, registration, acquireExactHistory]);
 }
 
-function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
+const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
   const demand = useUsageWidgetDemand(props.input, props.id);
   return props.children(demand);
-}
+});
 
 export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {
   const batch = React.useContext(UsageWidgetBodyBatchContext);

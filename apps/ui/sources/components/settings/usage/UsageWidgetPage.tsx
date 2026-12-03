@@ -237,9 +237,10 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
     ? buildUsageWidgetPageInventoryQuery(admittedContext.queryOverrides, widgetProvidedContext(admittedContext))
     : undefined, [admittedContext]);
   const inventoryQuery = props.sessionId === undefined ? admittedQuery : undefined;
-  const queryWidgetIds = layout.state.status === 'ready' ? flattenWidgetLayoutWidgetsV1(layout.state.items)
+  const readyItems = layout.state.status === 'ready' ? layout.state.items : null;
+  const queryWidgetIds = React.useMemo(() => readyItems ? flattenWidgetLayoutWidgetsV1(readyItems)
     .filter(row => row.instance.definition.kind === 'builtin' && isUsageQueryWidget(row.instance.definition.id))
-    .map(row => row.instance.id) : undefined;
+    .map(row => row.instance.id) : undefined, [readyItems]);
   const inventoryOnly = queryWidgetIds?.length === 0;
   // The pending context still renders the admitted layout. Its cached batch must
   // not consume the new selection's caller before that context is admitted.
@@ -269,7 +270,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const instances = React.useMemo(() => rows.map(row => row.instance), [rows]);
   const [limitsSources, setLimitsSources] = React.useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
   const registerLimits = React.useCallback((instanceId: string, sources: readonly string[]) => {
-    setLimitsSources(current => new Map(current).set(instanceId, sources));
+    setLimitsSources(current => sameStrictJsonValue(current.get(instanceId) ?? null, sources) ? current : new Map(current).set(instanceId, sources));
     return () => setLimitsSources(current => {
       if (current.get(instanceId) !== sources) return current;
       const next = new Map(current);

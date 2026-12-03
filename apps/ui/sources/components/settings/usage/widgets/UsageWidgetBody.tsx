@@ -118,7 +118,7 @@ export type UsageWidgetBodyInput = Readonly<{
  * Mounted by the generic builtin dispatch for every Usage occurrence (Usage page, Home, Project,
  * Session Usage). Lifecycle states live here once; bodies render admitted facts only.
  */
-export function UsageWidgetBody(
+export const UsageWidgetBody = React.memo(function UsageWidgetBody(
   props: UsageWidgetBodyInput & Readonly<{ queryDemand?: UsageWidgetDemand }>,
 ): React.ReactElement {
   // Cold-load geometry is decided here once for every Usage body: until a body's reads settle it holds the
@@ -147,7 +147,7 @@ export function UsageWidgetBody(
     </UsageBodySettledReportContext.Provider>
     </UsageBodyReadingPlaceholderContext.Provider>
   </UsageChartInteractions>;
-}
+});
 
 type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
 
@@ -164,13 +164,13 @@ const UsageAdmittedQueryWidgetBody = React.memo(function UsageAdmittedQueryWidge
   return <UsageQueryWidgetPresentation {...props} model={model} query={registration?.query ?? null} acquireExactHistory={acquireExactHistory} />;
 });
 
-function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
+const UsageQueryWidgetPresentation = React.memo(function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
   const { model, query, acquireExactHistory } = props;
   return <UsageExactHistoryDemandContext.Provider value={acquireExactHistory}>
     <UsageQueryWidgetActions {...props} query={model.slice?.shownQuery ?? query} slice={model.slice} />
     <UsageQueryWidgetContent {...props} model={model} query={query} />
   </UsageExactHistoryDemandContext.Provider>;
-}
+});
 
 const NO_EXACT_HISTORY = () => () => {};
 
@@ -191,16 +191,16 @@ function UsageSuppliedWidgetBody(
 }
 
 /** Command credential resolution updates the frame's actions, independently of its facts. */
-function UsageQueryWidgetActions(props: UsageWidgetBodyInput & Readonly<{
+const UsageQueryWidgetActions = React.memo(function UsageQueryWidgetActions(props: UsageWidgetBodyInput & Readonly<{
   query: UsageQuery | null;
   slice: UsageWidgetBodyModel['slice'];
 }>) {
   const pricesAction = useUsageModelPricesAction(props.id === 'usage_cost_facts' || props.id === 'usage_unpriced' ? props.slice : null, props.serverId, props.testID);
   useUsageQueryActions(props.id, props.query, pricesAction);
   return null;
-}
+});
 
-function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
+const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
   id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
   model: UsageWidgetBodyModel;
   query: UsageQuery | null;
@@ -290,7 +290,7 @@ function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
       <UsageAgentColorProvider value={agentColor}>{factBody}</UsageAgentColorProvider>
     </View>
   );
-}
+});
 
 /** The widget's own presentation inputs, read once from the binder's resolved input. */
 function readUsagePresentationInputs(input: Readonly<Record<string, JsonValue>>): UsageWidgetPresentationInputs {

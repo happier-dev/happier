@@ -313,3 +313,62 @@ it('updates filter inventory without rendering an unchanged visible widget', asy
     expect(costChoiceRenders - beforeCostModeChange, 'a newly available cost mode reaches its choice consumer').toBeGreaterThan(0);
   } finally { inventoryRead.resolve(Response.json(accounting)); heldRead.resolve(Response.json(accounting)); await screen.unmount(); }
 });
+
+it('keeps batch chrome consumers quiet while mounting widgets collect and keeps memoized bodies quiet on parent rerenders', async () => {
+  const widgetIds = ['w-1', 'w-2', 'w-3', 'w-4', 'w-5', 'w-6'] as const;
+  const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ period: { relative: '30days' } }));
+  const inventoryQuery = normalizeUsageQuery({ period: { relative: '30days' } });
+  const input = { period: { relative: '30days' }, agents: [], machines: [], projects: [], sources: [], session: null, costBasis: 'auto', metric: 'tokens', breakdown: [] } as const;
+  let chromeRenders = 0;
+  let bodyModelExecutions = 0;
+  const readModel = usageWidgetBatch.useUsageWidgetModel;
+  vi.spyOn(usageWidgetBatch, 'useUsageWidgetModel').mockImplementation((widgetInput, widgetId) => {
+    bodyModelExecutions++;
+    return readModel(widgetInput, widgetId);
+  });
+  const ChromeProbe = React.memo(function ChromeProbe() {
+    chromeRenders++;
+    useUsageWidgetBatchCostBasis();
+    return null;
+  });
+  function MountWidget({ id }: Readonly<{ id: string }>) {
+    const demand = React.useContext(WidgetFrameDemandContext);
+    React.useLayoutEffect(() => demand?.place(id, 'usage_daily', true), [demand, id]);
+    return (
+      <WidgetFrameInstanceIdContext.Provider value={id}>
+        <UsageWidgetBody id="usage_daily" input={input} serverId="srv-1" testID={`usage.${id}`} />
+      </WidgetFrameInstanceIdContext.Provider>
+    );
+  }
+  function Harness({ mountedCount, parentTick }: Readonly<{ mountedCount: number; parentTick: number }>) {
+    return (
+      <InjectedAuthProvider credentials={null}>
+        <UsageWidgetBatchProvider enabled clauses={clauses} inventoryQuery={inventoryQuery} queryWidgetIds={widgetIds}>
+          <ChromeProbe />
+          {widgetIds.slice(0, mountedCount).map(id => <MountWidget key={id} id={id} />)}
+        </UsageWidgetBatchProvider>
+        {parentTick > 0 ? null : null}
+      </InjectedAuthProvider>
+    );
+  }
+  const screen = await renderScreen(<Harness mountedCount={0} parentTick={0} />);
+  try {
+    expect(chromeRenders).toBe(1);
+    // Mounting widgets 1..5 while collecting === true must not churn UsageWidgetBatchContext
+    // and re-render chrome consumers on every widget registration.
+    for (let count = 1; count <= 5; count++) {
+      await act(async () => { await screen.update(<Harness mountedCount={count} parentTick={0} />); });
+    }
+    expect(chromeRenders, 'chrome consumer renders 0 extra times while cohort is still collecting').toBe(1);
+    // Complete the cohort (widget 6 mounts -> collecting flips false).
+    await act(async () => { await screen.update(<Harness mountedCount={6} parentTick={0} />); });
+    const rendersAfterCohort = chromeRenders;
+    const bodyExecutionsBeforeParentTick = bodyModelExecutions;
+    // An unrelated parent re-render must not re-run memoized UsageWidgetBody instances.
+    await act(async () => { await screen.update(<Harness mountedCount={6} parentTick={1} />); });
+    expect(chromeRenders).toBe(rendersAfterCohort);
+    expect(bodyModelExecutions - bodyExecutionsBeforeParentTick, 'unchanged UsageWidgetBody skips rerender on parent update').toBe(0);
+  } finally {
+    await screen.unmount();
+  }
+});

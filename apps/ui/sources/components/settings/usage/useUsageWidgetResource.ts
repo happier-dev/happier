@@ -270,10 +270,14 @@ function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource
     // the already shown accounting. Before the first progress snapshot, retain
     // the entry's activity so an actual refresh is still visible immediately.
     // A quota-only body has no A response that can end its refresh indicator.
-    return { selection, model: { requestedQuery: current ? identity : null,
-        shownQuery: slice ? identity : retained?.identity ?? null, slice: shownSlice,
-        pending: snapshot.pending,
-        error: current ? error : null, freshness: snapshot.freshness,
-        updatingPreviousPeriod: !slice && retained !== null && periodContinuity.changed,
-        refreshing: shownSlice !== null && snapshot.readActivity, refresh } };
+    const requestedQuery = current ? identity : null;
+    const shownQuery = slice ? identity : retained?.identity ?? null;
+    const modelError = current ? error : null;
+    const updatingPreviousPeriod = !slice && retained !== null && periodContinuity.changed;
+    const refreshing = shownSlice !== null && snapshot.readActivity;
+    const model = React.useMemo<UsageWidgetBodyModel>(() => ({
+        requestedQuery, shownQuery, slice: shownSlice, pending: snapshot.pending,
+        error: modelError, freshness: snapshot.freshness, updatingPreviousPeriod, refreshing, refresh,
+    }), [requestedQuery, shownQuery, shownSlice, snapshot.pending, modelError, snapshot.freshness, updatingPreviousPeriod, refreshing, refresh]);
+    return { selection, model };
 }
