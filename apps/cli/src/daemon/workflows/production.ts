@@ -1619,25 +1619,43 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && !Array.isArray(page.progressEnvelopesByInvocationId)
         ? page.progressEnvelopesByInvocationId as Record<string, unknown>
         : undefined;
-      const pageById = new Map<string, WorkflowRunInvocationIndexV1>(indices.map(index => [index.id, index]));
-      const hydrate = async (index: WorkflowRunInvocationIndexV1, visiting = new Set<string>()): Promise<void> => {
+      const staleIndices = indices.filter(index => {
         const cached = this.recordsById.get(index.id);
-        if (cached && cached.contentRevision === index.contentRevision && cached.lifecycle === index.lifecycle) return;
-        if (visiting.has(index.id)) return;
-        visiting.add(index.id);
-        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)) {
-          const parentInPage = pageById.get(index.parentRecordId);
-          if (parentInPage) await hydrate(parentInPage, visiting);
-        }
+        return !(cached && cached.contentRevision === index.contentRevision && cached.lifecycle === index.lifecycle);
+      });
+      const inlineById = new Map<string, { index: WorkflowRunInvocationIndexV1; contentEnvelope: string }>();
+      const missingIds = new Set<string>();
+      for (const index of staleIndices) {
         const contentEnvelope = index.parentRecordId !== null ? envelopes?.[index.id] : undefined;
         if (typeof contentEnvelope === 'string') {
-          await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+          inlineById.set(index.id, { index, contentEnvelope });
         } else {
-          await this.loadInvocation(index.id);
+          missingIds.add(index.id);
         }
+      }
+      for (const { index } of inlineById.values()) {
+        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId) && !inlineById.has(index.parentRecordId)) {
+          missingIds.add(index.parentRecordId);
+        }
+      }
+      if (missingIds.size > 0) {
+        await this.loadInvocationsBatch([...missingIds]);
+      }
+      const visiting = new Set<string>();
+      const hydrateInline = async (id: string): Promise<void> => {
+        const entry = inlineById.get(id);
+        if (!entry || visiting.has(id)) return;
+        visiting.add(id);
+        const { index, contentEnvelope } = entry;
+        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId) && inlineById.has(index.parentRecordId)) {
+          await hydrateInline(index.parentRecordId);
+        }
+        await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
       };
+      for (const index of staleIndices) {
+        if (inlineById.has(index.id)) await hydrateInline(index.id);
+      }
       for (const index of indices) {
-        await hydrate(index);
         const record = this.recordsById.get(index.id);
         if (record) selected.push(record);
       }
@@ -1772,7 +1790,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   };
 
   private async loadInvocationsBatch(ids: readonly string[], strictMissing = false): Promise<void> {
-    const pending = new Set(ids);
+    const pending = new Set(ids.filter(id => !this.recordsById.has(id) || strictMissing));
+    const fetchedById = new Map<string, { index: WorkflowRunInvocationIndexV1; contentEnvelope: string; parentRevision: unknown }>();
+    const missingExact: string[] = [];
     if (pending.size > 1) {
       const request = { operation: 'invocations.list', runId: this.params.runId,
         invocationIds: [...pending], progressEnvelopes: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } as const;
@@ -1790,18 +1810,43 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           const contentEnvelope = envelopes[index.id];
           if (typeof contentEnvelope === 'string') {
             pending.delete(index.id);
-            await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+            fetchedById.set(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
           } else if (strictMissing) {
             pending.delete(index.id);
-            await this.loadInvocation(index.id);
+            missingExact.push(index.id);
           }
         }
         cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
         if (strictMissing && !cursor && pending.size > 0) throw new Error('workflow_invocation_intent_missing');
       } while (cursor);
     }
-    if (pending.size > 0) {
-      await Promise.all([...pending].map(id => this.loadInvocation(id)));
+    // Batch any uncached parent records before hydrating fetched rows so loadInvocation never falls back to serial parent gets.
+    const missingParents = new Set<string>();
+    for (const { index } of fetchedById.values()) {
+      if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)
+        && !fetchedById.has(index.parentRecordId) && !pending.has(index.parentRecordId)) {
+        missingParents.add(index.parentRecordId);
+      }
+    }
+    if (missingParents.size > 0) {
+      await this.loadInvocationsBatch([...missingParents], false);
+    }
+    if (pending.size > 0 || missingExact.length > 0) {
+      const exactIds = [...pending, ...missingExact];
+      await Promise.all(exactIds.map(id => this.loadInvocation(id)));
+    }
+    const visiting = new Set<string>();
+    const hydrateFetched = async (id: string): Promise<void> => {
+      const entry = fetchedById.get(id);
+      if (!entry || visiting.has(id)) return;
+      visiting.add(id);
+      if (entry.index.parentRecordId && !this.recordsById.has(entry.index.parentRecordId) && fetchedById.has(entry.index.parentRecordId)) {
+        await hydrateFetched(entry.index.parentRecordId);
+      }
+      await this.loadInvocation(entry.index.id, entry);
+    };
+    for (const id of fetchedById.keys()) {
+      await hydrateFetched(id);
     }
   }
 

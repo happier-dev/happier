@@ -98,4 +98,53 @@ describe('repository Workflow save', () => {
     await expect(open('author', person).update(unchanged))
       .rejects.toMatchObject({ code: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
   });
+
+  it('reads repository workflow files concurrently during list while preserving order and per-file refusal', async () => {
+    const { rootPath } = await fixture();
+    const names = Array.from({ length: 12 }, (_, idx) => `wf-${String(idx).padStart(2, '0')}.yaml`);
+    await Promise.all(names.map((name, idx) => writeFile(
+      join(rootPath, '.happier/workflows', name),
+      idx === 4 ? 'not: [valid: yaml' : document(`Workflow ${idx}`),
+    )));
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const repo = createRepositoryWorkflowDefinitions({
+      rootPath,
+      project,
+      trust: createProjectSetupTrustClient({ credentials: { token: 'author', encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
+      context: person,
+      executeFilesystem: async ({ actionId, input }) => {
+        if (actionId === 'daemon.filesystem.listDirectory') {
+          return {
+            success: true,
+            entries: names.map(name => ({ name, type: 'file' as const })),
+            truncated: false,
+          };
+        }
+        if (actionId === 'daemon.filesystem.readFile') {
+          const targetPath = (input as { path: string }).path;
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            if (targetPath.endsWith('wf-07.yaml')) {
+              return { success: false, error: 'Permission denied', errorCode: 'EACCES' };
+            }
+            const content = await readFile(join(rootPath, targetPath));
+            return { success: true, content: content.toString('base64') };
+          } finally {
+            inFlight -= 1;
+          }
+        }
+        throw new Error(`Unexpected actionId: ${actionId}`);
+      },
+    });
+
+    const listed = await repo.list();
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(listed.entries.map(e => e.path)).toEqual(names.map(name => `.happier/workflows/${name}`));
+    expect(listed.entries[4]?.status).toBe('invalid');
+    expect(listed.entries[7]).toMatchObject({ status: 'unavailable', errorCode: 'EACCES' });
+    expect(listed.entries[0]?.status).toBe('available');
+  });
 });

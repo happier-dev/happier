@@ -95,17 +95,37 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         return path.success ? [path.data] : [];
       });
       if (!paths.length) return { entries: [], truncated: listed.truncated === true };
-      const trust = await readTrust();
-      const entries: WorkflowRepositoryDefinitionSummaryV1[] = [];
-      for (const path of paths) {
-        const workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path });
-        try {
-          const file = await read(workflow);
-          entries.push(file.failure ? { workflow, path, status: 'invalid', failure: file.failure }
-            : { workflow, path, status: 'available', digest: file.digest, consent: readConsent(trust.digestsByPath, path, file.digest) });
-        } catch (error) {
+      const trustPromise = readTrust();
+      const entries = new Array<WorkflowRepositoryDefinitionSummaryV1>(paths.length);
+      const concurrency = Math.min(8, paths.length);
+      let nextIndex = 0;
+      const runWorker = async () => {
+        for (;;) {
           context.signal?.throwIfAborted();
-          entries.push({ workflow, path, status: 'unavailable', errorCode: readActionErrorCodeV1(error) ?? 'source_unavailable' });
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= paths.length) return;
+          const path = paths[index]!;
+          const workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path });
+          try {
+            const file = await read(workflow);
+            entries[index] = file.failure
+              ? { workflow, path, status: 'invalid', failure: file.failure }
+              : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required' };
+          } catch (error) {
+            context.signal?.throwIfAborted();
+            entries[index] = { workflow, path, status: 'unavailable', errorCode: readActionErrorCodeV1(error) ?? 'source_unavailable' };
+          }
+        }
+      };
+      const [trust] = await Promise.all([
+        trustPromise,
+        ...Array.from({ length: concurrency }, () => runWorker()),
+      ]);
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (entry.status === 'available') {
+          entries[i] = { ...entry, consent: readConsent(trust.digestsByPath, entry.path, entry.digest) };
         }
       }
       return { entries, truncated: listed.truncated === true };
