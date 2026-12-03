@@ -701,6 +701,13 @@ it('keeps the Home managed-machine read across a switch between two Runs on that
     const runA = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', origin: { kind: 'direct' } });
     const runB = createWorkflowRunSummaryFixture({ id: '22222222-2222-4222-8222-222222222222', state: 'succeeded', origin: { kind: 'direct' } });
     const screen = await renderRunScreen({ run: runA, invocations: [] });
+    const store = getStorage();
+    const machine = store.getState().machines[runA.machineId]!;
+    await act(async () => store.getState().applyMachines(
+        [{ ...machine, managedMachineRef: { homeId: servedHomeId, managedId: 'managed-1' } }],
+        false,
+        { sourceServerId: servedHomeId, sourceAccountId: 'account-a' },
+    ));
     await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
     const managedReads = () => homeRequestPaths.filter(path => path.startsWith('/v1/machines/managed')).length;
     await vi.waitFor(() => expect(managedReads()).toBeGreaterThan(0));
@@ -715,6 +722,17 @@ it('keeps the Home managed-machine read across a switch between two Runs on that
     }
     // The inventory belongs to the Home, not the Run: a Run switch is not new demand for it.
     expect(managedReads()).toBe(opened);
+});
+
+it('skips managed-machine inventory reads when the Run Machine is confirmed unmanaged (managedMachineRef: null)', async () => {
+    homeRequestPaths.length = 0;
+    const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', origin: { kind: 'direct' } });
+    const screen = await renderRunScreen({ run, invocations: [] });
+    await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
+    await act(async () => {});
+    const managedReads = homeRequestPaths.filter(path => path.startsWith('/v1/machines/managed'));
+    expect(managedReads).toEqual([]);
+    await screen.unmount();
 });
 
 it('renders an executing Run once for a native Start and stays quiet on unchanged heartbeats', async () => {
