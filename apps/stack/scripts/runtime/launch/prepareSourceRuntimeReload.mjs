@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
@@ -29,6 +29,19 @@ import { resolveRevisionDependencyRoot } from '../../build/source_revision_insta
 import { recordSourceSelectionRollback } from '../shared/source_selection_rollback.mjs';
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
+import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
+
+/** A placed reload worker receives the non-secret server projection; the placed
+ * start retained the database connection in this host's Stack env file. Only that
+ * connection fills in, so the file's ports and URLs never reach the replacement. */
+export async function withHostStackDatabaseConnection({ stackBaseDir, env }) {
+  if (String(env.DATABASE_URL ?? '').trim() || !stackBaseDir) return env;
+  let retained;
+  try { retained = parseEnvToObject(await readFile(join(stackBaseDir, 'env'), 'utf8')); }
+  catch (error) { if (error?.code === 'ENOENT') return env; throw error; }
+  const databaseUrl = String(retained.DATABASE_URL ?? '').trim();
+  return databaseUrl ? { ...env, DATABASE_URL: databaseUrl } : env;
+}
 
 /** Normalize once at the reload boundary, before dispatch to execution hosts. */
 export function resolveSourceRuntimeReloadArguments({ args }) {
@@ -332,7 +345,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
     decide(false);
   });
   try {
-    await prepareSourceRuntimeReload({ ...request, env: process.env, onHost: true, activation, requestBaseArchive,
+    const env = await withHostStackDatabaseConnection({ stackBaseDir: request.stackBaseDir, env: process.env });
+    await prepareSourceRuntimeReload({ ...request, env, onHost: true, activation, requestBaseArchive,
       onPhase: emitSourcePreparationPhase,
       onPrepared: ({ sourceTimes, sourceCaptures }) => {
         emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures);
