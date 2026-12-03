@@ -3,11 +3,12 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedListInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
 import { useManagedWorkerWake } from '@/components/projects/workers/useManagedWorkerWake';
@@ -23,6 +24,46 @@ afterEach(async () => {
 });
 
 describe('managed inventory reuse and narrowed worker wake (F11)', () => {
+    it.each([false, true])('opens enrolled detail after the fleet unmounts (fleet changed: %s)', async fleetChanged => {
+        const homeId = 'srv_enrolled_fleet_reuse';
+        const managed = ManagedMachineV1Schema.parse({
+            id: 'managed-one', homeId, custodianAccountId: 'owner', enrolledMachineId: 'enrolled-one',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const listPath = '/v1/machines/managed/actions/list';
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://enrolled-fleet-reuse.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => {
+                if (request.path !== listPath) return undefined;
+                const input = ManagedListInputV1Schema.parse(request.body);
+                return Response.json({ machines: fleetChanged && input.enrolledMachineId ? [] : [managed] });
+            },
+        });
+        const serverId = homes.homes.a!.id;
+        try {
+            const fleet = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+            try {
+                await waitForHomeGovernance(() => expect(fleet.getCurrent().entries[serverId]?.status).toBe('ready'));
+            } finally { await fleet.unmount(); }
+            if (fleetChanged) await act(async () => publishHomeAccountChange(serverId, [managed.id], {
+                changeKinds: ['account'], managedMachineChangedIds: [managed.id], managedMachineInventoryAffect: true,
+            }));
+            const detail = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, false, managed.enrolledMachineId));
+            try {
+                await waitForHomeGovernance(() => expect(detail.getCurrent().entries[serverId]?.status).toBe('ready'));
+                await flushHookEffects();
+                expect(detail.getCurrent().machinesByServerId[serverId]?.map(row => row.id)).toEqual(fleetChanged ? [] : [managed.id]);
+                expect(homes.requests.filter(request => request.path === listPath).map(request => request.body)).toEqual([
+                    { homeId, archived: 'all' },
+                    ...(fleetChanged ? [{ homeId, enrolledMachineId: managed.enrolledMachineId }] : []),
+                ]);
+            } finally { await detail.unmount(); }
+        } finally { await homes.dispose(); }
+    });
+
     it('reuses held full inventory for single-managedId lookups with zero machines.managed.get calls (F11)', async () => {
         const homeId = 'srv_managed_id_reuse';
         const first = ManagedMachineV1Schema.parse({

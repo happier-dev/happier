@@ -402,49 +402,39 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
         if (!managedId) for (const observer of demand.observers) observer();
     };
     if (!reader?.isCurrent()) {
-        const cached = lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(key) : undefined;
+        const receipts = lifetime?.isCurrent() ? demand.retained.get(lifetime) : undefined;
+        const cached = receipts?.get(key);
         let retained = cached ?? (current?.accountId === accountId && current.homeId === homeId && current.managedId === managedId
             && current.enrolledMachineId === enrolledMachineId && (current.includeArchived ?? false) === includeArchived
             && sameController(current.sandboxController, sandboxController)
             ? { entry: current, observedChange: undefined } : undefined);
-        if (enrolledMachineId && !retained) {
-            const inventory = inventories.get(inventoryKey(serverId, accountId, homeId, undefined, true));
-            const receipt = inventory?.isCurrent() ? inventory.get() : undefined;
-            const machine = receipt?.status === 'ready' ? inventory?.getEnrolledMachine(enrolledMachineId) : undefined;
-            if (machine && receipt) {
-                // Reuse admission without retaining broad list demand. Future invalidation
-                // is handled by this reader's exact enrolled-Machine query.
-                retained = { entry: { ...receipt, managedId, enrolledMachineId, includeArchived, machines: [machine] },
-                    observedChange: inventory?.getObservedChange() };
-            }
-        }
-        if (sandboxController && (retained?.entry.status !== 'ready' || retained.observedChange !== readHomeChange())) {
+        const homeChange = readHomeChange();
+        const needsSandboxCoverage = sandboxController && (retained?.entry.status !== 'ready' || retained.observedChange !== homeChange);
+        if (needsSandboxCoverage || (!retained && (enrolledMachineId || managedId))) {
             const fullKey = inventoryKey(serverId, accountId, homeId, undefined, true);
             const fullReader = inventories.get(fullKey);
-            const full = fullReader?.isCurrent() ? { entry: fullReader.get(), observedChange: fullReader.getObservedChange() }
-                : lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(fullKey) : undefined;
-            if (full?.entry.status === 'ready' && full.observedChange === readHomeChange()) {
-                retained = { observedChange: full.observedChange, entry: { ...full.entry, sandboxController, includeArchived,
-                    machines: full.entry.machines.filter(machine => isCurrentManagedSandboxOnControllerV1(machine, sandboxController)) } };
-            }
-        }
-        if (managedId && !retained) {
-            const fullKey = inventoryKey(serverId, accountId, homeId, undefined, true);
-            const fullReader = inventories.get(fullKey);
-            const full = fullReader?.isCurrent() ? { entry: fullReader.get(), observedChange: fullReader.getObservedChange() }
-                : lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(fullKey) : undefined;
-            const machine = full?.entry.status === 'ready' && full.observedChange === readHomeChange()
-                ? full.entry.machines.find(candidate => candidate.id === managedId) : undefined;
-            if (machine && full) {
-                // Reuse held full inventory for single-managedId lookups under the same Account scope.
-                retained = {
-                    entry: { ...full.entry, managedId, enrolledMachineId, includeArchived, machines: [machine] },
-                    observedChange: full.observedChange,
-                };
+            const live = fullReader?.isCurrent() ? fullReader : undefined;
+            const full = live ? { entry: live.get(), observedChange: live.getObservedChange() } : receipts?.get(fullKey);
+            if (full?.entry.status === 'ready' && full.observedChange === homeChange) {
+                let machines: readonly ManagedMachineV1[] | undefined;
+                if (sandboxController) {
+                    machines = full.entry.machines.filter(machine => isCurrentManagedSandboxOnControllerV1(machine, sandboxController));
+                } else {
+                    let machine: ManagedMachineV1 | undefined;
+                    if (enrolledMachineId) {
+                        machine = live ? live.getEnrolledMachine(enrolledMachineId) : full.entry.machines.findLast(candidate =>
+                            candidate.enrolledMachineId === enrolledMachineId && candidate.archivedAt === undefined);
+                    } else if (managedId) {
+                        machine = full.entry.machines.find(candidate => candidate.id === managedId);
+                    }
+                    if (machine) machines = [machine];
+                }
+                // A positive exact match borrows admission without keeping the fleet reader mounted.
+                if (machines) retained = { ...full, entry: { ...full.entry, managedId, enrolledMachineId, sandboxController, includeArchived, machines } };
             }
         }
         // Reuse a settled observation only when it includes the latest Home change.
-        const admitted = retained?.entry.status === 'ready' && retained.observedChange === readHomeChange();
+        const admitted = retained?.entry.status === 'ready' && retained.observedChange === homeChange;
         reader = createInventoryReader(serverId, accountId, homeId, managedId, includeArchived, executeAction,
             () => { if (inventories.get(key) === reader) {
                 inventories.delete(key);

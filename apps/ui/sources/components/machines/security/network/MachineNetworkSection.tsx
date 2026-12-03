@@ -38,10 +38,7 @@ import { joinList } from '@/utils/text/joinList';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeActionExecutionPrerequisite, describeMachineNativeFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
-import {
-  useMachineNetwork,
-  type MachineNetworkModel,
-} from './useMachineNetwork';
+import type { MachineNetworkModel } from './useMachineNetwork';
 import {
   useMachineNetworkReview,
   type MachineNetworkReview,
@@ -50,7 +47,6 @@ import {
 import { resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
 import type { MachineNetworkExposureFacts, MachineNetworkPortFact } from './networkExposureFacts';
 import { buildNetworkConsoleConfirmationChange, projectMachineNetworkAccessFacts } from './networkAccessFacts';
-import { useMachineNetworkProviderTitle } from './useMachineNetworkProviderTitle';
 import { MachineFirewallRecovery } from './MachineFirewallRecovery';
 
 type ReviewControls = Readonly<{
@@ -76,10 +72,8 @@ type MachineNetworkSectionProps = Readonly<{
   needsManage: boolean;
   /** The owner's public name when the share carries one: who to ask for Manage. */
   ownerName?: string | null;
-  /** Optional hoisted Network model from a parent page (avoids mounting two observation trees). */
-  network?: MachineNetworkModel;
-  /** Optional hoisted provider-title resolver paired with `network`. */
-  providerTitle?: MachineNetworkProviderTitle;
+  network: MachineNetworkModel;
+  providerTitle: MachineNetworkProviderTitle;
   onOpenSecurity: () => void;
 }>;
 
@@ -89,47 +83,6 @@ type MachineNetworkSectionProps = Readonly<{
  * one reviewed `machines.reachability.configure`.
  */
 export function MachineNetworkSection(props: MachineNetworkSectionProps) {
-  if (props.network && props.providerTitle) {
-    return (
-      <MachineNetworkSectionBody
-        {...props}
-        network={props.network}
-        providerTitle={props.providerTitle}
-      />
-    );
-  }
-  return <MachineNetworkSectionOwned {...props} />;
-}
-
-function MachineNetworkSectionOwned(props: MachineNetworkSectionProps) {
-  const network = useMachineNetwork({
-    serverId: props.serverId,
-    machineId: props.machineId,
-    enabled: true,
-    reachable: props.online,
-    needsManage: props.needsManage,
-  });
-  const providerTitle = useMachineNetworkProviderTitle({
-    serverId: props.serverId,
-    machineId: props.machineId,
-    enabled: true,
-    facts: network.facts,
-  });
-  return (
-    <MachineNetworkSectionBody
-      {...props}
-      network={props.network ?? network}
-      providerTitle={props.providerTitle ?? providerTitle}
-    />
-  );
-}
-
-function MachineNetworkSectionBody(
-  props: Omit<MachineNetworkSectionProps, 'network' | 'providerTitle'> & Readonly<{
-    network: MachineNetworkModel;
-    providerTitle: MachineNetworkProviderTitle;
-  }>,
-) {
   const router = useRouter();
   const { network, providerTitle } = props;
   const controller = useMachineNetworkReview({
