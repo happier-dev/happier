@@ -1399,14 +1399,14 @@ describe('Database Insights surfaces', () => {
       expect(openSurface.mock.lastCall?.[0]).not.toHaveProperty('subPath');
 
       // The old answer is useful while Refresh is pending. A settled setup answer replaces it.
-      const dropped = Promise.withResolvers<void>();
-      pendingRead = dropped.promise;
+      let finishRead!: () => void;
+      pendingRead = new Promise<void>(resolve => { finishRead = resolve; });
       observation = extensionMissing;
       const commitsBeforeDropRefresh = commits.mock.calls.length;
       await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
       expect(await rail.getByText(SLOW)).toBeTruthy();
       expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh);
-      await act(async () => dropped.resolve());
+      await act(async () => finishRead());
       await settle();
       expect(await rail.getByText('See which statements cost the most')).toBeTruthy();
       expect(await rail.queryByText(SLOW)).toBeUndefined();
