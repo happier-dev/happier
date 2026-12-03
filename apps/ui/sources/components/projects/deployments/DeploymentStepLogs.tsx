@@ -542,7 +542,7 @@ function StepLogBody(
                 })
           }
           diagnosticCode={projection.reason}
-          action={retry}
+          action={projection.reason === 'unsupported' ? undefined : retry}
         />
       </View>
     );

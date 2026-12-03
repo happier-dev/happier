@@ -123,6 +123,67 @@ it('shows a failed first deploy from opened History without demanding its exact 
   }
 });
 
+it('opens the serving deployment log inside the wizard and leaves the Environment link separate', async () => {
+  const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');
+  const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://first-deploy-success.test', accountId: 'alice',
+    serverIdentityId: `srv_${'j'.repeat(32)}`, currentAccount: true });
+  const fixture = createDeploymentReceiptDetailV1();
+  const deployment = { ...fixture.deployment, state: 'succeeded' as const };
+  const base = createDeploymentEnvironmentDetailV1();
+  const targetLinks = base.targetLinks.map(({ targetLink, content }) =>
+    ({ targetLink: { ...targetLink, activeDeploymentId: deployment.id }, content }));
+  const environment = { ...base, targetLinks,
+    environment: { ...base.environment, serverId, runtimeTargetLinkId: deployment.targetLinkId } };
+  if (!hasDeploymentReceiptContentV1(deployment)) throw new Error('Expected the fixture receipt Artifact');
+  const content = { ...fixture.content, steps: [], ownServer: {
+    approvedInputBasis: {
+      v: 1 as const, environmentId: deployment.environmentId, environmentRevision: 1,
+      targetLinkId: deployment.targetLinkId, targetLinkRevision: 1,
+      sourceIntent: { kind: 'repository' as const, projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40),
+        compose: { path: 'compose.yaml', profiles: [], services: ['app'] } },
+      manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+      services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }],
+      bindings: [], images: [],
+    },
+    stageLogs: [{ machineId: 'machine-a', installationId: 'installation-a', relativePath: '.happier/deploy.log' as const }],
+  } };
+  const history = projectDeploymentReceiptHistoryPageV1({ items: [deployment], nextCursor: null }, [{
+    artifactId: deployment.contentArtifactId, header: createDeploymentReceiptArtifactHeaderV1('First deployment', content),
+    revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: deployment.contentBodyVersion }, body: JSON.stringify(content),
+  }]);
+  expect(history.items).toHaveLength(1);
+  const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'alice' }, transport: {
+    listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    readEnvironment: async () => ({ ok: true, value: environment }),
+    listHistory: async () => ({ ok: true, value: history }),
+    readReceipt: async () => ({ ok: true, value: { deployment, content } }),
+  } });
+  const openEnvironment = vi.fn();
+  const onPhase = vi.fn();
+  const readLogs: NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']> = async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'wizard-deploy-log', text: 'Uploaded index.html', truncated: false, nextCursor: null,
+    } },
+  });
+  const screen = await renderScreen(<DeploymentFirstDeployCardView serverId={serverId} environmentId={deployment.environmentId}
+    accountId="alice" phone={false} platformTitle={null} controller={controller} readLogs={readLogs}
+    demand={{ mounted: true, visible: true, focused: true }}
+    subject={{ appName: 'Store', builder: null, what: null, environmentTitle: 'Production' }}
+    onOpenEnvironment={openEnvironment} onPhase={onPhase} />);
+  try {
+    await vi.waitFor(() => expect(onPhase).toHaveBeenLastCalledWith('live', null));
+    await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.serving.log')).not.toBeNull());
+    await screen.pressByTestIdAsync('project-deployments.environment.serving.log');
+    expect(openEnvironment).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect((screen.findByType(NativeLogLines)?.props as React.ComponentProps<typeof NativeLogLines> | undefined)
+      ?.lines.map(line => line.plainText)).toContain('Uploaded index.html'));
+  } finally {
+    await screen.unmount();
+    controller.retire();
+    await homes.reset();
+  }
+});
+
 it('keeps the receipt’s pending log read visible when pushed presence is online after a request failure', async () => {
   const serverId = await homes.addHome({ name: 'Live logs', serverUrl: 'https://deploy-live-logs.test',
     accountId: 'alice', serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });

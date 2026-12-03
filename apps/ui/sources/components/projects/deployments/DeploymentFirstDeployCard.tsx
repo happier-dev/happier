@@ -12,7 +12,7 @@ import {
   DeploymentServingReceipt,
   type DeploymentCardRun,
 } from './DeploymentServingReceipt';
-import { DeploymentReceiptLogBand } from './DeploymentStepLogs';
+import { DeploymentReceiptLogBand, DeploymentStepLogs } from './DeploymentStepLogs';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 import {
@@ -39,6 +39,7 @@ import {
 } from './useDeploymentReads';
 
 const NO_STEPS: readonly DeploymentStepV1[] = [];
+const NO_MACHINE_NAMES: Readonly<Record<string, string>> = {};
 const RUN_LOG_LINES = 6;
 const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
 const NO_APPROVAL = () => {};
@@ -121,6 +122,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const active = useDeploymentReceiptWithContext(receipt, environment, history);
   const activeValue = active.snapshot.value;
   const activeReceipt = activeValue?.content ? activeValue : null;
+  const [openLogId, setOpenLogId] = React.useState<string | null>(null);
   const domains = useDeploymentEnvironmentDomains(
     controller,
     props.environmentId,
@@ -255,6 +257,14 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       platformTitle={props.platformTitle}
       serverId={props.serverId}
       onOpenReceipt={props.onOpenEnvironment}
+      logDisclosure={serving && activeReceipt?.facts.logs.length ? {
+        expanded: openLogId === activeReceipt.deployment.id,
+        onPress: () => setOpenLogId(id => id === activeReceipt.deployment.id ? null : activeReceipt.deployment.id),
+        content: <DeploymentStepLogs key={activeReceipt.deployment.id} testID="newApp.deploy.live.receiptLog"
+          title={t('projects.deployments.deployLog')} machineName={subject.builder?.name ?? '—'}
+          machineNames={NO_MACHINE_NAMES} machineId={undefined} steps={NO_STEPS} facts={activeReceipt.facts}
+          running={false} serverId={props.serverId} readLogs={readLogs} fileStem={activeReceipt.deployment.id} />,
+      } : undefined}
     />
   );
   // The hand-off unboxes a canceled card (its stop line); the receipt that still serves keeps a sheet of its own.

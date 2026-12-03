@@ -1155,7 +1155,7 @@ export function DeploymentsSpecimen(
     <ItemGroup>
       <DeploymentFirstDeployCardView serverId="home" environmentId="environment-production" accountId={ACCOUNT} phone={false}
         platformTitle="Cloudflare Workers" subject={HANDOFF_SUBJECT}
-        controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP}
+        controller={controller} demand={SHOWN} readLogs={actions.readLogs} onOpenEnvironment={NO_OP} onPhase={NO_OP}
         cancel={actions.cancel} />
     </ItemGroup>
   </ListPresentationProvider>;

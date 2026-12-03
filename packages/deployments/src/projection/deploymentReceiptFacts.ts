@@ -213,7 +213,9 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
             targetLinkId: deployment.targetLinkId, machineId: log.machineId, installationId: log.installationId },
         excerpt: log.excerpt ?? null,
     }));
-    if (content.platform?.observation.providerDeploymentId) logs.push({
+    const observation = content.platform?.observation;
+    // A controller-built upload keeps its captured build log. Its remote deploy ID identifies publication, not a provider build.
+    if (observation?.providerDeploymentId && observation.uploadProvenance?.build.location !== 'controller') logs.push({
         scope: 'operation', reference: { kind: 'build', environmentId: deployment.environmentId, deploymentId: deployment.id,
             targetLinkId: deployment.targetLinkId },
         excerpt: null,

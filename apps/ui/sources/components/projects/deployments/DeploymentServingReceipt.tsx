@@ -77,6 +77,7 @@ export const DeploymentServingReceipt = React.memo(
       byYou: boolean;
       phone: boolean;
       onOpenReceipt: () => void;
+      logDisclosure?: Readonly<{ expanded: boolean; onPress: () => void; content: React.ReactNode }>;
       /** The deploy running now, or the latest one that failed; null when the card only serves. */
       run?: DeploymentCardRun | null;
       /** The deploy target's name when a platform built it ("Railway"), for the receipt line. */
@@ -101,6 +102,8 @@ export const DeploymentServingReceipt = React.memo(
     // What built it is the receipt's own record, said as the receipt page says it (R9 D1).
     const builtOn = useDeploymentReceiptBuiltOn(receipt, props.serverId, props.platformTitle ?? null);
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
+    const hasLog = (receipt?.facts.logs.length ?? 0) > 0;
+    const disclosure = built?.railpack ? undefined : props.logDisclosure;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !props.address;
     return (
@@ -199,16 +202,20 @@ export const DeploymentServingReceipt = React.memo(
                 }
               />
             </HappierPressable>
-            {built ? (
+            {built && (built.text || built.railpack || hasLog) ? (
               // The log folded into one line (lab siaR3 `r3-rcpt`): what the deploy did, how it was built, and its log.
               <View style={styles.receiptLine} testID="project-deployments.environment.serving.built">
                 {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
-                {built.text ? <Text variant="meta" numberOfLines={1} style={styles.receiptText}>{`${built.text} ·`}</Text> : null}
-                <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
+                {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"). */}
+                {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
+                  {built.railpack || hasLog ? `${built.text} ·` : built.text}
+                </Text> : null}
+                {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
                   label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
-                  onPress={props.onOpenReceipt} />
+                  expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /> : null}
               </View>
             ) : null}
+            {disclosure?.expanded ? disclosure.content : null}
           </Reanimated.View>
         )}
       </View>

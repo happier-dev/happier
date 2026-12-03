@@ -126,6 +126,33 @@ describe('receipt facts', () => {
             stageLogs: [{ ref: 'build', reference: { ref: 'build', machineId: 'controller' } }] });
     });
 
+    it('keeps the captured controller build log without offering a second platform build log for an upload', async () => {
+        const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
+        const { deployment } = createDeploymentReceiptDetailV1();
+        const platform = {
+            targetLinkRevision: 1,
+            credentialPrincipal: { kind: 'account', accountId: 'actor',
+                purpose: { consumer: { pluginId: 'acme.alpha', localId: 'upload' }, purpose: 'deploy' },
+                target: { kind: 'account', account: { service: { pluginId: 'acme.alpha', localId: 'account' }, accountId: 'provider' } } },
+            providerIdentity: { providerAccountId: 'provider', providerResourceId: 'site', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            observation: { v: 1, state: 'succeeded', observedAtMs: 1, providerDeploymentId: 'native-version' },
+            stageLogs: [{ machineId: 'controller', installationId: 'installation', relativePath: '.happier/deploy.log' }],
+        };
+        const receipt = (build: object) => ({ deployment, content: DeploymentPlatformContentV1Schema.parse({
+            sourceMethod: 'upload',
+            sourceIntent: { kind: 'repository', projectSourceId: 'source', sourceRevision: 1, sha: 'a'.repeat(40) },
+            machines: [], images: [], machineResults: [], steps: [],
+            platform: { ...platform, observation: { ...platform.observation,
+                uploadProvenance: { sourceManifestFingerprint: 'source', build } } },
+        }) });
+        const controllerBuilt = receipt({ location: 'controller', image: 'builder',
+            toolchain: { name: 'wrangler', version: '4.156.0' }, outputManifestFingerprint: 'assets' });
+        expect(projectDeploymentReceiptFactsV1(controllerBuilt).logs.map(log => log.reference.machineId)).toEqual(['controller']);
+        expect(projectDeploymentReceiptFactsV1(receipt({ location: 'provider' })).logs.map(log => log.reference.machineId))
+            .toEqual(['controller', undefined]);
+    });
+
     it('only carries provider cancellation once the active deployment has an exact provider handle', async () => {
         const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
         const deployment = createDeploymentReceiptDetailV1().deployment;
