@@ -256,6 +256,15 @@ describe('HappierWidgetFrame', () => {
     expect(titleRowOf(below.container).style.flexDirection).toBe('column');
   });
 
+  it('keeps a fitting source beside the title and wraps it whole beneath when it does not fit (phones, lab d2top-P)', () => {
+    const fit = mount({ sourcePlacement: 'fit', source: 'Days with usage' });
+    const row = byId(fit.container, 'frame.titleBlock')!;
+    expect(row.style.flexDirection).toBe('row');
+    expect(row.style.flexWrap).toBe('wrap');
+    // Fitting never narrows the source away: the whole caption is in the title's row, two lines at most.
+    expect(row.textContent).toContain('Days with usage');
+  });
+
   it('holds the line under the title for a source its body names later, so the header keeps its height when it arrives', () => {
     // Usage at 390: "Last 7 days" arrives with the body; the declared caption keeps its line from the first paint.
     const held = mount({ sourcePlacement: 'below', source: undefined, sourceHeld: true });

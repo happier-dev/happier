@@ -2495,8 +2495,8 @@ describe('mounted Usage page scope commands', () => {
             });
             expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
             expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
-            if (width === 390) expect(frameSlot(models, 'source.held')).not.toBeNull();
-            else expect(frameSlot(models, 'source.held')).toBeNull();
+            // A phone keeps a short caption beside the title (lab d2top-P), so no line beneath is held for it.
+            expect(frameSlot(models, 'source.held')).toBeNull();
         } finally {
             read.resolve();
         }

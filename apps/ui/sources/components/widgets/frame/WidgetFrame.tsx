@@ -129,8 +129,9 @@ export type WidgetFrameProps = Readonly<{
     titleMeta?: React.ReactNode;
     /**
      * Where the source reads: inline after the title, or on its own line beneath. The default puts it
-     * beneath on a phone or beside a `titleMeta`; a title that is a user-chosen name (a Session's) and can
-     * run long asks for `below` so the source is never pushed out of the header by it.
+     * beneath a `titleMeta`, and on a phone beside the title while both fit, wrapping beneath when they do not
+     * (lab d2top-P); a title that is a user-chosen name (a Session's) and can run long asks for `below` so the
+     * source is never pushed out of the header by it.
      */
     sourcePlacement?: 'inline' | 'below';
     /** Hold a line for a source the widget declares before its body supplies the text. */
@@ -509,7 +510,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             ) : props.title}
             {...(props.source && !sourceRepeatsTitle(props.source, props.title) ? { source: props.source } : {})}
             renderSourceGlyph={renderSourceGlyph}
-            sourcePlacement={props.sourcePlacement ?? (phone || props.titleMeta ? 'below' : 'inline')}
+            sourcePlacement={props.sourcePlacement ?? (props.titleMeta ? 'below' : phone ? 'fit' : 'inline')}
             {...(props.sourceHeld ? { sourceHeld: true } : {})}
             meta={shiftedMeta}
             {...(shiftedCompactMeta ? { compactMeta: shiftedCompactMeta } : {})}

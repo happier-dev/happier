@@ -278,8 +278,11 @@ export type HappierWidgetFrameProps = Readonly<{
   source?: ReactNode | HappierWidgetFrameSourceDescriptor;
   /** The host's icon pack for a bound source's glyph; without it the frame draws its own. */
   renderSourceGlyph?: (binding: HappierWidgetFrameSourceBinding) => ReactNode;
-  /** `below` on phones: the source sits under the title instead of competing with it. */
-  sourcePlacement?: 'inline' | 'below';
+  /**
+   * `below` on phones: the source sits under the title instead of competing with it. `fit`: beside the title while
+   * both fit on the line, and wrapped whole under it when they do not (a phone's short caption, lab d2top-P).
+   */
+  sourcePlacement?: 'inline' | 'below' | 'fit';
   /**
    * The widget declares that its body names its source once it reads ("Last 7 days"). Under the title, the
    * frame holds that line from the first paint, so the header keeps its height when the name arrives.
@@ -437,12 +440,13 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // An item card stacks its description under its title; a widget's source stands beside the title (under it
   // on a phone, when asked), so a glance keeps one identity line.
   const below = item || row || props.sourcePlacement === 'below';
+  const fit = !below && props.sourcePlacement === 'fit';
   const sourceBelowHeader = below && !item && !row;
   // Stacked under the title, the source never competes for the title's width.
   let source: ReactNode;
   if (isHappierWidgetFrameSourceDescriptor(props.source)) {
     const bound = props.source;
-    const text = below ? bound.text : resolveHappierWidgetFrameSourceText({ widthPx, source: bound });
+    const text = below || fit ? bound.text : resolveHappierWidgetFrameSourceText({ widthPx, source: bound });
     source = text === null ? null : (
       <View
         testID={`${testID}.source`}
@@ -455,7 +459,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
           ? props.renderSourceGlyph(bound.binding)
           : <DefaultSourceGlyph binding={bound.binding} color={environmentTheme?.colors.secondaryText ?? DISCLOSURE_FALLBACK_INK} testID={`${testID}.source.glyph`} />}
         <View style={{ flexShrink: 1, minWidth: 0 }}>
-          {renderText({ role: 'source', text, testID: `${testID}.source.text`, ...(sourceBelowHeader ? { numberOfLines: 2 } : {}) })}
+          {renderText({ role: 'source', text, testID: `${testID}.source.text`, ...(sourceBelowHeader || fit ? { numberOfLines: 2 } : {}) })}
         </View>
       </View>
     );
@@ -465,8 +469,8 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const repeatsTitle = typeof props.source === 'string' && typeof props.title === 'string'
       && props.source.trim() === props.title.trim();
     const plain: ReactNode = repeatsTitle ? null
-      : below ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
-    source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceBelowHeader ? 2 : undefined);
+      : below || fit ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
+    source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceBelowHeader || fit ? 2 : undefined);
   }
   if (below && props.sourceHeld && isEmptySlot(source))
     source = (
@@ -630,8 +634,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                       ...(plain ? { minHeight: HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx, justifyContent: 'center' } as const : {}) }
                   : {
                       flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
+                      alignItems: fit ? 'baseline' : 'center',
+                      // Fitting, a source too long for the title's line wraps whole beneath it, never cut mid-word.
+                      ...(fit ? { flexWrap: 'wrap', columnGap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, rowGap: 1 } as const
+                        : { gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx }),
                       flex: 1,
                       minWidth: 0,
                     }
@@ -640,7 +646,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               <View
                 pointerEvents={typeof props.title === 'string' || typeof props.title === 'number' ? 'none' : 'box-none'}
                 style={{
-                  flexShrink: below ? 1 : 0,
+                  flexShrink: below || fit ? 1 : 0,
                   minWidth: 0,
                   maxWidth: '100%',
                 }}
