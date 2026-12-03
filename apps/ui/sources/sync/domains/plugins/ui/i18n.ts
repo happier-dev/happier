@@ -19,6 +19,28 @@ export function readPluginUiTranslationResourceIds(
     return Object.values(readRecord(entry?.resourceIdsByLocale) ?? {});
 }
 
+type TranslationSources = Pick<PluginUiProjectionModel, 'installedPackagesById' | 'translationsByPluginId' | 'resourcesById'>;
+
+/** Retain the package and Resource identities required by translation demand for these plugins. */
+export function selectPluginUiTranslationSources(projection: TranslationSources, pluginIds: ReadonlySet<string>): TranslationSources {
+    const installedPackagesById: Record<string, TranslationSources['installedPackagesById'][string]> = {};
+    const translationsByPluginId: Record<string, TranslationSources['translationsByPluginId'][string]> = {};
+    const resourcesById: Record<string, TranslationSources['resourcesById'][string]> = {};
+    for (const pluginId of pluginIds) {
+        const installed = projection.installedPackagesById[pluginId];
+        if (installed) installedPackagesById[pluginId] = installed;
+        const translations = projection.translationsByPluginId[pluginId];
+        if (translations) translationsByPluginId[pluginId] = translations;
+        for (const localId of readPluginUiTranslationResourceIds(translations)) {
+            if (typeof localId !== 'string') continue;
+            const key = buildQualifiedPluginContributionKey({ pluginId, localId });
+            const resource = projection.resourcesById[key];
+            if (resource) resourcesById[key] = resource;
+        }
+    }
+    return { installedPackagesById, translationsByPluginId, resourcesById };
+}
+
 const EMPTY_TRANSLATION_BUNDLE: Readonly<Record<string, string>> = Object.freeze({});
 type TranslationBundle = Readonly<Record<string, string>>;
 

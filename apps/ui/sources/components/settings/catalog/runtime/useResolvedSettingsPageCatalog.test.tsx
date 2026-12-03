@@ -284,6 +284,43 @@ describe('useResolvedSettingsPageCatalog', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('does not republish the Settings tree for unrelated declaration families', async () => {
+        const { useResolvedSettingsPageTree } = await import('./useResolvedSettingsPageIdentity');
+        const base = pluginSettingsProjection();
+        const emptySettings = { ...base, settingsPagesById: {}, settingsGroupsById: {} };
+        appShellPluginProjectionState.projection = emptySettings;
+        let renders = 0;
+        let visiblePluginPage = false;
+        const child = <Probe />;
+        function Probe() {
+            const { tree } = useResolvedSettingsPageTree(true);
+            renders++;
+            visiblePluginPage = flattenIds(tree).includes('pluginSettingsPage:examples.descriptor-only:settings');
+            return null;
+        }
+        const screen = await renderScreen(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+        try {
+            await flushHookEffects();
+            const settled = renders;
+            appShellPluginProjectionState.projection = { ...emptySettings,
+                translationsByPluginId: { 'acme.unrelated': {
+                    id: 'translations:acme.unrelated', pluginId: 'acme.unrelated',
+                    contributionKind: 'translations', locales: ['en'],
+                    bundles: { en: { title: 'Unrelated' } },
+                } },
+            };
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(false);
+            expect(renders - settled).toBe(0);
+            appShellPluginProjectionState.projection = base;
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(true);
+            appShellPluginProjectionState.projection = emptySettings;
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
     it('S1 Settings tree follows ready locale without an executable or declaration update', async () => {
         const { useResolvedSettingsPageTree } = await import('./useResolvedSettingsPageIdentity');
         const previousLocale = getPreferredLanguage();

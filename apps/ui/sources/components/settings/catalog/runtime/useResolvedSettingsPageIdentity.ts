@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginSettingsDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useTeamsSettingsAdmission } from '@/hooks/teams/useTeamsSettingsAdmission';
 import { useTeamsDestinationShown } from '@/hooks/teams/useTeamsDestinationShown';
@@ -118,7 +118,7 @@ const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
  */
 export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsPageTree {
     const pathname = usePathname();
-    const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
+    const pluginUiProjection = useAppShellPluginSettingsDeclarationProjection(enabled);
     const useProfiles = Boolean(useSetting('useProfiles'));
     const devModeEnabled = Boolean(useLocalSetting('devModeEnabled'));
     const { os: hostOs, desktop: tauriDesktop } = resolveSettingsHost();
@@ -130,7 +130,7 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
     const homeAdministrationAdmitted = homeAdministrationAdmission.admitted;
     const featureSnapshot = useSettingsPageFeatureSnapshot(SETTINGS_PAGE_FEATURE_IDS);
     const locale = usePreferredLanguage();
-    const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection, locale });
+    const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection, locale, enabled });
     const catalog = React.useMemo(() => enabled ? mergeAdmittedPluginSettingsPages({
         baseCatalog: SETTINGS_PAGE_CATALOG, projection: pluginUiProjection, locale, localize,
     }) : [], [enabled, pluginUiProjection, locale, localize]);

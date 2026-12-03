@@ -1,8 +1,7 @@
 import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { shallow } from 'zustand/shallow';
 
-import { readPluginUiTranslationResourceIds } from '@/sync/domains/plugins/ui/i18n';
+import { selectPluginUiTranslationSources } from '@/sync/domains/plugins/ui/i18n';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
 type Entity = PluginCollectionListExtensionV1['entity'];
@@ -13,23 +12,8 @@ function selectEntityProjection(
     projection: ListExtensionSources,
     listExtensionsById: ListExtensionSources['listExtensionsById'],
 ): ListExtensionSources {
-    const installedPackagesById: Record<string, ListExtensionSources['installedPackagesById'][string]> = {};
-    const translationsByPluginId: Record<string, ListExtensionSources['translationsByPluginId'][string]> = {};
-    const resourcesById: Record<string, ListExtensionSources['resourcesById'][string]> = {};
     const pluginIds = new Set(Object.values(listExtensionsById).map(extension => extension.pluginId));
-    for (const pluginId of pluginIds) {
-        const installed = projection.installedPackagesById[pluginId];
-        if (installed) installedPackagesById[pluginId] = installed;
-        const translations = projection.translationsByPluginId[pluginId];
-        if (translations) translationsByPluginId[pluginId] = translations;
-        for (const localId of readPluginUiTranslationResourceIds(translations)) {
-            if (typeof localId !== 'string') continue;
-            const key = buildQualifiedPluginContributionKey({ pluginId, localId });
-            const resource = projection.resourcesById[key];
-            if (resource) resourcesById[key] = resource;
-        }
-    }
-    return { listExtensionsById, installedPackagesById, translationsByPluginId, resourcesById };
+    return { listExtensionsById, ...selectPluginUiTranslationSources(projection, pluginIds) };
 }
 
 export function createCollectionListExtensionPublication() {
