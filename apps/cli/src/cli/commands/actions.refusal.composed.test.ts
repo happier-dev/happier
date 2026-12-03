@@ -373,3 +373,70 @@ it.each(['source export', 'private checkout'] as const)('prints the closed %s re
   }
   expect(process.exitCode).toBe(1);
 });
+
+it('falls through action.spec.get access_denied only for canonical deployment Link-read carrier database actions', async () => {
+  const executed: Array<{ actionId: string; input: unknown }> = [];
+  const makeExecutor = () => ({
+    execute: async (actionId: string, input: unknown) => {
+      executed.push({ actionId, input });
+      if (actionId === 'action.spec.get') {
+        return {
+          ok: false as const,
+          errorCode: 'access_denied',
+          error: 'access_denied',
+          failureCause: { phase: 'dispatch.machine_selection', errorClass: 'Error', errorCode: 'access_denied', httpStatus: null },
+        };
+      }
+      return { ok: true as const, result: { ok: true, rows: [] } };
+    },
+    resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }),
+  });
+
+  const dbInput = {
+    target: {
+      kind: 'deployment_service',
+      environment: { serverId: 'srv-1', projectSourceId: 'src-1', environmentId: 'env-1' },
+      deploymentId: 'dep-1',
+      targetLinkId: 'link-1',
+      serviceId: 'database',
+      database: 'app',
+    },
+    sql: 'SELECT 1',
+  };
+  const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await handleActionsCommand([
+      'invoke', 'happier.database/actions/statement/run',
+      '--machine-id', 'owner-host',
+      '--input-json', JSON.stringify(dbInput),
+      '--json',
+    ], {
+      readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' }),
+      createExecutorFn: makeExecutor as never,
+    });
+    expect(executed.map(e => e.actionId)).toEqual(['action.spec.get', 'action.invoke']);
+    expect(executed[1]?.input).toEqual({
+      action: { pluginId: 'happier.database', localId: 'statement/run' },
+      input: dbInput,
+    });
+
+    executed.length = 0;
+    process.exitCode = undefined;
+    await handleActionsCommand([
+      'invoke', 'acme.other/actions/run',
+      '--machine-id', 'owner-host',
+      '--input-json', JSON.stringify({ hello: 'world' }),
+      '--json',
+    ], {
+      readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' }),
+      createExecutorFn: makeExecutor as never,
+    });
+    expect(executed.map(e => e.actionId)).toEqual(['action.spec.get']);
+    expect(process.exitCode).toBe(1);
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+    process.exitCode = undefined;
+  }
+});

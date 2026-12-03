@@ -204,4 +204,105 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             controller.retire();
         }
     });
+
+    it('projects custodian-discovered PostgreSQL on a granted own-server runtime Link when Environment content is redacted', async () => {
+        const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const runtimeLink = {
+            ...createDeploymentEnvironmentDetailV1().targetLinks[0]!.targetLink,
+            id: 'link-own-server-runtime',
+            environmentId: 'env-redacted-runtime',
+            role: 'runtime' as const,
+            targetKind: 'ownServer' as const,
+            activeDeploymentId: 'dep-serving-1',
+        };
+        const redactedEnv = {
+            ...createDeploymentEnvironmentDetailV1().environment,
+            serverId,
+            id: 'env-redacted-runtime',
+            contentRedacted: true as const,
+            runtimeTargetLinkId: runtimeLink.id,
+            controllerMachineId: 'machine-owner-host',
+        };
+        const grantedDescriptor = {
+            id: 'db-desc-granted',
+            engine: 'postgresql' as const,
+            target: {
+                kind: 'deployment_service' as const,
+                environment: { serverId: redactedEnv.serverId, projectSourceId: redactedEnv.projectSourceId, environmentId: redactedEnv.id },
+                targetLinkId: runtimeLink.id,
+                serviceId: 'database',
+            },
+            origin: { kind: 'deployment_service' as const, label: 'Database', environmentId: redactedEnv.id, serviceId: 'database' },
+            capabilities: { read: true, write: false, schema: true },
+        };
+        const siblingDescriptor = {
+            ...grantedDescriptor,
+            id: 'db-desc-sibling',
+            target: { ...grantedDescriptor.target, targetLinkId: 'link-other-ungranted', serviceId: 'secret-db' },
+        };
+        const detail = {
+            environment: redactedEnv,
+            content: null,
+            runtimeTargetLink: runtimeLink,
+            targetLinks: [{ targetLink: runtimeLink }],
+        };
+        const controller = createDeploymentReadControllerV1({
+            scope: { serverId, accountId: guestAccountId, projectSourceId: redactedEnv.projectSourceId },
+            transport: {
+                listEnvironments: async () => ({ ok: true as const, value: { items: [], nextCursor: null } }),
+                readEnvironment: async () => ({ ok: true as const, value: detail }),
+                listHistory: async () => ({ ok: true as const, value: { ok: true as const, items: [], nextCursor: null } }),
+                readReceipt: async () => ({ ok: false as const, failure: { code: 'not_found', retryable: false } }),
+                listDataServicePage: async (_scope, query) => ({
+                    ok: true as const,
+                    value: {
+                        items: [{
+                            environment: redactedEnv,
+                            title: 'Shared environment',
+                            content: null,
+                            databaseTargets: [grantedDescriptor, siblingDescriptor],
+                            ...(query.database === 'database' ? {
+                                selected: { detail, address: { kind: 'selfHosted' as const, data: { service: 'database', engine: 'postgres' as const } } },
+                                workbenchTarget: { ok: true as const, value: grantedDescriptor },
+                            } : {}),
+                        }],
+                        nextCursor: null,
+                    },
+                }),
+            },
+        });
+        try {
+            const openedDatabases: string[] = [];
+            const screen = await renderScreen(
+                <DeploymentEnvironmentDetail
+                    controller={controller}
+                    environmentId={redactedEnv.id}
+                    demand={{ mounted: true, visible: true, focused: true }}
+                    accountId={guestAccountId}
+                    serverId={serverId}
+                    phone={false}
+                    onOpenReceipt={() => {}}
+                    onOpenDatabase={db => openedDatabases.push(db)}
+                    deploy={null}
+                    review={{ pendingId: null, open() {}, request() {} }}
+                    lifetime={null}
+                />,
+            );
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
+                expect(screen.findByTestId('project-deployments.environment.data.database.database')).toBeTruthy();
+            });
+            expect(screen.findByTestId('project-deployments.environment.data.empty')).toBeNull();
+            expect(screen.findByTestId('project-deployments.environment.data.database.secret-db')).toBeNull();
+            expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
+            expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
+            await act(async () => {
+                screen.pressByTestId('project-deployments.environment.data.database.database');
+            });
+            expect(openedDatabases).toEqual(['database']);
+        } finally {
+            controller.retire();
+        }
+    });
 });

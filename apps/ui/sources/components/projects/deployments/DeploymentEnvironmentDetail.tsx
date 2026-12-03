@@ -168,6 +168,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
 import {
+  useDeploymentDataServicePage,
   useDeploymentEnvironment,
   useDeploymentHistory,
   useReceiptRead,
@@ -313,6 +314,14 @@ export const DeploymentEnvironmentDetail = React.memo(
       void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.accountId });
     });
     const detail = environment.snapshot.value;
+    const redactedOwnServer = detail?.content === null
+      && detail.runtimeTargetLink?.targetKind === 'ownServer'
+      && Boolean(detail.runtimeTargetLink.activeDeploymentId);
+    const redactedDataRead = useDeploymentDataServicePage(
+      redactedOwnServer ? props.controller : null,
+      props.demand,
+      { environmentId: props.environmentId },
+    );
     const definitionDocument = useStoredDefinitionDocument(props.environmentId, detail?.content?.definition);
     const ownSourceRead = useProjectSource(props.sourceRead ? null : props.lifetime ?? null,
       detail?.environment.projectSourceId ?? null);
@@ -586,6 +595,23 @@ export const DeploymentEnvironmentDetail = React.memo(
         .map(row => readPlatformResourceName(row.content))
         .find((name): name is string => Boolean(name));
       const redactedTitle = grantedLinkName ?? props.environmentTitle?.(props.environmentId) ?? 'Shared environment';
+      const grantedRuntimeLinkId = detail.runtimeTargetLink?.id;
+      const redactedItem = redactedDataRead.snapshot.value?.items[0];
+      const discoveredDatabases = redactedOwnServer && grantedRuntimeLinkId
+        ? (redactedItem?.databaseTargets ?? []).filter(
+            descriptor => descriptor.target.kind === 'deployment_service'
+              && descriptor.target.targetLinkId === grantedRuntimeLinkId,
+          )
+        : undefined;
+      const discoveredFailure = redactedItem?.databaseSubjectFailure
+        ?? (redactedDataRead.snapshot.status === 'unavailable' ? redactedDataRead.snapshot.failure : null);
+      const discoveredState = redactedOwnServer
+        ? redactedDataRead.snapshot.status === 'loading' && !redactedItem
+          ? ({ kind: 'loading' as const })
+          : discoveredFailure && (discoveredDatabases?.length ?? 0) === 0
+            ? ({ kind: 'failed' as const, code: discoveredFailure.code, onRetry: () => { redactedDataRead.refresh(); } })
+            : undefined
+        : undefined;
       return (
         <ItemList testID="project-deployments.environment.redacted">
           <PageHeader
@@ -600,6 +626,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             lifetime={props.lifetime}
             presented={props.demand.mounted && props.demand.visible}
             onOpen={props.onOpenDatabase}
+            {...(discoveredDatabases ? { discoveredDatabases } : {})}
+            {...(discoveredState ? { discoveredState } : {})}
           />
         </ItemList>
       );

@@ -138,7 +138,8 @@ export function DeploymentDatabasePage(
   const dataItem = dataRead.value?.items[0];
   const detail = dataItem?.selected?.detail ?? null;
   const database = dataItem?.selected?.address ?? null;
-  const activeId = database?.kind === 'selfHosted' ? detail?.runtimeTargetLink?.activeDeploymentId ?? null : null;
+  const redacted = detail?.content === null;
+  const activeId = !redacted && database?.kind === 'selfHosted' ? detail?.runtimeTargetLink?.activeDeploymentId ?? null : null;
   const retained = useEnvironmentBackupSummary(
     props.controller,
     props.environmentId,
@@ -183,7 +184,7 @@ export function DeploymentDatabasePage(
       .map((source) => source.sourceId)
     : null;
   const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
-  const activeSelfHosted = database?.kind === 'selfHosted' && !database.neverDeployed;
+  const activeSelfHosted = !redacted && database?.kind === 'selfHosted' && !database.neverDeployed;
   // One controller for Back up now (section title and missed notice), a backup's checks and Remove old backups now.
   const backupOperations = useDeploymentBackupOperations({ detail: activeSelfHosted ? detail ?? null : null,
     configuration: activeSelfHosted ? backupConfiguration ?? null : null, actions,
@@ -500,7 +501,7 @@ export function DeploymentDatabasePage(
   // A readback that checked this very backup is said beside it (lab dDb "verified"); an older check is not.
   const verification = ready?.history?.lastVerification;
   const lastVerified = !!lastGood && verification?.backupOperationId === lastGood.operationId && verification.result === 'verified';
-  const headerFacts: FactStripFact[] = database.kind === 'selfHosted' ? [
+  const headerFacts: FactStripFact[] = !redacted && database.kind === 'selfHosted' ? [
     { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
       value: facts?.status === 'loading' ? t('common.loading')
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
@@ -533,7 +534,7 @@ export function DeploymentDatabasePage(
   const openSharing = sharing.kind === 'ready' || (sharing.kind === 'unavailable' && sharing.reason === 'repository')
     ? () => props.onNavigate({ tab: 'settings', section: 'sharing' }) : null;
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
-  const openConnect = database.kind === 'selfHosted' && setBindings && controller ? () => showDeploymentSheet({
+  const openConnect = !redacted && database.kind === 'selfHosted' && setBindings && controller ? () => showDeploymentSheet({
     component: DeploymentConnectSheet,
     props: { controller, sourceEnvironmentId: detail.environment.id, exports: connectExports,
       setBindings, review: props.review,
@@ -542,7 +543,7 @@ export function DeploymentDatabasePage(
     title: t('projects.deployments.databaseConnectTitle'),
     testID: 'project-deployments.connect.modal',
   }) : null;
-  const openMove = database.kind === 'selfHosted' && controller && actions && lifetime
+  const openMove = !redacted && database.kind === 'selfHosted' && controller && actions && lifetime
     ? deploymentDatabaseMoveReview({
       source: detail, data: database.data, actions,
       review: props.review, lifetime,
@@ -617,7 +618,7 @@ export function DeploymentDatabasePage(
             />
           ) : null}
 
-          {database.kind === 'selfHosted' ? (
+          {!redacted && database.kind === 'selfHosted' ? (
             <ConnectionSection
               testID={`${id}.connection`}
               detail={detail}
@@ -651,7 +652,7 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {database.kind === 'selfHosted' && !backupConfiguration ? (
+          {!redacted && database.kind === 'selfHosted' && !backupConfiguration ? (
             // Nothing copies this database yet: say what that means and lead to the one place that sets it up.
             <ItemGroup
               testID={`${id}.backups`}
@@ -670,7 +671,7 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {database.kind === 'selfHosted' && backupConfiguration ? (
+          {!redacted && database.kind === 'selfHosted' && backupConfiguration ? (
             <ItemGroup
               testID={`${id}.backups`}
               title={t('projects.deployments.dataBackups')}
@@ -689,10 +690,10 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
-          {automationSubject?.ok ? (
+          {!redacted && automationSubject?.ok ? (
             <SubjectTriggersSection subject={automationSubject.subject} subjectName={title}
               accountLifetime={lifetime} contextSubjects={backupContext} sourceAudience={props.sourceAudience} />
-          ) : database.kind === 'selfHosted' ? (
+          ) : !redacted && database.kind === 'selfHosted' ? (
             <SubjectTriggersSectionReadState subjectKind="database"
               status={dataItem?.databaseSubjectFailure || dataRead.status === 'unavailable'
                 || (dataRead.status === 'ready' && (dataItem?.databaseSubjects !== undefined || dataRead.value?.coverage === 'partial')) ? 'failed' : 'loading'}
@@ -704,21 +705,23 @@ export function DeploymentDatabasePage(
               onRetry={automationSubject?.ok === false ? undefined : databaseRead.refresh} />
           ) : null}
 
-          <ItemGroup
-            testID={`${id}.usedBy`}
-            title={t('projects.deployments.tabVariables')}
-            description={t('projects.deployments.databaseUsedByDescription')}
-          >
-            <Item
-              testID={`${id}.variables`}
-              title={t('projects.deployments.dataVariables')}
-              icon={<Icon name="list" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-              {...(databaseVariableNames.length > 0 ? { subtitle: databaseVariableNames.join(', ') } : {})}
-              onPress={() =>
-                props.onNavigate({ tab: 'variables', section: null })
-              }
-            />
-          </ItemGroup>
+          {!redacted ? (
+            <ItemGroup
+              testID={`${id}.usedBy`}
+              title={t('projects.deployments.tabVariables')}
+              description={t('projects.deployments.databaseUsedByDescription')}
+            >
+              <Item
+                testID={`${id}.variables`}
+                title={t('projects.deployments.dataVariables')}
+                icon={<Icon name="list" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                {...(databaseVariableNames.length > 0 ? { subtitle: databaseVariableNames.join(', ') } : {})}
+                onPress={() =>
+                  props.onNavigate({ tab: 'variables', section: null })
+                }
+              />
+            </ItemGroup>
+          ) : null}
 
           {database.kind === 'managed' ? (
             <ItemGroup

@@ -128,6 +128,8 @@ export type DeploymentDataServiceReadItemV1<TDetail extends DeploymentSelectedDa
     databaseSubjectFailure?: DeploymentReadFailureV1;
     /** The descriptor for this selected Database page. */
     workbenchTarget?: DeploymentWorkbenchTargetReadV1;
+    /** Custodian-discovered database targets for this Environment's granted Link(s). */
+    databaseTargets?: readonly DatabaseDescriptorV1[];
 }>;
 export type DeploymentAccountReadPageV1<T> = Readonly<{ items: readonly T[]; nextCursor: string | null }>
     & Pick<DeploymentEnvironmentCollectionV1, 'coverage'>;

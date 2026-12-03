@@ -995,9 +995,16 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
         if (capturedMachineAdmission) {
-            const { managedCreationRecovery: _recovery, managedAcquireDelegation: _delegation,
-                sessionPresetAcquisition: _sessionPreset, disconnectedDiagnostic: _diagnostic, ...publicAdmission } = capturedMachineAdmission;
-            machineAdmission = publicAdmission;
+            machineAdmission = {
+                actorAccountId: capturedMachineAdmission.actorAccountId,
+                custodianAccountId: capturedMachineAdmission.custodianAccountId,
+                machineId: capturedMachineAdmission.machineId,
+                installationId: capturedMachineAdmission.installationId,
+                role: capturedMachineAdmission.role,
+                encryptionMode: capturedMachineAdmission.encryptionMode,
+                ...(capturedMachineAdmission.structuredMessageRouting !== undefined
+                    ? { structuredMessageRouting: capturedMachineAdmission.structuredMessageRouting } : {}),
+            };
         }
         const placement: ExternalActionDaemonPlacementV1 = {
             machineId,

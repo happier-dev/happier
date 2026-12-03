@@ -519,6 +519,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     environment: runtimeEnvironment,
                     targetLinks: (selectedMetadata?.targetLinks ?? (runtimeLink ? [runtimeLink] : [])).map(targetLink => ({ targetLink })),
                 }) : null;
+                const redactedOwnServerNative = content === null
+                    && runtimeTargetLink?.targetKind === 'ownServer'
+                    && Boolean(runtimeTargetLink.activeDeploymentId);
                 let selected: DeploymentDataServiceReadItemV1['selected'];
                 if (selectedMetadata && query.database !== undefined) {
                     const declared = data[0];
@@ -544,7 +547,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(selectedMetadata.controller ? { controller: selectedMetadata.controller } : {}),
                     };
                     selected = { detail, address };
-                    if (!address || address.kind === 'detached' || (address.kind === 'selfHosted' && address.neverDeployed)) {
+                    if ((!address && !redactedOwnServerNative) || address?.kind === 'detached'
+                        || (address?.kind === 'selfHosted' && address.neverDeployed)) {
                         return { ...item, selected };
                     }
                 }
@@ -568,7 +572,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 const hasManagedData = address ? address.kind === 'managed'
                     : selectedMetadata !== undefined && hasDeploymentManagedDataLink(selectedMetadata.targetLinks);
                 const selection = address?.kind === 'selfHosted' ? { kind: 'native_service' as const, service: address.data.service }
-                    : address?.kind === 'managed' ? { kind: 'managed_link' as const, targetLinkId: address.link.targetLink.id } : undefined;
+                    : address?.kind === 'managed' ? { kind: 'managed_link' as const, targetLinkId: address.link.targetLink.id }
+                    : redactedOwnServerNative && query.database !== undefined ? { kind: 'native_service' as const, service: query.database } : undefined;
                 // Size and Workbench discovery both consume the already admitted target.
                 const readTargets = async (): Promise<{
                     targets?: DatabaseTargetsListResultV1;
@@ -630,6 +635,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 let databaseSubjectFailure = issue;
                 const descriptor = databaseTargets?.completeness.complete && databaseTargets.targets.length === 1
                     ? databaseTargets.targets[0] : undefined;
+                if (redactedOwnServerNative && selected && !selected.address && descriptor?.target.kind === 'deployment_service'
+                    && descriptor.target.targetLinkId === runtimeTargetLink?.id && descriptor.target.serviceId === query.database) {
+                    const engine = descriptor.engine === 'postgresql' ? 'postgres'
+                        : descriptor.engine === 'mysql' || descriptor.engine === 'redis' || descriptor.engine === 'sqlite'
+                            ? descriptor.engine : 'other';
+                    selected = {
+                        ...selected,
+                        address: { kind: 'selfHosted', data: { service: descriptor.target.serviceId, engine } },
+                    };
+                }
                 const workbenchTarget: DeploymentWorkbenchTargetReadV1 | undefined = selection === undefined ? undefined
                     : descriptor ? { ok: true, value: descriptor }
                         : { ok: false, failure: databaseSubjectFailure ?? failure('database_target_unavailable').failure };
@@ -669,6 +684,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 return { ...item, databaseSizes, databaseSubjects: Object.fromEntries(databaseSubjects),
                     ...(selected ? { selected } : {}),
                     ...(workbenchTarget ? { workbenchTarget } : {}),
+                    ...(databaseTargets ? { databaseTargets: databaseTargets.targets } : {}),
                     ...(databaseSubjectFailure ? { databaseSubjectFailure } : {}) };
             }));
             const dataItems: DeploymentDataServiceReadItemV1[] = [];

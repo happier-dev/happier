@@ -460,6 +460,26 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       }
       compiled = Object.freeze({ kind: 'definition', fields: Object.freeze([]) });
       input = resolveInvokeActionInput(args, compiled);
+    } else if (!discovery.ok && discovery.errorCode === 'access_denied'
+      && discovery.failureCause?.phase === 'dispatch.machine_selection'
+      && machineId && !hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
+      // Link-only Guests have no Machine share on the custodian host, so action.spec.get stays
+      // denied (no Machine/plugin-catalog oracle). Only canonical deployment Link-read carrier
+      // actions fall through directly to action.invoke for Home mint + Link grant admission.
+      const { projectDeploymentReadAdmissionV1 } =
+        await import('@happier-dev/protocol/deployments/deploymentReadAdmissionV1');
+      compiled = Object.freeze({ kind: 'definition', fields: Object.freeze([]) });
+      const candidateInput = resolveInvokeActionInput(args, compiled);
+      const admission = projectDeploymentReadAdmissionV1('action.invoke', {
+        action: contributed,
+        input: candidateInput,
+      });
+      if (admission !== undefined && ('databaseTarget' in admission || 'databaseEnvironment' in admission)) {
+        input = candidateInput;
+      } else {
+        unwrapOuterActionResult(discovery);
+        return;
+      }
     } else {
       const { readCompleteActionSpecV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
       const definition = await readCompleteActionSpecV1({ actionId: requested, ...(signal ? { signal } : {}),

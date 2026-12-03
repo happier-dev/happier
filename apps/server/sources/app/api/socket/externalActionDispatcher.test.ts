@@ -1195,4 +1195,46 @@ describe("createExternalActionDaemonDispatcher", () => {
             refusalBranch: 'target_required',
         }]);
     });
+
+    it("strips server-internal Link-grant admission fields so machineAdmission satisfies strict SocketRpcMachineAdmissionContextV1Schema", async () => {
+        const { SocketRpcMachineAdmissionContextV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const envelope: ExternalActionRequestEnvelopeV1 = {
+            v: 1,
+            requestId: "link-guest-strict-admission",
+            target: { kind: "machine", machineId: "owner-host" },
+            input: { action: { pluginId: "happier.database", localId: "statement/run" }, input: {} },
+        };
+        let forwardedMachineAdmission: unknown;
+        const forwardRpc = vi.fn(async (params: Readonly<{ machineAdmission?: unknown }>) => {
+            forwardedMachineAdmission = params.machineAdmission;
+            return { ok: true as const, result: relayResponse("action.invoke", envelope) };
+        });
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: {} as never,
+            forwardRpc: forwardRpc as never,
+            resolveMachine: async () => "available",
+        });
+
+        const outcome = await dispatch({
+            actionId: "action.invoke",
+            envelope,
+            principal,
+            admittedMachine: {
+                actorAccountId: principal.accountId,
+                custodianAccountId: "owner-account",
+                machineId: "owner-host",
+                installationId: "inst-owner",
+                role: "use",
+                encryptionMode: "plain",
+                selectedInstallationPublicKey: new Uint8Array(32).fill(7),
+                deploymentReadCarrierLinkGrant: true,
+            } as never,
+        });
+        expect(outcome.kind).toBe("response");
+
+        const parsed = SocketRpcMachineAdmissionContextV1Schema.safeParse(forwardedMachineAdmission);
+        expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(true);
+        expect(forwardedMachineAdmission).not.toHaveProperty("selectedInstallationPublicKey");
+        expect(forwardedMachineAdmission).not.toHaveProperty("deploymentReadCarrierLinkGrant");
+    });
 });
