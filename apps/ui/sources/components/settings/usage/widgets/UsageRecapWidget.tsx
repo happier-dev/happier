@@ -209,10 +209,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
     const best = projectUsageRecordFacts(props.slice, metric, Date.now())?.busiestDay;
     if (best) {
-      const fromParts = props.slice.howYouWork?.agentCalendar?.days.find(day => day.date === best.date)?.totals.tokensFromParts;
       rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
         value: usageChartDateLabels(shownQuery).day(best.date),
-        detail: `${formatUsageChartMetric(metric, best.value)} · ${usageChartMetricName(metric, fromParts)}` });
+        detail: `${formatUsageChartMetric(metric, best.value)} · ${usageChartMetricName(metric)}` });
     }
     let fastest: Readonly<{ ms: number; pullRequest: NonNullable<typeof props.slice.work>['outcomes'][number]['pullRequest'] }> | null = null;
     for (const outcome of props.slice.work?.outcomes ?? []) {

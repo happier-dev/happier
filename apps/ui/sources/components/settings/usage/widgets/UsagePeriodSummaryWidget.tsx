@@ -62,9 +62,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
       testID={`${props.testID}.cost.basis`} /> : null;
   const costFigureCaption = costBasisChip ? undefined : costCaption;
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
-  // the sum of the parts agents reported, said as such (USAGE-ACCEPT #13).
+  // the sum of the parts agents reported. "At least" qualifies it; how it was added up is the header Details' (80B M2).
   const tokens = view.hero.totalTokens;
-  const tokensCaption = view.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : undefined;
   const current = cost ? selectedCost.amountUsd : tokens;
   const previousAccounting = props.slice.comparison?.accounting;
   // A measured floor in either period cannot establish an exact change.
@@ -106,8 +105,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   // unavailable, so the column shows the tokens and the one cost message is said once (R135 N2).
   if (cost)
     stats.push(
-      { id: 'tokens', label: t('usage.tokens'), value: tokens ?? UNKNOWN_VALUE, valueFormatter: formatTokenCount,
-        ...(tokensCaption ? { caption: tokensCaption } : {}) },
+      { id: 'tokens', label: t('usage.tokens'), value: tokens ?? UNKNOWN_VALUE, valueFormatter: formatTokenCount },
     );
   else if (invoice?.amountUsd != null)
     stats.push(
@@ -157,7 +155,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
           id: 'total',
           label: cost ? t('usage.cost') : t('usage.tokens'),
           value: current ?? UNKNOWN_VALUE,
-          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : tokensCaption,
+          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
           ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
           ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
           // An unknown total is the quiet dash alone: "— tokens" would read as a measured figure.

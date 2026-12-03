@@ -145,7 +145,7 @@ export function UsageUnpricedWidget(props: UsageBodyProps) {
     <HappierDataMetric theme={theme} testID={`${props.testID}.tokens`} size="stat"
       label={t('usage.board.sources.unpricedPurpose')} value={total ?? '—'} unit={t('usage.board.page.tokensUnit')}
       valueFormatter={formatTokenCount} caption={total === undefined ? t('usage.board.page.notMeasuredYet')
-        : [t('usage.board.page.unpricedCaption'), measured?.some(tokens => tokens.fromParts) ? t('usage.board.page.tokensFromParts') : null,
+        : [t('usage.board.page.unpricedCaption'),
           facts?.some(fact => !fact.complete) ? t('usage.board.page.factIncomplete') : null].filter(Boolean).join(' · ')} />
     <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />
     <UsageCoverageLine slice={props.slice} sources={['accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />

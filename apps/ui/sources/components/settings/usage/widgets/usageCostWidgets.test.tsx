@@ -112,9 +112,9 @@ describe('one selected money basis across Usage bodies', () => {
     expect.soft(metrics.find(row => row.props.testID === 'parts-facts.fact.unpriced')?.props.value).toBe(1713);
     expect.soft(metrics.find(row => row.props.testID === 'parts-unpriced.tokens')?.props.value).toBe(1713);
   });
-  // USAGE-ACCEPT 1121 #13: "added up from the reported parts" repeated on every row of a widget. Each widget says it once,
-  // under its figures, whether every total or only some are added up; no row repeats it.
-  it.each([true, false])('says the token-parts qualification once per widget, never per row (all from parts: %s)', async allFromParts => {
+  // USAGE-VISUAL-80B M2: "at least" already qualifies a total added up from its parts; how it was added up is the header
+  // Details' to say, so no fact, row or note in a card body says it.
+  it.each([true, false])('never says how token totals were added up in a card body (all from parts: %s)', async allFromParts => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, metric: 'tokens', breakdown: ['model'] });
     const partsOnly = { ...tokens, total: null };
@@ -144,8 +144,8 @@ describe('one selected money basis across Usage bodies', () => {
     const rows = screen.findByType(RankedRows).props.rows as readonly { id: string; value: number; annotation?: string }[];
     expect.soft(Object.fromEntries(rows.map(row => [row.id, [row.value, row.annotation?.includes(localQualifier) ?? false]])))
       .toEqual({ 'parts-model': [10, false], 'second-model': [10, false] });
-    // Once under the facts and once under the breakdown.
-    expect(screen.getTextContent().split(sharedQualifier)).toHaveLength(3);
+    expect(screen.getTextContent()).not.toContain(sharedQualifier);
+    expect(screen.getTextContent()).not.toContain(localQualifier);
   });
   it('ranks a model nobody reported last, in neutral ink, so a named model leads (USAGE-DESIGN-PASS-57 #11)', async () => {
     const props = mountedCosts();
@@ -162,30 +162,6 @@ describe('one selected money basis across Usage bodies', () => {
     // The named leader takes the accent; the unreported row keeps the ordinary ink.
     expect(rows[1]!.color).not.toBe(rows[0]!.color);
   });
-  it('qualifies folded Breakdowns rows only after they are shown', async () => {
-    const props = mountedCosts();
-    const query = normalizeUsageQuery({ ...props.query, metric: 'tokens', breakdown: ['model'] });
-    const accounting = props.slice.accounting!;
-    const cost = accounting.totals.cost;
-    const measured = [70, 60, 50, 40, 30, 20, 5, 4].map(total => ({
-      key: `model-${total}`, eventCount: 1, cost, tokens: { ...tokens, input: total, output: 0, total },
-    }));
-    const parts = { key: 'model-from-parts', eventCount: 1, cost, tokens: { ...tokens, total: null } };
-    const leaders = measured.slice(0, 6);
-    const tail = measured.slice(6);
-    const slice = { ...props.slice, accounting: { ...accounting, breakdowns: { model: [...leaders, parts, ...tail] } } };
-    const screen = await renderControls(
-      <UsageBreakdownsWidget {...props} query={query} slice={slice} id="usage_breakdowns" testID="parts-breakdown" />,
-    );
-    const qualifier = t('usage.board.page.tokensFromPartsSome');
-    const rowIds = () => screen.findByType(RankedRows).props.rows.map((row: { id: string }) => row.id);
-    expect(rowIds()).toEqual(leaders.map(row => row.key));
-    const collapsed = screen.getTextContent().includes(qualifier);
-    await screen.pressByTestIdAsync('parts-breakdown.model.more.toggle');
-    expect(rowIds()).toEqual([...leaders.map(row => row.key), parts.key, ...tail.map(row => row.key)]);
-    expect([collapsed, screen.getTextContent().includes(qualifier)]).toEqual([false, true]);
-  });
-
   it('omits unmeasured model rows while retaining measured zero and known model amounts', async () => {
     const base = mountedCosts();
     const query = normalizeUsageQuery({ ...base.query, metric: 'tokens', breakdown: ['model'] });
@@ -307,11 +283,11 @@ describe('one selected money basis across Usage bodies', () => {
       id="usage_period_summary" testID="parts-summary" />);
     const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'parts-summary.hero')!;
     expect(hero.props.value).toBe(6916);
-    expect(hero.props.caption).toBe(t('usage.board.page.tokensFromParts'));
+    expect(hero.props.caption).toBeUndefined();
     expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
   });
 
-  it('leads Cost facts with the one page cost the summary shows, the separate facts beneath it (USAGE-ACCEPT #3)', async () => {
+  it('leads Cost facts with the one page cost the summary shows, the separate facts beside it (USAGE-ACCEPT #3, 80B M5)', async () => {
     const props = mountedCosts();
     const screen = await renderScreen(<>
       <UsagePeriodSummaryWidget {...props} id="usage_period_summary" testID="summary" />
@@ -320,7 +296,6 @@ describe('one selected money basis across Usage bodies', () => {
     const metrics = screen.findAllByType(HappierDataMetric);
     const summary = metrics.find(metric => metric.props.testID === 'summary.hero')!;
     const total = metrics.find(metric => metric.props.testID === 'facts.total')!;
-    expect(total.props.size).toBe('hero');
     expect(total.props.value).toBe(summary.props.value);
     // The lead says the page cost's basis, then the token basis of the fact it is (Usage ruling 11-26 on D2).
     expect(String(total.props.caption).startsWith(String(summary.props.caption))).toBe(true);

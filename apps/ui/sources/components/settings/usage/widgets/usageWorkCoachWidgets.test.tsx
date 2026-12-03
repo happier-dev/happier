@@ -1526,9 +1526,10 @@ describe('Work and Coach widget bodies', () => {
     const qualifier = t('usage.board.page.tokensFromParts');
     expect(Object.fromEntries(rows.map(row => [row.id, row.annotation?.includes(qualifier) ?? false])))
       .toEqual({ s1: false, s2: false });
-    expect(screen.getTextContent().split(t(allFromParts ? 'usage.board.page.tokensFromPartsOnce' : 'usage.board.page.tokensFromPartsSome'))).toHaveLength(2);
+    // 80B M2: how the totals were added up is the header Details' to say, never the card body's.
+    expect(screen.getTextContent()).not.toContain(t(allFromParts ? 'usage.board.page.tokensFromPartsOnce' : 'usage.board.page.tokensFromPartsSome'));
   });
-  it('says one parts qualifier across Session value groups and one across Outcomes rows', async () => {
+  it('says no parts qualifier across Session value groups or Outcomes rows (80B M2)', async () => {
     const parts = { ...tokens, total: null };
     const work = allocateFixtureWork({ contributions: [
       { ...contribution('first', 's1', 't1'), tokens: parts },
@@ -1544,7 +1545,7 @@ describe('Work and Coach widget bodies', () => {
     expect(value.findByTestId('value.unlinked')).toBeTruthy();
     const qualifier = t('usage.board.page.tokensFromPartsOnce');
     expect([value.getTextContent().split(qualifier).length - 1, outcomes.getTextContent().split(qualifier).length - 1])
-      .toEqual([1, 1]);
+      .toEqual([0, 0]);
   });
 
   it('draws every Session value group against one bar scale, so a small linked Session never fills a bar (acceptance r230 #82)', async () => {
@@ -1573,19 +1574,6 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.getTextContent()).not.toContain('· 1001');
   });
 
-  it('qualifies hidden Session value rows only after they are shown', async () => {
-    const readings = Array.from({ length: 9 }, (_, index) => contribution(`row-${index}`, `row-${index}`, null));
-    readings[8] = { ...readings[8]!, tokens: { ...tokens, input: 1, output: 0, reasoning: null, cacheRead: null,
-      cacheWrite: null, total: null } };
-    const work = allocateFixtureWork({ contributions: readings, evidence: [] });
-    const screen = await renderScreen(<UsageSessionValueWidget {...props} query={normalizeUsageQuery({ ...query, metric: 'tokens' })}
-      slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_session_value" testID="value" />);
-    const qualifier = t('usage.board.page.tokensFromPartsSome');
-    const collapsed = screen.getTextContent().includes(qualifier);
-    await screen.pressByTestIdAsync('value.unlinked.more.toggle');
-    expect([collapsed, screen.getTextContent().includes(qualifier)]).toEqual([false, true]);
-  });
-
   it('collapses the ledger summary to one sentence when nothing is linked, instead of repeating the total', async () => {
     const unlinked = allocateFixtureWork({ contributions, evidence: [] });
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: unlinked })} id="usage_project_ledger" testID="ledger" />);
@@ -1595,7 +1583,7 @@ describe('Work and Coach widget bodies', () => {
     expect(text).not.toContain(t('usage.board.work.notLinked'));
     expect(text).not.toContain(t('usage.board.work.linkedToPrs'));
   });
-  it('labels measured token floors once in the ledger while retaining a reported total in the same group', async () => {
+  it('leaves measured token floors to the header in the ledger while retaining a reported total in the same group', async () => {
     const reported = contribution('reported', 's1', 't1');
     const parts = { ...contribution('parts', 's1', 't1'),
       tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } };
@@ -1605,9 +1593,9 @@ describe('Work and Coach widget bodies', () => {
       id="usage_project_ledger" testID="parts-ledger" />);
     const rows = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'parts-ledger.projects')!;
     expect(rows.props.rows[0][1]).toBe(1727);
-    // Every row is a floor, so the total says it once and the row does not repeat it (USAGE-ACCEPT 1118 #11).
+    // A floor is the header's to explain (80B M2): neither the row nor the total says how it was added up.
     expect(rows.props.rows[0][2]).not.toContain(t('usage.board.page.tokensFromParts'));
-    expect(screen.getTextContent().split(t('usage.board.page.tokensFromParts')).length - 1).toBe(1);
+    expect(screen.getTextContent()).not.toContain(t('usage.board.page.tokensFromParts'));
   });
   it('bounds the project ledger behind Show all and says the PR qualifier once for the band, not on every row', async () => {
     const many = Array.from({ length: 12 }, (_, index) => ({ ...contribution(`m${index}`, `ms${index}`, null), projectKey: `project-${index}` }));

@@ -228,9 +228,9 @@ export function formatUsageChartMetric(
   }
 }
 
-export function usageChartMetricName(metric: UsageChartMetric, tokensFromParts?: boolean): string {
-  return [t(`usage.board.charts.metric_${metric}`), metric === 'tokens' && tokensFromParts
-    ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+/** A chart's measure by name. How a token total was added up is the header Details' to say, never the name's (80B M2). */
+export function usageChartMetricName(metric: UsageChartMetric): string {
+  return t(`usage.board.charts.metric_${metric}`);
 }
 
 /**
@@ -238,7 +238,6 @@ export function usageChartMetricName(metric: UsageChartMetric, tokensFromParts?:
  * Personal records count days with their chosen measure; Rhythm, Planet and Recap count days with recorded usage.
  * Until one classifier serves them all (owner 2026-11-29, W2), the label makes their different counts read as deliberate.
  */
-export function usageActiveDayBasis(basis: UsageChartMetric | 'usage', tokensFromParts?: boolean): string {
-  return [t(`usage.board.charts.activeBasis_${basis}`), basis === 'tokens' && tokensFromParts
-    ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+export function usageActiveDayBasis(basis: UsageChartMetric | 'usage'): string {
+  return t(`usage.board.charts.activeBasis_${basis}`);
 }

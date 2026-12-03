@@ -167,7 +167,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const allocationStatus = !allocationRead ? pageState ?? [linksNotice.title, linksNotice.cause, linksReadAt].filter(Boolean).join(' · ')
     : noneLinked ? [t('usage.board.work.noneLinked'), linksNotice.cause, linksReadAt].filter(Boolean).join(' · ') : null;
   // A read set of links still says when it was read, in the total's one quiet line (J-A35).
-  const totalNote = [linksReadAt, summary.tokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+  const totalNote = linksReadAt;
   const totalNoteText = totalNote ? `${totalNote.charAt(0).toLocaleUpperCase()}${totalNote.slice(1)}` : null;
   const lead = leadingUsageRows(summary.projects, showAllProjects);
   const projects = lead.rows;
@@ -517,13 +517,8 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
                 <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
               </View>
             ) : null}
-            {summary.projects.length > 1 || table ? (summary.tokensFromParts ? (
-              <Text style={[styles.reasonLabel, caption]}>{t('usage.board.page.tokensFromParts')}</Text>
-            ) : null) : (
-              <Text style={[styles.reasonLabel, caption]}>
-                {[allocationStatus,
-                  ...(summary.tokensFromParts ? [t('usage.board.page.tokensFromParts')] : [])].join(' · ')}
-              </Text>
+            {summary.projects.length > 1 || table ? null : (
+              <Text style={[styles.reasonLabel, caption]}>{allocationStatus}</Text>
             )}
           </>
         ) : (

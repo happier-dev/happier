@@ -19,8 +19,9 @@ import {
   UsageBodyNote,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { UsageCostBasisChip, UsageModelPricesLine } from './UsageModelPrices';
-import { usageCostKindPhrase, usageTokensFromPartsNote } from '../usageCostPresentation';
+import { usageCostKindPhrase } from '../usageCostPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 
@@ -113,8 +114,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const shownFacts = leadFact ? facts.filter((fact) => fact !== leadFact) : facts;
   // One qualifier, said once: when every fact is partial the band says so once, not under each figure (R9).
   const partialOnce = facts.length > 1 && facts.every((fact) => !fact.complete);
-  // The same for token totals added up from their parts: once under the figures, never after each one (USAGE-ACCEPT 1121 #13).
-  const fromPartsNote = usageTokensFromPartsNote(facts.map((fact) => resolveUsageMeasuredTokens(fact.tokens).fromParts));
+  // On a page the header already says "Partial history" once, with its Details.
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!props.slice.accounting)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
@@ -134,17 +135,18 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   })() : null;
   // The prices behind API-equivalent money live with the money they make (U10); unpriced models
   // are exactly the case where there are no money facts yet.
-  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`}
-    basis={basisChip} />;
+  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
   // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
+  // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
   const leadCaption = bound === 'partial' ? usagePartialHistoryLabel() : undefined;
-  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="hero"
+  // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
+  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
-    valueFormatter={formatLead} /> : null;
+    valueFormatter={formatLead} basis={basisChip} /> : null;
   if (facts.length === 0 && lead)
     return (
       <View style={styles.body} testID={`${props.testID}.costFacts`}>
-        {lead}
+        <View style={styles.grid}><View style={styles.cell}>{lead}</View></View>
         {prices}
         <UsageCoverageLine slice={props.slice} sources={['accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
       </View>
@@ -163,8 +165,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
     );
   return (
     <View style={styles.body} testID={`${props.testID}.costFacts`}>
-      {lead}
-      {shownFacts.length > 0 ? <View style={styles.grid}>
+      <View style={styles.grid}>
+        {lead ? <View style={styles.cell}>{lead}</View> : null}
         {shownFacts.map((fact) => {
           const tokens = resolveUsageMeasuredTokens(fact.tokens);
           const figure = <HappierDataMetric
@@ -193,18 +195,16 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
                 .filter(Boolean)
                 .join(' · ')}
             />;
-          // Unpriced tokens are said with a sentence, not a figure's basis: that cell takes its own line, so the
-          // sentence is never cut short beside a money figure (design review D2).
-          return <View key={`${fact.kind}:${fact.currency}`} style={[styles.cell, fact.amountUsd === null ? styles.sentenceCell : null]}>
+          return <View key={`${fact.kind}:${fact.currency}`} style={styles.cell}>
             {withExactBasis(figure, fact, appCalls, `${props.testID}.fact.${fact.kind}.detail`)}
           </View>;
         })}
-      </View> : null}
+      </View>
       {/* The figures count overlapping populations, so they never present as parts of one sum. */}
-      {facts.length > 1 || fromPartsNote ? (
+      {facts.length > 1 ? (
         <UsageBodyNote testID={`${props.testID}.partial`}>
-          {[partialOnce && props.coveragePresentation !== 'summary' ? usagePartialHistoryLabel() : null, fromPartsNote,
-            facts.length > 1 ? t('usage.board.page.factsOverlap') : null].filter(Boolean).join(' · ')}
+          {[partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail ? usagePartialHistoryLabel() : null,
+            t('usage.board.page.factsOverlap')].filter(Boolean).join(' · ')}
         </UsageBodyNote>
       ) : null}
       {prices}
@@ -221,7 +221,6 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
 const styles = StyleSheet.create((theme) => ({
   body: { gap: 16 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 18 },
-  // Two figures share a phone row (lab d2views P, 2×2): two bases and the gap fit a 390 px sheet's column.
+  // One row of facts (lab d2views-COST); two share a phone row (lab d2views P, 2×2): two bases and the gap fit a 390 px column.
   cell: { flexGrow: 1, flexBasis: 128, minWidth: 0 },
-  sentenceCell: { flexBasis: '100%' },
 }));

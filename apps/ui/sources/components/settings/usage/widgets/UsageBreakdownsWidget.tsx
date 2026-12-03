@@ -34,7 +34,7 @@ import {
 } from './usageBodyKit';
 import { useAllMachines } from '@/sync/domains/state/storage';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
-import { usageCostBucketLabel, usagePageCostCaption, usageTokensFromPartsNote } from '../usageCostPresentation';
+import { usageCostBucketLabel, usagePageCostCaption } from '../usageCostPresentation';
 import { UsageCrewBody } from './UsageChartStyleBodies';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { usageModelLabel } from '@/sync/domains/usage/usageLabels';
@@ -190,9 +190,6 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
         reason={t('usage.board.page.breakdownEmptyReason')}
       />
     );
-  // Token totals added up from their parts are qualified once for the rows on display.
-  const fromPartsNote = usageTokensFromPartsNote(blocks.flatMap(block =>
-    block.lead.rows.map(row => row.tokensFromParts)).filter(fromParts => fromParts !== null));
   return (
     <UsageBreakdownsBody theme={chartTheme} spacing={theme.space} testID={`${props.testID}.breakdowns`} model={{ namedByCard,
       blocks: blocks.map((block): UsageBreakdownBlock => {
@@ -274,7 +271,6 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
               ? current.filter(entry => entry !== block.dimension) : [...current, block.dimension])} />,
         };
       }) }} coverage={<>
-        {fromPartsNote ? <UsageBodyNote testID={`${props.testID}.fromParts`}>{fromPartsNote}</UsageBodyNote> : null}
         <UsageCoverageLine
           slice={props.slice}
           sources={['accounting']}

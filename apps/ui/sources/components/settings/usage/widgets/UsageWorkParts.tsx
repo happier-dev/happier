@@ -16,7 +16,6 @@ import { UsageWorkProviderMark, usageWorkProviderIdentities, usageWorkProviderNa
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { usageWorkLinksNotice } from './usageWorkPresentation';
-import { usageTokensFromPartsNote } from '../usageCostPresentation';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import type {
   UsageWorkIdentities,
@@ -291,8 +290,6 @@ export function UsageWorkSessionRows(
   const outcomeOnce = props.title !== undefined && props.outcomesRead === true && props.parts.length > 0 && !anyLinked;
   const outcomeLine = (sessionId: string) => props.title === undefined || linked(sessionId)
     || props.outcomesRead === true && anyLinked ? usageWorkSessionOutcomeLine(bySession.get(sessionId)) : null;
-  // Under a titled group the parts qualifier is said once in the group's caption, never on each of its rows (r225 #60).
-  const partsSaidOnce = props.title === undefined ? null : usageTokensFromPartsNote(shown.rows.map(part => part.tokensFromParts));
   const rows = (
     <HappierDataRows
       theme={theme}
@@ -316,8 +313,7 @@ export function UsageWorkSessionRows(
       rows={shown.rows.map((part) => [
         props.sessionLabel(part.sessionId),
         props.cell(part.amount, part.moneyBasis),
-        [outcomeLine(part.sessionId),
-          part.tokensFromParts && props.title === undefined ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · '),
+        outcomeLine(part.sessionId) ?? '',
       ])}
       rowDatums={shown.rows.map(part => props.datum(props.sessionLabel(part.sessionId), part.amount, part.moneyBasis))}
       renderIdentity={(_row, visual, index) => {
@@ -344,8 +340,7 @@ export function UsageWorkSessionRows(
   if (props.title === undefined) return <>{rows}{more}</>;
   return (
     <View style={styles.group}>
-      <UsageWorkSectionTitle quiet caption={[outcomeOnce ? t('usage.board.work.noOutcome') : null, partsSaidOnce]
-        .filter(Boolean).join(' · ') || undefined}>{props.title}</UsageWorkSectionTitle>
+      <UsageWorkSectionTitle quiet caption={outcomeOnce ? t('usage.board.work.noOutcome') : undefined}>{props.title}</UsageWorkSectionTitle>
       {rows}
       {more}
     </View>

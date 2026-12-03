@@ -13,7 +13,6 @@ import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useUsageAgentColor, usageOtherColor, usageSeriesColor } from '../usageAccent';
-import { usageTokensFromPartsNote } from '../usageCostPresentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { getPreferredLanguage, t } from '@/text';
 import {
@@ -138,7 +137,6 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const barScales = new Map<string, number>();
   for (const group of groups) for (const row of group.rows) if (row.amount !== null && Number.isFinite(row.amount))
     barScales.set(group.scaleKey, Math.max(barScales.get(group.scaleKey) ?? 0, row.amount));
-  const fromPartsNote = usageTokensFromPartsNote(groups.flatMap(group => group.lead.rows.map(row => row.tokensFromParts)));
   const width = presentation?.geometry?.width ?? 0;
   const showScatter =
     width >= SCATTER_MIN_WIDTH_PX &&
@@ -225,7 +223,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         const notes = group.rows.map(row => [usageWorkSessionOutcomeLine(row)].filter(Boolean) as string[]);
         const shared = (notes[0] ?? []).filter(note => notes.every(rowNotes => rowNotes.includes(note)));
         // The group title may already be that caveat ("No linked outcome yet"); it is not said twice.
-        const said = [...shared.filter(note => note.toLocaleLowerCase() !== group.title.toLocaleLowerCase()), ...(index === 0 && fromPartsNote ? [fromPartsNote] : [])];
+        const said = [...shared.filter(note => note.toLocaleLowerCase() !== group.title.toLocaleLowerCase())];
         const { lead } = group;
         return (
         <View key={group.key} style={styles.group}>

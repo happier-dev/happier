@@ -26,10 +26,8 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
-it('qualifies measured-floor token chart captions without qualifying exact tokens or other measures', () => {
-  expect(usageChartMetricName('tokens', true)).toContain(t('usage.board.page.tokensFromParts'));
-  expect(usageChartMetricName('tokens', false)).not.toContain(t('usage.board.page.tokensFromParts'));
-  expect(usageChartMetricName('busy', true)).not.toContain(t('usage.board.page.tokensFromParts'));
+it('names a chart\'s measure without how its tokens were added up (80B M2)', () => {
+  expect(usageChartMetricName('tokens')).toBe(t('usage.board.charts.metric_tokens'));
 });
 
 it.each(['en', 'fr'] as const)('keeps an unreported Crew share quiet in the real %s host while preserving zero', async language => {
