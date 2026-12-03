@@ -15,6 +15,7 @@ describe('dedicated daemon command identity', () => {
     try {
       const bin = join(root, 'bin'), home = join(root, 'dedicated home'), tracePath = join(root, 'trace');
       await mkdir(bin);
+      await mkdir(home);
       await writeFile(tracePath, '');
       // Only OS identity, passwd lookup and privilege-switch executables are
       // substituted. The actual generated command runs in a real POSIX shell.
@@ -30,8 +31,10 @@ describe('dedicated daemon command identity', () => {
         await chmod(path, 0o755);
       }
       const command = buildDedicatedDaemonInvocationCommand(
-        'printf "%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR" "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" "${FIXTURE_UID-unset}"; cat');
+        'if ! test . -ef "$HOME"; then echo "wrong bootstrap working directory" >&2; exit 1; fi; '
+        + 'printf "%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR" "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" "${FIXTURE_UID-unset}"; cat');
       const result = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: 'fake stdin\n',
+        cwd: root,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE_UID: uid,
           FIXTURE_HOME: home, FIXTURE_TRACE: tracePath } });
       expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });

@@ -15,7 +15,9 @@ export function buildDedicatedDaemonInvocationCommand(command: string): string {
     'happier_home="$(getent passwd happier | cut -d: -f6)"',
     'test -n "$happier_home"',
   ].join('; ');
-  const invocation = `env -i HOME="$happier_home" USER=happier LOGNAME=happier SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HAPPIER_HOME_DIR="$happier_home/.happier" HAPPIER_FIRST_PARTY_INSTALL_HOME=${DEDICATED_DAEMON_INSTALL_HOME} XDG_RUNTIME_DIR="/run/user/$happier_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$happier_uid/bus" sh -c ${safeBashSingleQuote(command)}`;
+  // runuser preserves the carrier's working directory, which the daemon user may not be able to traverse.
+  const commandFromHome = `cd "$HOME" || exit $?; ${command}`;
+  const invocation = `env -i HOME="$happier_home" USER=happier LOGNAME=happier SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HAPPIER_HOME_DIR="$happier_home/.happier" HAPPIER_FIRST_PARTY_INSTALL_HOME=${DEDICATED_DAEMON_INSTALL_HOME} XDG_RUNTIME_DIR="/run/user/$happier_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$happier_uid/bus" sh -c ${safeBashSingleQuote(commandFromHome)}`;
   const switchUser = buildBootstrapRootCommand(`${identity}; exec runuser -u happier -- ${invocation}`);
   return `if [ "$(id -u)" = "$(id -u happier)" ]; then ${identity}; exec ${invocation}; else ${switchUser}; fi`;
 }
