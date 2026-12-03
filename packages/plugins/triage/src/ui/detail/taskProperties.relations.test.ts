@@ -84,6 +84,8 @@ describe('task relation pickers (Parent, Blocked by)', () => {
       fields: ['parent'],
       values: { parent: null },
       candidates,
+      // A parent always comes from the task's own source (delta check 37).
+      source: rows[0]!.entryRef.source,
       commit: () => undefined,
       text,
     }).find((item) => item.id === 'parent')!.editor!;
@@ -149,6 +151,21 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     // Removing the named blocker keeps the unseen ones.
     named!.onRemove!();
     expect(removed).toEqual([{ blockedBy: [testkitEntryRef({ entryId: 'unseen-1' }), testkitEntryRef({ entryId: 'unseen-2' })] }]);
+  });
+
+  // Delta check 37: New task's Parent listed every list row (GitHub issues under "Happier tasks"). A draft has no
+  // entry of its own, so it names the source it will be created in, and the same-source rule always applies.
+  it('offers a draft only same-source parents, from the source it will be created in', () => {
+    const github = { pluginId: 'happier.scm-github', localId: 'github' };
+    const own = rows[0]!.entryRef.source;
+    const foreignRef = { ...testkitEntryRef({ entryId: '174' }), source: github };
+    const candidates = new Map(triageTaskRelationCandidatesV1(rows));
+    candidates.set('foreign', { key: 'foreign', ref: foreignRef, title: 'GitHub issue #174', status: 'unstarted' });
+    const parent = projectTriageTaskPropertiesV1({ fields: ['parent'], values: { parent: null }, candidates, source: own,
+      text, commit: () => undefined }).find(item => item.id === 'parent')!.editor!;
+    const listed = parent.kind === 'choice' ? ('read' in parent.choices ? parent.choices.read() : parent.choices) : [];
+    expect(listed.map(choice => choice.label)).not.toContain('GitHub issue #174');
+    expect(listed).toHaveLength(rows.length);
   });
 
   it('projects sub-task relation entries in O(1) per entry without scanning all candidates (R2-UI-5)', () => {

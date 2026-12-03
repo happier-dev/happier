@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { defineUiSurface, ErrorState, LoadingState, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAccountIdV1 } from './identity.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
@@ -12,7 +12,7 @@ import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
 type Task = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>['todos'][number];
 
 /** Source-native body; the aggregate owns its frame, task edits and linked work. */
-function InternalTaskDetail(context: RenderContext): React.ReactElement {
+export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const input = React.useMemo(() => {
@@ -63,7 +63,10 @@ function InternalTaskDetail(context: RenderContext): React.ReactElement {
       ?? text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
   }
   const detail = admittedDetail ?? currentRead?.task ?? null;
-  if (!detail) return <LoadingState title={text('plugins.triage.internal.loading', 'Reading task…')} />;
+  // Still reading: one quiet reading line where the notes go, the size the chapter settles to when it has none (the
+  // snapshot never carries the notes), so nothing under it moves when the read lands. A list placeholder collapsed
+  // 219 px on a cold deep link (delta check 37).
+  if (!detail) return <Text variant="reading" tone="muted" value={text('plugins.triage.internal.loading', 'Reading task…')} />;
   const access = detail.access;
   const failed = admittedDetail === null && currentRead?.failed === true;
   return <Stack gap="medium">

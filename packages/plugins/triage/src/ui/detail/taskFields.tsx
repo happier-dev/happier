@@ -63,7 +63,7 @@ type TriageTaskAssigneeDirectory = Readonly<{ choices: readonly PropertyChoice[]
  * are the host's (the share sheet's people owner), read only once the picker opens; any other source gets the
  * `otherwise` state it can truthfully offer. Assignees are never typed.
  */
-function useTriageTaskAssigneeDirectory(input: Readonly<{
+export function useTriageTaskAssigneeDirectory(input: Readonly<{
   happier: boolean;
   scope: Readonly<{ serverId: string; accountId: string }> | undefined;
   otherwise?: PropertyChoiceDirectory;
@@ -71,28 +71,56 @@ function useTriageTaskAssigneeDirectory(input: Readonly<{
   const text = usePluginTranslation();
   const [demanded, setDemanded] = React.useState(false);
   const host = useHostPeopleDirectory({ scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && demanded && input.scope !== undefined });
-  if (!input.happier) return input.otherwise === undefined ? undefined : { choices: [], state: input.otherwise };
-  if (host === null || input.scope === undefined) return { choices: [], state: { status: 'unavailable',
-    unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } };
-  return {
-    choices: host.people.map(person => ({ id: person.accountId, label: person.name, ...(person.handle === undefined ? {} : { subtitle: person.handle }) })),
-    state: host.status === 'failed'
-      ? { status: 'unavailable', unavailableLabel: text('plugins.triage.tasks.assignees.peopleFailed', 'Your people couldn\u2019t be loaded'), retry: host.retry }
-      : { status: host.status === 'ready' ? 'ready' : 'loading', onOpen: () => setDemanded(true) },
-  };
+  // The people become choices once per people list the host read, never per caller render: a draft re-renders on every
+  // title keystroke while its picker is closed (round-9 P2 #2).
+  const people = host?.people;
+  const choices = React.useMemo((): readonly PropertyChoice[] => people === undefined ? NO_PEOPLE_CHOICES
+    : people.map(person => ({ id: person.accountId, label: person.name, ...(person.handle === undefined ? {} : { subtitle: person.handle }) })),
+  [people]);
+  const hostMissing = host === null || input.scope === undefined;
+  const status = host?.status;
+  const retry = host?.retry;
+  const happierDirectory = React.useMemo((): TriageTaskAssigneeDirectory => hostMissing
+    ? { choices: NO_PEOPLE_CHOICES, state: { status: 'unavailable',
+      unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } }
+    : { choices, state: status === 'failed'
+      ? { status: 'unavailable', unavailableLabel: text('plugins.triage.tasks.assignees.peopleFailed', 'Your people couldn\u2019t be loaded'),
+        ...(retry === undefined ? {} : { retry }) }
+      : { status: status === 'ready' ? 'ready' : 'loading', onOpen: () => setDemanded(true) } },
+  [hostMissing, choices, status, retry, text]);
+  if (!input.happier) return input.otherwise === undefined ? undefined : { choices: NO_PEOPLE_CHOICES, state: input.otherwise };
+  return happierDirectory;
+}
+
+const NO_PEOPLE_CHOICES: readonly PropertyChoice[] = Object.freeze([]);
+
+/**
+ * Every assignee name the pills can say: the person owner's names first, then the names the people directory read for
+ * the rest, then (a task assigned to one person the others cannot name) the source's own name for that person. One Map
+ * per unchanged set of those, never per render (round-9 P2 #2).
+ */
+export function useTriageTaskAssigneeNames(
+  labels: ReadonlyMap<string, string | null> | undefined,
+  directory: TriageTaskAssigneeDirectory | undefined,
+  fallback?: Readonly<{ id: string; name: string | null }>,
+): ReadonlyMap<string, string | null> | undefined {
+  const directoryChoices = directory?.choices;
+  const fallbackId = fallback?.id;
+  const fallbackName = fallback?.name;
+  return React.useMemo(() => {
+    const merged = directoryChoices === undefined || directoryChoices.length === 0 ? labels : (() => {
+      const names = new Map<string, string | null>(directoryChoices.map(choice => [choice.id, choice.label]));
+      for (const [id, name] of labels ?? []) names.set(id, name);
+      return names;
+    })();
+    if (fallbackId === undefined || merged?.has(fallbackId) === true) return merged;
+    return new Map<string, string | null>([...(merged ?? []), [fallbackId, fallbackName ?? null]]);
+  }, [labels, directoryChoices, fallbackId, fallbackName]);
 }
 
 /** One assignee's mark, from Happier's person owner (never an image URL). */
 function renderTriageTaskAssigneeFace(name: string): React.ReactNode {
   return <Avatar name={name} size="small" />;
-}
-
-/** The person owner's names first, then the names the people directory read for the rest. */
-function withAssigneeNames(labels: ReadonlyMap<string, string | null> | undefined, directory: TriageTaskAssigneeDirectory | undefined) {
-  if (directory === undefined || directory.choices.length === 0) return labels;
-  const names = new Map<string, string | null>(directory.choices.map(choice => [choice.id, choice.label]));
-  for (const [id, name] of labels ?? []) names.set(id, name);
-  return names;
 }
 
 /** List age and other sources' health do not decide whether this source can execute. */
@@ -414,6 +442,7 @@ export function TriageCreateTaskFields(props: Readonly<{
     happier: chosen !== undefined && sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1),
     ...(chosen?.kind.taskCapabilities?.fieldChoices === true ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.afterCreate', 'Assign people once the task is created') } } : {}) });
+  const assigneeNames = useTriageTaskAssigneeNames(assigneeLabels, assigneeDirectory);
   const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.suggestionRows ?? []), [props.suggestionRows]);
   const allPlaces = choices.map(choice => ({ source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId,
     kindId: choice.kind.id }));
@@ -570,7 +599,8 @@ export function TriageCreateTaskFields(props: Readonly<{
     ...Object.fromEntries(Object.entries(draft).filter(([field]) => field !== 'title' && field !== 'body' && field !== 'initialStatusId')),
   } as Partial<TriageTaskFieldsV1>;
   const setDraftFields = (next: TriageTaskFieldsV1) => setDraft(previous => ({ ...previous, ...next }));
-  const properties = projectTriageTaskPropertiesV1({ fields: draftFields, values: draftValues, candidates, assigneeLabels: withAssigneeNames(assigneeLabels, assigneeDirectory),
+  const properties = projectTriageTaskPropertiesV1({ fields: draftFields, values: draftValues, candidates, assigneeLabels: assigneeNames,
+    source: chosen.source.configured.instance.source,
     assigneeFace: renderTriageTaskAssigneeFace, commit: setDraftFields, text, locale: context.locale,
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }) });
   if (initialStatus.property !== null) properties.unshift(initialStatus.property);
@@ -900,6 +930,10 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.readFailed', 'The people list couldn\u2019t be read'),
       retry: () => { void props.onApplied().catch(() => undefined); } } } : {}) });
+  // A task assigned to one person the other owners cannot name keeps the source's own name for them.
+  const soleAssigneeId = values?.assigneeIds?.length === 1 ? values.assigneeIds[0] : undefined;
+  const propertyAssigneeLabels = useTriageTaskAssigneeNames(assigneeLabels, assigneeDirectory,
+    soleAssigneeId === undefined || snapshot?.assigneeLabel === undefined ? undefined : { id: soleAssigneeId, name: snapshot.assigneeLabel });
   const canEdit = isTask && fields.length > 0
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
   // The same provider tree on every path, so a read that lands never remounts the detail under it.
@@ -977,11 +1011,6 @@ export function TriageEditTaskScope(props: Readonly<{
       {...(currentCategory === null ? {} : { triggerTaskStatus: currentCategory })}
       items={statusMenu.items} radioGroups={statusMenu.radioGroups} onSelect={selectStatus} />;
   const propertyValues = values ?? {};
-  const propertyAssigneeLabels = new Map<string, string | null>(withAssigneeNames(assigneeLabels, assigneeDirectory));
-  const assigneeIds = propertyValues.assigneeIds ?? [];
-  if (assigneeIds.length === 1 && snapshot.assigneeLabel !== undefined && !propertyAssigneeLabels.has(assigneeIds[0]!)) {
-    propertyAssigneeLabels.set(assigneeIds[0]!, snapshot.assigneeLabel);
-  }
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
     ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageTaskAssigneeFace,

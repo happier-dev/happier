@@ -39,11 +39,22 @@ export type PropertyChoice = Readonly<{
  * picker that shows them is open, so a page that re-renders (a draft's title being typed) never lists a whole window of
  * candidates for a closed picker (round-6 re-hunt P2 #2).
  */
-export type PropertyChoiceList = readonly PropertyChoice[] | Readonly<{ count: number; read(): readonly PropertyChoice[] }>;
+export type PropertyChoiceList = readonly PropertyChoice[] | Readonly<{
+  count: number;
+  read(): readonly PropertyChoice[];
+  /** One choice by its id without listing them all: what a closed trigger needs to name the chosen values. */
+  byId?(id: string): PropertyChoice | undefined;
+}>;
 
 /** @internal The choices themselves: a list as given, or the read's listing. */
 export function readPropertyChoices(list: PropertyChoiceList): readonly PropertyChoice[] {
   return 'read' in list ? list.read() : list;
+}
+
+/** @internal One chosen value's name for a closed trigger: by id where the list offers it, else from the listing. */
+function chosenChoiceLabel(list: PropertyChoiceList, id: string): string {
+  if ('read' in list && list.byId !== undefined) return list.byId(id)?.label ?? id;
+  return readPropertyChoices(list).find((choice) => choice.id === id)?.label ?? id;
 }
 
 /** @internal One choice as a picker row: its words, supporting identity, person and trailing fact. */
@@ -397,7 +408,7 @@ function readPropertyPill(
 ): PropertyPillTrigger {
   const names = editor === undefined ? null
     : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
-      ? { names: editor.value.map((id) => readPropertyChoices(editor.choices).find((choice) => choice.id === id)?.label ?? id) }
+      ? { names: editor.value.map((id) => chosenChoiceLabel(editor.choices, id)) }
       : editor.kind === 'list' && (editor.tones !== undefined || editor.chips === true) && editor.value.length > 0
         ? { names: editor.value, ...(editor.tones === undefined ? {} : { tones: editor.tones }) }
         : null;
@@ -644,7 +655,7 @@ function PropertyChoiceMenu(
       triggerTextVariant="body"
       {...(props.pill !== null ? props.pill
         : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
-        ? { triggerContent: <PropertyNameChips names={editor.value.map((id) => readPropertyChoices(editor.choices).find((choice) => choice.id === id)?.label ?? id)} /> }
+        ? { triggerContent: <PropertyNameChips names={editor.value.map((id) => chosenChoiceLabel(editor.choices, id))} /> }
         : { triggerAppearance: 'status' as const })}
       triggerAccessibilityLabel={props.triggerAccessibilityLabel}
       sheet={{ title: item.label }}

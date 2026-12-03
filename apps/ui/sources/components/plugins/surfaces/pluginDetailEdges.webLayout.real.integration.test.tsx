@@ -39,6 +39,8 @@ async function mount(
   width: number,
   texts: readonly string[],
   settle = false,
+  // The plugin host API (a genuine boundary): a test answers or withholds one call, the rest stay the stub's.
+  hostOverrides: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {},
 ) {
   const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
   const { createHostApiStub, createSurfaceContext } =
@@ -50,7 +52,7 @@ async function mount(
   root = createRoot(host);
   await act(async () => {
     root!.render(
-      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+      <PluginUiProvider hostApi={createHostApiStub(context, hostOverrides)} context={context}>
         <View testID="column" style={{ width }}>
           {element}
         </View>
@@ -271,6 +273,51 @@ describe(
       expect(ruleAndGaps).toBeLessThanOrEqual(1);
       expect(Math.round(row.top - heading.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
       expect(Math.round(notes.top - notesHeading.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
+    });
+
+    // Delta check 37: a cold deep link drew the Notes chapter's loading as a four-row list, then collapsed it to the
+    // one-line empty notes about a second later, moving "Add a blocker" 219 px under the pointer. Notes reserves the
+    // size it settles to, so the row stays put from first paint to settled.
+    it("keeps 'Add a blocker' where it settles while a task's notes are still being read", async () => {
+      const { RelationList } = await import('@happier-dev/plugin-ui/components');
+      const { TriageTaskStory } = await import('../../../../../../packages/plugins/triage/src/ui/detail/taskStory');
+      const { InternalTaskDetail } = await import('../../../../../../packages/plugins/triage/src/internalTasks/detail');
+      const { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } =
+        await import('../../../../../../packages/plugins/triage/src/internalTasks/source');
+      const { createTriageSourceV1Fixture } = await import('../../../../../../packages/triage-protocol/src/testing/v1/fixtures');
+      const { TriageDetailSurfaceInputV1Schema } = await import('@happier-dev/triage-protocol/v1');
+      const basis = createTriageSourceV1Fixture().detailInput;
+      const launchInput = TriageDetailSurfaceInputV1Schema.parse({ ...basis,
+        instance: { ...basis.instance, binding: INTERNAL_TASK_DRAFT_V1.binding,
+          localInstanceKey: INTERNAL_TASK_DRAFT_V1.localInstanceKey, configuration: INTERNAL_TASK_DRAFT_V1.configuration,
+          instance: { ...basis.instance.instance, source: INTERNAL_TASK_SOURCE_V1 } },
+        observation: { ...basis.observation, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a') } } });
+      // The surface component takes its render context as props; only the launch input matters to its body.
+      const notes = <InternalTaskDetail {...({ launchInput } as unknown as Parameters<typeof InternalTaskDetail>[0])} />;
+      const list = () => (
+        <RelationList accessibilityLabel="Blocked by" testID="rel" entries={[]}
+          add={{ label: 'Add a blocker', choices: [{ id: 'b', label: 'Fix totals' }], onAdd: () => undefined }} />
+      );
+      const story = (
+        <View style={{ paddingHorizontal: 20 }}>
+          <TriageTaskStory notes={notes} renderAgentStep={() => null}
+            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false }, form: null,
+              relations: { blockedBy: { title: 'Blocked by', summary: 'None yet', list }, subTasks: null } }} />
+        </View>
+      );
+      const reading = await mount(story, 683, ['Add a blocker'], true, {
+        executeAction: () => new Promise(() => undefined),
+      });
+      const readingRow = reading.rect('rel.addRow');
+      await act(async () => root?.unmount());
+      root = null;
+      host?.remove();
+      const settled = await mount(story, 683, ['Add a blocker', 'Add notes…'], true, {
+        executeAction: (async () => ({ status: 'applied', scope: { serverId: 'home-a', accountId: 'account-a' },
+          todo: { id: 'task-a', title: 'Reviewed task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } })) as never,
+      });
+      expect(settled.textRects('Add notes…').length).toBe(1);
+      expect(Math.abs(settled.rect('rel.addRow').top - readingRow.top)).toBeLessThanOrEqual(4);
     });
 
     // Delta check 33 D1: a detail's body (its pills, tabs and story) started 4 px left of its title and facts line.

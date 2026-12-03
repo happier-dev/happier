@@ -188,6 +188,11 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   priorityLabel?: string;
   /** The task itself, never offered as its own parent or blocker; absent for a draft. */
   self?: TriageEntryRefV1;
+  /**
+   * The source the task lives in, or (a draft) will be created in: a parent is always from this source. A saved task
+   * names it through `self`; a draft has no entry yet, so it names its destination here (delta check 37).
+   */
+  source?: TriageEntryRefV1['source'];
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
   /** Display names already resolved by the person owner; native ids remain the editor's values. */
   assigneeLabels?: ReadonlyMap<string, string | null>;
@@ -240,7 +245,7 @@ export function projectTriageTaskPropertiesV1(
       };
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });
       const directory = input.fieldChoices?.assigneeIds;
-      const people = directory ?? input.assigneeDirectory?.choices ?? [];
+      const people = directory ?? input.assigneeDirectory?.choices ?? NO_CHOICES;
       items.push({
         id: field,
         label: label(field),
@@ -254,10 +259,12 @@ export function projectTriageTaskPropertiesV1(
           kind: 'choices',
           searchable: true,
           value: current,
-          // A person the directory no longer lists (or that is not read yet) can still be removed from this task.
-          choices: lazyChoiceList(() => [...people, ...current.filter(id => !people.some(choice => choice.id === id))
-            .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-            .map(choice => ({ ...choice, person: choice.label }))),
+          // A person the directory no longer lists (or that is not read yet) can still be removed from this task. One
+          // list per unchanged people and assignees, so the pill keeps its identity across renders (round-9 P2 #2).
+          choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
+            () => [...people, ...current.filter(id => !people.some(choice => choice.id === id))
+              .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
+              .map(choice => ({ ...choice, person: choice.label }))),
           ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable',
             unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
@@ -277,9 +284,12 @@ export function projectTriageTaskPropertiesV1(
           kind: 'choices',
           searchable: true,
           value: current,
-          // A label the directory no longer lists can still be removed from this task.
-          choices: lazyChoiceList(() => [...directory, ...current.filter(id => !directory.some(choice => choice.id === id))
-            .map(id => ({ id, label: id }))]),
+          // A label the directory no longer lists can still be removed from this task. The closed chips name only the
+          // chosen labels, through the directory's id lookup; the whole list is read when the picker opens (round-9 P2 #1).
+          choices: cachedChoiceList(directory, current.join('\u0000'),
+            () => [...directory, ...current.filter(id => !directory.some(choice => choice.id === id))
+              .map(id => ({ id, label: id }))],
+            id => choiceIndex(directory).get(id) ?? (current.includes(id) ? { id, label: id } : undefined)),
           chips: true,
           ...fieldCommit(input, (next: readonly string[]) => ({ labelIds: [...next] })),
         } : {
@@ -375,10 +385,11 @@ export function projectTriageTaskPropertiesV1(
           : describe(values.parent, input.candidates, text);
       const self =
         input.self === undefined ? null : triageEntryRowKey(input.self);
-      // A parent lives in the same source (a Linear issue's parent is a Linear issue).
-      const own = input.self?.source ?? null;
+      // A parent lives in the same source (a Linear issue's parent is a Linear issue). Without a known source nothing is
+      // offered: the rule never lapses into "any entry".
+      const own = input.self?.source ?? input.source ?? null;
       const eligible = (candidate: TriageTaskRelationCandidateV1) => candidate.key !== self
-        && (own === null || sameTriageSourceIdentity(candidate.ref.source, own));
+        && own !== null && sameTriageSourceIdentity(candidate.ref.source, own);
       // Listed only when its picker reads them: a draft re-projects this on every title keystroke (round-8 P2 #1).
       const readChoices = () => {
         const choices = [...input.candidates.values()].filter(eligible);
@@ -525,6 +536,45 @@ export function projectTriageTaskBlockersV1(
       } }),
     }),
   };
+}
+
+type TriageLazyChoiceList = Readonly<{
+  count: number;
+  read(): readonly PropertyChoice[];
+  byId?(id: string): PropertyChoice | undefined;
+}>;
+
+const NO_CHOICES: readonly PropertyChoice[] = Object.freeze([]);
+/** The last lazy list made from each choice source (a directory, a people list), by what else it was made from. */
+const CACHED_CHOICE_LISTS = new WeakMap<object, Readonly<{ signature: string; list: TriageLazyChoiceList }>>();
+/** Each directory's choices by id, made once per directory. */
+const CHOICE_INDEXES = new WeakMap<readonly PropertyChoice[], ReadonlyMap<string, PropertyChoice>>();
+
+function choiceIndex(choices: readonly PropertyChoice[]): ReadonlyMap<string, PropertyChoice> {
+  let index = CHOICE_INDEXES.get(choices);
+  if (index === undefined) {
+    index = new Map(choices.map(choice => [choice.id, choice]));
+    CHOICE_INDEXES.set(choices, index);
+  }
+  return index;
+}
+
+/**
+ * A lazy list that stays the same object while its source and the rest of its inputs (`signature`) are unchanged, so a
+ * pill re-rendered with equal inputs keeps its picker's rows (round-9 P2 #1). `byId` names one choice without listing.
+ */
+function cachedChoiceList(
+  source: readonly PropertyChoice[],
+  signature: string,
+  build: () => readonly PropertyChoice[],
+  byId?: (id: string) => PropertyChoice | undefined,
+): TriageLazyChoiceList {
+  const cached = CACHED_CHOICE_LISTS.get(source);
+  if (cached?.signature === signature) return cached.list;
+  const lazy = lazyChoiceList(build);
+  const list: TriageLazyChoiceList = byId === undefined ? lazy : { get count() { return lazy.count; }, read: lazy.read, byId };
+  CACHED_CHOICE_LISTS.set(source, { signature, list });
+  return list;
 }
 
 /**
