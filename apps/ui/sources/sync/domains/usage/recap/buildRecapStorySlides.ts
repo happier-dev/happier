@@ -101,9 +101,10 @@ export function buildRecapStorySlides(input: Parameters<typeof buildUsageRecapCa
 
     const usage = byId.get('usage');
     if (usage) {
-        slides.push(toSlide(usage, input.filters.metric === 'cost' && input.shareFields?.dollars !== false
-            ? input.viewModel.overview.totalCost
-            : input.viewModel.hero.totalTokens));
+        const showsCost = input.filters.metric === 'cost' && input.shareFields?.dollars !== false;
+        const slide = toSlide(usage, showsCost ? input.viewModel.overview.totalCost : input.viewModel.hero.totalTokens);
+        slides.push(showsCost || slide.numericValue === null ? slide
+            : { ...slide, value: `${slide.value} ${t('usage.board.recap.tokensUnit')}` });
     }
     const streak = byId.get('streak');
     if (streak) {

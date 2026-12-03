@@ -105,7 +105,7 @@ describe('buildUsageRecapCardModels', () => {
         expect(share?.value).toBe(formatTokenCount(1713));
         expect(share?.subtitle).toContain(qualifier);
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
-            .toMatchObject({ value: formatTokenCount(1713), numericValue: 1713 });
+            .toMatchObject({ value: `${formatTokenCount(1713)} ${t('usage.board.recap.tokensUnit')}`, numericValue: 1713 });
     });
     it('uses observed All calendar days and keeps an empty All recap empty', () => {
         const filters = { period: 'all', metric: 'tokens', focus: null, costMode: 'auto' } as const;
