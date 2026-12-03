@@ -54,3 +54,9 @@
   .ed--software-factory .sf-drv__card > :not(.sf-drv__n, h3) { grid-column: 1 / -1; }
   .ed--software-factory .sf-drv__d { display: none; }
 }
+
+/* R19 X5 · #drivers on phones: one real example per card (the first queue item, the Action, the first signal, the first
+   schedule) is enough to show what starts it; the second example and the session-mode switch return on wider screens. */
+@media (max-width: 720px) {
+  .ed--software-factory .sf-drv__ui > :nth-child(n + 2) { display: none; }
+}

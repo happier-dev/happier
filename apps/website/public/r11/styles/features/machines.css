@@ -1008,3 +1008,13 @@
   .ed--machines .ms-tc__flow .ed-steps > li > span, .ed--machines .ms-se__text .ed-steps > li > span { display: none; }
   .ed--machines .ms-tc__flow .ed-steps > li, .ed--machines .ms-se__text .ed-steps > li { padding-bottom: 14px; }
 }
+
+/* R19 X5 · #share on phones: add a machine, then who can use it. The three ways keep their names (the lede says what
+   each does), and the facts under the Sharing panel keep their titles; their explanations return on wider screens.
+   #temporary: the same for its facts, and the line under the Runner (the steps above say it) returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--machines .ms-sh__wt small, .ed--machines .ms-sh__facts li > span, .ed--machines .ms-tc__win > .ed-cap { display: none; }
+  .ed--machines .ms-sh__ways .ed-rail > li { align-items: center; padding-block: 10px; }
+  .ed--machines .ms-sh { gap: 14px; }
+  .ed--machines .ms-sh__facts { gap: 8px; margin-top: 2px; }
+}

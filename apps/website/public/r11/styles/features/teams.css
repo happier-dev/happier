@@ -733,3 +733,39 @@ html.light .ed--teams {
   .ed--teams #public-links .aui-group__d, .ed--teams #public-links :is(.aui-note, .aui-acts), .ed--teams #public-links .aui-group__sheet > li:nth-child(4),
   .ed--teams #external-api .aui-body > .aui-group:nth-child(2), .ed--teams #external-api :is(.aui-key, .aui-note) { display: none; }
 }
+
+/* R19 X5 · #follow on phones, tighter: one update, then each person at their level. The "Following" label (the group
+   below names who is not following), the composer's line about followers (the button says it), the session's subline
+   and the closing note about access return on wider screens; rows and gaps are tighter. */
+@media (max-width: 720px) {
+  .ed--teams .tfl__top { gap: 8px; }
+  .ed--teams .tfl__stage { padding: 8px 6px; }
+  .ed--teams .tfl__map { row-gap: 14px; }
+  .ed--teams .tfl__fan { gap: 12px; }
+  .ed--teams .tfl__nodes { gap: 6px; }
+  .ed--teams .tfl__node { padding-block: 6px; }
+  .ed--teams .tfl__grp:not(.tfl__grp--off) .tfl__h, .ed--teams .tfl__event .efl__mean, .ed--teams .tfl__src .aui-head small, .ed.ed--teams .tfl__note { display: none; }
+  /* #share: the eleven things you can share sit in three tight columns; the group names (Live work, Compute, Keys,
+     How you work) and the icons return on wider screens. */
+  .ed--teams .tsc__list { gap: 4px; }
+  .ed.ed--teams .tsc__gt, .ed--teams .tsc__it svg { display: none; }
+  .ed--teams .tsc__items { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .ed--teams .tsc__it { padding: 7px 8px; }
+  .ed--teams .tsc__it b { font-size: 13px; }
+  /* The Sessions share sheet keeps who has access and the approval switch; its search field and the note under the
+     switch return on wider screens. */
+  .ed--teams .tss__search, .ed.ed--teams .tss__note, .ed--teams .tss__note { display: none; }
+  /* #together: the three people sit in one row of choices; the access rows keep name and level (their sublines return
+     on wider screens) and the composer keeps its field, not its chip row. */
+  .ed--teams .ttg__top { gap: 6px; }
+  .ed--teams .ttg__top .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; border-radius: 16px; }
+  .ed--teams .ttg__top .seg button { height: auto; min-height: 34px; padding: 6px 4px; font-size: 12px; line-height: 1.2; white-space: normal; text-align: center; }
+  .ed--teams .ttg__stage { padding: 8px 6px; }
+  .ed--teams .ttg__row .tss__id small, .ed--teams .ttg__win .aui-comp__row, .ed--teams .ttg__as, .ed--teams .ttg__win .aui-head__t small { display: none; }
+  .ed--teams .ttg__map { gap: 10px; }
+  /* #team-setup: the role tab above already names the role and Group, so the header's subline returns on wider
+     screens, and each kind's rows sit closer. */
+  .ed--teams .tsu__htxt small { display: none; }
+  .ed--teams .tsu__kind { padding-block: 7px; }
+  .ed--teams .ttg__acch { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* named for screen readers */
+}

@@ -1222,3 +1222,11 @@ html.light .ed--always-on {
 @media (max-width: 720px) {
   .ed--always-on #wake :is(.ao-col li small:not([data-ao-k]), .ao-bill), .ed--always-on #secrets .ao-secrets__head small { display: none; }
 }
+
+/* R19 X5 · #receive on phones: the caption under the chat keeps its longest step's three lines, so the page never moves
+   while the walk plays; the rail and the stage give back the room it takes. */
+@media (max-width: 720px) {
+  .ed--always-on .ao-flow .ed-loop__rail { margin-bottom: 10px; }
+  .ed--always-on .ao-flow .ao-stage { padding-block: 10px; }
+  .ed--always-on .ao-flow .ao-say { min-height: 3lh; margin-top: 10px; }
+}

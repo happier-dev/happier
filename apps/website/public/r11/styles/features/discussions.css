@@ -312,3 +312,21 @@
 }
 @media (max-width: 420px) { .dwf__body { min-height: 622px; } } /* the same step at 360-420 */
 @media (max-width: 380px) { .dwf__desc { min-height: 2lh; } } /* a pattern's one-line description wraps here */
+
+/* R19 X5 · #ask-by-name on phones: the three scenes sit in one row of choices, and the room shows the thread only. The
+   composer and the header's people-and-agents line return on wider screens; the "You" message shows who was mentioned. */
+@media (max-width: 720px) {
+  .dsr__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+  .dsr .dsr__tab { justify-content: center; min-width: 0; padding: 6px 8px; font-size: 12px; line-height: 1.25; text-align: center; white-space: normal; }
+  .dsr__tab i { display: none; }
+  .dsr .dsr__dock, .dsr .dsr__hdr .dsr__meta { display: none; }
+  .dsr .dsr__stage { padding: 10px 8px 12px; }
+  .ed .dsr .dsr__status { margin-top: 10px; }
+  /* #workflows: the five patterns sit in one row of choices, and the room's frame is a little tighter. */
+  .dwf__top { gap: 8px; margin-bottom: 12px; }
+  .dwf .dwf__kinds { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .dwf .dwf__kinds button { padding: 5px 3px; font-size: 11.5px; }
+  .dwf .dwf__stage { padding: 10px 8px 12px; }
+  .dwf .dwf__hdr { padding: 12px 16px; }
+}
+@media (max-width: 380px) { .dsr__tabs { margin-bottom: 8px; } .ed .dsr .dsr__status { margin-top: 8px; } } /* #ask-by-name at 360 */

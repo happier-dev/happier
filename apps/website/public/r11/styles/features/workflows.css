@@ -517,3 +517,48 @@
      already hold theirs), so the graph does not grow mid-run. */
   .ed--workflows .wfi__fan .wfi__node--sm { min-height: 102px; }
 }
+
+/* R19 X5 · #in-session on phones: the session and the run graph it starts are the one idea. The five "what it combines"
+   points above the demo return on wider screens (the run below shows each of them), and the session window is
+   shorter; it keeps its newest turn in view. */
+@media (max-width: 720px) {
+  .ed--workflows .wfi__love, .ed--workflows .wfi .ed-stop canvas, .ed--workflows .wfi .ed-stop em, .ed--workflows .wfi__sess .aui-head__t small { display: none; }
+  .ed--workflows .wfi__sess { height: 228px; }
+  .ed--workflows .wfi__flow { gap: 8px; }
+  .ed--workflows .wfi__stage { padding: 8px 6px 10px; }
+  .ed--workflows .wfi__graph { padding: 8px; }
+  .ed--workflows .wfi__node { gap: 4px; padding-block: 8px; }
+  .ed--workflows .wfi__fan .wfi__node--sm { min-height: 98px; } /* holds the "Steered by you" line from the start */
+}
+/* At 360-380 the session shows its newest turn in a shorter window, and the two group labels in the graph return on
+   wider screens (each pair of side-by-side steps already reads as parallel). */
+@media (max-width: 380px) {
+  .ed--workflows .wfi__sess { height: 176px; }
+  .ed--workflows .wfi__fanh { display: none; }
+}
+
+/* R19 X5 · #patterns on phones: pick a pattern by name, then read its shape and what it does. The ten choices are a
+   two-column list of names; each tile's small shape and line return on wider screens (the panel draws the chosen
+   pattern's shape large), and the panel's two frames sit closer. */
+@media (max-width: 720px) {
+  .wfp__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .wfp__tile { grid-template-rows: auto; align-content: center; min-height: 40px; padding: 7px 8px; border-radius: 11px; }
+  .wfp__tile .wfp__frame, .wfp__tile small { display: none; }
+  .wfp__tile b { font-size: 13px; }
+  .wfp__panel { margin-top: 10px; padding: 8px; }
+  .wfp__say { padding: 16px 14px; }
+  .ed .wfp__foot { margin-top: 12px; }
+}
+
+/* R19 X5 · #sentence on phones: build the sentence from When, Where and Then. Each picker's label sits beside its
+   choices again, the window's subline and the note under the status return on wider screens, and the frame is tighter. */
+@media (max-width: 720px) {
+  .wfs__top { margin-bottom: 10px; }
+  .wfs__stage { padding: 8px 6px 10px; }
+  .wfs__pickers { padding: 12px 12px 10px; }
+  .wfs__pk { grid-template-columns: 44px minmax(0, 1fr); gap: 8px; }
+  .wfs__pkl { padding-top: 6px; }
+  .wfs__opts button { height: 28px; padding: 0 10px; font-size: 12.5px; }
+  .wfs__ttl small, .ed .wfs__note { display: none; }
+  .wfs__foot2 { margin-top: 12px; }
+}

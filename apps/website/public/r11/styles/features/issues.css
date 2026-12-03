@@ -712,3 +712,40 @@
   /* #bulk: "Try again" overlaps the row's padding instead of growing the row when "Outcome unknown" arrives. */
   .ed--issues .bk__retry { margin-block: -3px; }
 }
+
+/* R19 X5 · Every PRs & Issues demo on phones sits a little tighter (Replay row, frame and caption spacing).
+   #pr-watch: the five watch modes sit in one row of choices with the chosen mode's line under them (the row keeps two
+   lines, so picking a mode never moves the page), and the session feed is shorter; it scrolls to its newest line. */
+@media (max-width: 720px) {
+  .ho__top { margin-bottom: 10px; }
+  .ed--issues :is(.ho__foot, .mr__below) { margin-top: 12px; }
+  .ed--issues :is(.ho__stage, .ex__stage, .bk__stage, .mr__stage, .pw__stage) { padding: 8px 6px 10px; }
+  .pw__ladder { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding-bottom: calc(2 * 1.4 * 12px + 8px); }
+  .pw__ladder::before, .pw__ladder i { display: none; }
+  .pw__ladder button { position: static; grid-template-columns: minmax(0, 1fr); justify-items: center; padding: 7px 2px; text-align: center; }
+  .pw__ladder b { font-size: 12px; }
+  .pw__ladder button[aria-checked="true"] small { display: block; position: absolute; left: 6px; right: 6px; bottom: 0; min-height: 2lh; text-align: left; }
+  .pw__feed { height: 340px; }
+  /* #merge-readiness: the two met requirements keep their names (their sublines return on wider screens), the local run
+     shows its last lines, and the note about local runs returns on wider screens: the status says "a hint, not proof"
+     when the local run passes. */
+  .ed--issues .mr__reqs > li:nth-child(-n + 2) small, .ed--issues .mr__note { display: none; }
+  .ed--issues .mr__reqs > li:nth-child(-n + 2) { min-height: 34px; }
+  .ed--issues .mr__out { height: 104px; }
+  .ed--issues .mr__tbar { padding-block: 6px; }
+  .ed--issues .mr__gate { margin-top: 10px; padding: 8px; }
+  .ed--issues .mr__reqs { margin-top: 8px; }
+  .ed--issues .mr__sess { margin-top: 8px; }
+  /* #handoff: the entries, the open entry and the session sit closer, and the session feed is shorter; it scrolls to
+     its newest line. */
+  .ho .tr-row { padding-block: 7px; }
+  .ho .tr-detail { padding-block: 12px 14px; }
+  .ho .tr-acts { margin-top: 10px; }
+  .ho .tr-sess__h { padding-block: 10px 9px; }
+  .ho .tr-feed { height: 176px; }
+  /* #bulk: each entry's outcome line sits closer under its title. */
+  .ed--issues .bk__r { row-gap: 4px; padding-block: 6px; }
+  /* #explain-evidence: the three ways in sit in one row of choices, so the answer keeps its full feed. */
+  .ex > .ho__top > .ho__seg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ex > .ho__top > .ho__seg button { min-width: 0; height: auto; min-height: 34px; padding: 6px 4px; font-size: 12px; line-height: 1.2; white-space: normal; text-align: center; }
+}

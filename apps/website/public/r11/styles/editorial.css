@@ -1186,3 +1186,30 @@ button.rp-tab:hover { color: var(--fg); }
   /* A loop whose stops carry phone crops (`mcrop`) gets the walk's near-square phone screen, so a tall crop uses the width. */
   .ed-loop__fig .ed-frame:has([data-mcrop-fit]) { aspect-ratio: 1 / 1.02; }
 }
+/* R19 X5 · A picture loop on phones: rail, the stop's words, then its picture. "Current step · …" repeats the bright
+   rail label and the stop's title, so it stays for screen readers only; a stop that waits for you shows Approve over
+   the bottom of its picture instead of in a row of its own (the row returns on wider screens). */
+@media (max-width: 720px) {
+  .ed-loop--pic { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ed-loop--pic > .ed-loop__stage { display: contents; }
+  .ed-loop--pic > * { grid-column: 1; }
+  .ed-loop--pic > .ed-loop__rail { grid-row: 1; }
+  .ed-loop--pic .ed-loop__panel { grid-area: 2 / 1; margin-top: 14px; }
+  .ed-loop--pic .ed-loop__fig { grid-area: 3 / 1; margin-top: 18px; }
+  .ed-loop--pic > .ed-loop__now { grid-area: 3 / 1; z-index: 2; align-self: end; justify-self: center; min-height: 0; margin: 0 0 16px; pointer-events: none; }
+  .ed-loop--pic > .ed-loop__now .ed-loop__approve { pointer-events: auto; box-shadow: 0 10px 30px -8px rgba(0, 0, 0, .55); }
+  .ed-loop--pic .ed-loop__status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* A phone screen in a tab panel is a little narrower, so the tab's words and the whole phone fit one screen. */
+  .ed-tabs__pic > .ed-fit--phone { width: min(100%, 264px); }
+  /* Follow levels (Discussions #follow-levels): the three events in one row, then who hears the message and at what
+     level. The "Who hears it" label, each person's subline (the level control shows it) and the closing rule about
+     access return on wider screens. */
+  .efl__top { gap: 10px; margin-bottom: 12px; }
+  .efl .efl__events { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .efl .efl__events button:last-child:nth-child(odd) { grid-column: auto; }
+  .efl__stage { gap: 12px; }
+  .ed .efl__h, .efl__id small, .efl__bar small, .ed .efl__note { display: none; }
+  .efl__rows { gap: 6px; }
+  .efl__row { row-gap: 6px; padding: 8px 10px; }
+  .efl__foot { margin-top: 12px; }
+}

@@ -2645,3 +2645,12 @@
   .ed--sessions .srt__vh b { order: -1; flex: 1 0 100%; }
   .ed--sessions .srt__pin { margin-left: auto; }
 }
+
+/* R19 X5 · #rich-transcript on phones: the three visuals, the session that draws them and the facts under it. The line
+   beside the tabs returns on wider screens ("Mermaid on every client" says it), and the facts sit closer. */
+@media (max-width: 720px) {
+  .ed--sessions .srt__top { margin-bottom: 12px; }
+  .ed--sessions .srt__hint { display: none; }
+  .ed--sessions .srt__facts { gap: 6px; margin-top: 12px; }
+  .ed--sessions .srt__facts li { height: 28px; }
+}

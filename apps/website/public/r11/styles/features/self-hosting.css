@@ -911,3 +911,20 @@
 @media (max-width: 720px) {
   .ed--self-hosting .idf__node--idp .idf__sub, .ed--self-hosting .idf__rows > .idf__row:nth-child(2), .ed--self-hosting .idf__story { display: none; }
 }
+
+/* R19 X5 · #enterprise-identity on phones, tighter: the two choice rows drop their small labels (each row is named for
+   screen readers), the wire and the boundary are shorter, and the devices' closing sentence returns on wider screens
+   ("Nothing crosses" and "Stay on-device" already say it). */
+@media (max-width: 720px) {
+  .ed--self-hosting .idf__ctl { gap: 8px; }
+  .ed--self-hosting .idf__ctl-l, .ed--self-hosting .idf__keys { display: none; }
+  .ed--self-hosting .idf__node { gap: 6px; padding: 14px; }
+  .ed--self-hosting .idf__wire { min-height: 44px; padding: 2px 0; }
+  .ed--self-hosting .idf__track { height: 32px; }
+  .ed--self-hosting .idf__wall { min-height: 56px; }
+  /* #topology-sim: the three shapes sit side by side as names; the stage's pill under the name gives its machines and
+     database, so the tabs' sublines and icons return on wider screens. */
+  .ed--self-hosting .tsim__rail { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .ed--self-hosting .tsim__tab { justify-content: center; min-height: 44px; padding: 6px 8px; font-size: 13px; text-align: center; }
+  .ed--self-hosting .tsim__tab canvas, .ed--self-hosting .tsim__tab-txt small { display: none; }
+}
