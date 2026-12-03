@@ -1,6 +1,7 @@
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
 
@@ -576,8 +577,12 @@ describe("accountRoutes v2 usage", () => {
             userId: account.id,
             recipientFilter: { type: "user-scoped-only" },
             payload: { type: "usage", id: session.id, key: "k1", tokens: { total: 10, prompt: 5 },
-                cost: { total: 0.1 }, timestamp: expect.any(Number), accountingChange: { sessionId: session.id } },
+                cost: { total: 0.1 }, timestamp: expect.any(Number), accountingChange: { sessionId: session.id },
+                accountingChangeRecorded: true },
         }]);
+        expect(await db.accountChange.count({
+            where: { accountId: account.id, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+        })).toBe(1);
     });
 
     it("returns 404 when sessionId does not belong to user", async () => {
@@ -827,6 +832,7 @@ describe("accountRoutes v2 usage", () => {
                     id: session.id,
                     key: "claude:claude-sonnet-4-6",
                     accountingChange: { sessionId: session.id, observedFromMs: 1_714_000_000_000 },
+                    accountingChangeRecorded: true,
                     tokens: {
                         total: 15,
                         input: 10,
@@ -842,6 +848,9 @@ describe("accountRoutes v2 usage", () => {
                     },
                     timestamp: expect.any(Number),
                 });
+                expect(await db.accountChange.count({
+                    where: { accountId: account.id, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+                })).toBe(1);
 
                 const query = await app.inject({
                     method: "POST",
