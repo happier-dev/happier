@@ -683,7 +683,7 @@ describe('Receipt → upload provenance', () => {
         // Where it was built is the receipt's own record, said as the deploy card says it (R9 D1).
         const section = screen.findAll(node => node.props.testID === prefix && node.props.title !== undefined)[0];
         expect(section?.props.description).toBe(location === 'controller'
-          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6-3-11-20' }) : undefined);
+          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }) : undefined);
         if (location === 'controller') {
           expect(row(`${prefix}.image`)?.props.subtitle).toBe('container@sha256:recorded-pin');
           expect(row(`${prefix}.toolchain`)?.props.subtitle).toBe('wrangler recorded-version');

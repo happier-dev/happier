@@ -4,6 +4,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { keepNamesWhole } from '@/utils/text/keepNamesWhole';
 
 type BuiltReceipt = Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>;
 
@@ -28,7 +29,8 @@ export function deploymentReceiptBuilder(receipt: BuiltReceipt):
 export function useDeploymentReceiptBuiltOn(receipt: BuiltReceipt | null, serverId: string, platformTitle: string | null):
   string | null {
   const builder = useDeploymentReceiptBuilderName(receipt, serverId, platformTitle);
-  return builder ? t('projects.deployments.overviewStatus.builtOn', { platform: builder.name }) : null;
+  // A wrapped line breaks between words, never inside the builder's name ("NLDW6-" / "3-11-20", R10 D12).
+  return builder ? t('projects.deployments.overviewStatus.builtOn', { platform: keepNamesWhole(builder.name) }) : null;
 }
 
 /**

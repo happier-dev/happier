@@ -4324,7 +4324,7 @@ describe('Deployment receipt step logs', () => {
         phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
       await waitForContent(screen, 'project-deployments.environment.serving.built');
       const line = screen.getTextContent();
-      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6-3-11-20' }));
+      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }));
     } finally { await act(async () => { controller.retire(); }); }
   });
 
