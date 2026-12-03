@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { getThemeSurfaceReference, type SurfaceId, type ThemeSurfacePaintSource } from '@happier-dev/plugin-sdk/ui';
 import type { ThemeProfileMode, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
-import type { CodeEditorHandle, EditorDecoration } from '@/components/ui/code/editor/codeEditorTypes';
+import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
 import { usePreparedThemeCss } from '@/theme/css/usePreparedThemeCss';
 import { useThemeColorInspector, type ThemeInspectionTarget } from '@/theme/css/useThemeColorInspector';
 import { THEME_PROFILE_TOKEN_DEFINITIONS_BY_ID } from '@/theme/profiles/themeProfileTokenRegistry';
 import { t } from '@/text';
+import { useThemeCssCoverageFacts } from './useThemeCssCoverageFacts';
 import type { ThemeEditorView, ThemeProfileEditorViewProps } from './themeProfileEditorViewTypes';
 
 const EMPTY_IDS: readonly string[] = [];
@@ -63,36 +64,9 @@ export function useThemeProfileEditorCss(input: Readonly<{
     const active = input.presented && (input.view === 'css' || inspector.active);
     const source = input.draft?.css ?? '';
     const { prepared, error } = usePreparedThemeCss(active ? source : '', active);
-    const facts = React.useMemo(() => {
-        if (!active || !prepared) return null;
-        const coverage = prepared.detailedCoverage;
-        const reasons = coverage.rules.flatMap(rule => rule.reasons.map((reason, index) => ({
-            id: `${rule.ruleIndex}:${index}`, range: reason.range,
-            message: `${reason.kind}: ${reason.property ?? rule.selector}`, stripped: reason.kind === 'stripped',
-        })));
-        const represented = new Set(reasons.filter(reason => reason.stripped).map(reason => `${reason.range.start}:${reason.range.end}`));
-        reasons.push(...coverage.stripped.filter(item => !represented.has(`${item.range.start}:${item.range.end}`))
-            .map((item, index) => ({ id: `stripped:${index}`, range: item.range, message: item.reason, stripped: true })));
-        const decorations: EditorDecoration[] = reasons.map(reason => {
-            const lines = source.slice(reason.range.start, reason.range.end).split('\n');
-            return { layer: 'diagnostic', id: reason.id, severity: reason.stripped ? 'warning' : 'information',
-                startLine: reason.range.line, startCharacter: reason.range.column - 1,
-                endLine: reason.range.line + lines.length - 1,
-                endCharacter: lines.length === 1 ? reason.range.column - 1 + lines[0]!.length : lines[lines.length - 1]!.length,
-                message: reason.message, source: 'CSS' };
-        });
-        return { counts: { total: coverage.total, native: coverage.native, webOnly: coverage.webOnly },
-            webOnlyRules: coverage.rules.filter(rule => !rule.native).map(rule => ({ line: rule.range.line, selector: rule.selector })),
-            decorations };
-    }, [active, prepared, source]);
-    const decorate = React.useCallback(() => {
-        input.editorRef.current?.setDecorations('diagnostic', facts?.decorations ?? []);
-    }, [input.editorRef, facts]);
-    React.useEffect(decorate, [decorate]);
+    const { onReady: decorate, reveal, facts } = useThemeCssCoverageFacts({
+        coverage: active ? prepared?.detailedCoverage ?? null : null, source, editorRef: input.editorRef });
     const surfaces = React.useMemo(() => active ? getThemeSurfaceReference() : undefined, [active]);
-    const reveal = React.useCallback((line: number) => {
-        input.editorRef.current?.revealLine(line, { focus: true, select: true });
-    }, [input.editorRef]);
     const insert = React.useCallback(async (surface: SurfaceId) => {
         if (input.readonly) return;
         const editor = input.editorRef.current;
@@ -114,6 +88,6 @@ export function useThemeProfileEditorCss(input: Readonly<{
         error,
         css: { value: source, resetKey: input.draft?.id ?? '', onChange: input.onChange,
             editorRef: input.editorRef, onReady: decorate, surfaces, onInsertSelector: insert,
-            ...(facts ? { coverage: facts.counts, webOnlyRules: facts.webOnlyRules, onRevealLine: reveal } : {}) },
+            ...facts },
     };
 }

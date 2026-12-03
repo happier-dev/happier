@@ -53,6 +53,16 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router }).module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-status-bar', () => ({ setStatusBarStyle: vi.fn() }));
+// The browser/native code engine is external; the shared CSS body and its Save owner stay mounted above it.
+vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
+    const React = await import('react');
+    type Props = Readonly<{ value: string; testID?: string; onChange?: (value: string) => void }>;
+    return { CodeEditor: React.forwardRef<unknown, Props>((props, ref) => {
+        React.useImperativeHandle(ref, () => ({ getValue: () => props.value, flushPendingChange: async () => {},
+            setDecorations: () => {}, revealLine: () => {} }), [props.value]);
+        return React.createElement('CodeEditorBoundary', { testID: props.testID, value: props.value, onChange: props.onChange });
+    }) };
+});
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
@@ -69,6 +79,7 @@ installDisconnectedServerSocketBoundary(socket => {
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 const { ThemeProfilesSettingsScreen } = await import('./ThemeProfilesSettingsScreen');
+const { CustomThemeCssSection } = await import('./CustomThemeCssSection');
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const originalState = storage.getState();
 const originalAxiosAdapter = axios.defaults.adapter;
@@ -424,6 +435,26 @@ describe('theme profile library Action ingress', () => {
             expect(account.artifacts.readPlainBody(siblingId)).toBe(siblingBefore);
             expect(account.artifacts.list().map(row => row.id)).toEqual([firstId, siblingId]);
             expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('turns personal CSS on and saves an edited draft through the Custom CSS Action on Appearance', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ customThemeCss: { enabled: false, css: '' } }) });
+        try {
+            const screen = await renderSettingsView(React.createElement(CustomThemeCssSection));
+            // Blank and off: no Save until a draft exists.
+            expect(screen.findAllByProps({ testID: 'settings-appearance-customCss-save' })).toHaveLength(0);
+            await act(async () => { screen.findByProps({ testID: 'settings-appearance-customCss.switch' }).props.onValueChange(true); });
+            await vi.waitFor(() => expect(storage.getState().settings.customThemeCss).toEqual({ enabled: true, css: '' }));
+            await act(async () => { screen.findByProps({ testID: 'settings-appearance-customCss-edit' }).props.onPress(); });
+            // The code field is the platform engine boundary; its change callback carries the typed bytes.
+            const css = '[data-surface="composer"] { border-radius: 4px; }';
+            await act(async () => { screen.findAllByProps({ testID: 'settings-appearance-customCss-editor' })
+                .find(node => typeof node.props.onChange === 'function')!.props.onChange(css); });
+            const save = screen.findAllByProps({ testID: 'settings-appearance-customCss-save' })
+                .find(node => typeof node.props.onPress === 'function')!;
+            await act(async () => { save.props.onPress(); });
+            await vi.waitFor(() => expect(storage.getState().settings.customThemeCss).toEqual({ enabled: true, css }));
+            await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'settings-appearance-customCss-save' })).toHaveLength(0));
         } finally { standardCleanup(); await account.dispose(); }
     });
 });

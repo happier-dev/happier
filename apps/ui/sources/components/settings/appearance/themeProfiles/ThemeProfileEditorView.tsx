@@ -3,7 +3,7 @@ import { themeSurfaceLabel } from '@/theme/css/themeSurfaceLabels';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ThemeRadiusScaleName } from '@happier-dev/protocol/account/settings/themeProfiles';
-import { Collection, type CollectionAnatomy, type SurfaceId, useHappierCollection } from '@happier-dev/plugin-ui';
+import type { SurfaceId } from '@happier-dev/plugin-ui';
 
 import {
   ThemeMiniaturePreview,
@@ -12,7 +12,6 @@ import {
 } from '@/components/settings/appearance/ThemeModePreview';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import {
@@ -26,8 +25,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -35,6 +32,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { ThemeProfileMode } from '@/theme/profiles/themeProfileTypes';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { ThemeCssEditorBody } from './ThemeCssEditorBody';
 import { ThemeColorRow, ThemeColorTokenRow, describeContrastPairs } from './ThemeColorTokenRow';
 import type { ThemeLibraryPreview } from './themeLibraryViewTypes';
 import type {
@@ -54,7 +52,6 @@ const RADIUS_TITLE_KEYS = {
 } as const satisfies Record<ThemeRadiusScaleName, string>;
 /** The live preview beside the controls: a small window; on a phone a short strip (the app itself previews). */
 const PREVIEW_ASPECT = { wide: 1.45, phone: 2 } as const;
-const passThroughScroller = (children: React.ReactNode) => children;
 
 /**
  * The theme editor (lab D1–D4): the theme's identity and one primary (Save and use) in the header,
@@ -600,86 +597,27 @@ function StyleView(props: ThemeProfileEditorViewProps) {
 }
 
 function CssView(props: ThemeProfileEditorViewProps) {
-  const [whichOpen, setWhichOpen] = React.useState(false);
   const { css } = props;
-  const coverage = css.coverage;
   return (
     <ItemGroup
       surface="none"
       title={t('settingsAppearance.themeProfiles.cssTitle')}
       description={t('settingsAppearance.themeProfiles.cssDescription')}
     >
-      {coverage && coverage.total > 0 ? (
-        <View
-          testID="settings-theme-profile-css-coverage"
-          style={stylesheet.coverage}
-        >
-          <Text variant="meta" style={stylesheet.quiet}>
-            {t('settingsAppearance.themeProfiles.cssCoverage', {
-              native: coverage.native,
-              total: coverage.total,
-            })}
-          </Text>
-          {coverage.webOnly > 0 && css.webOnlyRules?.length ? (
-            <TextLinkButton
-              testID="settings-theme-profile-css-which"
-              size="meta"
-              tone="strong"
-              expanded={whichOpen}
-              label={t('settingsAppearance.themeProfiles.cssWhich', {
-                count: coverage.webOnly,
-              })}
-              onPress={() => setWhichOpen((open) => !open)}
-            />
-          ) : null}
-        </View>
-      ) : null}
-      {whichOpen && css.webOnlyRules?.length ? (
-        <WebOnlyRules rules={css.webOnlyRules} onRevealLine={css.onRevealLine} />
-      ) : null}
-      <SectionContentRow>
-        <View style={stylesheet.code}>
-          <CodeEditor
-            ref={css.editorRef}
-            resetKey={css.resetKey}
-            value={css.value}
-            language="css"
-            showLineNumbers
-            readOnly={props.readonly}
-            testID="settings-theme-profile-css"
-            onChange={css.onChange}
-            onReady={css.onReady}
-          />
-        </View>
-      </SectionContentRow>
+      <ThemeCssEditorBody
+        value={css.value}
+        resetKey={css.resetKey}
+        onChange={css.onChange}
+        editorRef={css.editorRef}
+        onReady={css.onReady}
+        readOnly={props.readonly}
+        coverage={css.coverage}
+        webOnlyRules={css.webOnlyRules}
+        onRevealLine={css.onRevealLine}
+        testID="settings-theme-profile-css"
+      />
     </ItemGroup>
   );
-}
-
-type WebOnlyRule = NonNullable<ThemeProfileEditorViewProps['css']['webOnlyRules']>[number] & Readonly<{ key: string }>;
-const webOnlyRuleKey = (rule: WebOnlyRule) => rule.key;
-function WebOnlyRules(props: Readonly<{
-  rules: NonNullable<ThemeProfileEditorViewProps['css']['webOnlyRules']>;
-  onRevealLine: ThemeProfileEditorViewProps['css']['onRevealLine'];
-}>) {
-  const rows = React.useMemo(() => props.rules.map((rule, index) => ({ ...rule, key: String(index) })), [props.rules]);
-  const onOpenChange = React.useCallback((key: string | null) => {
-    const rule = rows.find(row => row.key === key);
-    if (rule) props.onRevealLine?.(rule.line);
-  }, [rows, props.onRevealLine]);
-  const model = useHappierCollection({ items: rows, keyOf: webOnlyRuleKey, openKey: null, onOpenChange });
-  const anatomy = React.useMemo<CollectionAnatomy<WebOnlyRule>>(() => ({
-    glyph: () => null,
-    title: rule => t('settingsAppearance.themeProfiles.cssWebOnlyRule', { line: rule.line, selector: rule.selector }),
-    accessibilityLabel: rule => t('settingsAppearance.themeProfiles.cssWebOnlyRule', { line: rule.line, selector: rule.selector }),
-    columnTitles: { title: t('settingsAppearance.themeProfiles.cssTitle') },
-  }), []);
-  return <CoreCollectionScope renderPageScroller={passThroughScroller}>
-    <Collection model={model} anatomy={anatomy} presentation="list" detail="none" scroll="page"
-      minListWidth={280} minDetailWidth={280} preferredListRatio={1}
-      selection={{ isItemActivatable: () => Boolean(props.onRevealLine) }}
-      testID="settings-theme-profile-css-web-only" accessibilityLabel={t('settingsAppearance.themeProfiles.cssTitle')} />
-  </CoreCollectionScope>;
 }
 
 /** Surfaces you can style: the stable names CSS addresses, and their parts. */
@@ -785,16 +723,5 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   mono: {
     ...Typography.mono(),
-  },
-  coverage: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    columnGap: theme.space.s8,
-    paddingBottom: theme.space.s8,
-  },
-  code: {
-    minHeight: 320,
-    flex: 1,
   },
 }));

@@ -41,6 +41,11 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 themeToggle: {},
             },
         },
+        customCss: {
+            settings: {
+                customThemeCss: {},
+            },
+        },
         text: {
             titleKey: 'settingsAppearance.text',
             settings: {

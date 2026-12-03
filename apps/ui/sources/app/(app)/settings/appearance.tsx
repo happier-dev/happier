@@ -15,6 +15,7 @@ import { useGlassAppearanceSummary } from '@/components/settings/appearance/Glas
 import { useAtmosphereMomentsSummary } from '@/components/settings/appearance/AtmosphereAppearanceRows';
 import { useMotionAppearanceSummary, useWidgetsAppearanceSummary } from '@/components/settings/appearance/AppearanceSubpageScreens';
 import { AppearanceLivePreview } from '@/components/settings/appearance/AppearanceLivePreview';
+import { CustomThemeCssSection } from '@/components/settings/appearance/themeProfiles/CustomThemeCssSection';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { requestHomeCustomize } from '@/components/hub/header/homeCustomizeRequest';
@@ -379,6 +380,9 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     />
                 ) : null}
             </ItemGroup>
+
+            {/* Custom CSS: the person's own styles over any theme (#1077). */}
+            <CustomThemeCssSection />
 
             {/* Text & density */}
             <ItemGroup title={t('settingsAppearance.text')}>

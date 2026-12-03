@@ -118,10 +118,13 @@ export function InlineFormActions(props: Readonly<{
     saveTestID?: string;
     cancelTestID?: string;
     extraActions?: React.ReactNode;
+    /** One line under the buttons: why the last Save failed, while the draft stays. */
+    footnote?: string | null;
+    footnoteTestID?: string;
 }>) {
     return (
         <RoundButtonSizeScope size="normal" presentation="uniform">
-            <SectionButtonRow>
+            <SectionButtonRow footnote={props.footnote} footnoteTone="danger" footnoteTestID={props.footnoteTestID}>
                 <RoundButton testID={props.saveTestID} title={props.saveLabel} accessibilityLabel={props.saveLabel} onPress={props.onSave}
                     disabled={props.saveDisabled === true} loading={props.saving === true} />
                 {props.extraActions}
