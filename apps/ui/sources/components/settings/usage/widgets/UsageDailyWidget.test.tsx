@@ -14,7 +14,7 @@ import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFa
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
-import { WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomContext } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomClaimContext, WidgetFrameBodySpareRoomContext } from '@/components/widgets/frame/widgetFrameBody';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -605,6 +605,29 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     expect([chart.props.showScaleValues, chart.props.showPeakValue, chart.props.showLegend]).toEqual([false, false, false]);
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
     expect(unknown.findAllByType(StackedSeriesChart)).toHaveLength(0);
+  });
+  it('asks its frame to measure spare room only while it draws its chart, a flat zero week included (ui-refinements r13 P3)', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
+    const empty = (reasons: readonly string[]) => {
+      const props = fixture([], start + 3 * day, false);
+      const accounting = props.slice.accounting!;
+      const slice = { ...props.slice, accounting: { ...accounting, coverage: { ...accounting.coverage!, status: reasons.length ? 'partial' as const : 'unknown' as const,
+        reasons: reasons as never, range: { startMs: start, endMs: start + 3 * day, complete: false } } } };
+      return { ...props, slice, model: { ...props.model, slice } };
+    };
+    const claimsFor = async (props: ReturnType<typeof fixture>) => {
+      let held = 0;
+      const claim = () => { held += 1; return () => { held -= 1; }; };
+      const screen = await renderScreen(<WidgetFrameBodySpareRoomClaimContext.Provider value={claim}><WidgetFrameBodyRowsContext.Provider value={4}>
+        <WidgetPresentationProvider value={medium}><UsageDailyWidget {...props} /></WidgetPresentationProvider>
+      </WidgetFrameBodyRowsContext.Provider></WidgetFrameBodySpareRoomClaimContext.Provider>);
+      return { held, charts: screen.findAllByType(StackedSeriesChart).length };
+    };
+    // A state in the chart's place (a read that reported a gap) draws no plot, so it claims nothing.
+    expect(await claimsFor(empty(['incomplete_history']))).toEqual({ held: 0, charts: 0 });
+    // A measured flat zero week and a recorded week both draw the chart, and both fill a taller partner's row.
+    expect(await claimsFor(empty([]))).toEqual({ held: 1, charts: 1 });
+    expect(await claimsFor(fixture([10, 30, 20], start + 3 * day))).toEqual({ held: 1, charts: 1 });
   });
   it('reserves the same Flow plot height before the first accounting slice arrives', async () => {
     const { query, slice } = fixture([10, 30, 20], start + 3 * day);

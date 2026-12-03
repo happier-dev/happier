@@ -265,16 +265,20 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
   const shape = useUsageDailyChartShape();
-  // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
-  // drawn below the body's own flow height, so the band stays its partner's and shrinks with it. A phone or a compact
-  // chart keeps its plot, so it never asks the frame to measure the band.
-  const fill = useWidgetFrameBodySpareRoom(!phone && !compact);
-  const height = shape.plotPx + fill;
   // A period that recorded nothing says so once, rather than drawing its days as unrecorded on a 0-to-0 axis. An empty
   // population is a measured 0 (its totals are zeros and no read reported a gap): beside a partner the card draws its
   // days as the flat week they are, so it holds its plot instead of one line over blank room. A phone keeps the line.
   const accounting = props.slice.accounting;
   const nothingRecorded = accounting?.totals.eventCount === 0;
+  const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
+    && (accounting.coverage?.reasons.length ?? 0) === 0;
+  // The one verdict on whether this body draws its chart or a state in the chart's place.
+  const drawsChart = Boolean(view) && count > 0 && (!nothingRecorded || measuredZeroWeek);
+  // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
+  // drawn below the body's own flow height, so the band stays its partner's and shrinks with it. A state, a phone or a
+  // compact chart draws none of it, so it never asks the frame to measure the band.
+  const fill = useWidgetFrameBodySpareRoom(drawsChart && !phone && !compact);
+  const height = shape.plotPx + fill;
   const lens = useUsageSeriesLens({
     gapLabel,
     gapBucketIds: dailyContext.gapBucketIds,
@@ -285,8 +289,6 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     ...(drillable ? { choice } : {}),
     testID: `${props.testID}.lens`,
   });
-  const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
-    && (accounting.coverage?.reasons.length ?? 0) === 0;
   // The bucket owns the annotation once across the stack. Exact values and the plot
   // can both read it while the peak and average use only complete buckets.
   const drawnSeries = React.useMemo(() => series.map((entry, index) => ({
@@ -299,7 +301,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       ...(index === 0 && partialBucketIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
     })),
   })), [series, bucketLabel, byAgent, measuredZeroWeek, partialBucketIds]);
-  if (!view || count === 0 || (nothingRecorded && !measuredZeroWeek))
+  if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
   return (
