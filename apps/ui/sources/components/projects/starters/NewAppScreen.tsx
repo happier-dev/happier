@@ -831,16 +831,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const columns = phone ? 1 : 2;
     body = (
       <>
-        {dialog ? <>
-          {header(t('newApp.title'), '')}
-          <NewAppStepHeading testID="newApp.start.hero" title={t('newApp.startTitle')} description={t('newApp.startDescription')} />
-        </> : header(t('newApp.startTitle'), t('newApp.startDescription'))}
+        {header(t('newApp.startTitle'), t('newApp.startDescription'))}
         {scope ? (
           <View>
             <NewAppCodeSources scope={scope} projectSourceId={props.projectSourceId}
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
-              query={query} onQueryChange={changeQuery} />
+              query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'} />
           </View>
         ) : null}
         {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store. */}
@@ -961,11 +958,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const bandTitle = t('newApp.title');
     body = (
       <View testID="newApp.deploy">
-        {dialog ? <>
-          {header(bandTitle, '')}
-          {deployHandedOff ? null
-            : <NewAppStepHeading testID="newApp.deploy.hero" title={title} description={heroDescription || null} />}
-        </> : header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}
+        {header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
           <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
@@ -1197,23 +1190,21 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       dialog
         ? {
             kind: 'card' as const,
+            header: 'question' as const,
             screenKey,
             scrollHost: fitsContent ? 'bounded' as const : 'body' as const,
             title: headingTitle,
             subtitle: headingDescription,
-            // The hand-off has no step of the flow left to count (lab dt10).
-            actions: deployHandedOff ? null : <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
+            headerTop: (
+              <WizardStepDots
+                kind="flow"
+                currentStepIndex={deployHandedOff ? Math.max(0, stepCount - 1) : stepIndex}
+                stepCount={stepCount}
+                complete={deployHandedOff}
+              />
+            ),
             footer: (
               <ModalCardFooterActions note={footerNote} status={footerStatus} statusTestID="newApp.footerStatus">
-                {step === 'start' && !addingMachine ? (
-                  <RoundButton
-                    testID="newApp.cancel"
-                    size="small"
-                    display="inverted"
-                    title={t('common.cancel')}
-                    onPress={() => closeRef.current()}
-                  />
-                ) : null}
                 {autoSecondary?.map((action) => (
                   <RoundButton key={action.testID} testID={action.testID} size="small" display="inverted"
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />

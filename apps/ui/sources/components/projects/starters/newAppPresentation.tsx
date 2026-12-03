@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
-import { COMMAND_SURFACE_WEB_PLACEMENT, FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
+import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -71,11 +71,12 @@ export function newAppDialogPresentation() {
     webPlacement: COMMAND_SURFACE_WEB_PLACEMENT,
     chrome: {
       kind: 'card' as const,
+      header: 'question' as const,
       title: t('newApp.title'),
       testID: 'newApp.dialog',
       scrollHost: 'bounded' as const,
       phonePresentation: 'sheet' as const,
-      dimensions: FLOW_CARD_DIMENSIONS,
+      dimensions: { size: 'md' as const },
     },
   };
 }

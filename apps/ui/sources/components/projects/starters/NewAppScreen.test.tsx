@@ -414,3 +414,31 @@ it('refuses a Machine arriving in another Home while preserving the New app draf
     await fixture.dispose();
   }
 });
+
+it('uses the question head, md flow width, flow step dots in headerTop, and no Cancel button on Start (deploy-flow-final-1203)', async () => {
+  const { newAppDialogPresentation } = await import('./newAppPresentation');
+  const presentation = newAppDialogPresentation();
+  expect(presentation.chrome.header).toBe('question');
+  expect(presentation.chrome.dimensions).toEqual({ size: 'md' });
+
+  const chromes: Array<Record<string, unknown>> = [];
+  const screen = await renderScreen(
+    <NewAppScreen
+      onClose={() => {}}
+      setChrome={(chrome) => {
+        if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+      }}
+    />,
+  );
+  try {
+    const latest = chromes[chromes.length - 1]!;
+    expect(latest.header).toBe('question');
+    expect(latest.actions).toBeUndefined();
+    const headerTop = latest.headerTop as React.ReactElement<{ kind?: string; stepCount?: number }> | null;
+    expect(headerTop?.props.kind).toBe('flow');
+    expect(headerTop?.props.stepCount).toBe(3);
+    expect(screen.findByTestId('newApp.cancel')).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
