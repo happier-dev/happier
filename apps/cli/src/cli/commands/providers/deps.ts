@@ -67,7 +67,7 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
     const [accountContext, machine, declarations] = await Promise.all([
       bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false }),
       ensureMachineIdForCredentials(credentials),
-      resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir }),
+      resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir, contributionDomain: 'providers' }),
     ]);
     const activeSnapshot = readProviderCliActiveSnapshot(accountContext);
     return {

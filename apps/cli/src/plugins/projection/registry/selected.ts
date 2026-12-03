@@ -5,19 +5,27 @@ import { loadCurrentBundledPluginLocatorResult, loadEnabledBundledPluginLocatorR
 import { projectBuiltInContributionInputs, type ResolvedBuiltInContributionInputs } from './builtIn/project';
 import type { ResolvedContributionInputs } from './types';
 import type { ResolvedPluginEnablement } from './types';
+import { BUNDLED_FIRST_PARTY_PROVIDER_PLUGIN_IDS } from './sources/generatedBundledPluginManifests';
 
-type ExactSelection = Readonly<{ agentIdentity: PluginContributionIdentityV1; providerContributionKeys?: readonly string[] }>
-  | Readonly<{ providerContributionKeys: readonly string[]; agentIdentity?: PluginContributionIdentityV1 }>;
+type ContributionSelection = Readonly<{
+  agentIdentity?: PluginContributionIdentityV1;
+  providerContributionKeys?: readonly string[];
+  contributionDomain?: 'providers';
+  pluginIds?: readonly string[];
+}>;
 
 /** The existing exact family gate cannot expose Workflow declarations. */
 export function projectSelectedLoadedPluginContributes(
   params: Omit<Parameters<typeof projectLoadedPluginRegistry>[0], 'pluginRegistry'>,
 ): ResolvedContributionInputs {
-  if (!params.agentIdentity && !params.providerContributionKeys) throw new Error('An exact Agent or Provider selection is required');
+  if (!params.agentIdentity && !params.providerContributionKeys && !params.contributionDomain) {
+    throw new Error('An Agent or Provider selection is required');
+  }
   const pluginRegistry = projectPluginContributionRegistry({
     loadedPlugins: params.loadResult.loadedPlugins,
     admittedGraph: params.admittedGraph,
     providerContributionKeys: params.providerContributionKeys,
+    contributionDomain: params.contributionDomain,
     agentIdentity: params.agentIdentity,
     ...(params.provenance === 'external' ? { referenceGraph: params.referenceGraph ?? loadCurrentBundledPluginLocatorResult().admittedGraph } : {}),
     // LoadedPlugin carries the canonical ingress result; projection must not
@@ -27,11 +35,14 @@ export function projectSelectedLoadedPluginContributes(
   return projectLoadedPluginRegistry({ ...params, pluginRegistry });
 }
 
-export function resolveSelectedBuiltInContributions(params: ExactSelection & Readonly<{
+export function resolveSelectedBuiltInContributions(params: ContributionSelection & Readonly<{
   pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
 }>): ResolvedBuiltInContributionInputs {
   const bundled = loadEnabledBundledPluginLocatorResult({
-    ...(params.agentIdentity ? { pluginIds: [params.agentIdentity.pluginId] } : {}),
+    pluginIds: params.agentIdentity ? [params.agentIdentity.pluginId]
+      : params.contributionDomain === 'providers'
+        ? BUNDLED_FIRST_PARTY_PROVIDER_PLUGIN_IDS.filter(pluginId => !params.pluginIds || params.pluginIds.includes(pluginId))
+        : undefined,
     pluginEnablementById: params.pluginEnablementById,
   });
   const projected = projectSelectedLoadedPluginContributes({

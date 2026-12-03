@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 /** Select after admission, before reading or projecting unrelated declaration families. */
 export function* readPluginSemanticContributions(
   plugin: LoadedPlugin,
-  selection: Readonly<{ family: 'agents' | 'providers'; keys: ReadonlySet<string> }> | undefined,
+  selection: Readonly<{ family: 'agents' | 'providers'; keys?: ReadonlySet<string> }> | undefined,
   canonicalize: PluginContributionCanonicalizer,
 ): Iterable<PluginOwnedSemanticContribution> {
   const selected = selection?.keys;

@@ -394,13 +394,15 @@ export function projectPluginContributionRegistry(params: Readonly<{
   pluginEnablementById?: Parameters<typeof admitPluginContributionGraph>[0]['pluginEnablementById'];
   loadDiagnosticsByPluginId?: Parameters<typeof admitPluginContributionGraph>[0]['loadDiagnosticsByPluginId'];
   providerContributionKeys?: readonly string[];
+  contributionDomain?: 'providers';
   agentIdentity?: PluginContributionIdentityV1;
 }>): PluginContributionRegistry {
   const admittedGraph = params.admittedGraph ?? admitPluginContributionGraph(params);
   const selectedProviderKeys = params.providerContributionKeys && new Set(params.providerContributionKeys.map(canonicalizeProviderContributionKeyV1));
   const selection = params.agentIdentity
     ? { family: 'agents' as const, keys: new Set([buildQualifiedPluginContributionKey(params.agentIdentity)]) }
-    : selectedProviderKeys ? { family: 'providers' as const, keys: selectedProviderKeys } : undefined;
+    : selectedProviderKeys || params.contributionDomain === 'providers'
+      ? { family: 'providers' as const, keys: selectedProviderKeys } : undefined;
   const semanticContributionsByFamily = new Map<string, PluginOwnedSemanticContribution[]>();
   const uiViewsV2: PluginOwnedContribution<PluginUiViewV2>[] = [];
   const openableContentViewers: PluginOwnedOpenableContentViewerContribution[] = [];

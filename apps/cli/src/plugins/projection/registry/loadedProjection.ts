@@ -75,6 +75,7 @@ export type ResolvePluginContributesParams = Readonly<{
     happyHomeDir?: string;
     existingAgentIds?: ReadonlySet<string>;
     providerContributionKeys?: readonly string[];
+    contributionDomain?: 'providers';
     agentIdentity?: PluginContributionIdentityV1;
     referenceGraph?: AdmittedPluginContributionGraph;
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;

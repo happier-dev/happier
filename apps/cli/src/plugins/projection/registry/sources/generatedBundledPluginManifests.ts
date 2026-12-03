@@ -2142,6 +2142,20 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
 ]);
 
 
+export const BUNDLED_FIRST_PARTY_PROVIDER_PLUGIN_IDS: readonly string[] = Object.freeze([
+  "happier.agent.claude",
+  "happier.provider.cliproxyapi",
+  "happier.provider.cloudflare-ai-gateway",
+  "happier.provider.deepseek",
+  "happier.provider.lmstudio",
+  "happier.provider.minimax",
+  "happier.provider.ollama",
+  "happier.provider.openai",
+  "happier.provider.openrouter",
+  "happier.provider.vercel-ai-gateway",
+  "happier.provider.zai",
+]);
+
 /** Narrow build-time projection; executable and schema graphs remain demand-loaded. */
 import type { BundledPluginCommandMetadata } from '../../../../cli/commandDescriptors';
 export const BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA: readonly BundledPluginCommandMetadata[] = Object.freeze(

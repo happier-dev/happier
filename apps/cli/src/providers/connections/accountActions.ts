@@ -7,7 +7,6 @@ import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
 import type { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
-import type { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { promoteSavedSecretWithProviderConnectionsCatalog } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -35,13 +34,7 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       if (admitted.status !== 'ready') return { ok: false, errorCode: 'provider_catalog_unavailable',
         error: 'provider_catalog_unavailable', details: admitted };
     }
-    let registry: ReturnType<typeof resolveMergedContributionRegistry> | undefined;
     let wroteCatalog = false;
-    const readRegistry = async (providerContributionKeys?: readonly string[]) => {
-      if (registry) return registry;
-      const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-      return registry ??= resolveMergedContributionRegistry({ providerContributionKeys });
-    };
     const execute = createAccountProviderActionExecuteV1({
       assertCurrent: () => store.assertCurrent(),
       // If the row already existed, this operation's admission just read it.
@@ -63,16 +56,24 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
         throw createProviderErrorV1('provider_secret_unavailable');
       },
       readDefinitions: async contributionKeys => {
-        const definitions = params.readDefinitions ? await params.readDefinitions(contributionKeys)
-          : [...((await readRegistry(contributionKeys)).providersByContributionKey ?? [])].map(([contributionKey, contribution]) => ({
-            contributionKey, definition: contribution.definition, provenance: contribution.provenance,
-          }));
+        if (params.readDefinitions) {
+          const definitions = await params.readDefinitions(contributionKeys);
+          await store.verifyCurrent();
+          return definitions;
+        }
+        const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+        const { providersByContributionKey } = await resolveMergedContributionRegistry({
+          contributionDomain: 'providers', providerContributionKeys: contributionKeys,
+        });
         await store.verifyCurrent();
-        return definitions;
+        return [...providersByContributionKey].map(([contributionKey, contribution]) => ({
+          contributionKey, definition: contribution.definition, provenance: contribution.provenance,
+        }));
       },
       readAgentProviderRequirements: async agentTargetKey => {
         const target = parseBackendTargetKeyV2(agentTargetKey);
-        const projection = await readRegistry();
+        const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+        const projection = await resolveMergedContributionRegistry(target.kind === 'backend' ? undefined : { agentIdentity: target.identity });
         const { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContributionIdentity } = await import("@/plugins/projection/registry/agentRoutingIdentity");
         const agentId = target.kind === 'backend' ? target.backendId : readAgentRoutingIdForContributionIdentity(
           indexAgentRoutingIdsByContributionIdentity([...projection.agentDefinitionsById.values()]), target.identity);

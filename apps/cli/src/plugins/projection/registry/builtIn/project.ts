@@ -9,9 +9,10 @@ export type ResolvedBuiltInContributionInputs = ResolvedContributionInputs & Req
 >;
 
 export function projectBuiltInContributionInputs(projected: ResolvedContributionInputs,
-  params?: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; agentIdentity?: PluginContributionIdentityV1 }>,
+  params?: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers'; agentIdentity?: PluginContributionIdentityV1 }>,
 ): ResolvedBuiltInContributionInputs {
-    const agents = params?.providerContributionKeys ? EMPTY_CONTRIBUTIONS : projectBuiltInAgents({
+    const providersOnly = params?.providerContributionKeys || params?.contributionDomain === 'providers';
+    const agents = providersOnly ? EMPTY_CONTRIBUTIONS : projectBuiltInAgents({
         manifestAgents: projected.agents ?? EMPTY_CONTRIBUTIONS,
         registrationBindings: BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS,
     });
@@ -21,7 +22,7 @@ export function projectBuiltInContributionInputs(projected: ResolvedContribution
         agents,
         providers: projected.providers ?? EMPTY_CONTRIBUTIONS,
         catalogEntries: EMPTY_CONTRIBUTIONS,
-        managedDependencies: params?.providerContributionKeys || params?.agentIdentity ? EMPTY_CONTRIBUTIONS : Object.freeze([
+        managedDependencies: providersOnly || params?.agentIdentity ? EMPTY_CONTRIBUTIONS : Object.freeze([
             ...BUILT_IN_INSTALLABLE_CONTRIBUTIONS.filter(entry => params?.pluginIds === undefined || params.pluginIds.includes(entry.owner.ownerId)).map(({ descriptor, owner }) => ({
                 provenance: 'first_party',
                 source: { kind: 'bundled' },

@@ -7,13 +7,13 @@ import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime
 
 /** One standalone registry owner; selections reuse admission and replacement semantics. */
 export async function resolveMergedContributionRegistry(
-  params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; agentIdentity?: PluginContributionIdentityV1;
+  params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers'; agentIdentity?: PluginContributionIdentityV1;
     accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
   }>,
 ): Promise<ResolvedContributionRegistry> {
   const { createMergedContributionRegistry, createResolvedContributionRegistry } = await import('./createResolvedContributionRegistry');
   const selection = params?.agentIdentity ? { agentIdentity: params.agentIdentity, providerContributionKeys: params.providerContributionKeys }
-    : params?.providerContributionKeys ? { providerContributionKeys: params.providerContributionKeys } : undefined;
+    : params?.providerContributionKeys || params?.contributionDomain ? { providerContributionKeys: params.providerContributionKeys, contributionDomain: params.contributionDomain, pluginIds: params.pluginIds } : undefined;
   const { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } = await import('./builtIn/snapshot');
   const pluginEnablementById = await readCurrentBundledPluginEnablement({ happyHomeDir: params?.happyHomeDir,
     accountStorageDependencies: params?.accountStorageDependencies,
@@ -32,6 +32,7 @@ export async function resolveMergedContributionRegistry(
     happyHomeDir: params?.happyHomeDir,
     pluginIds: params?.pluginIds,
     providerContributionKeys: params?.providerContributionKeys,
+    contributionDomain: params?.agentIdentity ? undefined : params?.contributionDomain,
     agentIdentity: params?.agentIdentity,
     pluginEnablementById,
     ...(!selection && params?.pluginIds === undefined ? { referenceGraph: { loadedPlugins: builtIn.pluginDeclarations ?? [],
