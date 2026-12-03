@@ -274,6 +274,14 @@ restart, or other recovery. A healthy long tool call may also be silent. It does
 not detect idle-process CPU spins, establish the cause of a hang, or replace
 provider-specific terminal dialog recovery and task-activity tracking.
 
+## Claude unified terminal startup dialogs (development)
+
+The Claude terminal screen parser identifies the workspace trust chooser. The
+dialog registry maps both visible choices by label and uses either a visible
+shortcut or verified focus navigation. The same mapping serves in-app answers
+and saved trust policies. An incomplete trust capture or a first-run security
+notice uses the existing terminal action without sending terminal input.
+
 ## CLI entry flow
 
 ```mermaid
