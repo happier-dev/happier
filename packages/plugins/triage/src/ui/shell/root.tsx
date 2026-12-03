@@ -52,7 +52,7 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
-import { TriageFailureLineAction, TriageListFailureStatus, TriageOutsideSourcesNotice } from './sourceFailure.js';
+import { TriageFailureLineAction, readTriageSourceAttention } from './sourceFailure.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
@@ -2298,12 +2298,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary"
       onPress={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
   ) : undefined;
-  // Beside a status line the same fix is a plain action, as Retry is beside its sentence.
-  const sourceManagementStatusAction = (
-    <TriageFailureLineAction label={text('plugins.triage.surface.sources.outsideAttention.review', 'Review')}
-      onPress={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
-  );
-
   /*
     `core/SURFACE.md` §6.5. The compact Views control names the lens the reader
     is looking through; its naming draft and notices sit under the toolbar.
@@ -2484,6 +2478,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       text={text}
       {...(slots === undefined ? {} : { slots })}
       sectionSwitch={pageViewSwitch}
+      sectionAttention={sourceAttention}
       testID="triage-toolbar"
       statusPlacement="footer"
       {...(tasksFirstRun ? {} : { primary: { label: text('plugins.triage.tasks.new', 'New task'),
@@ -2869,28 +2864,29 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       </Stack>
     );
   }
-  const selectedSourceFailure = sourceFailure === null || listWindow?.failure == null || coldMachineOutage
-    ? null : { line: sourceFailure, count: listWindow.failure.sources.length };
-  // The view-health projection partitions the sources. When both partitions need attention they share one line
-  // and Review opens the same health rows for all affected sources.
-  const listFailureStatus = editingSources || (hostSpeaksForOutage && rowCount > 0) ? null
-    : listWindow?.sourceMachineUnavailable === true
-    ? <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title} readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />
-    : selectedSourceFailure === null ? null : (
-    <TriageListFailureStatus line={selectedSourceFailure.line}
-      count={selectedSourceFailure.count + (outsideSourcesAttention?.count ?? 0)} review={sourceManagementStatusAction}
-      retry={outsideSourcesAttention === null && refreshState.kind === 'available'
-        ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : null} />
-  );
-  const outsideSourcesNotice = selectedSourceFailure !== null || outsideSourcesAttention === null ? null : (
-    <TriageOutsideSourcesNotice attention={outsideSourcesAttention} managing={editingSources}
-      onReview={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
-  );
-  const failureLine = machineUnreachable === null ? listFailureStatus
-    : <Status tone="warning" label={machineUnreachable.title} value={machineUnreachable.description} />;
-  // A failure in the list's own place keeps the reader's way out of their search or filter beneath its line.
-  const failureSlot = primaryNext === undefined ? failureLine
-    : <Stack gap="small" align="flex-start">{failureLine}{primaryNext}</Stack>;
+  // The view-health projection partitions the sources. A single toolbar control covers both partitions.
+  const selectedFailureCount = sourceFailure === null || coldMachineOutage ? 0 : listWindow?.failure?.sources.length ?? 0;
+  const attentionCount = selectedFailureCount + (outsideSourcesAttention?.count ?? 0);
+  const sourceAttention = editingSources || attentionCount === 0 ? undefined : readTriageSourceAttention({
+    count: attentionCount,
+    onReview: () => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true }),
+    text, locale: surfaceContext.locale,
+  });
+  const machineFailureStatus = editingSources || (hostSpeaksForOutage && rowCount > 0) || listWindow?.sourceMachineUnavailable !== true
+    ? null
+    : <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title}
+      readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />;
+  // With no results, name the read failure in the list's own place and keep the way out of the reader's narrowing.
+  const renderEmptySourceFailure = (failure: { title: string; description: string }) => {
+    const notice = machineUnreachable ?? failure;
+    const canRetry = !editingSources && outsideSourcesAttention === null && machineUnreachable === null
+      && sourceFailure?.recovery === 'retry' && refreshState.kind === 'available';
+    const line = machineUnreachable === null && machineFailureStatus !== null ? machineFailureStatus
+      : <Status tone="warning" label={notice.title} value={notice.description}
+        action={canRetry ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : undefined} />;
+    return primaryNext === undefined ? line
+      : <Stack gap="small" align="flex-start">{line}{primaryNext}</Stack>;
+  };
 
   const collectionSort = React.useMemo(() => nothingToArrange ? undefined : {
     key: readTriageOrderSelectionV1(surface.order, surface.sort),
@@ -3210,9 +3206,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             />
           )}
 
-          {/* Detailed failure lines such as source pacing sit beside the rows or in the empty-list slot. */}
-          {rowCount === 0 || emptyBelowPins?.kind === 'sourceFailure' ? null : listFailureStatus}
-          {outsideSourcesNotice}
+          {rowCount === 0 || emptyBelowPins?.kind === 'sourceFailure' ? null : machineFailureStatus}
 
           {/*
             Pins are durable user intent with no upstream owner, so the way they
@@ -3271,7 +3265,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           // lens, Refresh and Run on) leads, and the failure is said in words in the list's own place. The host's code
           // is a diagnostic behind Details, and a retry is offered only when the host says one can succeed.
           {...(emptyBelowPins === null && readyHiddenFooter === null ? {} : { afterRows: (<>
-            {emptyBelowPins === null ? null : emptyBelowPins.kind === 'sourceFailure' && (listFailureStatus !== null || hostSpeaksForOutage) ? failureSlot : <EmptyState
+            {emptyBelowPins === null ? null : emptyBelowPins.kind === 'sourceFailure' ? renderEmptySourceFailure(emptyBelowPins) : <EmptyState
               title={text(readTriageListEmptyStateKeys(emptyBelowPins.kind).title, emptyBelowPins.title)}
               description={text(readTriageListEmptyStateKeys(emptyBelowPins.kind).description, emptyBelowPins.description)}
               {...emptyNextControls}
@@ -3308,10 +3302,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           ) : empty === null ? null : empty.kind === 'taskFirstRun' ? (
             <TriageTasksFirstRun offers={taskTrackerOffers} onConnect={configureSource}
               onNewTask={startNewTask} />
-          ) : empty.kind === 'sourceFailure' && (listFailureStatus !== null || hostSpeaksForOutage) ? (
-            // The toolbar carries aggregate attention. The empty slot still carries any distinct outage or recovery control.
-            failureSlot
-          ) : (
+          ) : empty.kind === 'sourceFailure' ? renderEmptySourceFailure(empty) : (
             <EmptyState
               scene={readTriageListEmptyScene(empty.kind)}
               title={text(readTriageListEmptyStateKeys(empty.kind).title, empty.title)}

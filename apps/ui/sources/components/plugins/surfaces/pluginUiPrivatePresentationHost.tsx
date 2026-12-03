@@ -531,7 +531,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     } satisfies HostTaskShareSheet,
     collectionAddMenu: CORE_COLLECTION_ADD_MENU_HOST,
     collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
-    renderPopoverTriggerTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPopoverTriggerTooltip']>>[0]) {
+    renderPassiveControlTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPassiveControlTooltip']>>[0]) {
         return (
             <DeferredAnchoredTooltip hovered={input.hovered} focused={input.focused}
                 anchorRef={input.anchorRef as React.RefObject<View | null>}

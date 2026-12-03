@@ -261,7 +261,7 @@ function PopoverPresentation({
   const fieldTrigger = useContext(OverlayFieldTriggerContext);
   const shortcut = useContext(PopoverTriggerShortcutContext);
   const triggerShortcut = Platform.OS === 'web' ? shortcut : null;
-  const renderTriggerTooltip = host?.renderPopoverTriggerTooltip;
+  const renderTriggerTooltip = host?.renderPassiveControlTooltip;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const anchorRef = useRef<View | null>(null);
   const ownedFocusReturnRef = useRef<View | null>(null);

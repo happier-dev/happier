@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "No hay ninguna sesión disponible que cumpla los requisitos para esta acción.",
   "plugins.triage.surface.sources.attention.one": "1 fuente requiere atención.",
   "plugins.triage.surface.sources.attention.other": "{count} fuentes requieren atención.",
+  "plugins.triage.surface.sources.count.one": "1 fuente",
+  "plugins.triage.surface.sources.count.other": "{count} fuentes",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier no pudo conectarse a ninguna máquina para consultar estas fuentes.",
   "plugins.triage.sourceFailure.team_authentication_required": "El equipo de esta tarea requiere que inicies sesión con su método. Inicia sesión en este dispositivo y vuelve a abrirla.",
   "plugins.triage.sourceFailure.posthog/not-found": "La fuente no pudo encontrar esta entrada.",

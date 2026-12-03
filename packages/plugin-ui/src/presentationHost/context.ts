@@ -614,11 +614,11 @@ export type PluginUiPresentationHost = Readonly<{
   renderMarkdownEditor?(input: HappierMarkdownEditorRequest): ReactNode;
   /** The Rich / Raw toggle of the Markdown editor that holds the same control, drawn where its author places it. */
   renderMarkdownEditorModeToggle?(input: Readonly<{ control: HappierMarkdownEditorModeControl; testID?: string }>): ReactNode;
-  /** Draw the host's passive tooltip for a shortcut owned by a built-in popover trigger. */
-  renderPopoverTriggerTooltip?(input: Readonly<{
+  /** Draw the host's passive tooltip for a projected control and its optional shortcut. */
+  renderPassiveControlTooltip?(input: Readonly<{
     anchorRef: React.RefObject<unknown>;
     label: string;
-    shortcut: string;
+    shortcut?: string;
     activationKey: string;
     hovered?: boolean;
     focused?: boolean;

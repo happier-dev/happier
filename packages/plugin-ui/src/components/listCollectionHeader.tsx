@@ -8,8 +8,9 @@ import { resolveHappierUiPalette, useOptionalHappierUiPalette } from '../environ
 import { HappierText } from '../presentation/text/Text.js';
 import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 import { useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
-import { Button } from './Button.js';
-import { Icon } from './Icon.js';
+import { HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
+import { Button, IconButton } from './Button.js';
+import { Icon, PluginUiIconGlyph } from './Icon.js';
 import { Row, Stack } from './Layout.js';
 import { usePluginUiFocusTarget, usePluginUiFocusTargetBindingInternal } from './Focus.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -171,7 +172,7 @@ const keyCapStyle = { borderWidth: 1, alignItems: 'center' } as const;
 
 /**
  * The control that enters and leaves multi-selection: a touch-sized plain button ("Select" / "Done"). It ends a
- * phone's search row, so its words stay short. An authored bar with a nonempty selection owns the exit;
+ * phone's search row, using an icon in a column title row. An authored bar with a nonempty selection owns the exit;
  * otherwise "Done" takes "Select"'s slot, including selection mode before any row is chosen.
  * Every row's own menu and Space also enter selection; this is the visible way in on touch. On a hover-capable
  * pointer, modifier-click, Space and the row menu already select, and the selection bar's dismiss and Escape
@@ -180,19 +181,24 @@ const keyCapStyle = { borderWidth: 1, alignItems: 'center' } as const;
  */
 export function useListSelectionModeControl(store: ListMultiSelectionStore | null, selectable: boolean): ReactNode {
   const snapshot = useListMultiSelectionStoreSnapshot(store);
-  const translate = usePluginTranslation();
   const precisePointer = useHappierPrecisePointer();
   const hasAuthoredBar = useListHasAuthoredSelectionBar(store);
-  if (store === null || !selectable) return null;
-  if (precisePointer) return null;
+  if (store === null || !selectable || precisePointer) return null;
   if (hasAuthoredBar && snapshot.isSelectionMode && snapshot.count > 0) return null;
-  return (
-    <Button title={snapshot.isSelectionMode
-      ? translate('happier.plugin-ui.list.finishSelection', 'Done')
-      : translate('happier.plugin-ui.list.selectItems', 'Select')}
-      variant="plain" testID="happier-list-selection-mode"
-      onPress={() => { if (snapshot.isSelectionMode) store.exit(); else store.enter(); }} />
-  );
+  return <ListSelectionModeButton store={store} active={snapshot.isSelectionMode} />;
+}
+
+function ListSelectionModeButton({ store, active }: Readonly<{ store: ListMultiSelectionStore; active: boolean }>) {
+  const translate = usePluginTranslation();
+  const titleControl = useContext(HappierTitleRowControlContext);
+  const label = active
+    ? translate('happier.plugin-ui.list.finishSelection', 'Done')
+    : translate('happier.plugin-ui.list.selectItems', 'Select');
+  const onPress = () => { if (active) store.exit(); else store.enter(); };
+  return titleControl === null
+    ? <Button title={label} variant="plain" testID="happier-list-selection-mode" onPress={onPress} />
+    : <IconButton accessibilityLabel={label} testID="happier-list-selection-mode" selected={active} onPress={onPress}
+      icon={<PluginUiIconGlyph name="check" size={titleControl.glyphPx} tone="secondary" />} />;
 }
 
 export function ListCollectionHeader(props: Readonly<{

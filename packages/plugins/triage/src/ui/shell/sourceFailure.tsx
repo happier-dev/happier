@@ -1,8 +1,5 @@
 import * as React from 'react';
-import { Button, Status, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
-
-import type { TriageListFailureLineV1 } from './windowState.js';
-import type { TriageOutsideSourcesAttentionV1 } from '../../projection/sourceHealth.js';
+import { Button, Text, type CollectionToolbarProps, type usePluginTranslation } from '@happier-dev/plugin-ui';
 
 /** The press beside a failure line: it never outweighs the sentence it serves. */
 export function TriageFailureLineAction(props: Readonly<{
@@ -20,39 +17,23 @@ export function TriageFailureLineAction(props: Readonly<{
   </Button>;
 }
 
-function TriageSourceAttentionLine(props: Readonly<{
+/** The list's aggregate attention and one way to recover. Per-source reasons live in Review. */
+export function readTriageSourceAttention(props: Readonly<{
   count: number;
-  action: React.ReactNode;
-}>): React.ReactElement {
-  const text = usePluginTranslation();
-  const label = (props.count === 1
+  onReview: () => unknown;
+  text: ReturnType<typeof usePluginTranslation>;
+  locale: string;
+}>): NonNullable<CollectionToolbarProps['sectionAttention']> {
+  const { text } = props;
+  const count = new Intl.NumberFormat(props.locale).format(props.count);
+  const one = props.count === 1;
+  const label = (one
     ? text('plugins.triage.surface.sources.attention.one', '1 source needs attention')
-    : text('plugins.triage.surface.sources.attention.other', '{count} sources need attention', { count: props.count }))
+    : text('plugins.triage.surface.sources.attention.other', '{count} sources need attention', { count }))
     .replace(/[.。]$/u, '');
-  return <Status tone="warning" label={label} presentation="singleLineNotice" action={props.action} />;
-}
-
-/** The failure beside retained rows: one line, with the one press that can help. */
-export function TriageListFailureStatus(props: Readonly<{
-  line: TriageListFailureLineV1;
-  count: number;
-  retry: React.ReactNode;
-  review?: React.ReactNode;
-}>): React.ReactElement {
-  return <TriageSourceAttentionLine count={props.count}
-    action={props.line.recovery === 'retry' ? props.retry ?? props.review : props.review ?? props.retry} />;
-}
-
-/** Review opens the existing source-health surface, where each source has its own recovery. */
-export function TriageOutsideSourcesNotice(props: Readonly<{
-  attention: TriageOutsideSourcesAttentionV1;
-  managing?: boolean;
-  onReview: (target: TriageOutsideSourcesAttentionV1['target']) => void;
-}>): React.ReactElement | null {
-  const text = usePluginTranslation();
-  if (props.managing === true) return null;
-  const { count, target } = props.attention;
-  return <TriageSourceAttentionLine count={count}
-    action={<TriageFailureLineAction label={text('plugins.triage.surface.sources.outsideAttention.review', 'Review')}
-      onPress={() => { props.onReview(target); }} />} />;
+  const shortLabel = one
+    ? text('plugins.triage.surface.sources.count.one', '1 source')
+    : text('plugins.triage.surface.sources.count.other', '{count} sources', { count });
+  const review = text('plugins.triage.surface.sources.outsideAttention.review', 'Review');
+  return { label, count, wideLabel: `${shortLabel} · ${review}`, onPress: props.onReview };
 }

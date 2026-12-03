@@ -2650,18 +2650,17 @@ describe('opening a row into the source detail', () => {
         try {
             await vi.waitFor(() => expect(document.body.textContent).toContain('Reading your sources'));
             await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-            expect(document.body.textContent).not.toMatch(/could not be (read|reached)|sources? needs? attention/);
+            expect(document.body.textContent).not.toMatch(/could not be (read|reached)/);
+            await expect(shell.queryByRole('button', { name: '3 sources need attention' })).resolves.toBeUndefined();
         } finally {
             await act(async () => { release(); });
         }
-        const notices = () => [...document.querySelectorAll('[role="status"]')]
-            .filter(node => node.textContent?.includes('sources need attention'));
-        await vi.waitFor(() => expect(notices().map(node => node.textContent)).toEqual(['3 sources need attention']));
+        const review = await shell.findByRole('button', { name: '3 sources need attention' });
         await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-        expect(notices()[0]?.parentElement?.querySelector('[aria-label="Review"]')).toBeTruthy();
+        expect(document.querySelector('[data-testid="triage-toolbar"] [aria-label="3 sources need attention"]')).not.toBeNull();
         expect(document.body.textContent).not.toMatch(/could not be (read|reached)|Reading your sources/);
 
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Review' })); });
+        await act(async () => { await shell.press(review); });
         const retry = await shell.findByRole('button', { name: 'Retry Example account' });
         // A host refusal of the mounted Action must reach the person retrying a connection.
         refusedHostReads.add('ui/mounted-v1');
@@ -2690,7 +2689,7 @@ describe('opening a row into the source detail', () => {
             } });
         try {
             await expect(shell.findByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-            const review = await shell.findByRole('button', { name: 'Review' });
+            const review = await shell.findByRole('button', { name: '1 source needs attention' });
             expect(document.body.textContent).toContain('Reading your sources');
             await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
             await act(async () => { await shell.press(review); });
@@ -2705,8 +2704,8 @@ describe('opening a row into the source detail', () => {
         // UI4 D16: a failing connection must not look healthy beside a detached failure line, and no bare Details
         // control leads the panel; the healthy connection stays quiet.
         const shell = await mountShell({ secondInstance: true, secondInstanceFails: true, accountData: true, activeSurface: true });
-        await vi.waitFor(() => expect(document.body.textContent).toContain('sources need attention'));
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Review' })); });
+        const review = await shell.findByRole('button', { name: '2 sources need attention' });
+        await act(async () => { await shell.press(review); });
         await vi.waitFor(async () => expect(await shell.getByRole('button', { name: 'Retry Second account' })).toBeDefined());
         await expect(shell.queryByRole('button', { name: 'Retry Example account' })).resolves.toBeUndefined();
         await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();

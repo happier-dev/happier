@@ -24,7 +24,9 @@ import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { useHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
-import { Button, IconButton } from './Button.js';
+import { HappierPressable } from '../presentation/interaction/Pressable.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { Button, IconButton, useButtonFace } from './Button.js';
 import type { CollectionHeaderSlots } from './Collection.js';
 import { Select, type SelectOption } from './Form.js';
 import { Icon, PluginUiIconGlyph } from './Icon.js';
@@ -131,6 +133,13 @@ export type CollectionToolbarProps = Readonly<{
   slots?: CollectionHeaderSlots;
   /** The section switch leads the search row at either width. */
   sectionSwitch?: ReactNode;
+  /** A section's actionable status, beside the primary. The toolbar folds the label to the count with its search. */
+  sectionAttention?: Readonly<{
+    label: string;
+    wideLabel: string;
+    count: string;
+    onPress: () => unknown;
+  }>;
   /** Which lens the reader looks through (a saved-view picker). It leads the controls at every width. */
   lens?: ReactNode;
   /**
@@ -258,7 +267,7 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   );
   useLayoutEffect(() => { lend?.set(lent); });
   useLayoutEffect(() => () => lend?.set(null), [lend]);
-  if (props.sectionSwitch != null) return <SectionToolbar {...props} />;
+  if (props.sectionSwitch != null) return <SectionToolbar toolbar={props} compact={compact} />;
   return <StandardToolbar toolbar={props} compact={compact} lending={lending} statusInFooter={statusInFooter} />;
 }
 
@@ -284,12 +293,15 @@ const sectionControls = Object.freeze({
 const VIEW_MENU_GROUP_ID = 'collection-toolbar:view';
 const VIEW_MENU_ITEM_PREFIX = `${VIEW_MENU_GROUP_ID}:`;
 
-function SectionToolbar(props: CollectionToolbarProps): ReactElement {
+function SectionToolbar({ toolbar: props, compact }: Readonly<{
+  toolbar: CollectionToolbarProps;
+  compact: boolean;
+}>): ReactElement {
   const { spacing } = usePluginTheme();
   const chrome = useHappierPageChromeInternal();
   const search = useContext(CollectionToolbarSearchContext);
   const focusToggle = usePluginUiFocusTarget();
-  const narrow = search?.columnFolded === true;
+  const narrow = search?.columnFolded ?? compact;
   const toggle = search !== null && narrow && !search.hostToggle ? search : null;
   const toggleRef = toggle?.disclosure.toggleRef;
   useLayoutEffect(() => {
@@ -342,10 +354,41 @@ function SectionToolbar(props: CollectionToolbarProps): ReactElement {
           {actions}
           {props.slots?.selection}
           {props.accessory}
+          {props.sectionAttention === undefined ? null
+            : <SectionAttentionControl attention={props.sectionAttention} folded={narrow} />}
           {primary}
         </View>
       </View>
     </HappierTitleRowControlContext.Provider>
+  );
+}
+
+function SectionAttentionControl({ attention, folded }: Readonly<{
+  attention: NonNullable<CollectionToolbarProps['sectionAttention']>;
+  folded: boolean;
+}>): ReactElement {
+  const anchorRef = useRef<View>(null);
+  const renderTooltip = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;
+  const { spacing } = usePluginTheme();
+  const face = useButtonFace('plain', 'small', false);
+  return (
+    <View ref={anchorRef} collapsable={false}>
+      <HappierPressable accessibilityLabel={attention.label} onPress={attention.onPress}
+        themeSurface={{ surface: 'button', part: 'root' }}
+        style={(state) => ({ ...face.style(state), height: sectionControls.sizePx, paddingHorizontal: spacing.xsmall })}
+        overlay={renderTooltip === undefined ? undefined : (state) =>
+          !folded || state.pressed || (!state.hovered && !state.focused) ? null : renderTooltip({
+            anchorRef, label: attention.label, activationKey: `${state.hovered}:${state.focused}`,
+            hovered: state.hovered, focused: state.focused,
+          })}>
+        {state => face.renderContent(state, {
+          icon: folded ? <PluginUiIconGlyph name="warning" size={sectionControls.glyphPx} tone="warning" /> : undefined,
+          children: <HappierText variant="meta" tone="warning" numberOfLines={1}>
+            {folded ? attention.count : attention.wideLabel}
+          </HappierText>,
+        })}
+      </HappierPressable>
+    </View>
   );
 }
 

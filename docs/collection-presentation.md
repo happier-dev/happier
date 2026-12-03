@@ -328,7 +328,10 @@ button. The query settles when composition ends.
 Filter control, View menu and create action on the toolbar. Its own measured width
 drives the existing search disclosure. In a narrow column the magnifier opens a
 full-width field below the toolbar, and the web F and Find bindings stay inactive
-while it is folded. The filter tokens appear only when values narrow the list.
+while it is folded. A section can put its actionable status before the create
+action. The same fold shows a warning icon and count with the full label in the
+shared tooltip. Triage uses this slot to report late source failures without
+moving the listed rows. The filter tokens appear only when values narrow the list.
 Sessions and Tasks use `buildCollectionWhoseField` for their Whose condition.
 Triage applies it through its existing task scope reducer and shows a token for
 Agents or Everyone.

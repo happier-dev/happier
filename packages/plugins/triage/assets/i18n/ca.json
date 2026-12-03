@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "No hi ha cap sessió disponible que compleixi els requisits per a aquesta acció.",
   "plugins.triage.surface.sources.attention.one": "1 font requereix atenció.",
   "plugins.triage.surface.sources.attention.other": "{count} fonts requereixen atenció.",
+  "plugins.triage.surface.sources.count.one": "1 font",
+  "plugins.triage.surface.sources.count.other": "{count} fonts",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier no ha pogut connectar amb cap màquina per consultar aquestes fonts.",
   "plugins.triage.sourceFailure.team_authentication_required": "L’equip d’aquesta tasca demana que hi hagis iniciat sessió amb el seu mètode. Inicia sessió en aquest dispositiu i torna-la a obrir.",
   "plugins.triage.sourceFailure.posthog/not-found": "La font no ha pogut trobar aquesta entrada.",

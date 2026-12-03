@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "Non ci sono sessioni idonee disponibili per questa azione.",
   "plugins.triage.surface.sources.attention.one": "1 fonte richiede attenzione.",
   "plugins.triage.surface.sources.attention.other": "{count} fonti richiedono attenzione.",
+  "plugins.triage.surface.sources.count.one": "1 fonte",
+  "plugins.triage.surface.sources.count.other": "{count} fonti",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier non è riuscito a raggiungere una macchina per queste fonti.",
   "plugins.triage.sourceFailure.team_authentication_required": "Il team di questa attività richiede l’accesso con il suo metodo. Accedi su questo dispositivo e riaprila.",
   "plugins.triage.sourceFailure.posthog/not-found": "La fonte non ha trovato questa voce.",

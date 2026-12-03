@@ -783,8 +783,8 @@ describe('the mounted PRs & Issues surface', () => {
             } })).toEqual({ status: 'applied' });
         });
         await settleWindow('view', shell);
-        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
-        if (route === 'ui') await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Review' })); });
+        const review = await shell.getByRole('button', { name: '1 source needs attention' });
+        if (route === 'ui') await act(async () => { await shell.press(review); });
         else await executePublishedPresentationCommand(shell, harness, (operation, title) => operation.kind === 'setSourceManagementOpen' && title === 'Review');
         await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
     });
@@ -1446,7 +1446,7 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
         expect(document.body.textContent).toContain('Finished');
         await expect(shell.queryByText('Unlinked maintenance task')).resolves.toBeUndefined();
-        await expect(shell.getByText('1 source needs attention')).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         expect([...document.querySelectorAll('[role="status"]')]
             .some(node => node.textContent?.includes(`${LABEL_B} could not be read`))).toBe(false);
         expect(harness.actionCalls.filter(action => action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1))
@@ -1632,7 +1632,7 @@ describe('the mounted PRs & Issues surface', () => {
         await settleWindow('view', shell);
         await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
         expect(list()).toBe(region);
-        expect(document.body.textContent).toContain('1 source needs attention');
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         expect(document.body.textContent).not.toContain('Not installed or enabled on this machine.');
         expect(document.body.textContent).not.toContain(`${LABEL_B} could not be read`);
     });
@@ -1722,9 +1722,7 @@ describe('the mounted PRs & Issues surface', () => {
             'Middle change',
             'Older change',
         ]);
-        const statusLines = [...document.querySelectorAll('[role="status"]')].map(sourceStatusName);
-        expect(statusLines.filter(line => line.includes('1 source needs attention'))).toHaveLength(1);
-        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         await expect(shell.queryByText('Up to date')).resolves.toBeUndefined();
         // The healthy connection is never named as a failure, and the published
         // closed classification stays a machine word.
@@ -1746,8 +1744,7 @@ describe('the mounted PRs & Issues surface', () => {
         // that the live Account had this many entries.
         await visibleTexts(shell, ['Acme issue 0']);
         expect(snapshot().pending).toBe('idle');
-        const attention = [...document.querySelectorAll('[role="status"]')].map(sourceStatusName);
-        expect(attention.filter(line => line.includes('2 sources need attention'))).toHaveLength(1);
+        await expect(shell.getByRole('button', { name: '2 sources need attention' })).resolves.toBeDefined();
         expect(document.body.textContent).not.toContain('GitHub workspace');
         expect(document.body.textContent).not.toContain('Bitbucket workspace');
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
@@ -1771,8 +1768,7 @@ describe('the mounted PRs & Issues surface', () => {
         expect(snapshot().pending).toBe('idle');
         expect(snapshot().window?.rows).toHaveLength(1_001);
         await visibleTexts(shell, ['Acme issue 0', 'Middle change']);
-        const warning = [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => sourceStatusName(element).includes('1 source needs attention'));
+        const warning = document.querySelector('[data-testid="triage-toolbar"] [aria-label="1 source needs attention"]');
         expect(warning).toBeDefined();
         expect(warning?.textContent).not.toContain('Bitbucket workspace');
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
@@ -1786,12 +1782,10 @@ describe('the mounted PRs & Issues surface', () => {
         await settleWindow('view', shell);
         harness.state.sourceBFails = true;
         await settleWindow('manual', shell);
-        const failureLine = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => sourceStatusName(element).includes('1 source needs attention'));
-        await vi.waitFor(() => expect(failureLine()).toBeDefined());
-        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
+        const attention = { name: '1 source needs attention' };
+        await expect(shell.getByRole('button', attention)).resolves.toBeDefined();
         await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
-        expect(failureLine()).toBeUndefined();
+        await expect(shell.queryByRole('button', attention)).resolves.toBeUndefined();
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
         expect(document.body.textContent).toContain('Replace the duplicated normalizer');
     });
@@ -1853,15 +1847,11 @@ describe('the mounted PRs & Issues surface', () => {
         await settleWindow('manual', shell);
 
         await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
-        const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(sourceStatusName);
-        expect(statusLines.filter(line => line.includes('2 sources need attention'))).toHaveLength(1);
-        expect(statusLines.join(' ')).not.toContain('could not be read');
-        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
+        const manage = await shell.getByRole('button', { name: '2 sources need attention' });
         await expect(shell.queryByText('Some sources could not be read')).resolves.toBeUndefined();
         await expect(shell.queryByText('Could not be reached just now.')).resolves.toBeUndefined();
         // The result recovery opens the same source management with the original diagnostics.
         await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
-        const manage = await shell.getByRole('button', { name: 'Review' });
         await act(async () => { await shell.press(manage); });
         for (const label of [LABEL_A, LABEL_B]) {
             let row = document.querySelector<HTMLElement>(`[aria-label="More actions for ${label}"]`);
@@ -1896,8 +1886,7 @@ describe('the mounted PRs & Issues surface', () => {
             });
             expect(snapshot().pending).not.toBe('idle');
             await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
-            const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(sourceStatusName);
-            expect(statusLines.filter(line => line.includes('1 source needs attention'))).toHaveLength(1);
+            await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         } finally {
             await act(async () => { release(); await refresh; });
         }
@@ -1935,9 +1924,7 @@ describe('the mounted PRs & Issues surface', () => {
             diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] });
         await settleWindow('manual', shell);
 
-        const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(element => element.textContent);
-        const warning = [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => sourceStatusName(element).includes('2 sources need attention'));
+        const warning = document.querySelector('[data-testid="triage-toolbar"] [aria-label="2 sources need attention"]');
         expect(warning).toBeDefined();
         expect(warning?.textContent).not.toContain(offlineA);
         expect(warning?.textContent).not.toContain(offlineB);
@@ -1995,18 +1982,13 @@ describe('the mounted PRs & Issues surface', () => {
         await settleWindow('view', shell);
         // The same review opens the source's details on either view.
         const warningText = '1 source needs attention';
-        const warning = [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => element.textContent?.includes(warningText));
         expect(document.querySelector('[role="alert"]')?.textContent ?? '').not.toContain(`${LABEL_B} could not be read`);
-        expect(warning).toBeDefined();
-        // The fix sits beside the announced sentence, outside its live region (the shared Status owns that split).
-        const manage = warning?.parentElement?.querySelector<HTMLElement>('[role="button"]');
-        expect(manage?.textContent).toContain('Review');
-        await act(async () => { manage!.click(); });
+        const manage = await shell.getByRole('button', { name: warningText });
+        await act(async () => { await shell.press(manage); });
         await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
         expect(document.body.textContent).toContain(LABEL_B);
         expect(document.body.textContent).toContain('Not installed or enabled on this machine.');
-        await expect(shell.queryByText(warningText)).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: warningText })).resolves.toBeUndefined();
     });
 
     it('never claims a last known list when no source has listed anything', async () => {
@@ -2018,13 +2000,11 @@ describe('the mounted PRs & Issues surface', () => {
 
         const listRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
         expect(listRegion).not.toBeNull();
-        expect(listRegion?.textContent).toContain('2 sources need attention');
+        expect(listRegion?.textContent).toContain('could not be read');
         await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
         // The empty result explains the source failures and offers the same Retry before the first successful read.
+        await expect(shell.getByRole('button', { name: '2 sources need attention' })).resolves.toBeDefined();
         const retry = await shell.getByRole('button', { name: 'Retry' });
-        const attention = [...document.querySelectorAll('[role="status"]')]
-            .find(node => sourceStatusName(node).includes('2 sources need attention'));
-        expect(attention?.closest('[data-testid="triage-shell-list-region"]')).toBe(listRegion);
         harness.state.sourceAFails = false;
         harness.state.sourceBFails = false;
         await act(async () => { await shell.press(retry); });
@@ -2105,7 +2085,7 @@ describe('the mounted PRs & Issues surface', () => {
         const failureLines = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')]
             .map(sourceStatusName);
         if (!initiallyUnavailable) {
-            expect(failureLines()).toEqual(['2 sources need attention']);
+            expect(failureLines()).toEqual([expect.stringContaining('could not be read')]);
             await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
         }
 

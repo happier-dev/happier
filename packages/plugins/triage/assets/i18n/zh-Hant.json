@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "沒有可用於此操作的工作階段。",
   "plugins.triage.surface.sources.attention.one": "有 1 個來源需要處理。",
   "plugins.triage.surface.sources.attention.other": "有 {count} 個來源需要處理。",
+  "plugins.triage.surface.sources.count.one": "1 個來源",
+  "plugins.triage.surface.sources.count.other": "{count} 個來源",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier 無法連線到用來讀取這些來源的電腦。",
   "plugins.triage.sourceFailure.team_authentication_required": "此任務的團隊要求使用其登入方式登入。請在此裝置上登入後重新開啟。",
   "plugins.triage.sourceFailure.posthog/not-found": "來源中找不到此項目。",

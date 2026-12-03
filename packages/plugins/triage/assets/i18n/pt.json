@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "Não há sessões elegíveis disponíveis para esta ação.",
   "plugins.triage.surface.sources.attention.one": "1 fonte precisa de atenção.",
   "plugins.triage.surface.sources.attention.other": "{count} fontes precisam de atenção.",
+  "plugins.triage.surface.sources.count.one": "1 fonte",
+  "plugins.triage.surface.sources.count.other": "{count} fontes",
   "plugins.triage.surface.sourcesUnreachable.reason": "O Happier não conseguiu acessar uma máquina para consultar estas fontes.",
   "plugins.triage.sourceFailure.team_authentication_required": "A equipe desta tarefa exige que você entre com o método dela. Entre neste dispositivo e abra-a de novo.",
   "plugins.triage.sourceFailure.posthog/not-found": "A fonte não conseguiu encontrar esta entrada.",

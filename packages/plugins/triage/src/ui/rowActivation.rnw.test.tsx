@@ -336,11 +336,7 @@ describe('opening a PRs & Issues row', () => {
     it('does not claim every source answered when a source failed', async () => {
         const { shell } = await mountShell(createHarness({ scanFails: true }));
 
-        expect([...document.querySelectorAll('[role="status"]')]
-            .map(node => node.textContent ?? '')
-            .filter(label => label.includes('needs attention') || label.includes('need attention')))
-            .toEqual(['2 sources need attention']);
-        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: '2 sources need attention' })).resolves.toBeDefined();
         // The old shell said this under a failure banner, which told a reader
         // that nothing needed them while a source was down.
         await expect(shell.queryByText(

@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "Aucune session admissible n’est disponible pour cette action.",
   "plugins.triage.surface.sources.attention.one": "1 source nécessite votre attention.",
   "plugins.triage.surface.sources.attention.other": "{count} sources nécessitent votre attention.",
+  "plugins.triage.surface.sources.count.one": "1 source",
+  "plugins.triage.surface.sources.count.other": "{count} sources",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier n’a pu joindre aucune machine pour ces sources.",
   "plugins.triage.sourceFailure.team_authentication_required": "L’équipe de cette tâche demande une connexion avec sa méthode. Connecte-toi sur cet appareil, puis rouvre-la.",
   "plugins.triage.sourceFailure.posthog/not-found": "La source n’a pas trouvé cette entrée.",

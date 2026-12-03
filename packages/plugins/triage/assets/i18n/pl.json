@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "Brak dostępnych sesji odpowiednich dla tego działania.",
   "plugins.triage.surface.sources.attention.one": "1 źródło wymaga uwagi.",
   "plugins.triage.surface.sources.attention.other": "Liczba źródeł wymagających uwagi: {count}.",
+  "plugins.triage.surface.sources.count.one": "1 źródło",
+  "plugins.triage.surface.sources.count.other": "Źródła: {count}",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier nie mógł połączyć się z maszyną dla tych źródeł.",
   "plugins.triage.sourceFailure.team_authentication_required": "Zespół tego zadania wymaga logowania jego metodą. Zaloguj się na tym urządzeniu i otwórz je ponownie.",
   "plugins.triage.sourceFailure.posthog/not-found": "Źródło nie znalazło tego wpisu.",

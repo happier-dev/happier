@@ -288,8 +288,8 @@ describe('the Refresh control while a source has asked us to wait', () => {
 
         expect(await refreshDisabled(shell)).toBe(true);
         await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
-        const lines = [...document.querySelectorAll('[role="status"]')].map(node => node.textContent ?? '');
-        expect(lines.filter(line => line.includes('1 source needs attention'))).toHaveLength(1);
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-toolbar"] [aria-label="1 source needs attention"]')?.textContent).toContain('Review');
     });
 
     it('does not wake while the refusal is still running', async () => {

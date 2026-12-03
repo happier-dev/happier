@@ -25,6 +25,8 @@
   "plugins.triage.surface.session.sessionCandidatesEmpty": "No eligible Sessions are available for this action.",
   "plugins.triage.surface.sources.attention.one": "1 source needs attention.",
   "plugins.triage.surface.sources.attention.other": "{count} sources need attention.",
+  "plugins.triage.surface.sources.count.one": "1 source",
+  "plugins.triage.surface.sources.count.other": "{count} sources",
   "plugins.triage.surface.sourcesUnreachable.reason": "Happier could not reach a machine for these sources.",
   "plugins.triage.sourceFailure.team_authentication_required": "This Task’s Team needs you signed in with its sign-in method. Sign in on this device, then open it again.",
   "plugins.triage.sourceFailure.posthog/not-found": "Its source could not find this entry.",
