@@ -255,6 +255,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       referenceEnvironments?: React.ComponentProps<typeof DeploymentVariablesPanelType>['referenceEnvironments'];
       /** The captured Home/Account the Variables draft writes under; absent while it is not current. */
       lifetime?: ServerAccountScopeLifetime | null;
+      /** Optional caretaker name for a server ("Happier Cloud", home name, or machine name) shown in header (f-g1). */
+      describeMachineCaretaker?: (machineId: string) => string | null;
       workspaceRef?: WorkspaceRefV1 | null;
       sourceRead?: ReturnType<typeof useProjectSource>;
       /** Outside a Project page, the Project the hosting route carries: named in the meta line and opened from it. */
@@ -715,7 +717,18 @@ export const DeploymentEnvironmentDetail = React.memo(
         ? [{ key: 'platform-resource', text: platformResourceName }] : []),
       ...machineIds.flatMap((machineId) => {
         const name = knownMachine(machineId);
-        return name ? [{ key: `machine:${machineId}`, text: name, icon: 'hard-drives' as const }] : [];
+        if (!name) return [];
+        const caretaker = props.describeMachineCaretaker?.(machineId) ?? null;
+        const text = caretaker ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker }) : name;
+        const prefix = t('newApp.deploy.serverPrefix');
+        return [{
+          key: `machine:${machineId}`,
+          prefix,
+          text,
+          testID: `project-deployments.environment.server.${machineId}`,
+          accessibilityLabel: `${prefix} ${text}`,
+          onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId: props.serverId } })),
+        }];
       }),
       // The Project the hosting page carries (lab `envOv` meta): named in ink, opening it.
       ...(props.project ? [{ key: 'project', text: props.project.name, testID: 'project-deployments.environment.project',
@@ -1859,6 +1872,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : tab === 'telemetry' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.telemetry.loading" />}>
             <DeploymentEnvironmentTelemetry detail={detail} lifetime={props.lifetime ?? null} servingReceipt={activeReceipt}
+              controller={props.controller} demand={props.demand}
               active={props.demand.mounted && props.demand.visible && props.demand.focused}
               environmentName={detail.content.name} onApproval={review.request} onChanged={onEnvironmentChanged} />
             </React.Suspense>

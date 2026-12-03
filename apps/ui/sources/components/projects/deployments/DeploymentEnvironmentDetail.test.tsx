@@ -5062,4 +5062,50 @@ it('opens fleet membership review from a single serving server without replacing
   } finally { await screen?.unmount(); controller.retire(); context.dispose(); }
 });
 
+it('renders the Environment page Server header fact with plain prefix and clickable Machine link (deploy-flow-final-1203 f-g1)', async () => {
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const { controller, detail } = controllerFor({});
+  const machineId = detail.targetLinks[0]!.targetLink.members[0]!.machineId;
+  await publishMachineInventoryForTest(scope, [
+    createMachineFixture({ id: machineId, activeAt: Date.now(), metadata: { displayName: 'vps-1' } as never }),
+  ]);
+  routerMock.spies.push.mockClear();
+  const screen = await renderScreen(
+    <DeploymentEnvironmentDetail
+      controller={controller}
+      environmentId={detail.environment.id}
+      demand={shown}
+      accountId={scope.accountId}
+      serverId={scope.serverId}
+      phone={false}
+      deploy={null}
+      review={noReview}
+      onOpenReceipt={() => {}}
+      describeMachineCaretaker={(id) => (id === machineId ? 'Happier Cloud' : null)}
+    />,
+  );
+  try {
+    const linkTestID = `project-deployments.environment.server.${machineId}`;
+    await waitForContent(screen, linkTestID);
+    expect(screen.getTextContent()).toContain('Server:');
+    expect(screen.getTextContent()).toContain('vps-1 · looked after by Happier Cloud');
+    const serverNode = screen.findByTestId(linkTestID)!;
+    const pressable = typeof serverNode.props?.onPress === 'function'
+      ? serverNode
+      : serverNode.findAll((node) => typeof node.props?.onPress === 'function')[0]!;
+    await act(async () => {
+      pressable.props.onPress();
+    });
+    expect(routerMock.spies.push).toHaveBeenCalledWith(machinePageHref({
+      door: 'rail',
+      target: { machineId, serverId: scope.serverId },
+    }));
+  } finally {
+    await screen.unmount();
+    controller.retire();
+  }
+});
+
 });
