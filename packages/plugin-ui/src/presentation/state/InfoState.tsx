@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
-import { HappierBodyEdgeContext, useHappierColumnEdgePx } from '../layout/columnEdge.js';
+import { HappierBodyEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, useHappierCollectionListRow } from '../collection/CollectionList.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
@@ -67,12 +67,13 @@ export function HappierSurfaceStateFrame(props: Readonly<{
   const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
   const lift = useContext(HappierSurfaceStateFit) === 'content' ? 0 : metrics?.liftPx ?? 0;
   const start = props.placement === 'start';
+  const horizontalPadding = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   return (
     <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={start
-      ? { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: 24,
+      ? { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: horizontalPadding,
           paddingTop: HAPPIER_EMPTY_STATE_FRAME.page.paddingTop, paddingBottom: HAPPIER_EMPTY_STATE_FRAME.page.paddingBottom }
       : metrics
-      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 24 + lift }
+      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: 24, paddingBottom: 24 + lift }
       : { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <HappierSurfaceStateStartFrame.Provider value={start}>
       <View testID={props.testID ? `${props.testID}-card` : undefined} style={metrics
@@ -607,6 +608,7 @@ export function HappierInfoTile({
 }: HappierInfoTileProps) {
   const measure = size ? HAPPIER_STATE_SIZE_METRICS[size].measurePx : INFO_STATE_MEASURE;
   const framed = useContext(InfoStateFramesTile);
+  const startFrame = useContext(HappierSurfaceStateStartFrame);
   return (
     <View
       style={{
@@ -614,7 +616,7 @@ export function HappierInfoTile({
         alignItems: 'center',
         // A sized state is placed by its container (`SurfaceStateCard`), so it draws no padding of its own.
         paddingVertical: paddingVertical ?? (size || framed ? 0 : INFO_STATE_VERTICAL_PADDING),
-        paddingHorizontal: paddingHorizontal ?? INFO_STATE_HORIZONTAL_PADDING,
+        paddingHorizontal: paddingHorizontal ?? (size || startFrame ? 0 : INFO_STATE_HORIZONTAL_PADDING),
       }}
     >
       {icon}
