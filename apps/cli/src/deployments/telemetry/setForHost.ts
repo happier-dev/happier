@@ -69,6 +69,11 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 collector: input.collector, rotate: input.rotate, projectDefaultMachineId: project?.telemetryMachineId });
             if (selection.kind === 'collector_required') return refuse('collector_required', selection);
             const machineId = selection.machineId;
+            const existingEventsKey = current.content.eventsPublicKey;
+            const eventsPublicKey = capabilities.events
+                ? (!previousCapabilities.events || !existingEventsKey || input.rotate || previousMachineId === null
+                    ? `pub_${randomBytes(32).toString('base64url')}` : undefined)
+                : existingEventsKey ? null : undefined;
             if (previousMachineId !== null && previousMachineId !== machineId && !input.confirmDelete) {
                 return refuse('telemetry_deletion_confirmation_required', { machineId: previousMachineId });
             }
@@ -120,7 +125,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const pinChanged = !sameStrictJsonValue(current.content.telemetryCollector ?? null, collectorPin);
             const remove = owned.map(binding => ({ purpose: 'variable' as const, name: binding.name, phase: binding.phase }));
             if (!worker && machineId === null && previousMachineId === null && owned.length === 0
-                && !capabilitiesChanged && !pinChanged) return success(input.expectedRevision);
+                && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) return success(input.expectedRevision);
             const set: EnvironmentSecretBindingInputV1[] = [];
             if (machineId !== null) {
                 const headers = owned.find(binding => binding.name === 'OTEL_EXPORTER_OTLP_HEADERS');
@@ -164,25 +169,26 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 const existing = TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.flatMap(name => owned.filter(binding =>
                     binding.name === name && binding.phase === 'runtime'));
                 if (!worker && machineId === previousMachineId && !input.rotate && !capabilitiesChanged && !pinChanged && owned.length === set.length
-                    && sameBindingIntent(existing, set)) return success(input.expectedRevision);
+                    && eventsPublicKey === undefined && sameBindingIntent(existing, set)) return success(input.expectedRevision);
             }
             const child = context.hostReviewedChild ?? refuse('admission_unavailable');
             const replaced = new Set(set.filter(binding => binding.purpose === 'variable').map(binding => `${binding.phase}:${binding.name}`));
             const result = await child.invoke({ action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, role: DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1,
                 input: normalizeStrictJsonValue({ serverId: input.serverId, environmentId: input.environmentId,
                     expectedRevision: input.expectedRevision, telemetryMachineId: machineId, set,
-                    ...(capabilitiesChanged ? { telemetry: capabilities } : {}),
+                    ...(capabilitiesChanged || eventsPublicKey !== undefined ? { telemetry: capabilities } : {}),
                     ...(pinChanged ? { telemetryCollector: collectorPin } : {}),
+                    ...(eventsPublicKey === undefined ? {} : { eventsPublicKey }),
                     remove: remove.filter(binding => !replaced.has(`${binding.phase}:${binding.name}`)) }) });
             if (!result.ok) return result;
             const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
             if (!saved.ok) return refuse(saved.error);
-            if (!worker) return success(saved.revision, saved.eventsPublicKey);
+            if (!worker) return success(saved.revision, eventsPublicKey ?? undefined);
             const destination = saved.providerVariables?.telemetryDestination;
             if (!destination) return refuse('deployment_content_unavailable', { revision: saved.revision });
             const firstFailure = destination.failures[0];
             if (firstFailure) return refuse(firstFailure.code, { revision: saved.revision, ...destination });
-            return { ...success(saved.revision, saved.eventsPublicKey), state: 'wrangler_required', destinations: destination.configured };
+            return { ...success(saved.revision, eventsPublicKey ?? undefined), state: 'wrangler_required', destinations: destination.configured };
         } catch (error) { return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.telemetry.set' }); }
     };
 }

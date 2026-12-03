@@ -73,7 +73,7 @@ async function open(
     typeof showDeploymentTelemetrySheet
   >[0]['setTelemetry'],
   onSaved = vi.fn(),
-  status: Pick<Parameters<typeof showDeploymentTelemetrySheet>[0], 'readCaptureStatus' | 'onApproval' | 'eventsEndpoint'> = {},
+  status: Partial<Pick<Parameters<typeof showDeploymentTelemetrySheet>[0], 'readCaptureStatus' | 'onApproval' | 'detail'>> = {},
 ) {
   const screen = await renderScreen(
     <ModalProvider>
@@ -433,23 +433,21 @@ describe('Environment telemetry sheet', () => {
     }
   });
 
-  it('turns Product events on beside the other capabilities and shows the snippet to send them', async () => {
+  it('turns Product events on beside the other capabilities and shows the saved snippet after reopening', async () => {
     const saved = {
       ok: true as const, environmentId: 'production', revision: 8, state: 'redeploy_required' as const,
       eventsPublicKey: 'pub_live_123',
     };
     const setTelemetry = vi.fn(async () => saved);
     const onSaved = vi.fn();
-    const screen = await open(setTelemetry, onSaved, {
-      eventsEndpoint: { origin: 'https://t.acme.dev', publicKey: 'pub_live_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN' },
-    });
+    const screen = await open(setTelemetry, onSaved);
     try {
       expect(screen.findByTestId('project-deployments.telemetry.events.snippet')).toBeNull();
       await act(async () => {
         invokeTestInstanceHandler(screen.findByTestId('project-deployments.telemetry.events.switch'), 'onValueChange', true, 'events switch');
       });
       expect(screen.findByTestId('project-deployments.telemetry.events.snippet')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('pub_live_123');
+      expect(screen.getTextContent()).not.toContain('t.example.dev');
       await screen.pressByTestIdAsync('project-deployments.telemetry.save');
       expect(setTelemetry).toHaveBeenCalledWith({
         collector: { machineId: 'collector-old' },
@@ -459,6 +457,18 @@ describe('Environment telemetry sheet', () => {
     } finally {
       await screen.unmount();
     }
+    const detail = setUpDetail();
+    const reopened = await open(setTelemetry, onSaved, { detail: { ...detail, content: {
+      ...detail.content, telemetry: { ...detail.content.telemetry, events: true }, eventsPublicKey: 'pub_live_123',
+      bindings: [...detail.content.bindings, {
+        purpose: 'variable', name: 'OTEL_EXPORTER_OTLP_ENDPOINT', phase: 'runtime', managedBy: 'telemetry',
+        grantRef: '00000000-0000-4000-8000-000000000001',
+        source: { kind: 'value', value: 'https://t.acme.dev/' },
+      }],
+    } } });
+    try {
+      expect(reopened.getTextContent()).toContain('https://t.acme.dev/v1/analytics/events?key=pub_live_123');
+    } finally { await reopened.unmount(); }
   });
 
   it('shows the Cloudflare destination names the person needs in Wrangler after saving', async () => {

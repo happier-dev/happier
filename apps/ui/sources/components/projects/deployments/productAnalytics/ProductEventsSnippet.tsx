@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -14,7 +15,7 @@ export type ProductSnippetKind = 'html' | 'next' | 'vite' | 'node' | 'react-nati
  * Node snippet reads the collector credential from the Environment's variables and never the browser key.
  */
 export type ProductEventsEndpoint = Readonly<{
-  /** `https://<collector public domain>`; placeholder until the collector publishes one. */
+  /** Canonical HTTPS origin of the configured public collector. */
   origin: string | null;
   /** `pub_…`; null until the Environment's events key exists. */
   publicKey: string | null;
@@ -22,24 +23,26 @@ export type ProductEventsEndpoint = Readonly<{
   serverTokenVariable: string;
 }>;
 
-const ORIGIN_PLACEHOLDER = 'https://t.example.dev';
-
-/**
- * Until the analytics ingest publishes the collector's public events origin and the Environment's `pub_…` key (plan
- * OQ1), the snippet shows placeholders and the server variable the telemetry plugin sets.
- */
-export const PRODUCT_EVENTS_ENDPOINT_PENDING: ProductEventsEndpoint = Object.freeze({
-  origin: null, publicKey: null, serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN',
-});
-const KEY_PLACEHOLDER = 'pub_…';
+export function readProductEventsEndpoint(content: DeploymentEnvironmentContentV1 | null): ProductEventsEndpoint {
+  const endpoint = content?.bindings.find(binding => binding.purpose === 'variable' && binding.managedBy === 'telemetry'
+    && binding.phase === 'runtime' && binding.name === 'OTEL_EXPORTER_OTLP_ENDPOINT');
+  let origin: string | null = null;
+  if (endpoint?.source.kind === 'value' && typeof endpoint.source.value === 'string') {
+    try {
+      const url = new URL(endpoint.source.value);
+      if (url.protocol === 'https:' && !url.username && !url.password) origin = url.origin;
+    } catch { /* A private or unconfigured collector has no public URL. */ }
+  }
+  return { origin, publicKey: content?.eventsPublicKey ?? null, serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN' };
+}
 
 /** The snippets are code, not copy: identical in every locale, built from the endpoint's facts. */
 export function buildProductEventsSnippet(
   kind: ProductSnippetKind,
-  endpoint: ProductEventsEndpoint,
+  endpoint: Omit<ProductEventsEndpoint, 'origin'> & Readonly<{ origin: string }>,
 ): Readonly<{ code: string; language: string }> {
-  const url = `${endpoint.origin ?? ORIGIN_PLACEHOLDER}/v1/analytics/events`;
-  const key = endpoint.publicKey ?? KEY_PLACEHOLDER;
+  const url = `${endpoint.origin}/v1/analytics/events`;
+  const key = endpoint.publicKey;
   const browser = [
     `const send = (name, properties) => { try { navigator.sendBeacon?.('${url}?key=${key}',`,
     `  JSON.stringify({ events: [{ name, path: location.pathname, referrer: document.referrer, properties }] })); } catch {} };`,
@@ -131,7 +134,10 @@ export function ProductEventsSnippet(
   props: Readonly<{ endpoint: ProductEventsEndpoint; testID: string }>,
 ) {
   const [kind, setKind] = React.useState<ProductSnippetKind>('html');
-  const snippet = buildProductEventsSnippet(kind, props.endpoint);
+  const { endpoint } = props;
+  const snippet = endpoint.origin && (kind === 'node' || endpoint.publicKey)
+    ? buildProductEventsSnippet(kind, { ...endpoint, origin: endpoint.origin })
+    : null;
   return (
     <View style={styles.snippet} testID={props.testID}>
       <SegmentedTabBar<ProductSnippetKind>
@@ -144,14 +150,21 @@ export function ProductEventsSnippet(
         tabs={KINDS}
         onSelectTab={setKind}
       />
-      <CodeBlockView
+      {snippet ? <CodeBlockView
         code={snippet.code}
         language={snippet.language}
         showCopyButton
         showHeaderRow={false}
         selectable
         scrollTestID={`${props.testID}.code`}
-      />
+      /> : (
+        <Text variant="meta" style={styles.note}>
+          {endpoint.origin
+            ? t('deploymentTelemetry.product.onboarding.keyPending')
+            : t('deploymentTelemetry.product.onboarding.originPending')}
+        </Text>
+      )}
+      <Text variant="meta" style={styles.note}>{t('deploymentTelemetry.product.onboarding.identityNote')}</Text>
       {kind === 'node' ? (
         <Text variant="meta" style={styles.note}>
           {t('deploymentTelemetry.product.onboarding.serverNote')}

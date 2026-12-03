@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -6,7 +7,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealS
     deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1, nativeCaddyRemovalSigningBytes,
     type DeploymentDomainObservationBodyV1, type DeploymentDomainPlacementV1 } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { db } from '@/storage/db';
@@ -32,6 +35,16 @@ import * as vercelDomainPlugin from '../../../../../packages/plugins/deploy-verc
 import { DeploymentChildRoutingV1Schema } from '@happier-dev/protocol';
 import { readDeploymentChildAdmissionInTx } from './deploymentChildAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+import { createCaptureRuntime } from '../../../../../packages/plugins/telemetry/src/runtime';
+import { captureMigrations } from '../../../../../packages/plugins/telemetry/src/store/capture';
+import { startTelemetryCollector } from '../../../../../packages/plugins/telemetry/src/telemetry/collector';
+import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
+import { createAnalyticsClient } from '../../../../../packages/analytics/src/index';
+import { createPluginInstallationManifestPublisherSigningInputV1,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol';
+import { DeploymentTelemetryAssignmentsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 
 describe('public Domain storage and native custody', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
@@ -44,8 +57,8 @@ describe('public Domain storage and native custody', () => {
 
     async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         const contentKeys = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const owner = await db.account.create({ data: mode === 'e2ee'
+            ? createSignedAccountContentBinding(contentKeys.publicKey) : { encryptionMode: mode } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
         const key = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -53,14 +66,14 @@ describe('public Domain storage and native custody', () => {
         const source = await db.projectSource.create({ data: { createdByAccountId: owner.id,
             owner: { kind: 'account', accountId: owner.id }, name: 'Domain owner', audience: [], attachments: [] } });
         const content = async (kind: string, domainTarget = { service: 'web', containerPort: 80 } as
-            { service: string; containerPort: number } | { kind: 'telemetry' }) => {
+            { service: string; containerPort: number } | { kind: 'telemetry' }, candidateContent?: unknown) => {
             const dataKey = nacl.randomBytes(32);
             const seal = async (value: unknown) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey));
             const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
                 kind: `v1:other:${kind}`, header: await seal({ kind, title: 'Private domain' }),
-                body: await seal({ body: JSON.stringify(kind === 'deployment-domain.v1' ? { hostname: 'qa-domain-1101-ingress.localhost',
-                    target: domainTarget, healthCheck: { path: '/', expectStatus: 200 } } : { hostname: 'private.example.test' }) }),
+                body: await seal({ body: JSON.stringify(candidateContent ?? (kind === 'deployment-domain.v1' ? { hostname: 'qa-domain-1101-ingress.localhost',
+                    target: domainTarget, healthCheck: { path: '/', expectStatus: 200 } } : { hostname: 'private.example.test' })) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
                     : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!artifact.ok) throw new Error(artifact.error);
@@ -74,8 +87,133 @@ describe('public Domain storage and native custody', () => {
             createdByAccountId: owner.id, ...await content('deployment-target-link.v1'),
             machines: { create: { machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' } } } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: target.id } });
-        return { owner, foreign, machine, key, environment, target, content };
+        return { owner, foreign, machine, key, environment, target, content, contentKey: contentKeys.secretKey };
     }
+
+    it('activates Analytics for an E2EE Environment and queries a browser event accepted from its verified Domain', async () => {
+        const f = await fixture('e2ee');
+        expect(f.owner.encryptionMode).toBe('e2ee');
+        const environmentId = f.environment.id;
+        const domainId = crypto.randomUUID();
+        const origin = 'https://app.example.test';
+        const url = `/v1/deployments/environments/${environmentId}`;
+        const headers = { 'x-test-user-id': f.owner.id };
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); }, async app => {
+            const added = DeploymentDomainMutationResultV1Schema.parse((await app.inject({ method: 'POST', url: `${url}/domains`, headers,
+                payload: { serverId, domainId, environmentId, expectedRevision: 1, targetLinkId: f.target.id,
+                    expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                    requestId: crypto.randomUUID(), placements: [
+                        { machineId: f.machine.id, installationId: f.machine.installationId!, nativeServer: 'private',
+                            listener: 'privateOrigin', dockerEngineId: 'domain-engine' },
+                        { machineId: f.machine.id, installationId: f.machine.installationId!, nativeServer: 'public',
+                            listener: 'public', dockerEngineId: 'domain-engine' },
+                    ], ...await f.content('deployment-domain.v1', undefined, {
+                        hostname: new URL(origin).hostname, target: { service: 'web', containerPort: 80 },
+                        healthCheck: { path: '/', expectStatus: 200 },
+                    }) } })).json());
+            if (!added.ok) throw new Error(added.error);
+            const observations = added.domain.placements!.map(capture => {
+                const observation: DeploymentDomainObservationBodyV1 = { capture, state: 'active',
+                    ...(capture.listener === 'public' ? { analyticsOrigin: origin } : {}) };
+                return { ...observation, proof: signMachineInstallationProof({ privateKey: f.key.secretKey,
+                    payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: added.domain.revision, observation }) }) };
+            });
+            const settled = await app.inject({ method: 'POST', url: `${url}/domains/${domainId}/transitions`, headers,
+                payload: { serverId, domainId, environmentId, expectedDomainRevision: added.domain.revision, observations } });
+            const settledResult = DeploymentDomainMutationResultV1Schema.parse(settled.json());
+            if (!settledResult.ok) throw new Error(settledResult.error);
+            expect(settledResult.domain).toMatchObject({ state: 'active', analyticsOrigin: origin });
+            const eventsPublicKey = `pub_${randomBytes(32).toString('base64url')}`;
+            const eventsPublicKeyHash = createHash('sha256').update(eventsPublicKey).digest('hex');
+            const reference = await f.content('deployment-environment.v1', undefined, { eventsPublicKey, telemetry: { events: true } });
+            const enabled = await app.inject({ method: 'POST', url: `${url}/bindings`, headers,
+                payload: { serverId, environmentId, expectedRevision: added.revision, ...reference,
+                    telemetryMachineId: f.machine.id, telemetryCapabilities: { events: true }, eventsPublicKeyHash,
+                    referencedSavedSecretRevisions: [], grants: [] } });
+            expect(enabled.json()).toMatchObject({ ok: true });
+            expect(enabled.body).not.toContain(eventsPublicKey);
+
+            const reopened = await app.inject({ method: 'GET', url: `${url}?serverId=${serverId}`, headers });
+            expect(reopened.json()).toMatchObject({ ok: true, environment: { contentArtifactId: reference.contentArtifactId } });
+            const saved = await app.inject({ method: 'GET', url: `/v1/artifacts/${reopened.json().environment.contentArtifactId}`, headers });
+            expect(saved.statusCode).toBe(200);
+            const { body, dataEncryptionKey } = saved.json();
+            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(dataEncryptionKey),
+                recipientSecretKeyOrSeed: f.contentKey });
+            if (!dataKey) throw new Error('Expected the Environment artifact key');
+            const opened = await openSessionDataKeyBundleV0(decodeBase64(body), dataKey);
+            if (opened.status !== 'authenticated') throw new Error(opened.status);
+            const savedKey = JSON.parse((opened.value as { body: string }).body).eventsPublicKey;
+            expect(savedKey).toBe(eventsPublicKey);
+
+            const readAssignments = async () => {
+                const path = `/v1/deployments/machines/${f.machine.id}/telemetry-assignments`;
+                const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                    machineId: f.machine.id, installationId: f.machine.installationId!, issuedAt: Date.now(), nonce: crypto.randomUUID(),
+                    method: 'POST' as const, path, bodySha256Base64Url: createHash('sha256')
+                        .update(stringifyPluginInstallationManifestCanonicalJsonV1({})).digest('base64url') };
+                const signature = nacl.sign.detached(createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.key.secretKey);
+                const publisher = encodeBase64(new TextEncoder().encode(JSON.stringify({ proof: { ...proof,
+                    signatureBase64Url: encodeBase64(signature, 'base64url') } })), 'base64url');
+                const response = await app.inject({ method: 'POST', url: path, payload: {},
+                    headers: { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher } });
+                expect(response.statusCode).toBe(200);
+                return DeploymentTelemetryAssignmentsV1Schema.parse(response.json()).assignments;
+            };
+
+            const capture = createCaptureSqliteFixture();
+            const analytics = createCaptureSqliteFixture();
+            try {
+                for (const migration of captureMigrations) await migration.up(capture.db);
+                for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(analytics.db);
+                const runtime = await createCaptureRuntime({ database: capture.db,
+                    normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+                const store = createSqliteAnalyticsStore(analytics.db, () => {});
+                const collector = await startTelemetryCollector({ port: 0, runtime, analytics: store, readAssignments,
+                    subscribeAssignmentsChanged: () => () => {} });
+                try {
+                    const endpoint = collector.endpoint();
+                    if (!endpoint) throw new Error('Collector did not start');
+                    const send = (browserOrigin: string) => fetch(`${endpoint}/v1/analytics/events?key=${savedKey}`, {
+                        method: 'POST', headers: { origin: browserOrigin, 'content-type': 'text/plain' },
+                        body: JSON.stringify({ events: [{ name: '$pageview', path: '/pricing' }] }),
+                    });
+                    expect((await send('https://unrelated.example')).status).toBe(403);
+                    const response = await send(origin);
+                    expect(response.status).toBe(200);
+                    expect(await response.json()).toEqual({ accepted: 1 });
+                    let sdkStatus: number | undefined;
+                    const sdk = createAnalyticsClient({ url: `${endpoint}/v1/analytics/events`, key: savedKey, flushOnPageHide: false,
+                        fetch: async (url, init) => {
+                            const headers = new Headers(init?.headers);
+                            headers.set('origin', origin);
+                            const response = await fetch(url, { ...init, headers });
+                            sdkStatus = response.status;
+                            return response;
+                        } });
+                    try {
+                        sdk.pageview('/pricing');
+                        await sdk.flush();
+                        expect(sdkStatus).toBe(200);
+                    } finally { sdk.dispose(); }
+                    const trend = await store.queryTrend({ partition: `environment:${environmentId}`, since: Date.now() - 60_000,
+                        until: Date.now() + 1, bucketMs: 60_000, event: '$pageview' });
+                    expect(trend.totalEvents).toBe(2);
+
+                    const unverified = settledResult.domain.placements!.map(capture => {
+                        const observation: DeploymentDomainObservationBodyV1 = { capture, state: 'warning' };
+                        return { ...observation, proof: signMachineInstallationProof({ privateKey: f.key.secretKey,
+                            payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: settledResult.domain.revision, observation }) }) };
+                    });
+                    const withdrawn = await app.inject({ method: 'POST', url: `${url}/domains/${domainId}/transitions`, headers,
+                        payload: { serverId, domainId, environmentId, expectedDomainRevision: settledResult.domain.revision, observations: unverified } });
+                    expect(withdrawn.json()).toMatchObject({ ok: true, domain: { state: 'warning' } });
+                    await collector.refresh();
+                    expect((await send(origin)).status).toBe(403);
+                } finally { await collector.stop(); }
+            } finally { analytics.close(); capture.close(); }
+        });
+    });
 
     it.each(['machine', 'deployed App'] as const)('admits a collector Domain only on the Environment selected collector, independently of workload membership (%s)', async kind => {
         const f = await fixture();
@@ -107,10 +245,10 @@ describe('public Domain storage and native custody', () => {
                 nativeServer: 'private', listener: 'privateOrigin' as const,
                 ...(selected.deploymentAppDeploymentId ? { telemetryCollectorDeploymentId: selected.deploymentAppDeploymentId } : {}) }], ...content };
         const binding = { accountId: f.owner.id, custodianAccountId: f.owner.id,
-            authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const,
+            authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const,
             serverIdentityId: serverId, machineId: f.machine.id, installationId: f.machine.installationId!,
             target: { kind: 'machine' as const, machineId: f.machine.id }, actionId: 'deployments.domains.add',
-            requestId: input.requestId, environmentId: f.environment.id } satisfies ExternalActionExecutionAuthorizationBindingV1;
+            requestId: input.requestId, requestEnvelopeDigest: 'a'.repeat(43), environmentId: f.environment.id } satisfies ExternalActionExecutionAuthorizationBindingV1;
         const { placements: _placements, actionOperationId: _operation, requestId: _request, ...discoveryInput } = input;
         const deploymentId = input.placements[0]!.telemetryCollectorDeploymentId;
         const routing = DeploymentChildRoutingV1Schema.parse({ v: 1, kind: 'domainDiscover', actionId: 'deployments.domains.add',

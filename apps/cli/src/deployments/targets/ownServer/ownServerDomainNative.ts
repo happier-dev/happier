@@ -508,7 +508,12 @@ export function createOwnServerDomainNative(host: Readonly<{
             const routeIdentity = { domainId: job.input.domainId, domain, listener: job.capture.listener,
                 ...(basicAuth ? { basicAuth } : {}), ...(job.capture.listener === 'public' ? { publicTls } : {}) };
             const signServingObservation = async (observation: DeploymentDomainObservationBodyV1) => {
-                if (job.capture.listener !== 'public') return signObservation(observation);
+                const analyticsOrigin = observation.state === 'active' ? new URL(`https://${domain.hostname}`).origin : undefined;
+                if (job.capture.listener !== 'public') {
+                    // The connector effect/observation above proves the named public tunnel is running.
+                    const tunnelRoute = connector && domain.cloudflarePreparation?.owned.some(route => route.hostname === domain.hostname);
+                    return signObservation({ ...observation, ...(tunnelRoute && analyticsOrigin ? { analyticsOrigin } : {}) });
+                }
                 const verifying = job.actionId === 'deployments.domains.verify';
                 const health = await native.checkDnsReadiness({ hostname: domain.hostname,
                     nativeServer: job.capture.placement.nativeServer, listener: job.capture.listener, signal,
@@ -517,6 +522,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     'details' in health ? health.details : undefined, 'failureCause' in health ? health.failureCause : undefined);
                 const signed = signObservation({ ...observation,
                     state: health.status === 'up' ? observation.state : 'warning',
+                    ...(health.status === 'up' && analyticsOrigin ? { analyticsOrigin } : {}),
                     dnsHealth: { status: health.status, cause: health.cause, evidence: health.evidence } });
                 return verifying ? { ...signed, dnsComparison: health.dnsComparison } : signed;
             };

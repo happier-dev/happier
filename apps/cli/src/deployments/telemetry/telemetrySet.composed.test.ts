@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -250,7 +251,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         expect(writes).toHaveLength(6);
         // P7 M1: capability selection is private Environment content and shares
         // the existing bindings CAS; repeating it performs no extra write.
-        const capabilities = { metrics: true, appLlmCost: false, exceptions: true };
+        const capabilities = { metrics: true, appLlmCost: false, exceptions: true, events: false };
         expect(await set({ capabilities })).toMatchObject({ ok: true });
         expect(writes).toHaveLength(7);
         expect(writes[6]).toHaveProperty('telemetryCapabilities', capabilities);
@@ -265,6 +266,17 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         expect(await persistedContent(writes[7]!)).toMatchObject({ telemetry: { ...capabilities, metrics: false } });
         expect((await persistedContent(writes[7]!)).bindings).toContainEqual(expect.objectContaining({ name: 'OTEL_METRICS_EXPORTER',
             source: { kind: 'value', value: 'none' } }));
+        const analytics = await set({ capabilities: { events: true } });
+        expect(analytics).toMatchObject({ ok: true, result: { eventsPublicKey: expect.stringMatching(/^pub_/) } });
+        const enabledKey = (await persistedContent(writes[8]!)).eventsPublicKey;
+        expect(analytics).toMatchObject({ result: { eventsPublicKey: enabledKey } });
+        expect(writes[8]).toHaveProperty('eventsPublicKeyHash', createHash('sha256').update(enabledKey!).digest('hex'));
+        const rotation = await set({ rotate: true });
+        const rotatedKey = (await persistedContent(writes[9]!)).eventsPublicKey;
+        expect(rotatedKey).toMatch(/^pub_/);
+        expect(rotatedKey).not.toBe(enabledKey);
+        expect(rotation).toMatchObject({ ok: true, result: { eventsPublicKey: rotatedKey } });
+        expect(writes[9]).toHaveProperty('eventsPublicKeyHash', createHash('sha256').update(rotatedKey!).digest('hex'));
         expect(deniedLinkReads).toEqual([]);
         expect(JSON.stringify(writes)).not.toContain('Bearer');
     } finally { await fixture.close(); }

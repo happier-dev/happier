@@ -145,6 +145,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
         <CollectionListGroupLabel title={detail.content.name} first />
         <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentEnvironmentTelemetry detail={detail} environmentName={detail.content.name} lifetime={lifetime} active={demand.visible}
+                controller={project.controller} demand={demand}
                 servingReceipt={receipt.snapshot.value}
                 initialTelemetryTab={telemetryTabForInsights(location.lens, detail.content.telemetry)}
                 openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryMachineId}

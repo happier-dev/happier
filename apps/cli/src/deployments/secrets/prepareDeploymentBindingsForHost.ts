@@ -112,7 +112,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const telemetryChild = childRole === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1;
             const databaseReadAccessChild = childRole === DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1;
             if (('telemetryMachineId' in input && input.telemetryMachineId !== undefined || 'telemetry' in input && input.telemetry !== undefined
-                || 'telemetryCollector' in input && input.telemetryCollector !== undefined) && !telemetryChild)
+                || 'telemetryCollector' in input && input.telemetryCollector !== undefined
+                || 'eventsPublicKey' in input && input.eventsPublicKey !== undefined) && !telemetryChild)
                 return refuse('action_forbidden');
             if ('set' in input && input.set.some(binding => binding.source.kind === 'secret'
                 && binding.source.ref === 'person_selects')) return refuse('client_required');
@@ -233,6 +234,10 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     }) } }
                 : readDeploymentEnvironmentArtifactV1(input, candidateDocument);
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
+            if ('set' in input && input.eventsPublicKey !== undefined) {
+                if (input.eventsPublicKey === null) delete candidate.content.eventsPublicKey;
+                else candidate.content.eventsPublicKey = input.eventsPublicKey;
+            }
             if (request.environmentUpdate ? false : request.buildMachineId ? !isDeepStrictEqual(current.content.bindings, candidate.content.bindings)
                 : !isDeploymentEnvironmentBindingsOnlyUpdateV1(current.content, candidate.content, telemetryChild ? 'telemetry' : 'bindings')) return refuse('deployment_invalid');
             if ('providerVariables' in input && input.providerVariables) {
@@ -277,6 +282,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     environmentId: input.environmentId, expectedRevision: input.expectedRevision,
                     ...(input.telemetryMachineId === undefined ? {} : { telemetryMachineId: input.telemetryMachineId }),
                     ...(databaseReadAccessChild ? {} : { telemetryCapabilities }),
+                    ...('set' in input && input.eventsPublicKey
+                        ? { eventsPublicKeyHash: createHash('sha256').update(input.eventsPublicKey).digest('hex') } : {}),
                     contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                     contentBodyVersion: created.revision.bodyVersion, referencedSavedSecretRevisions: selectedCaptures }), grants };
             };

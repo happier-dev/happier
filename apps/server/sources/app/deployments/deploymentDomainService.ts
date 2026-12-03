@@ -84,6 +84,17 @@ function readProviderCapture(row: Readonly<{ capturedPlacements: unknown }>) {
     const parsed = DeploymentDomainProviderCaptureV1Schema.safeParse(row.capturedPlacements);
     return parsed.success ? parsed.data : null;
 }
+
+function captureAnalyticsOrigins(native: Readonly<Captures>, provider: ReturnType<typeof readProviderCapture>): string[] {
+    if (native.length > 0) return native.flatMap(capture => capture.desired && capture.analyticsOrigin ? [capture.analyticsOrigin] : []);
+    return provider?.analyticsOrigin ? [provider.analyticsOrigin] : [];
+}
+
+/** Only installation-signed public HTTPS origins are retained as collector routing metadata. */
+export function readDeploymentDomainAnalyticsOrigins(row: Readonly<{ capturedPlacements: unknown }>): string[] {
+    const native = readCaptures(row);
+    return captureAnalyticsOrigins(native ?? [], native ? null : readProviderCapture(row));
+}
 // Direct and edge routes capture a public listener alongside their private origins.
 // A retained placement can belong to an older Domain, Environment or Link body.
 function usesSharedTunnel(captures: Captures): boolean {
@@ -114,7 +125,7 @@ export function projectDeploymentDomainMachineReferences(row: Readonly<{ id: str
             domainId: row.id, machineId, installationId: placement.installationId }));
 }
 function publicCapture({ installationPublicKey: _key, execution: _execution, networkExposure: _exposure, dnsHealth: _dns,
-    routedReplicas: _replicas,
+    routedReplicas: _replicas, analyticsOrigin: _origin,
     ...capture }: Captures[number]): DeploymentDomainPlacementV1 { return capture; }
 
 const domainContentReferenceFields = ['content', 'environmentContent', 'targetLinkContent'] as const;
@@ -321,6 +332,8 @@ export function projectDeploymentDomainHeader(row: DeploymentDomainRow) {
     const provider = readProviderCapture(row);
     const captures = readCaptures(row) ?? [];
     const desired = row.deletedAt ? [] : captures.filter(capture => capture.desired);
+    const analyticsOrigin = row.state === DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE && !row.deletedAt
+        ? captureAnalyticsOrigins(captures, provider)[0] : undefined;
     const replicas = desired.length > 0 && desired.every(capture => capture.routedReplicas !== undefined)
         ? [...new Map(desired.flatMap(capture => capture.routedReplicas!.map(({ containerName }) => {
             const replica = { machineId: capture.placement.machineId, installationId: capture.placement.installationId, containerName };
@@ -345,6 +358,7 @@ export function projectDeploymentDomainHeader(row: DeploymentDomainRow) {
         ...(operationAddress ? { operationAddress } : {}),
         dnsHealth: (captures.find(capture => capture.desired && capture.dnsHealth && capture.dnsHealth.status !== 'up')
             ?? captures.find(capture => capture.desired && capture.dnsHealth))?.dnsHealth,
+        ...(analyticsOrigin ? { analyticsOrigin } : {}),
         networkExposure: captures.map(capture => {
             const observation: DeploymentDomainNetworkExposureV1 = row.deletedAt ? { kind: 'unavailable', reason: 'route_absent' }
                 : capture.networkExposure ?? { kind: 'unavailable', reason: 'required_fact_unavailable' };
@@ -918,11 +932,14 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
             proof, publicKey: provider.installationPublicKey })) return deploymentFailure('deployment_access_denied');
         const removed = body.state === 'removed';
         if (removed !== (row.state === 'removing')) return deploymentFailure('deployment_conflict');
+        const { analyticsOrigin: previousOrigin, ...retainedProvider } = provider;
+        const analyticsOrigin = body.state === 'active' ? body.analyticsOrigin : undefined;
+        const originChanged = analyticsOrigin !== previousOrigin;
         let reference = deploymentContentReference(row);
         if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.source_custody', causeKind: 'binding_missing' });
         const accountIds = body.contentUpdate ? await resolveProjectSourceAudienceInTx(tx, [custody.source]) : undefined;
         const collectorAudiences = await readChangedDomainOriginCollectorAudiencesInTx(
-            tx, environment, row.state, body.state, body.contentUpdate !== undefined);
+            tx, environment, row.state, body.state, body.contentUpdate !== undefined || originChanged);
         if (body.contentUpdate) {
             const updated = await updateDeploymentStoredContentInTx(tx, provider.placement.accountId, custody,
                 reference, body.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
@@ -930,11 +947,12 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
             if (!updated.ok) return updated;
             reference = updated.reference;
         }
-        if (!removed && row.state === body.state && !body.contentUpdate) return domainResult(row, environment.revision);
+        if (!removed && row.state === body.state && !body.contentUpdate && !originChanged) return domainResult(row, environment.revision);
         const now = await readTransactionDatabaseTime(tx);
         const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: {
             state: removed ? 'removing' : body.state, ...(removed ? { deletedAt: now } : {}), observedAt: now,
-            ...reference, capturedPlacements: { ...provider, content: reference }, revision: { increment: 1 } } });
+            ...reference, capturedPlacements: { ...retainedProvider, content: reference,
+                ...(analyticsOrigin ? { analyticsOrigin } : {}) }, revision: { increment: 1 } } });
         await publishDeploymentDomainChangesInTx(tx, custody, environment.id, environment.revision, collectorAudiences, accountIds);
         return domainResult(changed, environment.revision);
     }
@@ -963,10 +981,12 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
                 return deploymentFailure('deployment_access_denied');
             }
         } else if (!capture.desired || row.state === 'removing') return deploymentFailure('deployment_conflict');
-        const { networkExposure: _previous, dnsHealth: _previousDns, routedReplicas: _previousReplicas, ...retainedCapture } = capture;
+        const { networkExposure: _previous, dnsHealth: _previousDns, routedReplicas: _previousReplicas,
+            analyticsOrigin: _previousOrigin, ...retainedCapture } = capture;
         const routedReplicas = observation.state === 'removed' ? undefined : observation.routedReplicas ?? capture.routedReplicas;
         observedCaptures.push({ ...retainedCapture,
             ...(routedReplicas ? { routedReplicas } : {}),
+            ...(observation.state === 'active' && observation.analyticsOrigin ? { analyticsOrigin: observation.analyticsOrigin } : {}),
             ...(observation.networkExposure ? { networkExposure: observation.networkExposure } : {}),
             ...(observation.dnsHealth ? { dnsHealth: observation.dnsHealth } : {}) });
     }
@@ -981,7 +1001,8 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
     const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: { state,
         ...(deleted ? { deletedAt: now } : {}), observedAt: now, capturedPlacements: retained, revision: { increment: 1 } } });
     if (custody) await publishDeploymentDomainChangesInTx(tx, custody, environment.id, environment.revision,
-        await readChangedDomainOriginCollectorAudiencesInTx(tx, environment, row.state, state));
+        await readChangedDomainOriginCollectorAudiencesInTx(tx, environment, row.state, state,
+            !isDeepStrictEqual(readDeploymentDomainAnalyticsOrigins(row), readDeploymentDomainAnalyticsOrigins(changed))));
     return domainResult(changed, environment.revision);
 }
 

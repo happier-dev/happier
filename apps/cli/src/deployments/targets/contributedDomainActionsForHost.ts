@@ -58,6 +58,8 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
         if (prepared && !prepared.ok) return refuse(prepared.errorCode);
         const body = DeploymentDomainProviderObservationBodyV1Schema.parse({ placement: domain.providerPlacement,
             state: 'state' in input ? input.state : input.observation.state === 'pending' ? 'warning' : input.observation.state,
+            ...(observation?.state === 'active' && hostname && (!temporary || temporary.audience === 'public')
+                ? { analyticsOrigin: new URL(`https://${hostname}`).origin } : {}),
             ...(prepared?.ok ? { contentUpdate: { body: prepared.mutation.body,
                 expectedBodyVersion: prepared.mutation.expectedBodyVersion, expectedHeaderVersion: prepared.mutation.expectedHeaderVersion,
                 ...(prepared.mutation.kind === undefined ? {} : { kind: prepared.mutation.kind }),

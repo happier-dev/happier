@@ -43,7 +43,7 @@ import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { createDeploymentReadTransport, type PublicCollectorDomainPage } from './deploymentReadTransport';
 import type { TelemetryCaptureReads } from './telemetryCaptureReads';
-import { PRODUCT_EVENTS_ENDPOINT_PENDING, ProductEventsSnippet, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
+import { ProductEventsSnippet, readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
 import { useOpenTelemetryRegressionWorkflow } from './useOpenTelemetryRegressionWorkflow';
 
@@ -450,7 +450,7 @@ export function DeploymentTelemetrySheet(
             // Saved and on, the snippet is the next step: the app sends its first event with it (BRIEF §9).
             <View style={styles.snippet} testID="project-deployments.telemetry.events.snippet">
               <Text variant="meta" style={styles.snippetTitle}>{t('deploymentTelemetry.product.sheet.snippet')}</Text>
-              <ProductEventsSnippet endpoint={props.eventsEndpoint ?? PRODUCT_EVENTS_ENDPOINT_PENDING} testID="project-deployments.telemetry.events.code" />
+              <ProductEventsSnippet endpoint={props.eventsEndpoint ?? readProductEventsEndpoint(detail.content)} testID="project-deployments.telemetry.events.code" />
             </View>
           ) : null}
           {requests && !offerTeamCollector ? (

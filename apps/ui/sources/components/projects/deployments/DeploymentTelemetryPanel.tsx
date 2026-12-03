@@ -47,7 +47,7 @@ import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
-import { PRODUCT_EVENTS_ENDPOINT_PENDING, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
+import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
@@ -101,6 +101,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     hostedServingDeploymentId?: string | null;
     appAuthoredSampling?: boolean;
     appCollectorServices?: readonly string[];
+    eventsEndpoint?: ProductEventsEndpoint;
     /** Re-read the Environment after a save, so the next save carries its new revision. */
     onChanged: () => void;
     onApproval?: (artifactId: string) => void;
@@ -113,13 +114,8 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
   const appCollectorLabel = props.appCollectorServices?.length
     ? t('deploymentTelemetry.recording.appCollector', { name: props.appCollectorServices.join(', ') })
     : undefined;
-  const [issuedEventsKey, setIssuedEventsKey] = React.useState<Readonly<{ environmentId: string; key: string }> | null>(null);
-  const eventsEndpoint = React.useMemo<ProductEventsEndpoint>(
-    () => (issuedEventsKey && issuedEventsKey.environmentId === environment.id
-      ? { ...PRODUCT_EVENTS_ENDPOINT_PENDING, publicKey: issuedEventsKey.key }
-      : PRODUCT_EVENTS_ENDPOINT_PENDING),
-    [environment.id, issuedEventsKey],
-  );
+  const eventsEndpoint = React.useMemo(() => props.eventsEndpoint ?? readProductEventsEndpoint(detail.content),
+    [detail.content, props.eventsEndpoint]);
   const open = React.useCallback((readCaptureStatus?: TelemetryCaptureReads['status']) => {
     if (!lifetime) return;
     showDeploymentTelemetrySheet({
@@ -131,12 +127,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       eventsEndpoint,
       setTelemetry: input => createDeploymentActions(lifetime, environment.projectSourceId).setTelemetry(environment, input),
       setBindings: input => createDeploymentActions(lifetime, environment.projectSourceId).setBindings(input),
-      onSaved: (result) => {
-        if ('eventsPublicKey' in result && typeof result.eventsPublicKey === 'string' && result.eventsPublicKey.length > 0) {
-          setIssuedEventsKey({ environmentId: environment.id, key: result.eventsPublicKey });
-        }
-        props.onChanged();
-      },
+      onSaved: props.onChanged,
       onApproval: props.onApproval,
     });
   }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);

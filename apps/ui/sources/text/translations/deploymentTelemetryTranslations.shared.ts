@@ -153,6 +153,9 @@ type ProductCopy = Readonly<{
     copy: string;
     copied: string;
     serverNote: string;
+    identityNote: string;
+    originPending: string;
+    keyPending: string;
     values: Readonly<{ deploys: string; private: string; agents: string }>;
   }>;
   offline: Readonly<{ noEventsSince: (p: Readonly<{ time: string }>) => string }>;
@@ -581,6 +584,9 @@ const en: Copy = {
       copy: 'Copy',
       copied: 'Copied',
       serverNote: 'Server events use the collector credential and need one redeploy.',
+      identityNote: 'Anonymous visitor IDs rotate daily. Set an optional stable actorId for signed-in retention cohorts.',
+      originPending: 'Add a public HTTPS domain to your collector to get a copyable snippet.',
+      keyPending: 'Save Product events settings to create a public write key.',
       values: {
         deploys: 'Every deploy marks the trend, so you see what each release changed.',
         private: 'Raw IP addresses are never stored.',

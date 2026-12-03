@@ -5,7 +5,8 @@ import { DeploymentEnvironmentContentCasV1Schema } from './deploymentArtifactCon
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
-import { DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentEventsPublicKeyV1Schema, DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema,
+    DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentPlainVariableBindingSourceV1Schema, EnvironmentVariableBindingInputV1Schema,
     EnvironmentSecretBindingInputV1Schema, EnvironmentSecretBindingIdentityV1Schema, EnvironmentSecretBindingV1Schema,
     EnvironmentVariableBindingGrantReferenceV1Schema, DeploymentBackupDestinationBindingIdentityV1Schema,
@@ -247,6 +248,7 @@ export const DeploymentBindingsPatchInputV1Schema = lazyZodSchema(() => z.strict
     telemetryMachineId: z.optional(z.nullable(DeploymentIdentifierV1Schema)),
     telemetry: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
     telemetryCollector: z.optional(z.nullable(DeploymentTelemetryCollectorPinV1Schema)),
+    eventsPublicKey: z.optional(z.nullable(DeploymentEventsPublicKeyV1Schema)),
     providerVariables: z.optional(z.strictObject({
         useOurs: z.array(DeploymentIdentifierV1Schema), keepTheirs: z.array(DeploymentIdentifierV1Schema),
     })),
@@ -258,6 +260,7 @@ export const DeploymentBindingsPreparedInputV1Schema = lazyZodSchema(() => z.str
   ...DeploymentEnvironmentContentCasV1Schema.shape,
   telemetryMachineId: z.optional(z.nullable(DeploymentIdentifierV1Schema)),
   telemetryCapabilities: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
+  eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
   referencedSavedSecretRevisions: DeploymentBindingSavedSecretRevisionsV1Schema,
 }));
 export type DeploymentBindingsPreparedInputV1 = z.infer<typeof DeploymentBindingsPreparedInputV1Schema>;

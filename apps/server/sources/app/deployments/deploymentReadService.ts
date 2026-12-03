@@ -43,7 +43,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
-import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader } from './deploymentDomainService';
+import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader,
+    readDeploymentDomainAnalyticsOrigins } from './deploymentDomainService';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -208,28 +209,43 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
         orderBy: { id: 'asc' },
     });
     const origins = new Map<string, Set<string>>();
+    const addOrigins = (environmentId: string, values: readonly string[]) => {
+        const environmentOrigins = origins.get(environmentId) ?? new Set<string>();
+        values.forEach(origin => environmentOrigins.add(origin));
+        origins.set(environmentId, environmentOrigins);
+    };
     for (const ids of portableQueryChunks({ values: rows.filter(row => row.telemetryEventsEnabled).map(row => row.id), bindingsPerValue: 1 })) {
-        const domains = await tx.deploymentDomain.findMany({
+        const active = await tx.deploymentDomain.findMany({
             where: { environmentId: { in: [...ids] }, state: DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deletedAt: null,
-                contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null, account: { encryptionMode: 'plain' } } },
-            select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
-                contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
-                    body: true, bodyVersion: true, dataEncryptionKey: true } } },
+                contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
+            select: { id: true, environmentId: true, capturedPlacements: true,
+                contentArtifact: { select: { account: { select: { encryptionMode: true } } } } },
         });
-        for (const domain of domains) {
-            const artifact = domain.contentArtifact;
-            const mode = 'plain' as const;
-            const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
-            const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
-            const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
-            if (!header || !body) continue;
-            const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
-            const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
-            if (!hostname) continue;
-            const origin = `https://${hostname}`;
-            const environmentOrigins = origins.get(domain.environmentId);
-            if (environmentOrigins) environmentOrigins.add(origin);
-            else origins.set(domain.environmentId, new Set([origin]));
+        const legacyPlainIds = [];
+        for (const domain of active) {
+            const verified = readDeploymentDomainAnalyticsOrigins(domain);
+            if (verified.length > 0) addOrigins(domain.environmentId, verified);
+            else if (domain.contentArtifact.account.encryptionMode === 'plain') legacyPlainIds.push(domain.id);
+        }
+        // Existing Plain Domains had no signed origin projection. Keep their published origins until reverified.
+        for (const legacyIds of portableQueryChunks({ values: legacyPlainIds, bindingsPerValue: 1 })) {
+            const domains = await tx.deploymentDomain.findMany({
+                where: { id: { in: [...legacyIds] } },
+                select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+                    contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
+                        body: true, bodyVersion: true, dataEncryptionKey: true } } },
+            });
+            for (const domain of domains) {
+                const artifact = domain.contentArtifact;
+                const mode = 'plain' as const;
+                const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
+                const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
+                const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
+                if (!header || !body) continue;
+                const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
+                const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
+                if (hostname) addOrigins(domain.environmentId, [`https://${hostname}`]);
+            }
         }
     }
     return { ok: true, assignments: rows.flatMap(row => {

@@ -93,7 +93,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             // Create cannot bypass the existing binding and backup update writers,
             // including in E2EE mode where the server cannot inspect these leaves.
             if (request.actionId === 'deployments.environments.create'
-                && (candidate.content.bindings.length > 0 || candidate.content.backup !== undefined || candidate.content.ingress !== undefined))
+                && (candidate.content.bindings.length > 0 || candidate.content.backup !== undefined
+                    || candidate.content.ingress !== undefined || candidate.content.eventsPublicKey !== undefined))
                 return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
             if (request.actionId === 'deployments.environments.create' && 'purpose' in request.input
                 && request.input.purpose === 'preview') {
@@ -231,6 +232,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
+                    || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
                     || !isDeepStrictEqual(desiredBindings, candidate.content.bindings))

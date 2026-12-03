@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -536,6 +536,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     // New Environments, including copies and previews, do not inherit another Environment's recovery ownership.
     if (content.content?.backup !== undefined) return deploymentFailure('deployment_conflict');
     if (content.content?.ingress !== undefined) return deploymentFailure('deployment_conflict');
+    if (content.content?.eventsPublicKey !== undefined) return deploymentFailure('deployment_conflict');
     const linkContentFailures = await admitDeploymentStoredContentsInTx(tx, actorAccountId, source.admission.owner,
         [...(input.firstTargetLink ? [input.firstTargetLink] : []), ...dataRequests].map(reference => ({
             reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 })));
@@ -707,6 +708,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         const desiredOwnServer = applyOwnServerEnvironmentConfigurationPatchV1(reconciled.ownServer, input.patch?.ownServer ?? {});
         if (contentWriter === 'environment') {
             if ((!input.preparedBindings && !isDeepStrictEqual(previous.content.bindings, content.content.bindings))
+                || previous.content.eventsPublicKey !== content.content.eventsPublicKey
                 || !isDeepStrictEqual(previous.content.previewProvenance, content.content.previewProvenance)
                 || !isDeepStrictEqual(reconciled.template, content.content.template)
                 || (!admittedPreparedContent && !isDeepStrictEqual(desiredOwnServer, content.content.ownServer))
@@ -839,7 +841,7 @@ async function setDeploymentEnvironmentCopyRestoreSealInTx(tx: Tx, actorAccountI
     const unchanged = captures !== null && isDeepStrictEqual(deploymentContentReference(row), deploymentContentReference(input))
         && isDeepStrictEqual(normalizeDeploymentBindingSavedSecretRevisionsV1(captures),
             normalizeDeploymentBindingSavedSecretRevisionsV1(input.referencedSavedSecretRevisions));
-    if (!unchanged || input.telemetryMachineId !== undefined || input.telemetryCapabilities !== undefined
+    if (!unchanged || input.telemetryMachineId !== undefined || input.telemetryCapabilities !== undefined || input.eventsPublicKeyHash !== undefined
         || input.targetLinkContent || input.telemetrySyncAcknowledgement || input.retainGrantsForOwnServerDataRoleRemoval) {
         return deploymentFailure('deployment_conflict');
     }
@@ -886,6 +888,12 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const telemetryCapabilities = input.telemetryCapabilities === undefined ? previousTelemetryCapabilities
         : resolveDeploymentTelemetryCapabilitiesV1(input.telemetryCapabilities);
     const telemetryCapabilitiesChanged = !isDeepStrictEqual(previousTelemetryCapabilities, telemetryCapabilities);
+    const eventsKeyChanged = input.eventsPublicKeyHash !== undefined && input.eventsPublicKeyHash !== loaded.row.analyticsPublicKeyHash;
+    if ((input.eventsPublicKeyHash !== undefined && (!telemetryCapabilities.events
+        || previousTelemetryCapabilities.events && !telemetryAdmission))
+        || telemetryCapabilities.events && (!previousTelemetryCapabilities.events || telemetryRotated) && !eventsKeyChanged) {
+        return deploymentFailure('deployment_conflict');
+    }
     if (input.telemetryMachineId) {
         const alreadyAdmitted = telemetryAdmission?.expectedRevision === input.expectedRevision
             && telemetryAdmission.collector?.machineId === input.telemetryMachineId;
@@ -905,7 +913,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const firstTelemetryStamp = !workersLink && syncAcknowledgement && (telemetryChanged || loaded.row.telemetryTokenHash === null)
         ? { machineId: syncAcknowledgement.telemetryMachineId, tokenHash: syncAcknowledgement.telemetryTokenHash } : null;
     const previousWorkersCandidate = readWorkersTelemetryCandidate({ ...loaded.row, runtimeTargetLink: link });
-    const telemetryPublicationMachineIds = telemetryChanged || telemetryCapabilitiesChanged || (telemetryRotated && telemetryCapabilities.events) || firstTelemetryStamp
+    const telemetryPublicationMachineIds = telemetryChanged || telemetryCapabilitiesChanged || eventsKeyChanged || firstTelemetryStamp
         || (workersLink && (syncAcknowledgement || (input.targetLinkContent && previousWorkersCandidate)))
         ? [loaded.row.telemetryMachineId, telemetryMachineId] : [];
     const resourceIds = [...new Set([
@@ -1032,6 +1040,15 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (preparedContent.content && input.telemetryCapabilities !== undefined
         && !isDeepStrictEqual(resolveDeploymentTelemetryCapabilitiesV1(preparedContent.content.telemetry), telemetryCapabilities))
         return deploymentFailure('deployment_conflict');
+    if (preparedContent.content) {
+        const key = preparedContent.content.eventsPublicKey;
+        if (input.eventsPublicKeyHash !== undefined) {
+            if (!key || createHash('sha256').update(key).digest('hex') !== input.eventsPublicKeyHash)
+                return deploymentFailure('deployment_conflict');
+        } else if (key !== (telemetryCapabilities.events ? previous.content?.eventsPublicKey : undefined)) {
+            return deploymentFailure('deployment_conflict');
+        }
+    }
     const existingGrants = await readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: loaded.row.id });
     // Retained identities come from stored custody, independently of caller seals.
     const previousBindingCaptures = previous.content ? captureDeploymentBindingSavedSecretRevisionsV1(previous.content.bindings)
@@ -1254,7 +1271,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         && !sameDeploymentEnvironmentPrincipals(loaded.row.principals, 'deploy', placement.deployerPrincipals);
     const dataEditorsChanged = placement?.dataEditors !== undefined
         && !sameDeploymentEnvironmentPrincipals(loaded.row.principals, 'dataEdit', placement.dataEditors);
-    if (!linkCandidate && !grantsChanged && !principalsChanged && !dataEditorsChanged && !telemetryChanged && !telemetryCapabilitiesChanged && !telemetryRotated
+    if (!linkCandidate && !grantsChanged && !principalsChanged && !dataEditorsChanged && !telemetryChanged && !telemetryCapabilitiesChanged
+        && !telemetryRotated && !eventsKeyChanged
         && (placement?.dataEditorMode ?? loaded.row.dataEditorMode) === loaded.row.dataEditorMode
         && (placement?.dataAgentAccess ?? loaded.row.dataAgentAccess) === loaded.row.dataAgentAccess
         && (placement?.deployerMode ?? loaded.row.deployerMode) === loaded.row.deployerMode
@@ -1277,14 +1295,12 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             telemetryPendingTargetLinkRevision: linkCandidate.expectedTargetLinkRevision + 1 }
         : !workersCandidate && (telemetryChanged || syncAcknowledgement || (linkCandidate && previousWorkersCandidate))
             ? clearedDeploymentTelemetryPendingAssignment : {};
-    const eventsPublicKey = telemetryCapabilities.events && (!previousTelemetryCapabilities.events || telemetryRotated)
-        ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
     const data = { ...deploymentContentReference(input), ...(telemetryChanged ? { telemetryMachineId, telemetryTokenHash: null } : {}),
         ...pendingTelemetry,
         ...(telemetryCapabilitiesChanged ? { telemetryMetricsEnabled: telemetryCapabilities.metrics,
             telemetryAppLlmCostEnabled: telemetryCapabilities.appLlmCost, telemetryExceptionsEnabled: telemetryCapabilities.exceptions,
             telemetryEventsEnabled: telemetryCapabilities.events } : {}),
-        ...(eventsPublicKey ? { analyticsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex') }
+        ...(eventsKeyChanged ? { analyticsPublicKeyHash: input.eventsPublicKeyHash }
             : previousTelemetryCapabilities.events && !telemetryCapabilities.events ? { analyticsPublicKeyHash: null } : {}),
         ...(placement ? { buildMachineId,
             ...(placement.edgeMachineId !== undefined ? { edgeMachineId: placement.edgeMachineId } : {}),
@@ -1315,6 +1331,5 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (!preloaded?.skipPublish) {
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
     }
-    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
-        ...(eventsPublicKey ? { eventsPublicKey } : {}) };
+    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
 }
