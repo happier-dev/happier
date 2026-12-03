@@ -55,6 +55,19 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
     bodyGapPx: 24,
     /** The close control's inset from the sheet's top and right edges (its 26 px square centred 30 px in). */
     closeInsetPx: 17,
+    /**
+     * A phone's bottom sheet (deploy-flow-final f-*-390): under the frame's 17 px grabber zone the dots stand 28 from
+     * the sheet's top, the title 21 under them, the body 20 under the lead, the words on the sheet's 20 px gutter, and
+     * the close glyph 19 down and 26 in.
+     */
+    compact: Object.freeze({
+      topInsetPx: 11,
+      titleGapPx: 21,
+      bodyGapPx: 20,
+      gutterPx: 20,
+      closeTopPx: -2,
+      closeRightPx: 22,
+    }),
   }),
 });
 
@@ -218,11 +231,12 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
   const testID = props.testID ?? 'modal-card-header';
   if (presentation === 'question') {
     const hasTop = hasSlot(props.top);
+    const phone = props.compact === true ? HAPPIER_MODAL_HEADER_METRICS.question.compact : null;
     return (
       <View
         testID={testID}
         {...{ dataSet: surfaceBinding.dataSet }}
-        style={[{ paddingBottom: HAPPIER_MODAL_HEADER_METRICS.question.bodyGapPx }, props.style, surfaceBinding.style]}
+        style={[{ paddingBottom: phone?.bodyGapPx ?? HAPPIER_MODAL_HEADER_METRICS.question.bodyGapPx }, props.style, surfaceBinding.style]}
       >
         {hasSlot(props.backdrop) ? (
           <View
@@ -237,12 +251,12 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
           </View>
         ) : null}
         {hasTop ? (
-          <View testID={`${testID}-top`} style={{ alignItems: 'center', paddingTop: space.s16, paddingHorizontal: space.s48 }}>
+          <View testID={`${testID}-top`} style={{ alignItems: 'center', paddingTop: phone?.topInsetPx ?? space.s16, paddingHorizontal: phone?.gutterPx ?? space.s48 }}>
             {props.top}
           </View>
         ) : null}
         {title !== null || subtitle !== null ? (
-          <View style={{ alignItems: 'center', paddingTop: hasTop ? space.s12 : space.s20, paddingHorizontal: space.s48 }}>
+          <View style={{ alignItems: 'center', paddingTop: hasTop ? phone?.titleGapPx ?? space.s12 : space.s20, paddingHorizontal: phone?.gutterPx ?? space.s48 }}>
             <View style={{ width: '100%', maxWidth: HAPPIER_MODAL_HEADER_METRICS.question.textMaxWidthPx, alignItems: 'center', gap: space.s6 }}>
               {title}
               {subtitle}
@@ -250,7 +264,7 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
           </View>
         ) : null}
         {close !== null ? (
-          <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, right: HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
+          <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: phone?.closeTopPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, right: phone?.closeRightPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
             {close}
           </View>
         ) : null}
