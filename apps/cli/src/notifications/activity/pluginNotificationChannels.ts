@@ -2,7 +2,6 @@ import type { StablePluginNotificationsOwner } from '@/plugins/runtime/invocatio
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { ConversationNotificationDestinationSetupResultV1Schema } from '@happier-dev/channels-protocol';
 
 export type SavedHealthAlertDestinationAvailability = Readonly<{ kind: 'ready' } | { kind: 'unavailable'; reason: string }>;
 export type SavedHealthAlertDestinationHost = Readonly<{
@@ -23,6 +22,8 @@ export async function readSavedHealthAlertDestinationAvailabilityForHost(
     if (!configured.destinationSetup) return { kind: 'ready' };
     if (input.channel.destination === undefined || input.channel.destination === null) return { kind: 'unavailable', reason: 'notification_destination_unconfigured' };
     const result = await host.executeSetup(configured.destinationSetup, { destination: input.channel.destination }, input.signal);
+    input.signal?.throwIfAborted();
+    const { ConversationNotificationDestinationSetupResultV1Schema } = await import('@happier-dev/channels-protocol');
     input.signal?.throwIfAborted();
     const parsed = ConversationNotificationDestinationSetupResultV1Schema.safeParse(result);
     return parsed.success && parsed.data.kind !== 'resolved'

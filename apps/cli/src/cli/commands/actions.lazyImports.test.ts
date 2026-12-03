@@ -78,7 +78,7 @@ describe('Action command loading', () => {
       import { registerHooks } from 'node:module';
       import { pathToFileURL } from 'node:url';
       const names = ['approvalPrompt.ts', 'toolsSessionMcp.ts', 'projectAccountRows.ts', 'actionToolContext.ts',
-        'serverFeaturesSnapshotStore.ts', 'registryHostV1.ts'];
+        'serverFeaturesSnapshotStore.ts', 'registryHostV1.ts', 'normalizeActionExecutorThrownError.ts'];
       const loaded = [];
       registerHooks({ load(url, context, next) {
         if (names.some(name => url.endsWith('/' + name))) loaded.push(url);

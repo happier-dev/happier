@@ -12,7 +12,6 @@ import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/action
 import { buildFlagIndex, type ActionCliParseTarget } from '../fieldFlags';
 import { ACTION_CLI_WHOLE_INPUT_FLAG } from '../flags';
 import { promptInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
-import { normalizeActionExecuteResult, unwrapCliActionSuccessPayload } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { isApprovalRequestCreatedResult, type ApprovalRequestCreatedResult } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { ActionCliFailure } from '../commandPresentation';
 
@@ -74,6 +73,7 @@ export function secretCliArgumentError(spec: SecretInputDeclaration & Readonly<{
 }
 
 async function readMetadata(execute: ReadAction, actionId: ActionId): Promise<unknown> {
+  const { normalizeActionExecuteResult, unwrapCliActionSuccessPayload } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   const result = normalizeActionExecuteResult(await execute(actionId, {}));
   if (!result.ok) throw new SavedSecretsInputFailure(result);
   const payload = unwrapCliActionSuccessPayload(result.data);

@@ -155,7 +155,6 @@ import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
 import { ensureDaemonStartupOwnership } from './startup/ensureDaemonStartupOwnership';
-import { startDaemonMachineRegistrationRuntime } from './startup/startDaemonMachineRegistrationRuntime';
 import { settleDaemonOptionalCapability, type DaemonOptionalCapabilityResult } from './startup/optionalCapabilities';
 import { createDaemonCleanupAndShutdown } from './startup/createDaemonCleanupAndShutdown';
 import { releaseDaemonOwnershipAfterFatal } from './lifecycle/cleanupAndShutdown';
@@ -187,7 +186,7 @@ import { attachPluginWebhookDaemonWakeV1 } from '@/plugins/runtime/webhooks/plug
 import { resolveDaemonServiceLabelFromEnv, resolveDaemonTakeoverRequestedFromEnv, resolveDaemonStartupSourceFromEnv } from '@/daemon/ownership/daemonOwnershipMetadata';
 import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnershipConflictError';
 import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resolveDaemonOwnershipConflictExitCode';
-import { startDaemonSessionControlRuntime } from './startup/startDaemonSessionControlRuntime';
+import type { startDaemonSessionControlRuntime as StartDaemonSessionControlRuntime } from './startup/startDaemonSessionControlRuntime';
 import { prepareDaemonBootstrapContext } from './startup/prepareDaemonBootstrapContext';
 import { createDaemonMachineBootstrapRuntime } from './startup/createDaemonMachineBootstrapRuntime';
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
@@ -2543,7 +2542,7 @@ export async function startDaemon(
       connectedAccountPurposeBindingRuntime,
     );
     const openTeamCredentialProviderBinding: NonNullable<
-      Parameters<typeof startDaemonSessionControlRuntime>[0]['openTeamCredentialProviderBinding']
+      Parameters<typeof StartDaemonSessionControlRuntime>[0]['openTeamCredentialProviderBinding']
     > | undefined = homeDomainAction && externalActionAccountId
       ? async (input) => {
           const workerMachineId = machineId;
@@ -2586,7 +2585,7 @@ export async function startDaemon(
       });
     };
     const readRequesterRuntimeServerHttpBaseUrl = captureServerHttpBaseUrl();
-    const openProviderBrokerForAccount: Parameters<typeof startDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =
+    const openProviderBrokerForAccount: Parameters<typeof StartDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =
       managedPolicyHomeId && externalActionAccountId ? async (request, requester) => {
         const runtime = machineIrohRuntime;
         if (!runtime) throw createNativeRuntimeAbsentProviderBrokerError(request);
@@ -2604,7 +2603,7 @@ export async function startDaemon(
           }),
         });
       } : undefined;
-    const openRunAccountConnectionSource: Parameters<typeof startDaemonSessionControlRuntime>[0]['openAccountConnectionManagedConsumerSource'] =
+    const openRunAccountConnectionSource: Parameters<typeof StartDaemonSessionControlRuntime>[0]['openAccountConnectionManagedConsumerSource'] =
       managedPolicyHomeId && externalActionAccountId && openProviderBrokerForAccount
       ? async (context, requester) => {
         if (requester && requester.bootstrap.homeServerIdentityId !== managedPolicyHomeId) return null;
@@ -2703,6 +2702,7 @@ export async function startDaemon(
       return !stamp || stamp.serverId === configuration.activeServerId && stamp.accountId === externalActionAccountId;
     }, externalActionAccountId ? { serverId: requesterRuntimeServerId, accountId: externalActionAccountId } : undefined);
 
+    const { startDaemonSessionControlRuntime } = await import('./startup/startDaemonSessionControlRuntime');
     const {
       processOwnershipRuntime,
       processActionLifecycle,
@@ -3972,6 +3972,7 @@ export async function startDaemon(
     connectedServiceQuotasLoopHandle = runtimeBootstrap.connectedServiceQuotasLoopHandle;
     publicProfileRefreshHandle = runtimeBootstrap.publicProfileRefreshHandle;
     daemonServerWorkScheduler = runtimeBootstrap.daemonServerWorkScheduler;
+    const { startDaemonMachineRegistrationRuntime } = await import('./startup/startDaemonMachineRegistrationRuntime');
     const machineRegistrationRuntime = startDaemonMachineRegistrationRuntime({
       api,
       credentials,

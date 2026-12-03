@@ -1,0 +1,57 @@
+import {
+  projectActionExecuteFailure,
+  projectActionFailureForAgentV1,
+  type ActionExecuteResult,
+  type ActionFailureCauseV1,
+} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+
+export type CliActionFailure = Readonly<{
+  errorCode: string;
+  errorMessage?: string;
+  requestId?: string;
+  candidates?: readonly string[];
+  details?: unknown;
+  failureCause?: ActionFailureCauseV1;
+  effectAttempted?: boolean;
+  goalControlFailure?: SessionGoalControlFailureV1;
+  automationNotices?: ActionExecuteResult['automationNotices'];
+}>;
+
+export function resolveActionFailureMessage(
+  message: string | undefined,
+  failureCause?: ActionFailureCauseV1,
+  errorCode?: string,
+  details?: unknown,
+): string | undefined {
+  if (errorCode === 'present_user_required') {
+    return 'Review and approve this Action in the Happier app.';
+  }
+  if (failureCause?.errorCode === 'machine_manage_required') {
+    return 'This Action needs Manage on this Machine.';
+  }
+  if ((!message || message === errorCode) && errorCode === 'approval_execution_outcome_unknown'
+    && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
+    return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
+  }
+  const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
+  return replacement && (!message || message === errorCode) ? replacement.remedy : message;
+}
+
+export function projectCliActionFailure(failure: CliActionFailure, requestId?: string): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
+  const errorMessage = resolveActionFailureMessage(failure.errorMessage, failure.failureCause, failure.errorCode, failure.details);
+  const projected = projectActionFailureForAgentV1(projectActionExecuteFailure({ ok: false, ...failure,
+    error: errorMessage ?? failure.errorCode }, requestId));
+  return {
+    code: failure.errorCode,
+    ...(projected.requestId === undefined ? {} : { requestId: projected.requestId }),
+    ...(errorMessage || projected.error !== failure.errorCode ? { message: projected.error } : {}),
+    ...(failure.candidates ? { candidates: failure.candidates } : {}),
+    ...(projected.details !== undefined ? { details: projected.details } : {}),
+    ...(projected.failureCause ? { failureCause: projected.failureCause } : {}),
+    ...(projected.effectAttempted !== undefined ? { effectAttempted: projected.effectAttempted } : {}),
+    ...(failure.goalControlFailure ? { goalControlFailure: failure.goalControlFailure } : {}),
+  };
+}

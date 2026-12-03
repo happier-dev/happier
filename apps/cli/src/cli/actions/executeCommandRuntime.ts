@@ -3,12 +3,9 @@ import { randomUUID } from 'node:crypto';
 import chalk from 'chalk';
 
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
-import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { ProjectSetupConsentRequiredV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
   isWorkspacePathWithinRootV1,
@@ -23,13 +20,7 @@ import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineId
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import type { executeSessionMcpAction } from '@/cli/commands/toolsSessionMcp';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
-import {
-  formatCliActionFailureText,
-  normalizeActionExecuteResult,
-  normalizeCliActionThrownError,
-  projectCliActionFailure,
-  unwrapCliActionSuccessPayload,
-} from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -43,9 +34,7 @@ import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnaps
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
-import { finiteActionExitCode } from './finiteOutcome';
 import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './executionTarget';
-import { presentTerminalStreamOutput } from './outputPresentation';
 import {
   actionCliEnvelopeKind,
   loadActionCliPresentation,
@@ -225,6 +214,7 @@ async function reportFailure(params: Readonly<{
     );
     return;
   }
+  const { formatCliActionFailureText } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, { suffix: params.humanSuffix }));
   if (params.failure.candidates?.length) {
     console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
@@ -354,6 +344,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
           unexpected: false, help: null });
         return;
       }
+      const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
       const mapped = normalizeCliActionThrownError(error);
       await reportFailure({ json, kind, failure: mapped.failure,
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
@@ -383,6 +374,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       deps,
     }));
   } catch (error) {
+    const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = normalizeCliActionThrownError(error);
     await reportFailure({
       json,
@@ -611,6 +603,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         unexpected: false, help: null });
       return;
     }
+    const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = normalizeCliActionThrownError(error);
     await reportFailure({
       json,
@@ -627,15 +620,19 @@ export async function runParsedActionCliCommand(params: Readonly<{
   }
   }
 
+  const {
+    normalizeActionExecuteResult, normalizeCliActionThrownError, unwrapCliActionSuccessPayload,
+  } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   const isProjectComputeTerminalWait = !json
     && callerInput.wait !== false
     && (command.actionId === 'projects.compute.exec' || command.actionId === 'projects.script.run');
 
+  const finiteOutcome = isProjectComputeTerminalWait ? await import('./finiteOutcome') : null;
   const payload = result.ok ? unwrapCliActionSuccessPayload(result.result) : undefined;
   if (result.ok) {
     if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: payload, automationNotices: result.automationNotices,
       executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input, undefined, bridgeSessionId ? 'agent' : 'cli'),
-      ...(isProjectComputeTerminalWait ? { exitCode: finiteActionExitCode('approval_waiting') } : {}) })) return;
+      ...(finiteOutcome ? { exitCode: finiteOutcome.finiteActionExitCode('approval_waiting') } : {}) })) return;
     // The Action succeeded; its outcome union may still report a pending or
     // refused operation. Classify that canonical payload before generic nested
     // failure normalization discards the domain-specific receipt.
@@ -669,15 +666,31 @@ export async function runParsedActionCliCommand(params: Readonly<{
     return;
   }
 
-  if (isProjectComputeTerminalWait && followUpExecute) {
+  if (finiteOutcome && followUpExecute) {
+    const [
+      { ProjectSetupConsentRequiredV1Schema },
+      { ProjectCommandActionOutputV1Schema },
+    ] = await Promise.all([
+      import('@happier-dev/protocol/actions/projectActionFamily'),
+      import('@happier-dev/protocol/actions/actionCompletion'),
+    ]);
     const pendingSetup = ProjectSetupConsentRequiredV1Schema.safeParse(payload);
     if (pendingSetup.success) {
       console.error(`Setup approval required (${pendingSetup.data.code}). Approve setup in Happier to continue.`);
-      process.exitCode = finiteActionExitCode('approval_waiting');
+      process.exitCode = finiteOutcome.finiteActionExitCode('approval_waiting');
       return;
     }
     const launched = ProjectCommandActionOutputV1Schema.safeParse(payload);
     if (launched.success) {
+      const [
+        { ActionOperationGetV1ResponseSchema },
+        { TerminalStreamReadOkResponseSchema },
+        { presentTerminalStreamOutput },
+      ] = await Promise.all([
+        import('@happier-dev/protocol/actions/operations/v1'),
+        import('@happier-dev/protocol/terminal/stream'),
+        import('./outputPresentation'),
+      ]);
       const initialOp = launched.data.operation;
       const inputWorkspaceServerId = input.workspace && typeof input.workspace === 'object'
         && 'serverId' in input.workspace && typeof input.workspace.serverId === 'string'
@@ -791,7 +804,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
 
         if (settledOp.setupReview) {
           console.error(`Setup approval required (${settledOp.setupReview.code}). Approve setup in Happier to continue.`);
-          process.exitCode = finiteActionExitCode('approval_waiting');
+          process.exitCode = finiteOutcome.finiteActionExitCode('approval_waiting');
           return;
         }
         if (
@@ -804,7 +817,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
               settledOp.error?.error ?? `Operation ${settledOp.operationId} outcome is uncertain (${settledOp.observation.kind}: ${settledOp.observation.code}).`,
             );
           }
-          process.exitCode = finiteActionExitCode('outcome_uncertain');
+          process.exitCode = finiteOutcome.finiteActionExitCode('outcome_uncertain');
           return;
         }
         if (settledOp.state === 'succeeded') {

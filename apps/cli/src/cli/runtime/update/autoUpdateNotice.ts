@@ -16,7 +16,7 @@ import {
   spawnDetachedNode,
   writeUpdateCache,
 } from '@happier-dev/cli-common/update';
-import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import {
   resolvePublicReleaseRingLabelForId,
   type PublicReleaseRingId,

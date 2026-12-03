@@ -1,23 +1,14 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureForAgentV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
-import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { SessionGoalControlFailureV1Schema, type SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 
-export type CliActionFailure = Readonly<{
-  errorCode: string;
-  errorMessage?: string;
-  requestId?: string;
-  candidates?: readonly string[];
-  details?: unknown;
-  failureCause?: ActionFailureCauseV1;
-  effectAttempted?: boolean;
-  goalControlFailure?: SessionGoalControlFailureV1;
-  automationNotices?: ActionExecuteResult['automationNotices'];
-}>;
+import { projectCliActionFailure, resolveActionFailureMessage, type CliActionFailure } from './projectCliActionFailure';
+
+export { projectCliActionFailure, type CliActionFailure } from './projectCliActionFailure';
 
 class CliActionFailureError extends Error {
   constructor(readonly actionFailure: ActionExecuteFailure, message: string) {
@@ -49,26 +40,6 @@ function normalizeErrorCode(value: unknown): string | null {
 function normalizeErrorMessage(value: unknown): string | null {
   const raw = typeof value === 'string' ? value.trim() : '';
   return raw ? raw : null;
-}
-
-function resolveActionFailureMessage(
-  message: string | undefined,
-  failureCause?: ActionFailureCauseV1,
-  errorCode?: string,
-  details?: unknown,
-): string | undefined {
-  if (errorCode === 'present_user_required') {
-    return 'Review and approve this Action in the Happier app.';
-  }
-  if (failureCause?.errorCode === 'machine_manage_required') {
-    return 'This Action needs Manage on this Machine.';
-  }
-  if ((!message || message === errorCode) && errorCode === 'approval_execution_outcome_unknown'
-    && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
-    return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
-  }
-  const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
-  return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }
 
 export function normalizeActionExecuteResult(result: ActionExecuteResult): NormalizedCliActionExecuteResult {
@@ -124,22 +95,6 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult): Norma
 }
 
 /** One output projection for generic and compiled Action commands. */
-export function projectCliActionFailure(failure: CliActionFailure, requestId?: string): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
-  const errorMessage = resolveActionFailureMessage(failure.errorMessage, failure.failureCause, failure.errorCode, failure.details);
-  const projected = projectActionFailureForAgentV1(projectActionExecuteFailure({ ok: false, ...failure,
-    error: errorMessage ?? failure.errorCode }, requestId));
-  return {
-    code: failure.errorCode,
-    ...(projected.requestId === undefined ? {} : { requestId: projected.requestId }),
-    ...(errorMessage || projected.error !== failure.errorCode ? { message: projected.error } : {}),
-    ...(failure.candidates ? { candidates: failure.candidates } : {}),
-    ...(projected.details !== undefined ? { details: projected.details } : {}),
-    ...(projected.failureCause ? { failureCause: projected.failureCause } : {}),
-    ...(projected.effectAttempted !== undefined ? { effectAttempted: projected.effectAttempted } : {}),
-    ...(failure.goalControlFailure ? { goalControlFailure: failure.goalControlFailure } : {}),
-  };
-}
-
 export function formatCliActionFailureText(
   message: string | undefined,
   failure: CliActionFailure,

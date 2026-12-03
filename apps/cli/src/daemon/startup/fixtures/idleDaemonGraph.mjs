@@ -7,8 +7,18 @@ const archiveModules = new Set();
 const htmlParserModules = new Set();
 let machineSecurityLoaded = false;
 let railpackArchiveLoaded = false;
+const deferredDaemonModules = new Set([
+    '/daemon/startup/startDaemonSessionControlRuntime.ts',
+    '/daemon/startup/startDaemonMachineRegistrationRuntime.ts',
+    '/session/actions/createCliActionDeps.ts',
+    '/channels-protocol/src/index.ts',
+]);
+const loadedDaemonModules = new Set();
 registerHooks({
     load(url, context, nextLoad) {
+        for (const suffix of deferredDaemonModules) {
+            if (url.endsWith(suffix)) loadedDaemonModules.add(suffix);
+        }
         if (url.includes('/node_modules/@zip.js/zip.js/')) archiveModules.add(url);
         if (url.includes('/node_modules/parse5/')) htmlParserModules.add(url);
         if (url.endsWith('/machines/security/projectMachineSecurity.ts')) machineSecurityLoaded = true;
@@ -22,6 +32,7 @@ const idleArchiveModules = archiveModules.size;
 const idleHtmlParserModules = htmlParserModules.size;
 const idleMachineSecurity = machineSecurityLoaded;
 const idleRailpackArchive = railpackArchiveLoaded;
+const idleDaemonModules = [...loadedDaemonModules];
 
 // Demand the real canonical archive owner to prove both the observer and the
 // deferred producer/consumer remain reachable after daemon startup imports.
@@ -65,9 +76,10 @@ const idleGraphs = [
     ...(idleRailpackArchive ? ['railpack-archive'] : []),
 ];
 process.stdout.write(`${JSON.stringify({
-    idleGraphs,
+    idleGraphs, idleDaemonModules,
     demandedArchiveModules: archiveModules.size,
     demandedHtmlParserModules: htmlParserModules.size,
 })}\n`);
 assert.deepEqual(idleGraphs, [], 'Idle daemon composition loaded optional demand code');
+assert.deepEqual(idleDaemonModules, [], 'Importing the daemon loaded post-admission or on-demand runtimes');
 process.exit(0);
