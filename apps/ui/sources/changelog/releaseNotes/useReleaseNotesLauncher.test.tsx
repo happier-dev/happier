@@ -207,7 +207,7 @@ describe('useReleaseNotesLauncher', () => {
         function About() {
             const router = useDestinationRouter();
             return <SettingsAboutSection appVersion="1.0.0" handleGitHub={() => {}}
-                handleVersionClick={() => {}} router={router} showChangelog showRateUs={false} supportUs={null} />;
+                handleVersionClick={() => {}} router={router} showChangelog supportUs={null} />;
         }
         const screen = await renderScreen(<About />);
         const press = () => screen.findAllByType(SettingRow).find(row => row.props.setting === OVERVIEW_SETTINGS.settings.whatsNew)!.props.onPress();

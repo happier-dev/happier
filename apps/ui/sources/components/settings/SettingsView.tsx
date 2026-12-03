@@ -10,7 +10,6 @@ import { trackPaywallButtonClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
-import { canRequestReview } from '@/utils/system/requestReview';
 import { resolveSupportUsAction } from '@/components/settings/supportUsBehavior';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -45,7 +44,6 @@ export const SettingsView = React.memo(function SettingsView() {
     const voiceEntitlement = useEntitlement('voice');
     const isPro = __DEV__ || voiceEntitlement;
     const showChangelog = getFeatureBuildPolicyDecision('app.ui.changelog' as const satisfies FeatureId) !== 'deny';
-    const [showRateUs, setShowRateUs] = React.useState(false);
     const automationsSupport = useAutomationsSupport();
     const showAutomations = automationsSupport?.discoverable !== false;
     const automationsNeedLocalEnablement = automationsSupport?.blockedBy === 'local_policy';
@@ -67,28 +65,6 @@ export const SettingsView = React.memo(function SettingsView() {
     React.useEffect(() => runAfterInteractionsWithFallback(() => {
         setBelowFoldSettingsStage(BELOW_FOLD_SETTINGS_COMPLETE_STAGE);
     }), []);
-
-    React.useEffect(() => {
-        let cancelled = false;
-
-        const refreshRateUsAvailability = async () => {
-            let available = false;
-            try {
-                available = await canRequestReview();
-            } catch {
-                available = false;
-            }
-            if (!cancelled) {
-                setShowRateUs(available);
-            }
-        };
-
-        void refreshRateUsAvailability();
-
-        return () => {
-            cancelled = true;
-        };
-    }, []);
 
     const [, handleGitHub] = useOpenExternalUrl('https://github.com/happier-dev/happier');
 
@@ -143,7 +119,6 @@ export const SettingsView = React.memo(function SettingsView() {
         router,
         showAutomations,
         showChangelog,
-        showRateUs,
         stage: belowFoldSettingsStage,
         supportUs,
     };

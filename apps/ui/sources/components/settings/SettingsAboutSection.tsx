@@ -11,7 +11,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
 import { useReleaseNotesLauncher } from '@/changelog/releaseNotes';
-import { requestReview } from '@/utils/system/requestReview';
+import { canRequestReview, requestReview } from '@/utils/system/requestReview';
 
 type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'appVersion'
@@ -19,7 +19,6 @@ type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'handleVersionClick'
     | 'router'
     | 'showChangelog'
-    | 'showRateUs'
     | 'supportUs'
 >>;
 
@@ -30,11 +29,33 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
     handleGitHub,
     handleVersionClick,
     showChangelog,
-    showRateUs,
     supportUs,
 }: SettingsAboutSectionProps) {
     const { openWhatsNew } = useReleaseNotesLauncher();
-    // What's new, Rate us and Support us are page state (build, store, developer mode): the section answers.
+    const [showRateUs, setShowRateUs] = React.useState(false);
+
+    React.useEffect(() => {
+        let cancelled = false;
+
+        const refreshRateUsAvailability = async () => {
+            let available = false;
+            try {
+                available = await canRequestReview();
+            } catch {
+                available = false;
+            }
+            if (!cancelled) {
+                setShowRateUs(available);
+            }
+        };
+
+        void refreshRateUsAvailability();
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     return (
         <SettingSection section={OVERVIEW_SETTINGS.sectionRefs.about}>
         <ItemGroup title={t('settings.about')} description={t('settingsOverview.aboutDescription')}>

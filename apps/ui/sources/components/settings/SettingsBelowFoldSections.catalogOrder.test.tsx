@@ -98,7 +98,6 @@ async function renderSections(props: Readonly<{ catalog: boolean; stage: number 
             router={{ push } as never}
             showAutomations={false}
             showChangelog={false}
-            showRateUs={false}
             stage={props.stage}
             supportUs={null}
         />,

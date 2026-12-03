@@ -12,8 +12,8 @@ import {
 
 const connectTerminalSpy = vi.fn();
 const promptSpy = vi.fn(async (_title?: string): Promise<string | null> => null);
-const requestReviewMockState = vi.hoisted(() => ({
-    canRequestReview: vi.fn(async () => false),
+const storeReview = vi.hoisted(() => ({
+    isAvailableAsync: vi.fn(async () => false),
     requestReview: vi.fn(async () => {}),
 }));
 const interactionManagerMockState = vi.hoisted(() => ({
@@ -125,6 +125,7 @@ vi.mock('@/sync/sync', () => ({
 vi.mock('@/track', () => ({
     trackPaywallButtonClicked: vi.fn(),
     trackWhatsNewClicked: vi.fn(),
+    trackReviewStoreShown: vi.fn(),
 }));
 
 vi.mock('@/hooks/ui/useMultiClick', () => ({
@@ -156,10 +157,7 @@ vi.mock('@/utils/system/bugReportActionTrail', () => ({
     recordBugReportUserAction: vi.fn(),
 }));
 
-vi.mock('@/utils/system/requestReview', () => ({
-    canRequestReview: requestReviewMockState.canRequestReview,
-    requestReview: requestReviewMockState.requestReview,
-}));
+vi.mock('expo-store-review', () => storeReview);
 
 vi.mock('@/hooks/server/useAutomationsSupport', () => ({
     useAutomationsSupport: () => ({ enabled: false }),
@@ -296,6 +294,24 @@ describe('SettingsView (native connect terminal)', () => {
         }
     });
 
+    it('skips the Store Review inquiry if Settings closes before About mounts', async () => {
+        let releaseInteractions: (() => void) | null = null;
+        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
+            releaseInteractions = fn;
+            return { cancel: () => {} };
+        });
+        storeReview.isAvailableAsync.mockClear();
+        const { SettingsView } = await import('./SettingsView');
+        const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
+
+        await act(async () => {
+            screen.tree.unmount();
+            releaseInteractions?.();
+        });
+
+        expect(storeReview.isAvailableAsync).not.toHaveBeenCalled();
+    });
+
     it('defers every below-fold settings section to one step after interactions settle', async () => {
         let releaseInteractions: (() => void) | null = null;
         interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
@@ -305,6 +321,8 @@ describe('SettingsView (native connect terminal)', () => {
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
+        storeReview.isAvailableAsync.mockClear();
+        storeReview.isAvailableAsync.mockResolvedValueOnce(true);
         vi.useFakeTimers();
         try {
             const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
@@ -313,6 +331,8 @@ describe('SettingsView (native connect terminal)', () => {
             expect(screen.findByTestId('settings-overview-theme')).toBeTruthy();
             expect(Boolean(findItemByTitle(screen.tree, 'settingsAgents.title'))).toBe(false);
             expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
+            expect(findItemByTitle(screen.tree, 'settings.github')).toBeUndefined();
+            const availabilityCallsBeforeAbout = storeReview.isAvailableAsync.mock.calls.length;
 
             // One deferred step, no timer cascade: releasing interactions with zero elapsed time reveals every section.
             await act(async () => {
@@ -325,6 +345,11 @@ describe('SettingsView (native connect terminal)', () => {
             expect(findItemByTitle(screen.tree, 'settings.sessions')).toBeTruthy();
             expect(findItemByTitle(screen.tree, 'settings.servers')).toBeTruthy();
             expect(findItemByTitle(screen.tree, 'settings.github')).toBeTruthy();
+            expect(findItemByTitle(screen.tree, 'settings.rateUs')).toBeTruthy();
+            expect({
+                beforeAbout: availabilityCallsBeforeAbout,
+                withAbout: storeReview.isAvailableAsync.mock.calls.length,
+            }).toEqual({ beforeAbout: 0, withAbout: 1 });
         } finally {
             vi.useRealTimers();
         }

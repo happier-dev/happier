@@ -14,7 +14,6 @@ export type SettingsBelowFoldSectionsProps = Readonly<{
     router: SettingsBelowFoldSectionsRouter;
     showAutomations: boolean;
     showChangelog: boolean;
-    showRateUs: boolean;
     stage: number;
     /** The unfinished "Support us" entry, shown only in developer mode. */
     supportUs: Readonly<{ subtitle: string; onPress: () => void }> | null;
