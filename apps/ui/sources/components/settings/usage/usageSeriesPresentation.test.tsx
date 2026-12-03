@@ -26,7 +26,7 @@ const lensSeries = [
 ];
 function LensChart(props: Readonly<{ series?: readonly HappierSeries[] }>) {
     const series = props.series ?? lensSeries;
-    const lens = useUsageSeriesLens({ series, format: (value) => `${value} tok`, accentColor: lightTheme.colors.text.primary,
+    const lens = useUsageSeriesLens({ series, gapLabel: t('usage.board.howYouWork.notRecorded'), gapBucketIds: ['tue'], format: (value) => `${value} tok`, accentColor: lightTheme.colors.text.primary,
         footer: 'API-equivalent', testID: 'lens' });
     return <StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Tokens" series={series} variant="bar" size="full"
         width={320} showReadout={false} testID="chart" {...lens} />;
@@ -53,7 +53,7 @@ describe('the all-series lens', () => {
         expect(lens).toBeTruthy();
         // Read only the painted lens: a fabricated partial total would add another value here.
         const lensText = lens.findAllByType(Text).map(node => node.props.children);
-        expect(lensText).toContain(t('common.unavailable'));
+        expect(lensText).toContain(t('usage.board.howYouWork.notRecorded'));
         expect(lensText.filter(value => typeof value === 'string' && value.endsWith(' tok'))).toEqual(['300 tok']);
     });
 });

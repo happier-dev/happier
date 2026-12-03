@@ -347,7 +347,13 @@ export type UsageSeriesChoice = Readonly<{ onPress: NonNullable<ScrubLensRow['on
 /** The chart's plot as it hands it to a lens: bucket slots, ink, reading and selection. */
 export type SeriesLensPlot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
 
+export function usageSeriesGapLabel(metric: 'tokens' | 'cost'): string {
+    return t(metric === 'cost' ? 'usage.board.page.factUnpriced' : 'usage.board.howYouWork.notRecorded');
+}
+
 type SeriesLensOptions = Readonly<{
+    gapLabel?: string;
+    gapBucketIds?: readonly string[];
     label?: string;
     /** Source series; only their per-bucket source details and overlay flag are read here. */
     series?: readonly HappierSeries[];
@@ -375,15 +381,17 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
         const bucket = plot.buckets[index];
         if (!bucket) return null;
         const known = bucket.values.every((entry) => entry.value !== null);
+        const gap = props.gapBucketIds?.includes(bucket.id) ?? bucket.values.every((entry) => entry.value === null);
+        const unknownLabel = (gap ? props.gapLabel : undefined) ?? t('common.unavailable');
         const rows = bucket.values.flatMap((entry, seriesIndex): ScrubLensRow[] => {
             const chosen = choice?.(entry.seriesId) ?? null;
             const color = entry.color ?? plot.seriesColors[seriesIndex];
             const parent = { id: entry.seriesId, label: entry.label, ...(color ? { color } : {}),
-                value: entry.value === null ? t('common.unavailable') : format(entry.value),
+                value: entry.value === null ? unknownLabel : format(entry.value),
                 ...(chosen ? chosen : {}) };
             const details = (series?.find(part => part.id === entry.seriesId) as UsageSourceSeries | undefined)?.sourceDetails?.[bucket.id] ?? [];
             return [parent, ...details.map(part => ({ id: part.id, label: part.label,
-                value: part.value === null ? t('common.unavailable') : format(part.value) }))];
+                value: part.value === null ? unknownLabel : format(part.value) }))];
         });
         return { title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
             // Comparison overlays are independent observations, never additive parts.
@@ -398,10 +406,10 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
 }
 
 export function useUsageSeriesLens(input: SeriesLensOptions): Pick<StackedSeriesChartProps, 'renderPlotOverlay'> {
-    const { label, series, format, accentColor, footer, choice, pointTitle, testID } = input;
+    const { label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds } = input;
     const renderPlotOverlay = useCallback<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>((plot) =>
         <SeriesPlotLens label={label} plot={plot} series={series} format={format} accentColor={accentColor} footer={footer}
-            choice={choice} pointTitle={pointTitle} testID={testID} />,
-    [label, series, format, accentColor, footer, choice, pointTitle, testID]);
+            choice={choice} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} />,
+    [label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds]);
     return { renderPlotOverlay };
 }

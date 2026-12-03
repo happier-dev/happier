@@ -27,6 +27,7 @@ import {
   usageVolumeSeries, usageMixSeries,
   usageSourceTimelineSeries,
   useUsageSeriesLens,
+  usageSeriesGapLabel,
   useUsageSeriesMotion,
   type UsageSeriesChoice,
 } from '../usageSeriesPresentation';
@@ -191,14 +192,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     [drill, drillable, agentForSeries],
   );
   const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
-  const lens = useUsageSeriesLens({
-    series,
-    format,
-    accentColor: theme.colors.text.primary,
-    ...(costCaption ? { footer: costCaption } : {}),
-    ...(drillable ? { choice } : {}),
-    testID: `${props.testID}.lens`,
-  });
+  const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
   const dailyContext = React.useMemo(() => {
@@ -274,6 +268,16 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // days as the flat week they are, so it holds its plot instead of one line over blank room. A phone keeps the line.
   const accounting = props.slice.accounting;
   const nothingRecorded = accounting?.totals.eventCount === 0;
+  const lens = useUsageSeriesLens({
+    gapLabel,
+    gapBucketIds: dailyContext.gapBucketIds,
+    series,
+    format,
+    accentColor: theme.colors.text.primary,
+    ...(costCaption ? { footer: costCaption } : {}),
+    ...(drillable ? { choice } : {}),
+    testID: `${props.testID}.lens`,
+  });
   const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
     && (accounting.coverage?.reasons.length ?? 0) === 0;
   const drawnSeries = React.useMemo(() => measuredZeroWeek
@@ -299,7 +303,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         showScaleValues: !measuredZeroWeek,
         showPeakValue: !measuredZeroWeek && dailyShowsPeak(phone, compact),
         showLegend: !compact && !measuredZeroWeek && (series.length > 1 || dailyContext.gapBucketIds.length > 0),
-        gapLabel: metric === 'cost' ? t('usage.board.page.factUnpriced') : t('usage.board.howYouWork.notRecorded'),
+        gapLabel,
         ...dailyContext,
         ...motion,
         unknownLabel: '—',

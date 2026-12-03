@@ -24,6 +24,7 @@ import {
   fillUsageMixCalendar,
   useUsageSeriesAreaInk,
   useUsageSeriesLens,
+  usageSeriesGapLabel,
   type UsageSeriesChoice,
 } from '../usageSeriesPresentation';
 import {
@@ -158,7 +159,9 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     [drill, drillable, agentForSeries],
   );
   const costCaption = cost && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
+  const gapLabel = usageSeriesGapLabel('tokens');
   const lens = useUsageSeriesLens({
+    gapLabel,
     series,
     format,
     ...(costCaption ? { footer: costCaption } : {}),
