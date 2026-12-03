@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -26,7 +27,7 @@ import { admitRequesterSessionBootstrap, createRequesterSessionRuntimeContextRes
   type AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed'] as const)(
+it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'concurrent_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed'] as const)(
   'retires current requester custody across %s',
   async replacement => {
     const directory = await mkdtemp(join(tmpdir(), 'requester-exit-lifetime-'));
@@ -117,7 +118,8 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
         // Machine permission was admitted once. The retained Home identity
         // observation still belongs to the runtime's local custody lifetime.
         admitted.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true, async () => {
-          if ((initial && replacement === 'shared_predecessor_recovery') || replacement === 'stop_publication_home_changed') {
+          if ((initial && (replacement === 'shared_predecessor_recovery' || replacement === 'concurrent_recovery'))
+            || replacement === 'stop_publication_home_changed') {
             return (await axios.get('https://bob-home.test/initial-admission')).status === 200;
           }
           if (pauseIncumbentCurrentness) await axios.get('https://bob-home.test/incumbent-currentness-barrier');
@@ -141,6 +143,49 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
       const createRequester = async () => await createRuntime(await admitBootstrap());
       requester = await createRequester();
       const initialRequester = requester;
+      if (replacement === 'concurrent_recovery') {
+        const key = legacyPidSessionTrackingKey(process.pid);
+        const tracked: TrackedSession = { trackingKey: key, pid: process.pid, happySessionId: 'bob-session',
+          startedBy: 'daemon', requesterSessionRuntimeContext: initialRequester };
+        trackedSessions.set(key, tracked);
+        const firstCurrentnessEntered = createDeferred();
+        const releaseFirstCurrentness = createDeferred();
+        let holdFirstCandidate = true;
+        const resolveRequester = createRequesterSessionRuntimeContextResolver({ trackedSessions, recoverBootstrap: admitBootstrap,
+          getCreateRuntime: () => async bootstrap => {
+            const runtime = await createRuntime(bootstrap);
+            if (holdFirstCandidate) {
+              holdFirstCandidate = false;
+              bootstrap.bindRuntimeMachineAdmissionCurrentness(async () => true, async () => {
+                firstCurrentnessEntered.resolve();
+                await releaseFirstCurrentness.promise;
+                return true;
+              });
+            }
+            return runtime;
+          },
+        });
+        initialAdmissionAvailable = false;
+        const attribution = initialRequester.bootstrap.attribution;
+        const commitRecovery = resolveRequester('bob-session', attribution);
+        try {
+          await Promise.race([firstCurrentnessEntered.promise, commitRecovery.then(() => {
+            throw new Error('Requester recovery settled before reaching the Home witness');
+          })]);
+          const startupRecovery = await resolveRequester('bob-session', attribution);
+          if (!startupRecovery) throw new Error('Missing current requester from startup recovery');
+          requester = startupRecovery;
+          releaseFirstCurrentness.resolve();
+          expect((await commitRecovery) === startupRecovery).toBe(true);
+          expect(tracked.requesterSessionRuntimeContext).toBe(startupRecovery);
+          expect(await startupRecovery.isCurrent()).toBe(true);
+          expect(await resolveRequester('bob-session', { ...attribution, accountId: 'another-account' })).toBeNull();
+        } finally {
+          releaseFirstCurrentness.resolve();
+          await commitRecovery;
+        }
+        return;
+      }
       const launchScope = createProviderLaunchResourceScope();
       const retainsInitial = replacement === 'before_cleanup_registration' || replacement === 'shared_predecessor_recovery';
       if (!retainsInitial) launchScope.register(() => initialRequester.dispose());

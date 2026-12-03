@@ -313,9 +313,11 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       return null;
     }
     if (tracked) {
+      // Another caller can publish custody while this candidate checks its Home binding.
+      const recoveredCurrent = await recovered.isCurrent(signal);
       const stillTracked = tracked.reportMarkerCustody?.retiring !== true && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked
         && candidate.happySessionId === sessionId);
-      if (!stillTracked) { await recovered.dispose(); return null; }
+      if (!stillTracked || signal?.aborted) { await recovered.dispose(); return null; }
       const incumbent = tracked.requesterSessionRuntimeContext;
       if (incumbent && incumbent !== context) {
         await recovered.dispose();
@@ -325,7 +327,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
           && incumbent.bootstrap.getBoundSessionId() === sessionId
           && await incumbent.isCurrent(signal) ? await useWarmContext(incumbent) : null;
       }
-      if (!await recovered.isCurrent(signal) || !stillOwnsTrackedContext(context)) {
+      if (!recoveredCurrent || !stillOwnsTrackedContext(context)) {
         await recovered.dispose(); return null;
       }
       tracked.requesterSessionRuntimeContext = recovered;
