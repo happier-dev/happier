@@ -383,8 +383,11 @@ export const DeploymentReceiptDetail = React.memo(
       ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
-    const causeFromLog = deployment.state === 'failed' && logCause && recovery?.nextAction.destination === 'logs'
-      && !nativeComposeCause ? logCause : null;
+    // A failed step whose log this page opens says the cause itself: from first paint the banner drops the remedy that only
+    // says to read the logs (no sentence that is then swapped out), and leads with the log's cause line once it reads.
+    const causeInLog = deployment.state === 'failed' && recovery?.nextAction.destination === 'logs' && !nativeComposeCause
+      && props.readLogs !== null && facts.steps.some(step => step.state === 'failed' && (step.stageLogs?.length ?? 0) > 0);
+    const causeFromLog = causeInLog ? logCause : null;
     const { deploy, teardown, promote, environmentId } = props;
     const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
     const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
@@ -716,10 +719,10 @@ export const DeploymentReceiptDetail = React.memo(
                 // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
                 // A failed step's log names the cause itself (R10 D8): its line leads, and the remedy that only says to read
                 // the logs and fix the cause gives way to it, since that log opens on it below.
-                description={[causeFromLog ?? recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
+                description={[causeInLog ? causeFromLog : recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
-                  causeFromLog ? null : recovery?.remedy, rollbackUnavailable]
+                  causeInLog ? null : recovery?.remedy, rollbackUnavailable]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
                 actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
