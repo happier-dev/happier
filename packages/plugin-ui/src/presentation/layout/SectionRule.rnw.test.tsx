@@ -33,13 +33,14 @@ describe('section rule', () => {
     expect(rule.textContent).toBe('');
   });
 
-  it('draws the sheet connector as a hairline broken by the bare target mark, its label under the mark', () => {
+  it('draws the sheet connector on one axis: hairline, release words, bare target mark and label, hairline', () => {
     const view = mountThroughReactNativeWeb(
       <HappierSectionRule
         theme={theme}
         variant="connector"
         mark={<span data-testid="target-mark" />}
-        label="Release on vps-ams"
+        prefix="Release on"
+        label="Vercel · fathom"
         testID="connector"
       />,
     );
@@ -56,8 +57,13 @@ describe('section rule', () => {
     expect(
       connector.querySelector('[data-testid="target-mark"]'),
     ).not.toBeNull();
-    expect(connector.textContent).toBe('Release on vps-ams');
-    // Two hairline halves meet the mark from either side.
+    const mark = connector.querySelector('[data-testid="target-mark"]')!;
+    const content = mark.parentElement!.parentElement!;
+    expect(content.textContent).toContain('Release on');
+    expect(content.textContent).toContain('Vercel · fathom');
+    expect(getComputedStyle(content).flexDirection).toBe('row');
+    expect(getComputedStyle(content).alignItems).toBe('center');
+    // Two hairline halves meet the entire inline label from either side.
     expect(connector.querySelector('[data-testid="connector:line:start"]')).not.toBeNull();
     expect(connector.querySelector('[data-testid="connector:line:end"]')).not.toBeNull();
   });

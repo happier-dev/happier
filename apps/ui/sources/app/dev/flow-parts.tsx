@@ -155,8 +155,10 @@ function FlowParts() {
         <HappierSectionRule
           theme={pluginTheme}
           variant="connector"
-          mark={glyph('hard-drives', 16)}
-          label="Release on vps-ams"
+          mark={glyph('caret-up', 12)}
+          prefix="Release on"
+          label="Vercel · fathom"
+          testID="release-connector"
         />
 
         {caption('Choice rows')}

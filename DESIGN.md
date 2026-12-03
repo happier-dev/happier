@@ -1052,8 +1052,8 @@ below.
   sit in one disclosure that names what it holds.
 - **One separator: the release connector.** The only line inside a sheet joins what runs to where it
   is released (`HappierSectionRule`, sheet form): a hairline across the column with the target's bare
-  mark centred on it (no circle), its label ("Release on …") s4 under the mark, and s20 above the line
-  and below the label. Lists keep their own row hairlines.
+  mark and label on one line ("Release on [mark] Vercel · fathom", no circle), s4 between the words
+  and mark, and s20 above and below. Lists keep their own row hairlines.
 - **The footer says the result.** One quiet line on the left says what will happen or what it
   costs; on the right, Back or Cancel and one primary that names the outcome ("Create invitation",
   "Deploy", "Create server · $7.59/mo"), drawn by `HappierModalCardFooterActions`. Nothing is
