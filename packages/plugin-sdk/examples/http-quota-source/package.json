@@ -4,9 +4,15 @@
   "private": true,
   "type": "module",
   "description": "Configurable HTTP quota for a Happier Connected Account.",
-  "keywords": ["happier-plugin"],
-  "happier": { "manifest": ".happier-plugin/plugin.json" },
-  "files": ["dist"],
+  "keywords": [
+    "happier-plugin"
+  ],
+  "happier": {
+    "manifest": ".happier-plugin/plugin.json"
+  },
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@happier-dev/plugin-sdk": "0.0.0",
     "zod": "^4.1.0"
