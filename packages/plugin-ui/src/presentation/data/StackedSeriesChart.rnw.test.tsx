@@ -308,6 +308,25 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'observed-bar-2-0')).toBeTruthy();
     } finally { mount.unmount(); }
   });
+  it('draws a partial bucket with the paper hatch on every segment and names it in the key (78 N1)', () => {
+    const input = [
+      { id: 'a', label: 'Alpha', points: [4, 9, 2].map((y, x) => ({ id: String(x), x, y })) },
+      { id: 'b', label: 'Beta', points: [1, 3, null].map((y, x) => ({ id: String(x), x, y })) },
+    ];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Spend" series={input} width={200} viewportHeight={100}
+      variant="bar" size="full" testID="spend" showLegend partialBucketIds={['1', '2']} partialLabel="Partial" />);
+    try {
+      const hatched = (id: string) => Boolean(find(mount.container, id).querySelector('pattern'));
+      expect([hatched('spend-bar-0-0'), hatched('spend-bar-0-1'), hatched('spend-bar-1-0'), hatched('spend-bar-1-1'), hatched('spend-bar-2-0')])
+        .toEqual([false, false, true, true, true]);
+      expect(find(mount.container, 'spend-partial-key').textContent).toBe('Partial');
+    } finally { mount.unmount(); }
+    const complete = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Spend" series={input} width={200} viewportHeight={100}
+      variant="bar" size="full" testID="spend" showLegend partialBucketIds={[]} partialLabel="Partial" />);
+    try {
+      expect(complete.container.querySelector('[data-testid="spend-partial-key"]')).toBeNull();
+    } finally { complete.unmount(); }
+  });
   it('draws declared hatches, shading and a reference box while preserving bucket readings', () => {
     const input = [{ id: 'rain', label: 'Rainfall', points: [10, null, 0, 2, null].map((y, x) => ({ id: String(x), x, y })) }];
     const appearance = { gapBucketIds: ['1', '3'], bucketShading: [{ bucketId: '1' }, { bucketId: '3' }],

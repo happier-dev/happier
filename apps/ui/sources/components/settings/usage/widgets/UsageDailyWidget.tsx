@@ -310,8 +310,11 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         ...(metric === 'cost' ? {} : { minimumMaximum: 1 }),
         showScaleValues: !measuredZeroWeek,
         showPeakValue: !measuredZeroWeek && dailyShowsPeak(phone, compact),
-        showLegend: !compact && !measuredZeroWeek && (series.length > 1 || dailyContext.gapBucketIds.length > 0),
+        showLegend: !compact && !measuredZeroWeek && (series.length > 1 || dailyContext.gapBucketIds.length > 0 || partialBucketIds.size > 0),
         gapLabel,
+        // A partial day draws its bars with the paper hatch and the key names it, so the peak on a complete day reads true (78 N1).
+        partialBucketIds: [...partialBucketIds],
+        partialLabel: t('usage.board.charts.coveragePartialShort'),
         ...dailyContext,
         ...motion,
         unknownLabel: '—',

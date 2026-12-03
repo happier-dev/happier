@@ -118,6 +118,10 @@ export type StackedSeriesChartProps = Readonly<{
   gapLabel?: string;
   /** Bar bucket IDs to hatch. Omit to hatch all-null buckets. */
   gapBucketIds?: readonly string[];
+  /** Bar bucket IDs whose figure is incomplete (an at-least reading): their segments carry the paper hatch (lab d2top "Partial"). */
+  partialBucketIds?: readonly string[];
+  /** Names the partial hatch in the bar chart legend. */
+  partialLabel?: string;
   valueFormatter?: (value: number) => string;
   /**
    * Say each value in an accessible name as `valueFormatter` reads it (unit and display precision) instead of with every
@@ -377,6 +381,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // Bars and stacked areas mark a not-recorded bucket on the baseline with the hatch, and the key names it (78 N10).
   const marksGaps = props.variant === 'bar' || (props.variant === 'area' && props.series.filter(entry => !entry.overlay).length > 1);
   const gapKey = props.gapLabel && marksGaps && geometry.buckets.some(showsGap) ? props.gapLabel : null;
+  const partialBuckets = props.variant === 'bar' && props.partialBucketIds?.length ? new Set(props.partialBucketIds) : undefined;
+  const partialKey = props.partialLabel && partialBuckets
+    && geometry.buckets.some(bucket => partialBuckets.has(bucket.id) && bucket.values.some(entry => entry.value !== null)) ? props.partialLabel : null;
   const magnitude = (value: number) => props.mirrored ? Math.abs(value) : value;
   const format = (value: number) => props.valueFormatter ? props.valueFormatter(magnitude(value)) : formatHappierDataValue(magnitude(value), text.locale);
   const reading = { formatCoordinate: props.coordinateFormatter, ...(props.formattedReadings && props.valueFormatter ? { formatValue: props.valueFormatter } : {}), locale: text.locale };
@@ -726,7 +733,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             return <SeriesBar key={entry.seriesId} testID={props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined}
               top={entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower) - extent) : geometry.yAt(entry.lower) + seam} height={barHeight}
               color={entry.color ?? color(seriesIndex)} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
-              fillPattern={props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
+              fillPattern={partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
               motion={props.barMotion} reducedMotion={reducedMotion} />;
           })}</StackRise>
           {showsGap(bucket) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
@@ -894,6 +901,14 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
           <HatchSwatch ink={props.theme.colors.secondaryText} />
         </View>
         <HappierText style={text.caption}>{gapKey}</HappierText>
+      </View> : null}
+      {partialKey ? <View testID={props.testID ? `${props.testID}-partial-key` : undefined}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+        <View style={{ width: HAPPIER_DATA_METRICS.legendSwatchPx, height: HAPPIER_DATA_METRICS.legendSwatchPx, borderRadius: HAPPIER_DATA_METRICS.legendSwatchRadiusPx,
+          overflow: 'hidden', backgroundColor: props.theme.colors.secondaryText }}>
+          <HatchSwatch ink={props.theme.colors.surface} />
+        </View>
+        <HappierText style={text.caption}>{partialKey}</HappierText>
       </View> : null}
       {toggleInLegend ? valuesToggle : null}
     </View> : null}
