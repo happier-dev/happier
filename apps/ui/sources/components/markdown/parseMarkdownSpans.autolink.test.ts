@@ -76,6 +76,19 @@ describe('parseMarkdownSpans (auto-link)', () => {
     ]);
   });
 
+  it('ends a bare Markdown URL before adjacent emphasis', () => {
+    const url = 'https://example.test/path';
+    const markdown = `${url},**recommended**`;
+    expect(parseMarkdownSpans(markdown, false)).toEqual([
+      { text: url, url, styles: [] },
+      { text: ',', url: null, styles: [] },
+      { text: 'recommended', url: null, styles: ['bold'] },
+    ]);
+    expect(splitPlainTextWithAutoLinks(`${url}/a*b*c`)).toEqual([
+      { text: `${url}/a*b*c`, url: `${url}/a*b*c`, styles: [] },
+    ]);
+  });
+
   it('does not auto-link URLs inside inline code wrapped in bold', () => {
     expect(plainSpanTexts(parseMarkdownSpans('**`https://example.com`**', false))).toEqual([
       { text: '`https://example.com`', url: null, styles: ['bold'] },

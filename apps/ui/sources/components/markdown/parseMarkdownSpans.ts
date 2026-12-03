@@ -4,14 +4,32 @@ import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandlin
 // Positional groups keep composed patterns compatible with the native regex transform.
 const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
 const codePattern = /`([^`]+)`/;
+const emphasisTokens = [
+    [String.raw`\*\*`, /.+?/],
+    [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
+] as const;
+
+function emphasisSyntax(capture: boolean): string {
+    return emphasisTokens.map(([delimiter, content]) => (
+        `${delimiter}${capture ? `(${content.source})` : content.source}${delimiter}`
+    )).join('|');
+}
+
 // Balanced brackets can be part of a URL (e.g. query keys or IPv6). A bracketed
 // label followed by a destination belongs to the explicit link token.
-const autoLinkToken = /\b((?:https?:\/\/|www\.)(?:[^\s<>`[\]]|\[[^\s<>`[\]]*\](?!\())+)/;
-const inlineTokens = [linkPattern, codePattern, autoLinkToken];
-const emphasisTokens = [/\*\*(.+?)\*\*/, /\*([^\s*](?:[^*]*[^\s*])?)\*/];
-const styledPattern = new RegExp(inlineTokens.map((token) => token.source).join('|'), 'g');
-const unstyledPattern = new RegExp([styledPattern, ...emphasisTokens].map((token) => token.source).join('|'), 'g');
-const plainPattern = new RegExp(autoLinkToken, 'g');
+const urlCharacters = /[^\s<>`*[\]]|\[[^\s<>`[\]]*\](?!\()/;
+function autoLinkSyntax(asterisk: string): string {
+    return String.raw`\b((?:https?:\/\/|www\.)(?:${urlCharacters.source}|${asterisk})+)`;
+}
+
+const inlineSyntax = `${linkPattern.source}|${codePattern.source}`;
+const plainAutoLink = autoLinkSyntax(String.raw`\*`);
+// Markdown emphasis can start directly after a URL. An asterisk in raw text
+// (including a URL path) remains literal when Markdown is not being parsed.
+const markdownAutoLink = autoLinkSyntax(String.raw`(?=\*)(?!(?:${emphasisSyntax(false)}))\*`);
+const styledPattern = new RegExp(`${inlineSyntax}|${plainAutoLink}`, 'g');
+const unstyledPattern = new RegExp(`${inlineSyntax}|${markdownAutoLink}|${emphasisSyntax(true)}`, 'g');
+const plainPattern = new RegExp(plainAutoLink, 'g');
 const trailingPunctuationPattern = /[.,)}]+$/;
 
 type AppendSpan = (span: MarkdownSpan) => void;
