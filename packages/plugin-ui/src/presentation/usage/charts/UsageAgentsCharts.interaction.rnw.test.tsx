@@ -416,7 +416,7 @@ describe('Agent chart exact data targets', () => {
     } finally { chart.unmount(); }
   });
 
-  it('qualifies the River cohort inline, in the tooltip and in Values while keeping a no-mix week unknown', () => {
+  it('names a band by agent and share only, keeping the cohort qualifier in the tooltip and in Values (design clarity 1203 #22)', () => {
     const chart = mount(<UsageAgentRiver {...common} model={{ width: 'amount',
       coverage: { short: 'Partial', long: 'Accounting history is incomplete' },
       weeks: [
@@ -427,7 +427,10 @@ describe('Agent chart exact data targets', () => {
       ] }} labels={{ week: String, partialWeek: String, inline: (name, share) => name + ' ' + percent(share), caption: '',
         unknownAgent: 'Unknown agent', values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} />);
     try {
-      expect(chart.container.querySelector('svg')?.textContent).toContain('Claude Code 100% · Partial');
+      expect(chart.container.querySelector('svg')?.textContent).toContain('Claude Code 100%');
+      expect(chart.container.querySelector('svg')?.textContent).not.toContain('Partial');
+      // The reasons are one press away (the tooltip), never chained into the caption under the river.
+      expect(chart.container.textContent).not.toContain('Accounting history is incomplete');
       expect(target(chart.container, 'Claude Code · Reported: 100% · Partial').dataset.subtitle).toContain('Accounting history is incomplete');
       target(chart.container, 'Claude Code · No mix: —');
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());

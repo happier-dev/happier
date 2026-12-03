@@ -391,7 +391,9 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             const thickness = (band: typeof leader, at: number) => band.high[at]! - band.low[at]!;
             const label = (band: typeof leader, share: number, index: number) => ({
               band,
-              text: qualify(props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share, weekLabels[index]!)),
+              // A band is named by agent and share (lab u3ens-A); the cohort qualifier and its reasons stay in the tooltip and
+              // Values, one press away, never on the drawing or chained under it (design clarity 1203 #22, #23).
+              text: props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share, weekLabels[index]!),
             });
             const place = (index: number, labels: readonly ReturnType<typeof label>[]) => {
               // Measure each centred label against the visible part of its own band and the card inset.
@@ -512,7 +514,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
     {drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
       id: id ?? 'unknown', label: shortName(props.agents, id, props.labels.unknownAgent),
       swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null}
-    <UsageChartCaption theme={props.theme}>{[props.labels.caption, coverage?.long].filter(Boolean).join(' · ')}</UsageChartCaption>
+    {props.labels.caption ? <UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption> : null}
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),
         ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))], rows }} />
