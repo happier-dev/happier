@@ -242,4 +242,6 @@
 @media (max-width: 720px) {
   .ed--plugins .pl-picker__h ~ .pl-picker__h, .ed--plugins .pl-picker__h ~ .pl-picker__h ~ .pl-picker__it { display: none; }
   .ed--plugins .cm-ctx__dots { grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 4px; }
+  /* R19 X4: the on-demand MCP block (demo, its three facts, where it works) fits one phone screen. */
+  .ed--plugins .cm, .ed--plugins .cm-mcp { gap: 14px; }
 }

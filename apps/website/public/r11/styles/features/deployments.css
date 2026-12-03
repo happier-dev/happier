@@ -195,3 +195,27 @@
   .ed--deployments .dpl-rg__step span, .ed--deployments .dpl-rg__addr:not(:first-child), .ed--deployments .dpl-rg__note, .ed--deployments .dpl-rg__hintline { display: none; }
   .ed--deployments .dpl-rg__group:has(.dpl-rg__passed), .ed--deployments .dpl-rg__foot > p { display: none; }
 }
+
+/* R19 X4 · #railpack-grade on phones: both panes read together in about one screen. The repo's findings sit one per line
+   (name and value, "Found in repo" returns on wider screens), the five step names sit in two columns, the public link is
+   the only address (its one-option picker returns on wider screens), and each fix keeps Review fix on its own line's end.
+   Each pane's kicker names it; the headline under it repeats the section lede, so it and each fix's detail line return on
+   wider screens. */
+@media (max-width: 720px) {
+  .ed--deployments .dpl-rg { gap: 10px; }
+  .ed--deployments .dpl-rg__panel { gap: 12px; padding: 16px 14px; }
+  .ed--deployments .dpl-rg__hint { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); gap: 10px; padding: 7px 12px; }
+  .ed--deployments .dpl-rg__found { display: none; }
+  .ed--deployments .dpl-rg__steps { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: repeat(3, auto); grid-auto-flow: column; gap: 2px 14px; }
+  .ed--deployments .dpl-rg__step { grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 3px 0; }
+  .ed--deployments .dpl-rg__step + .dpl-rg__step::before { display: none; }
+  .ed--deployments .dpl-rg__step i { width: 18px; height: 18px; }
+  .ed--deployments .dpl-rg__step b { font-size: 12.5px; }
+  .ed--deployments .dpl-rg__addrs { display: none; }
+  .ed--deployments .dpl-rg__gradebox { padding: 12px; }
+  .ed--deployments .dpl-rg__fixrow { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 9px 10px 9px 12px; }
+  .ed--deployments .dpl-rg__fixrow .dpl-rg__btn { grid-column: auto; }
+  .ed--deployments .dpl-rg__foot { padding-top: 10px; }
+  .ed--deployments .dpl-rg__head h3, .ed--deployments .dpl-rg__fixtxt span { display: none; }
+  .ed--deployments .dpl-rg__panel { padding: 14px 14px 12px; }
+}

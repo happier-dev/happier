@@ -474,7 +474,25 @@
 @media (max-width: 720px) {
   .cmx__trip small, .cmx__code, .cmx__answer > div:nth-child(n+2) { display: none; }
   .cmx__facts li:nth-child(3), .cmx__where ul { display: none; }
-  .cmx__trip { padding-block: 9px; }
+  .cmx__trip { padding-block: 6px; }
   .cmx__answer div { grid-template-columns: 76px minmax(0, 1fr); }
   .cmx__trip:not(.cmx__trip--end) .cmx__what b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* R19 X4: the comparison (ask, two lanes, the figures note) fits one phone screen. Replay sits on the "You ask" line,
+     the lane chrome tightens, and the call count is said once, by the note under the stage. */
+  .cmx__top { position: relative; margin-bottom: 12px; }
+  .cmx__top .ed-bars__replay { position: absolute; top: -8px; right: 0; height: 30px; padding: 0 11px; }
+  .cmx__stage { padding: 10px 8px 10px; gap: 10px; }
+  .cmx__lane { padding: 12px 14px 14px; }
+  .cmx__lh { padding-bottom: 8px; }
+  .cmx__turns b { font-size: 22px; }
+  .cmx__what b { font-size: 14px; }
+  .cmx__step { gap: 6px; padding: 10px 0; }
+  .cmx__sub { display: none; }
+  .ed .cmx__calls { gap: 4px 14px; }
+  .cmx__calls span { gap: 5px; font-size: 13.5px; }
+  .cmx__calls canvas { display: none; }
+  .cmx__ctx { gap: 6px; padding-top: 10px; }
+  .cmx__ctx p b { font-size: 19px; }
+  .cmx__bar { height: 6px; }
+  .ed .cmx__note { margin-top: 10px; font-size: 12.5px; }
 }

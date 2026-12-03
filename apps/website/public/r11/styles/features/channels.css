@@ -1748,3 +1748,24 @@ html.light .ed--channels .dg--stage .dg__map::before {
   .ed--channels .chr__threads > li:nth-child(n + 3), .ed--channels .chr__to em, .ed--channels #thread-router .chs__pill,
   .ed--channels #thread-router .chs__foot { display: none; }
 }
+
+/* R19 X4 · Phones: each walkthrough fits one screen at 390.
+   #thread-sync: one question answered in both places. The five apps sit in one row with Replay as its icon, both feeds keep
+   their newest lines at a shorter height, and the encrypted hop between them is one line.
+   #how-a-message-travels: the stage tightens. */
+@media (max-width: 720px) {
+  .ed--channels .cts > .tm__top { flex-wrap: nowrap; gap: 8px; margin-bottom: 12px; }
+  .ed--channels .cts > .tm__top > .seg { display: grid; flex: 1; min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .ed--channels .cts > .tm__top > .seg button { justify-content: center; padding: 0 2px; font-size: 11px; }
+  .ed--channels .cts > .tm__top > .seg canvas { display: none; }
+  .ed--channels .cts > .tm__top > .ed-bars__replay { width: 34px; padding: 0; justify-content: center; }
+  .ed--channels .cts > .tm__top > .ed-bars__replay span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ed--channels .cts__stage { gap: 8px; padding: 10px 9px 12px; }
+  .ed--channels .cts__feed { height: 200px; }
+  .ed--channels .cts__flow { min-height: 52px; }
+  .ed--channels .cts__lock { padding: 8px 8px 7px; }
+  .ed--channels .cts__lock small { display: none; }
+  .ed--channels .cts .tm__foot { margin-top: 12px; }
+  .ed--channels .xt__stage { padding: 10px 9px 10px; }
+  .ed--channels .xt__status { margin-top: 12px; }
+}

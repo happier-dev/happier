@@ -449,3 +449,37 @@
      window does not move while the walkthrough plays. The archive line returns on wider screens. */
   .ed--bots .bmr__side > .bmr__rows { min-height: 153px; }
 }
+
+/* R19 X4 · Phones: each walkthrough fits one screen at 390.
+   #chat-control: the five channels sit in one row with Replay as its icon beside them; the stage tightens.
+   #memory-receipts: the four steps sit in one row with Start over as its icon; the thread's empty top band is shorter.
+   #wake-sim: the trigger hub, the switches card and the run rows tighten; every trigger and run row stays. */
+@media (max-width: 720px) {
+  .ed--bots .bcc > .tm__top, .ed--bots .bmr > .tm__top { flex-wrap: nowrap; gap: 8px; margin-bottom: 12px; }
+  .ed--bots .bcc > .tm__top > .ed-bars__replay, .ed--bots .bmr > .tm__top > .ed-bars__replay { width: 34px; padding: 0; justify-content: center; }
+  .ed--bots .bcc > .tm__top > .ed-bars__replay span, .ed--bots .bmr > .tm__top > .ed-bars__replay span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ed--bots .bcc__segs { flex: 1; min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .ed--bots .bcc__segs button { padding: 6px 2px; font-size: 11px; }
+  .ed--bots .bcc__segs canvas { display: none; }
+  .ed--bots .bmr__steps { flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: space-between; gap: 0; padding: 3px; }
+  .ed--bots .bmr__steps span { gap: 4px; padding: 4px 6px 4px 4px; font-size: 11px; white-space: nowrap; }
+  .ed--bots .bmr__steps i { width: 15px; height: 15px; font-size: 9.5px; }
+  .ed--bots .bwk__stage, .ed--bots .bcc__stage, .ed--bots .bmr__stage { gap: 14px; padding: 12px 10px 14px; }
+  /* The thread keeps the height of its tallest step at each width, so the window does not move while it plays. */
+  .ed--bots .bmr__main { min-height: 404px; }
+  .ed--bots .bmr__feed .aui-feed__in { gap: 12px; }
+  .ed--bots .bmr__side { padding: 12px 8px 4px; }
+  .ed--bots .bmr__stage { padding-bottom: 10px; }
+  .aui .bmr__group { margin-top: 10px; }
+  .ed--bots .tm__note { font-size: 12.5px; }
+  .ed--bots .bwk__hub { height: 300px; }
+  .ed--bots .bwk__dock { gap: 10px; }
+  .ed--bots .bwk__card { padding: 12px 14px; }
+  .ed--bots .bwk__row { padding: 9px 0; }
+  .ed .ed--bots .bwk__runh, .ed--bots .bwk__runh { padding: 10px 0 8px; }
+  .ed--bots .bwk__foot, .ed--bots .bcc .tm__foot, .ed--bots .bmr .tm__foot { margin-top: 12px; }
+  .ed--bots .tm__status { font-size: 14px; }
+}
+@media (max-width: 374px) {
+  .ed--bots .bmr__main { min-height: 452px; }
+}

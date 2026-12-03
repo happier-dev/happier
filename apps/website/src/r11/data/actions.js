@@ -1590,8 +1590,8 @@ function yoursHTML() {
   ).join('');
   return `<div class="ac-ya" data-ac-ya>
   ${customActionsHTML()}
-  <div class="ac-ya__mores">${more}</div>
-</div>`;
+</div>
+<div class="ac-ya__mores">${more}</div>`;
 }
 
 export default {

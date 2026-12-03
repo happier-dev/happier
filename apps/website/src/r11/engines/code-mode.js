@@ -131,14 +131,14 @@ export const codeModeHTML = ({
       </section>
     </div>
     <p class="cmx__note">Same ${CALL_N} tool calls either way. Figures from this example; savings depend on the tools and how much they return.</p>
-    <div class="cmx__foot">
+  </div>
+  <div class="cmx__foot">
       <ul class="cmx__facts">${FACTS.map(([icon, t, d]) => `<li>${dotIcon(icon, 20)}<b>${t}</b><span>${d}</span></li>`).join('')}</ul>
       <div class="cmx__where">
         <p><b>Works with your agents.</b> Native for Claude Code and Codex: switch it on in Settings → Agents. Any agent with a shell runs the same scripts through <code>happier tools run</code>.</p>
         <ul>${WHERE.map((w) => `<li>${dotMark(w.mark, 20)}<span><b>${w.label}</b><small>${w.how}</small></span></li>`).join('')}</ul>
         ${more ? '<a class="cmx__more" href="/features/plugins#code-mode">On-demand MCP servers and Code Mode in depth<span aria-hidden="true"> →</span></a>' : ''}
       </div>
-    </div>
   </div>`;
 
 export function mountCodeMode(sec) {

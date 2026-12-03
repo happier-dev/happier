@@ -542,3 +542,32 @@
 @media (max-width: 720px) and (prefers-reduced-motion: reduce) {
   .ed--agents .sx[data-step] .sx__scene--wf .sx__side { animation: none; }
 }
+
+/* R19 X4 · Phones: each of these walkthroughs fits one screen at 390.
+   #attention-routing (the reviewer answers a routine request so the work keeps going): the three cases sit in one row as on
+   the other segmented demos, and the three cards and their arrows tighten.
+   #terminal-mirror (a session started in the terminal is live on your phone): Replay keeps its icon beside the three
+   commands, the terminal keeps its last lines and the phone is a little smaller.
+   #switch-agent (switch the agent mid-session): the thread is a little shorter and the stage tighter. */
+@media (max-width: 720px) {
+  .ar__top { margin-bottom: 12px; }
+  .ar__tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ar__tabs button { justify-content: center; min-height: 34px; padding: 6px; font-size: 11.5px; line-height: 1.2; text-align: center; }
+  .ar__tabs canvas { display: none; }
+  .ar__stage { gap: 6px; padding: 14px 10px; }
+  .ar__card { gap: 8px; padding: 14px 14px 12px; }
+  .ar__arrow { padding: 0; }
+  .ar__arrow svg { width: 14px; height: 14px; }
+  .ar .tm__foot, .tm .tm__foot { margin-top: 12px; }
+  .ar .tm__status, .tm .tm__status { font-size: 14px; }
+  .tm > .tm__top { flex-wrap: nowrap; margin-bottom: 12px; }
+  .tm__eng { flex: 1; min-width: 0; }
+  .tm__top .tm__replay { width: 34px; padding: 0; justify-content: center; }
+  .tm__top .tm__replay span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ed--agents .tm__stage { padding: 12px 12px 16px; }
+  .ed--agents .tm__body { height: 124px; }
+  .ed--agents .tm__phone { width: min(220px, 62vw); }
+  .sw .tm__top { margin-bottom: 10px; }
+  .sw__stage { padding: 12px 10px 14px; }
+  .sw__feed { height: 284px; }
+}

@@ -2408,3 +2408,11 @@
 @media (max-width: 720px) {
   .ed--desktop .dk-nt__note { display: none; }
 }
+
+/* R19 X4 · #windows on phones: one conversation pulled into its own window, beside the main one. The desk, its control
+   and the paragraph stay; the heading repeats the section title and the four facts return on wider screens. */
+@media (max-width: 720px) {
+  .ed--desktop .dk-wn { row-gap: 18px; }
+  .ed--desktop .dk-wn .dk-cx__say h3, .ed--desktop .dk-wn .dk-facts { display: none; }
+  .ed--desktop .dk-wn .dk-cx__say p { margin-bottom: 0; }
+}

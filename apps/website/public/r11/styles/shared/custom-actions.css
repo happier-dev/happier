@@ -656,6 +656,14 @@ button.cax__bact:active,
     bottom: 12px;
   }
 }
+/* R19 X4 · Phones: one beat at a time fits one screen. "Make it" keeps the rows its caption names (Name, Offer it on,
+   Launch profile, Prompt) and Then, which "Press it" refers to; the on switch, It needs and Pressing it return on wider
+   screens. */
+@media (max-width: 720px) {
+  .cax__form .aui-group__sheet > li:is(:nth-child(2), :nth-child(4), :nth-child(5)) {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .cax__pane,
   .cax__pane[data-on] {

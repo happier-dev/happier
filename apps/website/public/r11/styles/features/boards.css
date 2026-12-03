@@ -2599,3 +2599,24 @@ html.light .ed--boards {
      screens; the preview's own line says what it shows. */
   .ed--boards .bwg-hint { display: none; }
 }
+
+/* R19 X4 · Phones: each walkthrough fits one screen at 390.
+   #board-studio, Canvas: the same board placed by hand. Its two cards and the usage chart stay; the Machines and Release
+   gate widgets return on wider screens, so Canvas is no taller than Work board.
+   #agent-app: the review you tick through keeps all six files; its rows and the facts under it tighten, and "Follows your
+   light or dark theme" returns on wider screens.
+   #beside-session: the "Only you see your Companion" line repeats the Companion note below, so it returns on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--boards [data-bx-panel='canvas'] .bx-w:is([data-bx-w='machines'], [data-bx-w='snap']) { display: none; }
+  .ed--boards #agent-app .bx { gap: 14px; }
+  .ed--boards #agent-app .bx-stage { padding: 10px 8px 12px; }
+  .ed--boards #agent-app .bx-thread { padding: 10px 12px; }
+  .ed--boards #agent-app .bxv { gap: 10px; }
+  .ed--boards #agent-app .bxv__files .bx-ftable td { padding-block: 5px; }
+  .ed--boards #agent-app .bxv__foot { padding-top: 8px; }
+  .ed--boards #agent-app .bx-facts { gap: 6px; }
+  .ed--boards #agent-app .bx-facts li:nth-child(2) { display: none; }
+  .ed--boards #beside-session .bsd { gap: 14px; }
+  .ed--boards #beside-session .bsd-top__hint { display: none; }
+}

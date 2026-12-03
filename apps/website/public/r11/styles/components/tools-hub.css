@@ -87,4 +87,19 @@
   .ts__src .ts__item:nth-child(n+5), .ts__hub .ts__rule { display: none; }
   .ts__stage { row-gap: 30px; }
   .ts__dst .ts__item small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* R19 X4: the walkthrough (tabs, stage, the one-line status) fits one phone screen. Tools without a permission row
+     pair up two to a line, and the stage, hub and agent rows tighten. */
+  .ts__top { margin-bottom: 12px; }
+  .ts__stage { row-gap: 18px; padding: 14px 12px 16px; }
+  .ts[data-tab="mcp"] .ts__src .ts__list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ts__src .ts__item--perm { grid-column: 1 / -1; }
+  .ts__src .ts__item { padding: 8px 10px; }
+  .ts__dst .ts__list { gap: 6px; }
+  .ts__dst .ts__item { padding: 7px 12px; }
+  .ts__hub { width: min(100%, 320px); grid-template-columns: 1fr auto auto 1fr; align-items: center; column-gap: 8px; padding: 12px 14px 14px; }
+  .ts__src .ts__list { gap: 6px; }
+  .ts__hub > * { grid-column: 1 / -1; }
+  .ts__hub > canvas { grid-column: 2; width: 24px; height: 24px; margin: 0; }
+  .ts__hub > b { grid-column: 3; }
+  .ed .ts__status { margin-top: 12px; font-size: 14px; }
 }
