@@ -11,7 +11,8 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 
 // NOTE: This test suite uses mocks because the real Codex CLI / MCP transport
 // is not guaranteed to be available in CI or local test environments.
-vi.mock('child_process', () => ({
+vi.mock('child_process', async (importOriginal) => ({
+    ...await importOriginal<typeof import('child_process')>(),
     execFileSync: vi.fn(),
 }));
 
