@@ -721,6 +721,11 @@ directory in-process; bootstrap reads `daemon status --json` through `createSele
 (inherited relay selectors cleared) plus each pinned service's status from `daemon service list
 --json`.
 
+On Linux and macOS, payload cleanup checks process arguments and files in use before removing
+any version outside the current and previous slots. A running daemon or runner can keep an older
+version on disk until it exits. When the check cannot establish safe cleanup, the updater retains
+the older versions and reports a warning.
+
 **Windows.** The two local paths differ. `happier self update` stops the payload's processes before
 activation (`quiesceInstalledCliWindowsPayloadOwners`: `service stop`, `daemon stop --all
 --kill-sessions`, `taskkill /T` — **running sessions are ended**, on every relay), as the installer

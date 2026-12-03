@@ -384,6 +384,7 @@ async function activateAndProve(input: Readonly<{
     processEnv: params.processEnv,
     currentVersionId: targetVersion,
     previousVersionId: previousVersion,
+    onWarning: params.onWarning,
   }).catch((error: unknown) => {
     (params.onWarning ?? reportWarning)(`Happier CLI ${targetVersion} is installed; an older version could not be removed: ${describeError(error)}`);
   });
