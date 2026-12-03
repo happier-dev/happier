@@ -9,7 +9,8 @@ import { constants as zlibConstants } from 'node:zlib';
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
-const COMPRESSIBLE_EXTENSIONS = new Set(['.css', '.html', '.js', '.json', '.map', '.svg', '.wasm']);
+// `.bundle` is the Metro output of plugin UI entries and their packaged assets.
+const COMPRESSIBLE_EXTENSIONS = new Set(['.bundle', '.css', '.html', '.js', '.json', '.map', '.svg', '.wasm']);
 const SIDECAR_EXTENSIONS = new Set(['.br', '.gz']);
 const SUPPORTED_ENCODINGS = new Set(['br', 'gzip']);
 

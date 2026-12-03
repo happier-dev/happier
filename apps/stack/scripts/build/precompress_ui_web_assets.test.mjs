@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
+
+// Plugin UI entries ship as Metro `.bundle` files beside the app's `.js` chunks;
+// the UI server only sends Content-Encoding when a sidecar exists.
+test('plugin UI .bundle entries get the same brotli and gzip sidecars as JS chunks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'precompress-bundle-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pluginDir = join(
+    dir,
+    'assets',
+    'artifacts',
+    'plugin',
+    'react-native',
+    'panel',
+  );
+  await mkdir(pluginDir, { recursive: true });
+  const source = `__d(function(){${'var plugin = "repeated plugin source";'.repeat(400)}});\n`;
+  const bundle = join(pluginDir, 'entry.cjs.0123456789abcdef.bundle');
+  const chunk = join(dir, 'app.js');
+  await writeFile(bundle, source);
+  await writeFile(chunk, source);
+
+  const result = await precompressUiWebAssets({ dir });
+
+  assert.equal(result.scannedFiles, 2);
+  for (const file of [chunk, bundle]) {
+    assert.ok(existsSync(`${file}.br`), `${file}.br`);
+    assert.ok(existsSync(`${file}.gz`), `${file}.gz`);
+  }
+});
