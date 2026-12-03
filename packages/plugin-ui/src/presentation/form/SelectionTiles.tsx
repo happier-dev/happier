@@ -638,7 +638,7 @@ function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   semantics: ReturnType<typeof choiceGroupSemantics>;
 }>): ReactElement {
   const { options, columns, columnWidth, estimate, gap } = props;
-  const { root, measure, near } = usePageWindow(props.tracker);
+  const { root, measure, nearRange } = usePageWindow(props.tracker);
   const [measured, setMeasured] = useState<Readonly<{ columnWidth: number; heights: ReadonlyMap<string, number> }>>(
     () => ({ columnWidth, heights: NO_TILE_HEIGHTS }),
   );
@@ -666,24 +666,39 @@ function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   }, [columns, estimate, gap, heights, options]);
   const pinnedLine = props.pinnedIndex < 0 ? -1 : Math.floor(props.pinnedIndex / Math.max(1, columns));
   const content: ReactNode[] = [];
-  let skipFrom = -1;
-  const flush = (end: number) => {
-    if (skipFrom < 0) return;
-    const first = lines[skipFrom]!;
+  // The near lines from the ordered line offsets, plus the pinned one; each run of far lines between stands as one spacer.
+  const [firstNear, lastNear] = nearRange(lines.length, at => lines[at]!.offset, at => lines[at]!.height);
+  const spacer = (from: number, end: number) => {
+    const first = lines[from]!;
     const last = lines[end - 1]!;
     content.push(
       <View key={`gap:${options[first.start]!.id}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={{ width: '100%', height: last.offset + last.height - first.offset }} />,
     );
-    skipFrom = -1;
   };
-  lines.forEach((line, lineIndex) => {
-    if (near(line.offset, line.height) || lineIndex === pinnedLine) {
-      flush(lineIndex);
-      for (let index = line.start; index < line.end; index += 1) content.push(props.renderTile(options[index]!, index, onHeight));
-    } else if (skipFrom < 0) skipFrom = lineIndex;
-  });
-  flush(lines.length);
+  const drawLine = (lineIndex: number) => {
+    const line = lines[lineIndex]!;
+    for (let index = line.start; index < line.end; index += 1) content.push(props.renderTile(options[index]!, index, onHeight));
+  };
+  const pinnedBefore = pinnedLine >= 0 && pinnedLine < firstNear;
+  const pinnedAfter = pinnedLine >= 0 && pinnedLine > lastNear && pinnedLine < lines.length;
+  let next = 0;
+  if (pinnedBefore) {
+    if (pinnedLine > 0) spacer(0, pinnedLine);
+    drawLine(pinnedLine);
+    next = pinnedLine + 1;
+  }
+  if (firstNear <= lastNear) {
+    if (firstNear > next) spacer(next, firstNear);
+    for (let lineIndex = firstNear; lineIndex <= lastNear; lineIndex += 1) drawLine(lineIndex);
+    next = lastNear + 1;
+  }
+  if (pinnedAfter) {
+    if (pinnedLine > next) spacer(next, pinnedLine);
+    drawLine(pinnedLine);
+    next = pinnedLine + 1;
+  }
+  if (next < lines.length) spacer(next, lines.length);
   return (
     <View ref={root} style={props.style} {...props.semantics}
       onLayout={(event) => { props.onGridLayout(event); void measure(); }}>

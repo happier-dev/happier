@@ -1064,7 +1064,7 @@ function PageWindowedGridRow<Item>(props: Readonly<{
   testID?: string;
 }>): ReactElement {
   const { rows, keyOf, estimate, cardWidth, tracker } = props;
-  const { root, span, window, measure, near: nearPage } = usePageWindow(tracker);
+  const { root, span, window, measure, near: nearPage, nearRange } = usePageWindow(tracker);
   const [measured, setMeasured] = useState<Readonly<{ cardWidth: number; heights: ReadonlyMap<string, number> }>>(
     () => ({ cardWidth, heights: NO_HEIGHTS }),
   );
@@ -1088,8 +1088,14 @@ function PageWindowedGridRow<Item>(props: Readonly<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, heights, keyOf, cardWidth]);
   const near = (line: Readonly<{ offset: number; height: number }>) => nearPage(line.offset, line.height);
-  const lineOf = (key: string | null) => key === null ? -1 : rows.findIndex(row => row.some(item => keyOf(item) === key));
-  const pinnedLines = new Set(props.pinnedKeys.map(lineOf).filter(index => index >= 0));
+  // Which line holds each card, read once per layout, so pins and the focus target resolve without a row search.
+  const lineOfKey = useMemo(() => {
+    const index = new Map<string, number>();
+    rows.forEach((row, rowIndex) => { for (const item of row) index.set(keyOf(item), rowIndex); });
+    return index;
+  }, [rows, keyOf]);
+  const lineOf = (key: string | null) => key === null ? -1 : lineOfKey.get(key) ?? -1;
+  const pinnedLines = props.pinnedKeys.map(lineOf).filter(index => index >= 0);
   const revealLine = lineOf(props.revealKey);
   useLayoutEffect(() => {
     const line = lines[revealLine];
@@ -1100,24 +1106,27 @@ function PageWindowedGridRow<Item>(props: Readonly<{
   }, [props.revealKey, span !== null]);
 
   const content: ReactNode[] = [];
-  let skipFrom = -1;
-  const flush = (end: number) => {
-    if (skipFrom < 0) return;
-    const first = lines[skipFrom]!;
+  // The near lines from the ordered line offsets, plus the pinned ones; each run of far lines between stands as one spacer.
+  const [firstNear, lastNear] = nearRange(lines.length, at => lines[at]!.offset, at => lines[at]!.height);
+  const drawnLines: number[] = [];
+  for (let rowIndex = firstNear; rowIndex <= lastNear; rowIndex += 1) drawnLines.push(rowIndex);
+  for (const rowIndex of pinnedLines) if (rowIndex < firstNear || rowIndex > lastNear) drawnLines.push(rowIndex);
+  const drawn = [...new Set(drawnLines)].sort((left, right) => left - right);
+  const spacer = (from: number, end: number) => {
+    const first = lines[from]!;
     const last = lines[end - 1]!;
     content.push(
-      <View key={`gap:${keyOf(rows[skipFrom]![0]!)}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      <View key={`gap:${keyOf(rows[from]![0]!)}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={{ width: '100%', height: last.offset + last.height - first.offset }} />,
     );
-    skipFrom = -1;
   };
-  rows.forEach((row, rowIndex) => {
-    if (near(lines[rowIndex]!) || pinnedLines.has(rowIndex)) {
-      flush(rowIndex);
-      row.forEach((item, itemIndex) => content.push(props.renderCard(item, rowIndex, itemIndex, onHeight)));
-    } else if (skipFrom < 0) skipFrom = rowIndex;
-  });
-  flush(rows.length);
+  let next = 0;
+  for (const rowIndex of drawn) {
+    if (rowIndex > next) spacer(next, rowIndex);
+    rows[rowIndex]!.forEach((item, itemIndex) => content.push(props.renderCard(item, rowIndex, itemIndex, onHeight)));
+    next = rowIndex + 1;
+  }
+  if (next < rows.length) spacer(next, rows.length);
   return (
     <View ref={root} onLayout={() => { void measure(); }} style={[gridRowStyle, GRID_ROW_WRAP_STYLE]}
       {...(props.testID === undefined ? {} : { testID: props.testID })}>

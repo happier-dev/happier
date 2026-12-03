@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { Text } from 'react-native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import type { PluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
@@ -96,5 +96,56 @@ describe('page collection initial geometry', () => {
     } finally {
       mount.unmount();
     }
+  });
+
+  it.each(['flat', 'sections'] as const)('draws a new scroll window of a long %s list by examining only the cells near it (r10 P2)', async (kind) => {
+    // 1,000 rows on a sheet; the window moves from the top to row ~200. The draw selects its range from the ordered
+    // offsets and its pins from a key index: no scan of every cell (counted through the language built-ins and the
+    // retained-key Set the host passes), and only the near rows plus the pinned tab stop mount.
+    const keys = Array.from({ length: 1000 }, (_, index) => `row-${index}`);
+    const listeners = new Set<() => void>();
+    let viewport = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getLayoutRevision: () => 0, measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+    };
+    let probes = 0;
+    const retainedKeys = new (class extends Set<string> { override has(key: string) { probes += 1; return super.has(key); } })(['row-990']);
+    const renderItem = (item: string) => <Text testID={item}>{item}</Text>;
+    const request: CollectionVirtualizerRequest<string> = kind === 'flat'
+      ? { kind: 'flat', items: keys, keyForItem: item => item, renderItem, renderRows: rows => <>{rows}</>, onHandle() {}, role: 'list' }
+      : { kind: 'sections', sections: [{ key: 'first', title: 'First', data: keys.slice(0, 500) }, { key: 'second', title: 'Second', data: keys.slice(500) }],
+          keyForItem: item => item, renderItem, renderSectionHeader: index => <Text testID={`heading-${index}`}>{index}</Text>,
+          renderSectionRows: (_index, rows) => <>{rows}</>, onHandle() {}, role: 'list' };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker} retainedKeys={retainedKeys}
+      geometry={{ rowHeight: () => 40, headerHeight: 20, width: 390, defaultRowHeight: 40 }} tabStopKey="row-3" />);
+    const scanned = { elements: 0 };
+    const counted = ['some', 'filter', 'slice', 'find', 'findIndex', 'map', 'forEach'] as const;
+    try {
+      await act(async () => {});
+      const spies = counted.map(name => {
+        const real = Array.prototype[name] as (...args: unknown[]) => unknown;
+        return vi.spyOn(Array.prototype, name).mockImplementation(function (this: unknown[], ...args: unknown[]) {
+          if (this.length >= 100) scanned.elements += this.length;
+          return real.apply(this, args);
+        } as never);
+      });
+      probes = 0;
+      try {
+        viewport = { top: 8000, bottom: 8400 };
+        await act(async () => { for (const listener of listeners) listener(); });
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      const mounted = [...mount.container.querySelectorAll('[data-testid^="row-"]')].map(node => node.getAttribute('data-testid'));
+      expect(mounted).toContain('row-200');
+      expect(mounted).not.toContain('row-0');
+      expect(mounted).toContain('row-3');
+      expect(mounted).toContain('row-990');
+      expect(mounted.length).toBeLessThan(30);
+      expect(scanned.elements, 'large arrays scanned during one window change').toBe(0);
+      expect(probes, 'retained-key probes during one window change').toBeLessThanOrEqual(retainedKeys.size);
+    } finally { mount.unmount(); }
   });
 });
