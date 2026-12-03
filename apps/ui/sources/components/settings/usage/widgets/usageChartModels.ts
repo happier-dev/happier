@@ -68,6 +68,10 @@ export function readUsageCalendarMetric(metrics: CalendarMetrics, metric: UsageC
   return metrics[METRIC_FIELDS[metric]];
 }
 
+function isPartialUsageCalendarMetric(metrics: CalendarMetrics, metric: UsageChartMetric): boolean {
+  return metric === 'cost' && metrics.cost?.partial === true;
+}
+
 /** Normalizes the query's presentation metric to a chart measure (an unknown value is never read as tokens). */
 export function resolveUsageChartMetric(metric: string | undefined, fallback: UsageChartMetric): UsageChartMetric {
   const result = UsagePresentationMetricSchema.safeParse(metric);
@@ -209,7 +213,7 @@ export function projectUsageWeekHours(calendar: UsageAgentCalendar, metric: Usag
     if (value !== null) known = true;
     const row = (bucket.weekday + 6) % 7;
     grid[row]![bucket.hour] = value;
-    if (metric === 'cost' && bucket.totals.cost?.partial) peakIneligibleCells.push([row, bucket.hour]);
+    if (isPartialUsageCalendarMetric(bucket.totals, metric)) peakIneligibleCells.push([row, bucket.hour]);
   }
   return known ? { encoding: 'amount', grid, ...(peakIneligibleCells.length ? { peakIneligibleCells } : {}) } : null;
 }
@@ -223,7 +227,7 @@ export function projectUsageDaylight(calendar: UsageAgentCalendar, metric: Usage
     const value = readUsageCalendarMetric(bucket.totals, metric);
     if (value !== null) known = true;
     hours[bucket.hour] = value;
-    if (metric === 'cost' && bucket.totals.cost?.partial) peakIneligibleHours.push(bucket.hour);
+    if (isPartialUsageCalendarMetric(bucket.totals, metric)) peakIneligibleHours.push(bucket.hour);
   }
   if (!known) return null;
   const window = slice.howYouWork?.nightShift ?? null;
@@ -490,7 +494,9 @@ export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: Us
   let most: { date: string; count: number } | null = null;
   for (const bucket of calendar.days) {
     const value = readUsageCalendarMetric(bucket.totals, metric);
-    if (value !== null && value > (busiest?.value ?? 0)) busiest = { date: bucket.date, value };
+    if (value !== null && value > (busiest?.value ?? 0) && !isPartialUsageCalendarMetric(bucket.totals, metric)) {
+      busiest = { date: bucket.date, value };
+    }
     if ((bucket.totals.peakParallel ?? 0) > (peak?.count ?? 0)) peak = { date: bucket.date, count: bucket.totals.peakParallel! };
     const agents = bucket.agents.filter((entry) => entry.agentId !== null && ((entry.metrics.eventCount ?? 0) > 0 || (entry.metrics.busyMs ?? 0) > 0)).length;
     if (agents > (most?.count ?? 0)) most = { date: bucket.date, count: agents };

@@ -32,7 +32,7 @@ import {
   type UsageBodyProps,
   UsageBodyNothingYet,
 } from './usageBodyKit';
-import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
+import { useUsageAgentRecordingBuckets, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody, USAGE_RHYTHM_CHART_STYLE_NAME } from './UsageChartStyleBodies';
 import { CALENDAR_STYLE_NAME, UsageCalendarArtStyleBody, isUsageCalendarArtStyle } from './UsagePlanetFamilyBodies';
 import { usageActiveDayBasis, usageChartValuesLabels } from './usageChartHost';
@@ -74,11 +74,12 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   const accent = usageSignatureAccent(theme);
   const activity = view?.activity;
   const language = getPreferredLanguage();
+  const recordedBucketStarts = useUsageAgentRecordingBuckets(props.query);
   const calendar = React.useMemo(() => {
     const range = resolveUsageShownCalendarRange(props.query, props.slice.accounting?.coverage, props.slice.accounting, props.slice.accountingObservationRange);
     return activity && range ? usageHeatmapPresentation({ calendarDays: activity.calendarDays, mode: 'daily', range,
-      coverage: props.slice.accounting?.coverage, accentColor: accent, emptyColor: theme.colors.surface.inset }) : null;
-  }, [activity, props.query, props.slice.accounting, props.slice.accountingObservationRange, accent, theme.colors.surface.inset, language]);
+      coverage: props.slice.accounting?.coverage, recordedBucketStarts, accentColor: accent, emptyColor: theme.colors.surface.inset }) : null;
+  }, [activity, props.query, props.slice.accounting, props.slice.accountingObservationRange, recordedBucketStarts, accent, theme.colors.surface.inset, language]);
   const hasCalendar = (activity?.calendarDays.length ?? 0) > 0;
   const hasRhythm =
     (view?.punchCard.total ?? 0) > 0 || (view?.hourRhythm.total ?? 0) > 0;

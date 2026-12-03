@@ -8,6 +8,7 @@ import {
   projectUsageDayModel,
   projectUsageFlowModel,
   projectUsagePortraitModel,
+  projectUsageRecordFacts,
   projectUsageScoreModel,
   projectUsageRiverModel,
   projectUsageRunLengthModel,
@@ -1136,6 +1137,22 @@ describe('Usage chart models', () => {
     expect(projectUsageWeekHours(value, 'peakParallel')!.grid[0]![9]).toBe(3);
     // Monday first; the canonical owner supplies each metric's actual reduction.
     expect(projectUsageWeekHours(value, 'busy')!.grid[0]![9]).toBe(900_000);
+  });
+
+  it('keeps a partial cost day out of the exact Personal records and Recap best day', () => {
+    const cost = (amountUsd: number) => ({ amountUsd, currency: 'USD', kind: 'reported' as const, source: 'provider_reported' });
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + 2 * DAY } });
+    const slice = resolveUsagePageAggregation({ queries: [query], nowMs: START + 3 * DAY }, bundledUsageModelPriceCatalog).results[0]!;
+    const days = [
+      bucket(0, { cost: { ...cost(12), partial: true } }),
+      bucket(1, { cost: cost(8) }),
+    ];
+    const observed = (days: UsageAgentCalendar['days']) => ({
+      ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: calendar({ days }) },
+    });
+    expect(projectUsageRecordFacts(observed(days), 'cost', START + 3 * DAY)?.busiestDay)
+      .toEqual({ date: days[1]!.date, value: 8 });
+    expect(projectUsageRecordFacts(observed(days.slice(0, 1)), 'cost', START + 3 * DAY)?.busiestDay).toBeNull();
   });
 
   it('retains partial costs in hourly geometry and omits them from exact peak eligibility', () => {

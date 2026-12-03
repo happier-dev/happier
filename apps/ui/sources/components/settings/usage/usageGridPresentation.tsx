@@ -22,7 +22,7 @@ const MONDAY_FIRST_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 const weekdayLabel = (weekday: number, width: 'long' | 'short' | 'narrow') => formatUsageCalendarDate(Date.UTC(2024, 0, 7 + weekday), 0, { weekday: width });
 
 /** Usage owns calendar/date shaping; the public renderer receives already positioned facts. */
-export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonly { date: string; eventCount: number }[]; mode: UsageHeatmapMode; nowMs?: number; days?: number; range?: UsageCalendarRange; coverage?: UsageAnalyticsCoverage; accentColor: string; emptyColor: string }>): GridFacts {
+export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonly { date: string; eventCount: number }[]; mode: UsageHeatmapMode; nowMs?: number; days?: number; range?: UsageCalendarRange; coverage?: UsageAnalyticsCoverage; recordedBucketStarts?: ReadonlySet<number>; accentColor: string; emptyColor: string }>): GridFacts {
     const nowMs = input.nowMs ?? Date.now();
     const range = input.range;
     const firstDate = input.calendarDays[0]?.date;
@@ -32,8 +32,15 @@ export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonl
             - resolveUsageBucketBounds('day', startMs, range.timeZoneOffsetMinutes).bucketStartMs) / 86_400_000) + 1) : undefined;
     const days = range ? rangeDays !== undefined && rangeDays <= 30 ? rangeDays : undefined : input.days;
     const known = new Set(input.calendarDays.map(day => day.date));
-    const valueFor = (cell: { isoDate: string; value: number }): number | null => !range || known.has(cell.isoDate) ? cell.value
-        : usageMissingBucketValue(resolveUsageCalendarDateStart(cell.isoDate, range.timeZoneOffsetMinutes), { ...range, granularity: 'day' }, input.coverage);
+    const dayRange = range && { ...range, granularity: 'day' as const };
+    const recordedStarts = input.recordedBucketStarts;
+    // A recorded hour identifies its calendar day. A recorded week cannot identify any one day.
+    const recordedDays = range?.granularity === 'day' ? recordedStarts
+        : range?.granularity === 'hour' && recordedStarts
+            ? new Set(Array.from(recordedStarts, start => resolveUsageBucketBounds('day', start, range.timeZoneOffsetMinutes).bucketStartMs))
+            : undefined;
+    const valueFor = (cell: { isoDate: string; value: number }): number | null => !dayRange || known.has(cell.isoDate) ? cell.value
+        : usageMissingBucketValue(resolveUsageCalendarDateStart(cell.isoDate, dayRange.timeZoneOffsetMinutes), dayRange, input.coverage, recordedDays);
     if (days !== undefined) {
         const strip = buildDayStrip(input.calendarDays, nowMs, days, range);
         const values = strip.map(valueFor).filter((value): value is number => value !== null);
