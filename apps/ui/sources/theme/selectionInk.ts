@@ -24,3 +24,16 @@ export function deriveSelectionFocusInk(textPrimary: string, dark: boolean): Rea
 export function deriveHoverInk(textPrimary: string, dark: boolean): string {
     return Color(textPrimary).alpha(dark ? 0.032 : 0.014).rgb().string();
 }
+
+/** The lightest selection's share of the page's selection fill (coherence lab r3e `.ch.on`, owner-approved 2026-12-03). */
+const CHOICE_SELECTION_SHARE = 0.35;
+
+/**
+ * The lightest selection: the faint fill under a chosen choice row or cell, edge to edge (a flow's
+ * `HappierRadioChoiceList` rows). The page's own selection ink at a third of its strength, so it follows every
+ * theme profile and reads as chosen without competing with the row's content.
+ */
+export function deriveChoiceSelectionInk(selected: string): string {
+    const ink = Color(selected);
+    return ink.alpha(ink.alpha() * CHOICE_SELECTION_SHARE).rgb().string();
+}

@@ -94,7 +94,7 @@ Result of a multi-step flow (a one-step flow shows no dots and lets the title sa
 - Owners: `ModalCardFrame` (`md`, `webPlacement: 'top'`, `scrollHost: 'bounded'`, one `screenKey`
   per step) · `HappierModalHeader` question head · `WizardStepDots` · `HappierField` /
   `HappierFieldRow` · `HappierRadioChoiceList` · `HappierSectionRule` (sheet form, the connector) ·
-  `HappierModalCardFooterActions` · `PropertyList` leaders and price line for purchase facts.
+  `HappierModalCardFooterActions` · `HappierMetadata presentation="leaders"` and price line for purchase facts.
 - Width never changes during the flow; a step keeps its height while search narrows or a row opens;
   a new step may fit its content. On a phone the sheet is a bottom sheet bounded to the viewport,
   body scrolling, footer reachable.

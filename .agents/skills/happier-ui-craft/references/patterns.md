@@ -64,7 +64,7 @@ round; use it before inventing a variant, and extend the owner when a case does 
   the result; a multi-step flow fills every dot and puts one fact line above the title. Then the thing
   itself (an address, a link, a code) and its next action; the sheet never empties into a generic
   "Done".
-- A purchase lists its facts with dotted leaders and its price as a price line (`PropertyList`), and
+- A purchase lists its facts with dotted leaders and its price as a price line (`HappierMetadata`), and
   carries the Privacy Policy and Terms of Sale (Apple's EULA on iOS).
 
 ## Hubs and setup

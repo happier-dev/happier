@@ -57,9 +57,10 @@ every page.
 | A form field | `FieldItem` / `FieldTextInput` on preference pages (one field shape: `components/ui/forms/fieldBox.ts`); lists of values `StringListField`. A flow stacks `HappierField` |
 | A flow sheet | `ModalCardFrame` (`md`, top-placed on web, bounded, one `screenKey` per step) + `HappierModalHeader` question head + `HappierModalCardFooterActions` |
 | Steps of a flow | `WizardStepDots` in the head: centred dots, current a short pill, all filled on the result. `HappierSetupSteps` stays for setup checklists and prerequisites on pages; a deploy run keeps its labelled strip |
-| Two short fields on one line | `HappierFieldRow` (stacks on a narrow sheet) |
+| Two short fields on one line | `HappierFieldRow` (stacks on a narrow sheet); a kind select beside its address takes `proportion="compactStart"` with a `HappierChoiceField` `leading` glyph |
 | A record page's group break, or a sheet's release connector | `HappierSectionRule` (page form: hairline, equal space; sheet form: hairline, bare mark, label) |
-| Facts of a purchase, receipt or plan | `PropertyList` leaders (glyph, key, dotted leader, mono value, sum row); a price is its price line; an upgrade's "What changes" its compare columns. Record pages show plain label over value |
+| Facts of a purchase, receipt or plan | `HappierMetadata presentation="leaders"` (glyph, key, dotted leader, mono value, sum row); a price is its price line; an upgrade's "What changes" its compare columns. Record pages show plain label over value |
+| One titled decision in a flow (a token's protection, a decrypt consent, a billing line) | `HappierDecisionBlock`: title (+ price), one-line lead, a hairline card of leaders and/or one consent switch; `divided` above a sheet's primary |
 | A pressable surface | `HappierPressable` — its focus ring follows `:focus-visible` on web, so a mouse press never leaves a ring and keyboard focus always shows one. A control that is not a `HappierPressable` paints its ring through `isHappierFocusVisible` / `resolveHappierFocusRingVisible` (`@happier-dev/plugin-ui/presentation`), never from React Native Web's raw `focused` |
 
 ## Control decision table

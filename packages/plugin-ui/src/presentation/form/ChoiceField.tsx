@@ -78,6 +78,11 @@ export function HappierChoiceField<Value = string>(
     /** String suggestions share their picker with an editable value; typing never invents an option. */
     customValue?: Readonly<{ value: string; onChange: (value: string) => void; testID?: string }>;
     onOpen?: () => void;
+    /**
+     * A glyph before the reading: the chosen value's own mark (a check's kind, a target's brand), so a compact select
+     * reads at a glance beside the field it qualifies (`HappierFieldRow proportion="compactStart"`). Decoration only.
+     */
+    leading?: ReactNode;
     /** Each new positive value shows the rows now; a host's repair or keyboard hand-off. */
     openRequest?: number;
     /** Bind the field's own visibility and search controls to a host's presentation commands. */
@@ -281,6 +286,7 @@ export function HappierChoiceField<Value = string>(
                 focused: state.focused,
               }),
             }}
+            leading={props.leading}
             trailing={
               <HappierFieldBoxChevron
                 open={open}

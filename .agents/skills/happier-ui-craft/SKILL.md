@@ -81,7 +81,7 @@ page reads busy.
 | Browse and act | find, compare, open, act on records | flat list or table with one row anatomy, inset hairlines, section titles; grid or cards only when the thing is visual | `Collection` (list, table, board, grid) + `DetailsPaneHost` |
 | Monitor | see health and change over time | status first; meters, sparklines, check history bars, counts that speak only when off | `Status`, the shared meters and sparklines, `WidgetFrame` |
 | Read | understand one thing | identity header with its facts line, then titled sections with plain label-over-value facts | `PageHeader` (+ mark, `meta`), sections without sheets parted by `HappierSectionRule`, `DetailsPaneHost` |
-| Create | make, connect or invite something | a flow sheet: the step's question as a centred title, dots for two or more steps, stacked fields with short pairs, choice rows that open their follow-up in place, one primary naming the result | `ModalCardFrame` + `HappierModalHeader` question head, `WizardStepDots`, `HappierField` / `HappierFieldRow`, `HappierRadioChoiceList`, `HappierSectionRule` connector, `PropertyList` leaders for a purchase; the Composer for sessions |
+| Create | make, connect or invite something | a flow sheet: the step's question as a centred title, dots for two or more steps, stacked fields with short pairs, choice rows that open their follow-up in place, one primary naming the result | `ModalCardFrame` + `HappierModalHeader` question head, `WizardStepDots`, `HappierField` / `HappierFieldRow`, `HappierRadioChoiceList`, `HappierSectionRule` connector, `HappierMetadata presentation="leaders"` for a purchase; the Composer for sessions |
 | Navigate | go somewhere | short index, title-only rows or tiles | `Item` with chevron in a short list, tab bars, columns |
 
 A page usually mixes kinds: an entity page reads (header and facts), monitors (health), lets you
@@ -159,7 +159,7 @@ before components"; see `references/anatomy.md`)
 - Footer: a quiet result note, Back, one primary naming the result. Run, failure and result stay in
   the sheet; a result has no standalone mark (one step: the title says it; several: all dots filled
   and one fact line above the title). Confirm dialogs are unchanged.
-- Dotted leaders (`PropertyList` leaders) only for purchase, receipt and plan facts; prices use the
+- Dotted leaders (`HappierMetadata presentation="leaders"`) only for purchase, receipt and plan facts; prices use the
   price line; record pages show plain label over value.
 
 **Controls** (full decision table in `references/components.md`)

@@ -127,6 +127,11 @@ export type HappierUiPalette = Readonly<{
   accentGloss?: HappierRaisedEdge;
   /** The ring or fill that marks the chosen tile. */
   selection: string;
+  /**
+   * The lightest selection: the faint ink filling a chosen choice row or cell edge to edge (a flow's
+   * `HappierRadioChoiceList` rows), a third of the page's selection fill. Absent, the hover fill.
+   */
+  choiceSelected?: string;
   switchTrackOn: string;
   switchTrackOff: string;
   switchThumb: string;

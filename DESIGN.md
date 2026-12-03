@@ -1068,12 +1068,12 @@ below.
   desktop and the system alert on native phones; they take no band, steps or flow head.
 - **Leaders are for purchases.** Dotted leaders (glyph, key, a dotted leader, the value right-aligned
   in mono, a sum row when there is a price) are reserved for purchases, receipts and plan facts
-  (`PropertyList` leaders), such as Add a machine's receipt. Record pages state facts as plain label
+  (`HappierMetadata presentation="leaders"`), such as Add a machine's receipt. Record pages state facts as plain label
   over value.
 - **Prices are a price line.** A price is the plain price line: label left, price right, a quiet
-  sub-line, and a hairline only above the total (`PropertyList` price line); never leaders or the
+  sub-line, and a hairline only above the total (`HappierMetadata presentation="prices"`); never leaders or the
   features look. An upgrade's "What changes" is two aligned columns (Now · Pro | With Pro), leaders
-  running to the columns and changed values marked (`PropertyList` compare).
+  running to the columns and changed values marked (`HappierMetadata presentation="compare"`).
 - **Plans show the final offer.** No "Coming soon" or "Preview", monthly prices only, and only what
   plans include: no "Never in a plan" and no bring-your-own rows. A capability a person can host
   themselves says "self-host" in its plan cell. Core plans stand side by side, parted by hairlines

@@ -25,6 +25,12 @@ import {
   resolveHappierTextStepStyle,
 } from '../layout/pageText.js';
 import { HappierDataHatch } from './Hatch.js';
+import {
+  HappierMetadataCompare,
+  HappierMetadataLeaders,
+  HappierMetadataPrices,
+  type HappierMetadataTotal,
+} from './metadataPresentations.js';
 import { HAPPIER_FRESHNESS_LINE_METRICS } from '../state/InfoState.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
@@ -42,6 +48,14 @@ export type HappierMetadataEntry = Readonly<{
   tone?: HappierTone;
   accessibilityLabel?: string;
   testID?: string;
+  /** `leaders` and `compare`: the fact's glyph before its key. */
+  glyph?: ReactNode;
+  /** `compare`: the value with the change; marked when it differs from `value`. */
+  nextValue?: string;
+  /** `prices`: the price's quiet unit ("/mo"). */
+  unit?: string;
+  /** `prices`: one quiet line under the label. */
+  description?: string;
 }>;
 
 export function HappierHeading(
@@ -241,6 +255,46 @@ export function HappierBadge(
  * facts reads as one block, in a card, a receipt or a row opened in place.
  */
 export function HappierMetadata(
+  props: Readonly<{
+    title?: string;
+    titleContent?: ReactNode;
+    entries: readonly HappierMetadataEntry[];
+    theme: HappierUiTheme;
+    testID?: string;
+    /**
+     * `plain` (default): label then value, the record's facts. `leaders`: glyph · key · dotted leader · mono value,
+     * reserved for purchase, receipt and plan facts, closed by `total` as the sum row. `compare`: the same leaders run
+     * to two value columns (`columns`, Now | With), values that change marked. `prices`: plain price lines, label left
+     * and price right with a quiet sub-line, a hairline only above `total`.
+     */
+    presentation?: 'plain' | 'leaders' | 'compare' | 'prices';
+    /** `leaders` and `prices`: the closing row (a sum, the total due). */
+    total?: HappierMetadataTotal;
+    /** `compare`: the two value columns' headings. */
+    columns?: readonly [string, string];
+  }>,
+) {
+  if (props.presentation === 'leaders') {
+    return <HappierMetadataLeaders entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
+  }
+  if (props.presentation === 'compare' && props.columns) {
+    return <HappierMetadataCompare entries={props.entries} columns={props.columns} theme={props.theme} {...optionalMetadataProps(props)} />;
+  }
+  if (props.presentation === 'prices') {
+    return <HappierMetadataPrices entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
+  }
+  return <HappierPlainMetadata {...props} />;
+}
+
+function optionalMetadataProps(props: Readonly<{ title?: string; testID?: string; total?: HappierMetadataTotal }>) {
+  return {
+    ...(props.title === undefined ? {} : { title: props.title }),
+    ...(props.testID === undefined ? {} : { testID: props.testID }),
+    ...(props.total === undefined ? {} : { total: props.total }),
+  };
+}
+
+function HappierPlainMetadata(
   props: Readonly<{
     title?: string;
     titleContent?: ReactNode;

@@ -12,6 +12,7 @@ import {
 import {
   Platform,
   Pressable,
+  StyleSheet,
   TextInput as ReactNativeTextInput,
   View,
 } from 'react-native';
@@ -32,6 +33,7 @@ import {
 } from '../../environment/interactiveTarget.js';
 import { HappierLabel } from '../content/Foundation.js';
 import { isHappierPageRowNarrow } from '../layout/pageMetrics.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierPageRowFieldLayoutContext, type HappierPageRowFieldLayout } from '../layout/pageRowField.js';
 import {
   HappierItemGroupBehavior,
@@ -389,6 +391,76 @@ export function HappierField(props: HappierFieldProps) {
       </View>
       </HappierFieldScopeContext.Provider>
     </HappierFieldIssueContext.Provider>
+  );
+}
+
+/** A field row's geometry (coherence lab r3e `.pair`, always-on-coherence `.pair.kindrow`). */
+export const HAPPIER_FIELD_ROW_METRICS = Object.freeze({
+  /** Between the two fields sharing a line. */
+  columnGapPx: HAPPIER_SPACE_STEPS.s12,
+  /** Between the two fields once they stack: the gap between a flow's stacked fields. */
+  rowGapPx: HAPPIER_SPACE_STEPS.s16,
+  /** `compactStart`: the first field's width beside a wide one (a kind select with its glyph beside an address). */
+  compactStartWidthPx: 148,
+  /**
+   * Below this row width the pair stacks. It sits under the md flow sheet's 512 px body column, where every
+   * approved pair shares a line (lab r3e), and above a phone's column, where the pair stacks (owner, 2026-12-03).
+   */
+  stackBelowWidthPx: 480,
+});
+
+/**
+ * A compact first field's share of the free room. Sharing a line with the wide field it takes next to none of it, so it
+ * keeps its own width; alone on its line once the row stacks, it is the only claimant and fills the line.
+ */
+const COMPACT_START_GROW = 0.0001;
+
+/** Each field's basis, so two of them and the gap fill exactly the stack breakpoint: narrower, the second wraps. */
+const FIELD_ROW_EVEN_BASIS_PX = (HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx - HAPPIER_FIELD_ROW_METRICS.columnGapPx) / 2;
+const FIELD_ROW_WIDE_END_BASIS_PX =
+  HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx - HAPPIER_FIELD_ROW_METRICS.columnGapPx - HAPPIER_FIELD_ROW_METRICS.compactStartWidthPx;
+
+const FIELD_ROW_STYLES = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    columnGap: HAPPIER_FIELD_ROW_METRICS.columnGapPx,
+    rowGap: HAPPIER_FIELD_ROW_METRICS.rowGapPx,
+    width: '100%',
+    minWidth: 0,
+  },
+  even: { flexBasis: FIELD_ROW_EVEN_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  compactStart: { flexBasis: HAPPIER_FIELD_ROW_METRICS.compactStartWidthPx, flexGrow: COMPACT_START_GROW, flexShrink: 0, minWidth: 0 },
+  wideEnd: { flexBasis: FIELD_ROW_WIDE_END_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+});
+
+export type HappierFieldRowProps = Readonly<{
+  /** Exactly two short, related fields: never three on a line. */
+  children: readonly [ReactNode, ReactNode];
+  /**
+   * `even` (default): two fields of one width. `compactStart`: a compact first field (a kind select with its glyph,
+   * {@link HAPPIER_FIELD_ROW_METRICS}`.compactStartWidthPx`) beside a wide one (the address it qualifies).
+   */
+  proportion?: 'even' | 'compactStart';
+  testID?: string;
+  style?: HappierStyleProp;
+}>;
+
+/**
+ * Two short related fields on one line, on the left edge of the fields around them, in a flow sheet or a create
+ * page. Below `HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx` the second field wraps under the first
+ * and each takes the whole line. The fields wrap by their own bases, so the row is right on its first frame: nothing is
+ * measured and nothing moves when it arrives.
+ */
+export function HappierFieldRow(props: HappierFieldRowProps) {
+  const compact = props.proportion === 'compactStart';
+  const [start, end] = props.children;
+  return (
+    <View testID={props.testID} style={[FIELD_ROW_STYLES.row, props.style]}>
+      <View style={compact ? FIELD_ROW_STYLES.compactStart : FIELD_ROW_STYLES.even}>{start}</View>
+      <View style={compact ? FIELD_ROW_STYLES.wideEnd : FIELD_ROW_STYLES.even}>{end}</View>
+    </View>
   );
 }
 

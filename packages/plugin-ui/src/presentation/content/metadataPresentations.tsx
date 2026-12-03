@@ -1,0 +1,458 @@
+import type { ReactNode } from 'react';
+import {
+  Platform,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+  type ViewStyle,
+} from 'react-native';
+
+import {
+  resolveHappierUiPalette,
+  useOptionalHappierUiPalette,
+  useOptionalHappierUiTypography,
+} from '../../environment/context.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import type { HappierUiTheme } from '../../environment/types.js';
+import { resolveHappierPageTextStyle } from '../layout/pageText.js';
+import { resolveHappierViewportClass } from '../layout/viewportClass.js';
+import { HappierText } from '../text/Text.js';
+
+/** One purchase, receipt or plan fact (`leaders`, `compare`) or one priced line (`prices`). */
+export type HappierMetadataFact = Readonly<{
+  label: string;
+  value: string;
+  /** Leaders and compare: the fact's glyph before its key. */
+  glyph?: ReactNode;
+  /** Compare: the value with the change; marked when it differs from `value`. */
+  nextValue?: string;
+  /** Prices: the price's quiet unit ("/mo"). */
+  unit?: string;
+  /** Prices: one quiet line under the label ("Replaces Plus from today."). */
+  description?: string;
+  testID?: string;
+}>;
+
+/** The row that closes a list: a receipt's sum, a purchase's total due. */
+export type HappierMetadataTotal = Readonly<{
+  label: string;
+  value: string;
+  unit?: string;
+  description?: string;
+  testID?: string;
+}>;
+
+/**
+ * The leader row geometry (coherence lab r3e `.pf3`, from hosted-home J1): the meta step on the mono face, a 13 px glyph,
+ * a 25 px pitch, and the sum row a breath apart. Compare widens it with two right-aligned value columns.
+ */
+export const HAPPIER_METADATA_LEADER_METRICS = Object.freeze({
+  rowHeightPx: 25,
+  sumRowHeightPx: 28,
+  sumGapPx: HAPPIER_SPACE_STEPS.s4,
+  gapPx: HAPPIER_SPACE_STEPS.s6,
+  glyphPx: 13,
+  leaderMinWidthPx: 10,
+  /** One dot every this many pixels, at the leader ink's strength. */
+  leaderDotPitchPx: 4,
+  leaderOpacity: 0.28,
+  compareColumnsPx: Object.freeze({
+    wide: Object.freeze([96, 112] as const),
+    // A phone's columns still hold "self-host" and "unlimited" whole on the mono meta face.
+    phone: Object.freeze([72, 80] as const),
+  }),
+  compareHeaderGapPx: HAPPIER_SPACE_STEPS.s6,
+  /** An unchanged compare row steps back so the changes lead. */
+  unchangedOpacity: 0.7,
+});
+
+/** A price line's room (always-on v4 lab `.pl2`). */
+export const HAPPIER_METADATA_PRICE_METRICS = Object.freeze({
+  totalPaddingTopPx: HAPPIER_SPACE_STEPS.s12,
+  lineGapPx: HAPPIER_SPACE_STEPS.s12,
+  descriptionGapPx: HAPPIER_SPACE_STEPS.s2,
+});
+
+
+/** The dotted leader: drawing only, never read. */
+function Leader(props: Readonly<{ color: string; testID?: string | undefined }>) {
+  const dots: ViewStyle =
+    Platform.OS === 'web'
+      ? ({
+          height: 1,
+          backgroundImage: `linear-gradient(to right, ${props.color} 1px, transparent 1px)`,
+          backgroundSize: `${HAPPIER_METADATA_LEADER_METRICS.leaderDotPitchPx}px 1px`,
+          backgroundRepeat: 'repeat-x',
+        } as unknown as ViewStyle)
+      : {
+          height: 0,
+          borderBottomWidth: 1,
+          borderStyle: 'dotted',
+          borderColor: props.color,
+        };
+  return (
+    <View
+      testID={props.testID}
+      aria-hidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.leader, dots]}
+    />
+  );
+}
+
+function useFactText(theme: HappierUiTheme) {
+  const typography = useOptionalHappierUiTypography();
+  const meta = resolveHappierPageTextStyle('meta', typography);
+  const fontFamily =
+    typography?.mono?.fontFamily ?? theme.typography.code.fontFamily;
+  return { ...meta, ...(fontFamily ? { fontFamily } : {}) };
+}
+
+function Glyph(props: Readonly<{ glyph?: ReactNode }>) {
+  return (
+    <View
+      style={styles.glyph}
+      aria-hidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {props.glyph ?? null}
+    </View>
+  );
+}
+
+/** Glyph · key · dotted leader · value, and the sum row. Only purchases, receipts and plan facts read this way. */
+export function HappierMetadataLeaders(
+  props: Readonly<{
+    entries: readonly HappierMetadataFact[];
+    total?: HappierMetadataTotal;
+    theme: HappierUiTheme;
+    title?: string;
+    testID?: string;
+  }>,
+) {
+  const text = useFactText(props.theme);
+  const { colors } = props.theme;
+  return (
+    <View role="group" accessibilityLabel={props.title} testID={props.testID}>
+      {props.entries.map((entry, index) => (
+        <View
+          key={`${entry.label}\u0000${index}`}
+          testID={entry.testID}
+          style={styles.leaderRow}
+        >
+          <Glyph glyph={entry.glyph} />
+          <HappierText
+            numberOfLines={1}
+            style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
+          >
+            {entry.label}
+          </HappierText>
+          <Leader color={colors.text} testID={entry.testID === undefined ? undefined : `${entry.testID}:leader`} />
+          <HappierText
+            selectable
+            numberOfLines={1}
+            tabularNumbers
+            style={{ ...text, color: colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
+          >
+            {entry.value}
+          </HappierText>
+        </View>
+      ))}
+      {props.total ? (
+        <View
+          testID={props.total.testID}
+          style={[styles.leaderRow, styles.sumRow]}
+        >
+          <Glyph />
+          <HappierText
+            numberOfLines={1}
+            style={{ ...text, color: colors.secondaryText, flexShrink: 0 }}
+          >
+            {props.total.label}
+          </HappierText>
+          <Leader color={colors.text} testID={props.total.testID === undefined ? undefined : `${props.total.testID}:leader`} />
+          <HappierText
+            selectable
+            numberOfLines={1}
+            tabularNumbers
+            style={{
+              ...text,
+              color: colors.text,
+              fontWeight: '500',
+              textAlign: 'right',
+            }}
+          >
+            {props.total.value}
+          </HappierText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Two aligned columns, before and with a change (Now · Plus | With Pro): leaders run to the columns, changes are marked. */
+export function HappierMetadataCompare(
+  props: Readonly<{
+    entries: readonly HappierMetadataFact[];
+    columns: readonly [string, string];
+    theme: HappierUiTheme;
+    title?: string;
+    testID?: string;
+  }>,
+) {
+  const text = useFactText(props.theme);
+  const typography = useOptionalHappierUiTypography();
+  const headerText = resolveHappierPageTextStyle('meta', typography);
+  const palette =
+    useOptionalHappierUiPalette(props.theme) ??
+    resolveHappierUiPalette(props.theme);
+  const window = useWindowDimensions();
+  const [nowWidth, withWidth] =
+    resolveHappierViewportClass(window) === 'compact'
+      ? HAPPIER_METADATA_LEADER_METRICS.compareColumnsPx.phone
+      : HAPPIER_METADATA_LEADER_METRICS.compareColumnsPx.wide;
+  const { colors } = props.theme;
+  const [nowLabel, withLabel] = props.columns;
+  const changedFill = palette.pageTabSelected ?? palette.navigationSelected;
+  return (
+    <View role="group" accessibilityLabel={props.title} testID={props.testID}>
+      <View
+        style={[styles.compareHeader]}
+        aria-hidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        <View style={styles.flexFill} />
+        <HappierText
+          numberOfLines={1}
+          style={{
+            ...headerText,
+            color: colors.mutedText,
+            width: nowWidth,
+            textAlign: 'right',
+          }}
+        >
+          {nowLabel}
+        </HappierText>
+        <HappierText
+          numberOfLines={1}
+          style={{
+            ...headerText,
+            color: colors.mutedText,
+            width: withWidth,
+            textAlign: 'right',
+          }}
+        >
+          {withLabel}
+        </HappierText>
+      </View>
+      {props.entries.map((entry, index) => {
+        const next = entry.nextValue ?? entry.value;
+        const changed = next !== entry.value;
+        return (
+          <View
+            key={`${entry.label}\u0000${index}`}
+            testID={entry.testID}
+            accessible
+            accessibilityLabel={`${entry.label}: ${nowLabel} ${entry.value}, ${withLabel} ${next}`}
+            style={[
+              styles.leaderRow,
+              changed
+                ? null
+                : { opacity: HAPPIER_METADATA_LEADER_METRICS.unchangedOpacity },
+            ]}
+          >
+            <Glyph glyph={entry.glyph} />
+            <HappierText
+              numberOfLines={1}
+              style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
+            >
+              {entry.label}
+            </HappierText>
+            <Leader color={colors.text} testID={entry.testID === undefined ? undefined : `${entry.testID}:leader`} />
+            <HappierText
+              numberOfLines={1}
+              tabularNumbers
+              style={{
+                ...text,
+                color: colors.mutedText,
+                width: nowWidth,
+                textAlign: 'right',
+              }}
+            >
+              {entry.value}
+            </HappierText>
+            <View style={{ width: withWidth, alignItems: 'flex-end' }}>
+              {changed ? (
+                <View
+                  testID={entry.testID === undefined ? undefined : `${entry.testID}:changed`}
+                  style={[
+                    styles.changedMark,
+                    {
+                      backgroundColor: changedFill,
+                      borderRadius: props.theme.radii.small,
+                    },
+                  ]}
+                >
+                  <HappierText
+                    numberOfLines={1}
+                    tabularNumbers
+                    style={{ ...text, color: colors.text, fontWeight: '500' }}
+                  >
+                    {next}
+                  </HappierText>
+                </View>
+              ) : (
+                <HappierText
+                  numberOfLines={1}
+                  tabularNumbers
+                  style={{ ...text, color: colors.secondaryText }}
+                >
+                  {next}
+                </HappierText>
+              )}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Plain price lines: label left, price right, a quiet sub-line, and a hairline only above the total. Never leaders. */
+export function HappierMetadataPrices(
+  props: Readonly<{
+    entries: readonly HappierMetadataFact[];
+    total?: HappierMetadataTotal;
+    theme: HappierUiTheme;
+    title?: string;
+    testID?: string;
+  }>,
+) {
+  const typography = useOptionalHappierUiTypography();
+  const labelText = resolveHappierPageTextStyle('rowTitle', typography);
+  const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
+  const palette =
+    useOptionalHappierUiPalette(props.theme) ??
+    resolveHappierUiPalette(props.theme);
+  const { colors } = props.theme;
+  const line = (
+    entry: HappierMetadataFact | HappierMetadataTotal,
+    key: string,
+    total: boolean,
+  ) => (
+    <View
+      key={key}
+      testID={entry.testID}
+      style={
+        total
+          ? [styles.priceTotal, { borderTopColor: palette.rowDivider }]
+          : null
+      }
+    >
+      <View style={styles.priceRow}>
+        <HappierText
+          style={{
+            ...labelText,
+            fontWeight: bodyText.fontWeight,
+            color: colors.text,
+            flexShrink: 1,
+          }}
+        >
+          {entry.label}
+        </HappierText>
+        <HappierText
+          selectable
+          tabularNumbers
+          style={{ ...labelText, color: colors.text, flexShrink: 0 }}
+        >
+          {entry.value}
+          {entry.unit ? (
+            <HappierText
+              style={{
+                ...labelText,
+                fontWeight: bodyText.fontWeight,
+                color: colors.mutedText,
+              }}
+            >
+              {entry.unit}
+            </HappierText>
+          ) : null}
+        </HappierText>
+      </View>
+      {entry.description ? (
+        <HappierText
+          style={{
+            ...bodyText,
+            color: colors.secondaryText,
+            marginTop: HAPPIER_METADATA_PRICE_METRICS.descriptionGapPx,
+          }}
+        >
+          {entry.description}
+        </HappierText>
+      ) : null}
+    </View>
+  );
+  return (
+    <View
+      role="group"
+      accessibilityLabel={props.title}
+      testID={props.testID}
+      style={styles.prices}
+    >
+      {props.entries.map((entry, index) =>
+        line(entry, `${entry.label}\u0000${index}`, false),
+      )}
+      {props.total ? line(props.total, '\u0000total', true) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  leaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: HAPPIER_METADATA_LEADER_METRICS.gapPx,
+    height: HAPPIER_METADATA_LEADER_METRICS.rowHeightPx,
+  },
+  sumRow: {
+    height: HAPPIER_METADATA_LEADER_METRICS.sumRowHeightPx,
+    marginTop: HAPPIER_METADATA_LEADER_METRICS.sumGapPx,
+  },
+  glyph: {
+    width: HAPPIER_METADATA_LEADER_METRICS.glyphPx,
+    height: HAPPIER_METADATA_LEADER_METRICS.glyphPx,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  leader: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: HAPPIER_METADATA_LEADER_METRICS.leaderMinWidthPx,
+    alignSelf: 'center',
+    marginTop: HAPPIER_SPACE_STEPS.s4,
+    opacity: HAPPIER_METADATA_LEADER_METRICS.leaderOpacity,
+  },
+  compareHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: HAPPIER_METADATA_LEADER_METRICS.gapPx,
+    paddingBottom: HAPPIER_METADATA_LEADER_METRICS.compareHeaderGapPx,
+  },
+  flexFill: { flex: 1 },
+  changedMark: {
+    paddingHorizontal: HAPPIER_SPACE_STEPS.s4,
+    marginRight: -HAPPIER_SPACE_STEPS.s4,
+  },
+  prices: { gap: HAPPIER_METADATA_PRICE_METRICS.lineGapPx },
+  priceRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: HAPPIER_SPACE_STEPS.s12,
+  },
+  priceTotal: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: HAPPIER_METADATA_PRICE_METRICS.totalPaddingTopPx,
+  },
+});

@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
+import { HappierUiPaletteProvider, resolveHappierUiPalette } from '../../environment/context.js';
 import { HappierRadioChoiceList } from './RadioChoiceList.js';
 
 const OPTIONS = [
@@ -132,5 +133,63 @@ describe('radio choice list', () => {
     act(() => { option('archive').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
     expect(onChange).toHaveBeenLastCalledWith('keep');
     expect(document.activeElement).toBe(option('keep'));
+  });
+
+  describe('choice rows', () => {
+    const theme = createSurfaceContext().theme;
+    const CHOSEN_FILL = 'rgba(1, 2, 3, 0.02)';
+    const TARGETS = [
+      { id: 'vercel', title: 'Vercel', description: 'fathom · Hobby plan', trailing: '$0' },
+      { id: 'pages', title: 'Cloudflare Pages', description: 'Static sites only', disabled: true },
+      {
+        id: 'machine', title: 'A machine', description: 'One of your own servers', tag: 'Last used',
+        trailing: '$5', trailingUnit: '/mo', leading: <span data-testid="machine-mark" />,
+        detail: <span data-testid="machine-field">vps-ams</span>,
+      },
+    ] as const;
+    const mount = (value: 'vercel' | 'pages' | 'machine') => mountThroughReactNativeWeb(
+      <HappierUiPaletteProvider palette={{ ...resolveHappierUiPalette(theme), choiceSelected: CHOSEN_FILL }}>
+        <HappierRadioChoiceList
+          presentation="rows"
+          accessibilityLabel="Where it runs"
+          options={TARGETS}
+          value={value}
+          onChange={() => undefined}
+          theme={theme}
+          testIDPrefix="target"
+        />
+      </HappierUiPaletteProvider>,
+    );
+
+    it('fills the chosen row edge to edge with the lightest selection and leaves the others bare', () => {
+      const view = mount('machine');
+      onTestFinished(() => view.unmount());
+      const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="target:${id}:row"]`)!;
+      expect(getComputedStyle(row('machine')).backgroundColor).toBe(CHOSEN_FILL);
+      expect(getComputedStyle(row('vercel')).backgroundColor).not.toBe(CHOSEN_FILL);
+      // The tint is the row's own fill, so the content keeps its padding inside it.
+      expect(Number.parseFloat(getComputedStyle(row('machine')).paddingLeft)).toBe(0);
+    });
+
+    it('opens the chosen row\'s follow-up fields inside that row, under its text', () => {
+      const view = mount('machine');
+      onTestFinished(() => view.unmount());
+      const row = view.container.querySelector<HTMLElement>('[data-testid="target:machine:row"]')!;
+      expect(row.querySelector('[data-testid="machine-field"]')).not.toBeNull();
+      // The follow-up is not part of the choice: pressing a field never re-chooses the row.
+      expect(view.container.querySelector('[data-testid="target:machine"] [data-testid="machine-field"]')).toBeNull();
+    });
+
+    it('draws a row\'s mark, its tag after the title and its price at the end, the title staying its name', () => {
+      const view = mount('vercel');
+      onTestFinished(() => view.unmount());
+      const machine = view.container.querySelector<HTMLElement>('[data-testid="target:machine"]')!;
+      expect(machine.querySelector('[data-testid="machine-mark"]')).not.toBeNull();
+      expect(machine.textContent).toContain('Last used');
+      expect(machine.textContent).toContain('$5/mo');
+      expect(machine.getAttribute('aria-label')).toBe('A machine');
+      expect(machine.getAttribute('aria-checked')).toBe('false');
+      expect(view.container.querySelector('[data-testid="target:pages"]')?.getAttribute('aria-disabled')).toBe('true');
+    });
   });
 });

@@ -17,6 +17,7 @@ import { resolveThemeCardEdge, resolveThemeControlEdge, resolveThemeGloss, resol
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { resolveAttentionStateColors } from '@/components/ui/status/StatusPill';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
 import type { Theme } from '@/theme';
 import type { ThemeColorTokenId } from '@/theme/tokens/themeColorTokenDefinitions';
 import { getThemeStylesheetCss, subscribeThemeStylesheet } from '@/theme/css/themeStylesheet';
@@ -325,6 +326,8 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         controlEdge: resolveThemeControlEdge(theme, 'strong') ?? undefined,
         accentGloss: resolveThemeGloss(theme) ?? undefined,
         selection: colors.button.primary.background,
+        // A chosen choice row's fill: the lightest selection (`selectionInk.ts`).
+        choiceSelected: deriveChoiceSelectionInk(colors.surface.selected),
         segmentTrack: colors.segmentedControl.trackBackground,
         segmentThumb: colors.segmentedControl.activeBackground,
         segmentThumbLift: shadowLevelStyle(colors.shadowLevels[1]),

@@ -180,7 +180,7 @@ Sources: `DESIGN.md` (Product copy and voice); `happier-ui-craft/references/copy
   (`HappierSectionRule`) is the only line.
 - Footer: a quiet result note, Back, one primary naming the result. Run, failure and result stay in
   the sheet; a result has no standalone mark. Confirm dialogs are unchanged.
-- Dotted leaders (`PropertyList` leaders) are for purchase, receipt and plan facts only; prices use
+- Dotted leaders (`HappierMetadata presentation="leaders"`) are for purchase, receipt and plan facts only; prices use
   the price line; record pages are titled sections with plain label-over-value facts.
 
 Sources: `DESIGN.md` (Flow surfaces; Configuration surfaces → record pages);

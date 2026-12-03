@@ -153,6 +153,12 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    */
   sectionHeadingGapAbovePx: 16,
   sectionHeadingGapBelowPx: 4,
+  /**
+   * Above and below the plain hairline that parts a record or create page's self-naming groups
+   * (`HappierSectionRule`): the same room on both sides, `phone` on a compact viewport (coherence lab
+   * r3d `.sep3d`, owner-approved 2026-12-03).
+   */
+  sectionRuleGapPx: Object.freeze({ wide: 32, phone: 24 }),
   /** Sheets are cards: the `xl` step of the one radius base. */
   sheetRadiusPx: HAPPIER_RADIUS_V1.xl,
   rowPaddingHorizontalPx: 16,

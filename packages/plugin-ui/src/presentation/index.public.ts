@@ -448,6 +448,11 @@ export {
   type HappierPageBackPlacement,
   type HappierCollectionRailWidth,
 } from './layout/pageMetrics.js';
+export {
+  HAPPIER_SECTION_RULE_METRICS,
+  HappierSectionRule,
+  type HappierSectionRuleProps,
+} from './layout/SectionRule.js';
 export { HAPPIER_SHELL_RAIL_GLYPH_PX, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierShellTitleRowContext, HappierTitleRowControlContext, type HappierTitleRowControl, resolveHappierTitleRowInsetPx } from './layout/shellTitleRow.js';
 export {
   HAPPIER_VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX,
@@ -1251,6 +1256,11 @@ export {
   type HappierBannerPoint,
   type HappierMetadataEntry,
 } from './content/Foundation.js';
+export {
+  HAPPIER_METADATA_LEADER_METRICS,
+  HAPPIER_METADATA_PRICE_METRICS,
+  type HappierMetadataTotal,
+} from './content/metadataPresentations.js';
 export { HappierStep, HappierStepMarkerView } from './content/Step.js';
 export {
   HappierMarkdown,
@@ -1282,7 +1292,9 @@ export {
   type HappierImageSize,
 } from './content/Image.js';
 export {
+  HAPPIER_FIELD_ROW_METRICS,
   HappierField,
+  HappierFieldRow,
   HappierForm,
   HappierFormActions,
   happierFormMarksOptionalFields,
@@ -1294,6 +1306,7 @@ export {
   resolveHappierFormPending,
   useHappierFormSubmission,
   type HappierFieldProps,
+  type HappierFieldRowProps,
   type HappierFormActionsProps,
   type HappierFormPendingInput,
   type HappierFormProps,
@@ -1439,10 +1452,19 @@ export {
   HappierRadioMark,
 } from './form/RadioMark.js';
 export {
+  HAPPIER_CHOICE_ROW_METRICS,
   HAPPIER_RADIO_CHOICE_LIST_METRICS,
   HappierRadioChoiceList,
+  type HappierRadioChoiceListProps,
   type HappierRadioChoiceOption,
 } from './form/RadioChoiceList.js';
+export { HappierChoiceField } from './form/ChoiceField.js';
+export {
+  HAPPIER_DECISION_BLOCK_METRICS,
+  HappierDecisionBlock,
+  type HappierDecisionBlockConsent,
+  type HappierDecisionBlockProps,
+} from './form/DecisionBlock.js';
 // The Work primitives (INT I3 status language, the Work pane anatomy, the Work row and the work
 // map): Happier core's Work tab, Inbox, Boards and workflow maps render through these, so a plugin's
 // Work-style surface draws with exactly the same owners.
