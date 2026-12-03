@@ -182,7 +182,7 @@ describe('backend exception capture through the authenticated collector receiver
       await f.post('traces', body);
       const [group] = await f.runtime.store.exceptionGroups({ worktree: f.partition, limit: 10 });
       f.sqlite.statements.length = 0;
-      const rows = await f.runtime.store.exceptionOccurrences({ worktree: f.partition, fingerprint: group!.fingerprint, limit: 10 });
+      const { items: rows } = await f.runtime.store.exceptionOccurrences({ worktree: f.partition, fingerprint: group!.fingerprint, limit: 10 });
       expect(rows).toHaveLength(2);
       expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ httpStatusCode: 500, durationMs: 412 })]));
       expect(rows.every(row => 'httpStatusCode' in row && row.httpStatusCode === 500 && 'durationMs' in row && row.durationMs === 412)).toBe(true);
@@ -193,7 +193,7 @@ describe('backend exception capture through the authenticated collector receiver
       expect(JSON.stringify(details)).toContain('before();');
       expect(JSON.stringify(details)).not.toContain('hunter2');
       expect(details.filter(detail => JSON.stringify(detail).includes('sourceContext'))).toHaveLength(1);
-      expect(await f.runtime.store.exceptionOccurrences({ worktree: 'other', fingerprint: group!.fingerprint, limit: 10 })).toEqual([]);
+      expect(await f.runtime.store.exceptionOccurrences({ worktree: 'other', fingerprint: group!.fingerprint, limit: 10 })).toEqual({ items: [] });
     } finally { await f.close(); }
   });
 
@@ -265,7 +265,7 @@ describe('backend exception capture through the authenticated collector receiver
         }),
       ]);
 
-      const occurrences = await f.runtime.store.exceptionOccurrences({
+      const { items: occurrences } = await f.runtime.store.exceptionOccurrences({
         worktree: f.partition,
         fingerprint: userGroup.fingerprint,
         limit: 10,

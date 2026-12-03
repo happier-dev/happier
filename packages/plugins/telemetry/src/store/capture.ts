@@ -621,15 +621,21 @@ FROM groups JOIN latest ON latest.fingerprint = groups.fingerprint AND latest.po
    }
    return { buckets, requestsAffected: Number(affected?.requests ?? 0) };
   },
-  async exceptionOccurrences(input: CaptureExceptionOccurrencesInput): Promise<readonly CaptureExceptionOccurrence[]> {
+  async exceptionOccurrences(input: CaptureExceptionOccurrencesInput): Promise<{
+   items: readonly CaptureExceptionOccurrence[];
+   nextCursor?: CaptureExceptionOccurrencesInput['before'];
+  }> {
    const predicates = ['worktree = ?', 'fingerprint = ?'];
    const params: DaemonDatabaseValue[] = [input.worktree, input.fingerprint];
    if (input.before) { predicates.push('(at < ? OR (at = ? AND id < ?))'); params.push(input.before.at, input.before.at, input.before.id); }
-   // Page first, then attribute only those traces through the one nearest-server SQL owner.
+   const pageLimit = `?${params.length + 2}`;
+   // Look ahead inside the same read. Only displayed traces enter request attribution.
    // No detail bodies or per-occurrence RPC/query; retained/missing requests stay nullable.
    const { rows } = await queryPage(`WITH RECURSIVE
 capturePartition AS (SELECT ? AS worktree),
-selected AS MATERIALIZED (SELECT ${exceptionFields.join(',')} FROM captureExceptions WHERE ${predicates.join(' AND ')} ORDER BY at DESC,id DESC LIMIT ?),
+candidates AS MATERIALIZED (SELECT ${exceptionFields.join(',')} FROM captureExceptions WHERE ${predicates.join(' AND ')}
+ ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)),
+selected AS MATERIALIZED (SELECT * FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}),
 captureEvidence AS MATERIALIZED (SELECT id,at,traceId,spanId,parentSpanId,spanKind,httpStatusCode,durationMs FROM captureSummaries
  WHERE worktree = (SELECT worktree FROM capturePartition) AND traceId IN (SELECT traceId FROM selected)),
 ${REQUEST_SPANS_SQL_CTES}
@@ -639,13 +645,18 @@ requestFacts AS (SELECT ancestry.executionId,evidence.httpStatusCode,evidence.du
  JOIN requestSpanVersions version ON version.traceId = ancestry.traceId AND version.spanId = ancestry.spanId AND version.version = 1
  JOIN captureEvidence evidence ON evidence.traceId = version.traceId AND evidence.spanId = version.spanId AND evidence.id = version.id
  WHERE ancestry.spanKind = 2)
-SELECT selected.*,request.httpStatusCode,request.durationMs FROM selected LEFT JOIN requestFacts request ON request.executionId = selected.id
+SELECT selected.*,request.httpStatusCode,request.durationMs,
+ EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
+FROM selected LEFT JOIN requestFacts request ON request.executionId = selected.id
 ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.min(input.limit, limits.maximumResultRows));
    // SQLite scalar decoding is the genuine boundary; escaped is stored as 0/1/NULL.
-   return rows.map(row => {
-    const { escaped, ...rest } = row as unknown as Omit<CaptureExceptionOccurrence, 'escaped'> & { escaped: number | null };
+   const items = rows.map(row => {
+    const { escaped, hasOlder: _hasOlder, ...rest } = row as unknown as Omit<CaptureExceptionOccurrence, 'escaped'>
+     & { escaped: number | null; hasOlder: number };
     return { ...rest, ...(escaped === null ? {} : { escaped: escaped === 1 }) } as CaptureExceptionOccurrence;
    });
+   const last = items.at(-1);
+   return { items, ...(last && rows[0]?.hasOlder === 1 ? { nextCursor: { at: last.at, id: last.id } } : {}) };
   },
   async requestSpans(worktree: string, traceId: string, limit: number): Promise<RequestSpanEvidence[]> {
    const spans: RequestSpanEvidence[] = [];

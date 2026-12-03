@@ -10,6 +10,7 @@ import { localCaptureBackground } from '../background.js';
 import { captureMigrations } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { startCollectorIssueProjection } from './collectorIssues.js';
+import { exceptionOccurrencesReadResultSchema } from './contracts.js';
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './issueRecord.js';
 import type { ExceptionIssueTransition } from './issueWriter.js';
 
@@ -188,6 +189,20 @@ describe('native exception Actions on the collector', () => {
       expect(await read({ occurrenceId: 'not-retained' })).toMatchObject({ sourceContext: null, stacktrace: null });
       expect.soft(await read({ occurrenceId: 'exception:b', fingerprint: 'another-group' }))
         .toMatchObject({ status: 'ok', items: [], sourceContext: null, stacktrace: null });
+      const beforePaging = { statements: fixture.statements.length, admissions };
+      const retainedIds: string[] = [];
+      let before: { at: number; id: string } | undefined;
+      do {
+        const result = exceptionOccurrencesReadResultSchema.parse(
+          await read({ page: { limit: 1, ...(before === undefined ? {} : { before }) } }),
+        );
+        if (result.status !== 'ok') throw new Error('Expected available retained occurrences');
+        retainedIds.push(...result.items.map(item => item.id));
+        before = result.nextCursor;
+      } while (before !== undefined);
+      expect(retainedIds).toEqual(['exception:b', 'exception:a']);
+      expect.soft(fixture.statements.length - beforePaging.statements).toBe(2);
+      expect.soft(admissions - beforePaging.admissions).toBe(2);
       const readCaptureDetail = () => host.invokeAction(local(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), {
         source: { kind: 'environment', serverId: 'home', environmentId: 'env' }, id: 'exception:b',
       });
@@ -284,7 +299,7 @@ describe('native exception Actions on the collector', () => {
         code: 'deployment_access_denied',
       });
       expect(published).toHaveLength(2);
-      expect(admissions).toBe(15);
+      expect(admissions).toBe(17);
 
       refuse = false;
       // Retention removes group rows and detail bodies in separate chunks.

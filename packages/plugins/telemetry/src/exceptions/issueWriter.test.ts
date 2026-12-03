@@ -300,7 +300,7 @@ describe('native exception issue writer on the collector', () => {
       await f.post(failure('00000000000000d2', 'build-1', clock));
       await f.post(failure('00000000000000d3', 'build-1', clock - 100));
       const [issue] = await f.rows();
-      const occurrences = await f.runtime.store.exceptionOccurrences({
+      const { items: occurrences } = await f.runtime.store.exceptionOccurrences({
         worktree: environment.partition, fingerprint: issue!.value.fingerprint, limit: 10,
       });
       expect(occurrences).toHaveLength(3);

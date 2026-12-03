@@ -112,13 +112,12 @@ export const exceptionActions = {
           throw new PluginError({ code: 'invalid_parameters', message: 'The trend window must end after it starts.' });
         }
         const selection = { worktree: selected.partition, fingerprint: input.fingerprint };
-        const [items, trend, detail] = await Promise.all([
-          input.detailOnly ? [] : runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),
+        const [page, trend, detail] = await Promise.all([
+          input.detailOnly ? undefined : runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),
           window ? runtime.store.exceptionTrend({ ...selection, ...window }) : undefined,
           input.occurrenceId === undefined ? undefined
             : runtime.store.detail(selected.partition, input.occurrenceId, { fingerprint: input.fingerprint }),
         ]);
-        const last = items.at(-1);
         let stacktrace: string | null | undefined;
         let sourceContext: string | null | undefined;
         if (input.occurrenceId !== undefined) {
@@ -139,10 +138,8 @@ export const exceptionActions = {
         return {
           status: 'ok' as const,
           // Partition and group key are collector-internal; the caller already named the group.
-          items: items.map(({ worktree: _worktree, fingerprint: _fingerprint, ...item }) => item),
-          ...(last && items.length === input.page.limit
-            ? { nextCursor: { at: last.at, id: last.id } }
-            : {}),
+          items: page?.items.map(({ worktree: _worktree, fingerprint: _fingerprint, ...item }) => item) ?? [],
+          ...(page?.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
           ...(stacktrace === undefined ? {} : { stacktrace }),
           ...(sourceContext === undefined ? {} : { sourceContext }),
           ...(trend ? { trend: [...trend.buckets], requestsAffected: trend.requestsAffected } : {}),
