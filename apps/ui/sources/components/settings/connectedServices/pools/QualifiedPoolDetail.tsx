@@ -45,7 +45,7 @@ import {
  * `useQualifiedConnectedAccountGroups`.
  */
 export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
-    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenGatewayDraft' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel'>,
+    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenGatewayDraft' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel'>,
 ) {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -73,6 +73,11 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
     }), [group.ref.groupId, group.ref.service]);
     const agentDefaults = useAgentDefaultChoices(target);
     const { agentEntries, appShellProjection } = useConnectedServicesAgents({ agents: 'cached' });
+    // Agents whose live Sessions take this pool's early switch only once the current turn ends.
+    const turnEndSwitchAgents = React.useMemo(() => agentEntries.filter((agent) => agent.connectedAccounts.some((purpose) =>
+        purpose.accountSwitchTiming === 'turn_end'
+        && buildQualifiedPluginContributionKey(purpose.service) === buildQualifiedPluginContributionKey(group.ref.service),
+    )).map((agent) => agent.title), [agentEntries, group.ref.service]);
     const poolSettings = React.useMemo(() => agentEntries.flatMap((agent) =>
         resolveAgentUiBehavior(agent.agentId, appShellProjection.machineId, scope).connectedServices?.poolSettings ?? [],
     ), [agentEntries, appShellProjection.machineId, scope]);
@@ -133,6 +138,7 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
         <QualifiedPoolDetailView
             {...props}
             poolSettings={poolSettings}
+            turnEndSwitchAgents={turnEndSwitchAgents}
             settled={settled ? <PoolConnectedAccountSettled account={settled.account} completion={settled} onDismiss={() => setSettled(null)} /> : null}
             memberQuotaByAccountId={memberQuotaByAccountId}
             presentIdentity={present}

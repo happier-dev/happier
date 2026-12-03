@@ -52,6 +52,7 @@ function projectActionFailure(failure: ActionExecuteFailure): Extract<SessionSpa
 export type MachineSessionServerStartRpcRegistrationOptions = Readonly<{
     machineId: string;
     readMachineMetadataSnapshot?: SessionSpawnDirectTargetTransport['readMachineMetadataSnapshot'];
+    multiProviderPoolLaunch?: import('./sessionServerStartLifecycleAdapter').MachineSessionDirectTargetTransportOptions['multiProviderPoolLaunch'];
     token: string;
     readCredentials: () => Promise<StoredCredentials | null>;
     resolveAccountId: (signal?: AbortSignal) => Promise<string | null>;
@@ -79,6 +80,7 @@ export function registerMachineSessionServerStartRpcHandler(
 ): SessionSpawnDirectTargetTransport {
     const directTargetTransport = createMachineSessionDirectTargetTransport({
         machineId: options.machineId,
+        ...(options.multiProviderPoolLaunch ? { multiProviderPoolLaunch: options.multiProviderPoolLaunch } : {}),
         ...(options.readMachineMetadataSnapshot ? { readMachineMetadataSnapshot: options.readMachineMetadataSnapshot } : {}),
         spawnLifecycleHandler: options.spawnLifecycleHandler,
         ...(options.resolveSpawnSessionByNonce

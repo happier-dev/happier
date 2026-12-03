@@ -5,7 +5,7 @@ import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sess
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
 import {
   isCodingPromptResponseOptionsEnabled,
-  resolveCodingPromptSessionTitleUpdatesModeV1,
+  readCustomSessionTitleInstructionsV1,
   resolveCodingPromptBehaviorV1,
 } from './codingPromptBehaviorV1.js';
 
@@ -76,8 +76,10 @@ const HAPPIER_SESSION_COMPACTION_NUDGE_V1 = 'In long sessions, when you finish a
 
 /** The title policy shared by the base prompt, dynamic suffix and transport appendix. */
 export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuidanceV1Options = {}): string {
-  const mode = resolveCodingPromptSessionTitleUpdatesModeV1(args.settings);
+  const behavior = resolveCodingPromptBehaviorV1(args.settings);
+  const mode = behavior.sessionTitleUpdates;
   if (!isSessionHappierToolsEnabled(args.sessionMetadata) || args.sessionTitleToolAvailable === false || mode === 'disabled') return '';
+  if (readCustomSessionTitleInstructionsV1(behavior, args.createdAsBot)) return '';
   const titled = args.sessionTitled ?? hasSessionTitleInMetadata(args.sessionMetadata);
   if (args.createdAsBot !== true && mode === 'initial' && titled) return '';
   const guidance = args.createdAsBot === true

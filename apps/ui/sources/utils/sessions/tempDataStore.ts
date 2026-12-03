@@ -75,6 +75,7 @@ export interface NewSessionData {
     backendTarget?: BackendTargetRefV2;
     selectedProfileId?: string | null;
     approvalProfileId?: string | null;
+    multiProviderPoolId?: import('@happier-dev/protocol/sessions/authoring/index').SessionAuthoringValueV1['multiProviderPoolId'];
     transcriptStorage?: 'persisted' | 'direct';
     permissionMode?: PermissionMode;
     modelSelection?: SessionModelSelection | null;

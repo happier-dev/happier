@@ -619,6 +619,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     readProjectFiniteLoad?: MachineWorkSummaryRpcOwner['readFiniteLoad'];
     createProjectFiniteRuntime?: MachineRpcHandlerDeps['createProjectFiniteRuntime'];
     readRequesterNativeOfferedModel?: MachineRpcHandlerDeps['readRequesterNativeOfferedModel'];
+    multiProviderPoolLaunch?: NonNullable<MachineRpcHandlerDeps['sessionServerStart']>['multiProviderPoolLaunch'];
     /** Reference to the daemon's incumbent prepared-transfer lifecycle, never a second owner. */
     directPeerServerLifecycle?: DirectTransferServerLifecycle;
     /** The authenticated ApiClient owns published-key resolution and decoding. */
@@ -2884,6 +2885,8 @@ export class ApiMachineClient {
                 activateCapabilitiesPurposeBindings: this.activateCapabilitiesPurposeBindings,
                 sessionServerStart: {
                     machineId: this.machine.id,
+                    ...(this.lifecycleDependencies.multiProviderPoolLaunch
+                      ? { multiProviderPoolLaunch: this.lifecycleDependencies.multiProviderPoolLaunch } : {}),
                     readMachineMetadataSnapshot: () => this.getMachineMetadataSnapshot(),
                     token: this.token,
                     readCredentials: async () => await readStoredCredentials().catch(() => null),

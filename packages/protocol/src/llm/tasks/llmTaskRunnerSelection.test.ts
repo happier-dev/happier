@@ -19,6 +19,18 @@ const machine: readonly LlmTaskRunnerCandidateV1[] = [
 ];
 
 describe('background task runner selection', () => {
+    it('applies the background default only for an inheriting task and preserves an explicit Auto or disabled choice', () => {
+        const backgroundDefault = { v: 1 as const, modelSelection: machine[0]!.modelSelection };
+        expect(resolveLlmTaskRunnerV1({ task: 'scm_commit_message', choice: undefined, backgroundDefault, candidates: machine }))
+            .toMatchObject({ ok: true, source: 'explicit', runner: backgroundDefault });
+        expect(resolveLlmTaskRunnerV1({ task: 'deploy_suggestion', choice: undefined, backgroundDefault, candidates: machine }))
+            .toMatchObject({ ok: true, source: 'auto', runner: { modelSelection: { modelId: 'claude-sonnet-5-5' } } });
+        expect(resolveLlmTaskRunnerV1({ task: 'scm_commit_message', choice: { v: 1, mode: 'auto' }, backgroundDefault, candidates: machine }))
+            .toMatchObject({ ok: true, source: 'auto', runner: { modelSelection: { modelId: 'gpt-6-luna' } } });
+        expect(resolveLlmTaskRunnerV1({ task: 'memory_hints', choice: null, backgroundDefault, candidates: machine }))
+            .toMatchObject({ ok: true, source: 'auto', runner: { modelSelection: { modelId: 'gpt-6-luna' } } });
+    });
+
     it('keeps the explicit choice unchanged even when Auto would pick another Agent; permission stays within the task', () => {
         const choice = { v: 1 as const, modelSelection: { agentTargetKey: CLAUDE, providerConnectionId: 'conn-1', modelId: 'claude-opus-5-5' },
             connectedServices: null, permissionMode: 'full' as const };

@@ -64,6 +64,10 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         }
         const requesterAdmission = context?.machineAdmission;
         const requesterBootstrap = context?.requesterSessionBootstrap;
+        const launchPool = context?.multiProviderPoolLaunchAdmission;
+        if (launchPool && requesterBootstrap?.attribution.accountId !== launchPool.account.requesterAccountId) {
+            return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable');
+        }
         if ((requesterAdmission || requesterBootstrap) && !params.serverId) {
             // A Machine use grant is not a requester Account credential. No unsigned
             // shared launch may borrow the custodian's settings or subscriptions.
@@ -473,6 +477,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             ...admittedSpawnOptions,
             ...(spawnActionContext ? { spawnActionContext } : {}),
             ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+            ...(context?.multiProviderPoolLaunchAdmission
+                ? { multiProviderPoolLaunchAdmission: context.multiProviderPoolLaunchAdmission } : {}),
             ...(context?.beforeSessionRunnerLaunch ? { beforeSessionRunnerLaunch: context.beforeSessionRunnerLaunch } : {}),
             ...(requesterWorkAttribution ? {
                 requesterWorkAttributionV1: requesterWorkAttribution,

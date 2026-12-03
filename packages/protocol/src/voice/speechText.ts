@@ -212,6 +212,7 @@ export function toSpeechText(markdown: string): string {
 /** Semantic speech boundaries shared by clients and daemon synthesis. */
 const ABBREVIATIONS = new Set([
   'e.g', 'i.e', 'etc', 'vs', 'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'fig', 'no', 'al',
+  'mme', 'mlle', 'cf', 'ex', 'approx', 'dept', 'inc', 'ltd',
 ]);
 const CLOSING_PUNCTUATION = /[.!?\u2026"'\u2019\u201d\uff09)\]]/u;
 
@@ -239,7 +240,8 @@ export function isSpeechSentenceBoundary(text: string, index: number, options?: 
   if (char === '.') return isHardTerminatorDot(text, index)
     && (!options?.streaming || speechSentenceEnd(text, index) < text.length);
   if (char !== '!' && char !== '?') return false;
-  return !isUrlToken(text, index);
+  return !isUrlToken(text, index)
+    && (!options?.streaming || speechSentenceEnd(text, index) < text.length);
 }
 
 export function isSpeechClauseBoundary(text: string, index: number, options?: Readonly<{ streaming: boolean }>): boolean {
@@ -290,6 +292,8 @@ export function resolveVoiceSpeechSegmentLength(text: string, options: Readonly<
   firstSegment: boolean;
   /** Admitted speech latency preference, independent of provider input limits. */
   targetChars?: number;
+  /** Optional early clause-boundary target for the first streamed segment. */
+  firstClauseTargetChars?: number;
 }>): number {
   const target = options.targetChars ?? 320;
   const limit = text.length;
@@ -301,11 +305,78 @@ export function resolveVoiceSpeechSegmentLength(text: string, options: Readonly<
     if (options.firstSegment || end >= target) return end;
     index = end - 1;
   }
+  const firstClauseTarget = options.firstSegment ? options.firstClauseTargetChars : undefined;
+  if (firstClauseTarget !== undefined && limit >= firstClauseTarget) {
+    for (let index = firstClauseTarget - 1; index < limit; index += 1) {
+      if (isSpeechClauseBoundary(text, index, { streaming: true })) return index + 1;
+    }
+  }
   if (text.length < target) return 0;
   for (let index = limit - 1; index >= target - 1; index -= 1) {
     if (/\s/u.test(text[index]!) || isSpeechClauseBoundary(text, index, { streaming: true })) return index + 1;
   }
   return 0;
+}
+
+export type StreamingSpeechTextChunker = Readonly<{
+  push(delta: string): string[];
+  flush(): string[];
+  reset(): void;
+}>;
+
+/** Stateful 1-char lookahead chunker shared by local Kokoro streaming and Tier B voice bridge. */
+export function createStreamingSpeechTextChunker(options?: Readonly<{
+  targetChars?: number;
+  firstClauseTargetChars?: number;
+}>): StreamingSpeechTextChunker {
+  let state: VoiceSpeechTextState | null = null;
+  let buffer = '';
+  let firstSegment = true;
+
+  const drain = (force: boolean): string[] => {
+    const emitted: string[] = [];
+    while (buffer.length > 0) {
+      const length = resolveVoiceSpeechSegmentLength(buffer, {
+        force,
+        firstSegment,
+        ...(options?.targetChars !== undefined ? { targetChars: options.targetChars } : null),
+        ...(options?.firstClauseTargetChars !== undefined ? { firstClauseTargetChars: options.firstClauseTargetChars } : null),
+      });
+      if (length <= 0) break;
+      const cut = speechTextEndAtOrBefore(buffer, length);
+      const piece = buffer.slice(0, cut).trim();
+      buffer = buffer.slice(cut);
+      if (piece) {
+        emitted.push(piece);
+        firstSegment = false;
+      }
+    }
+    return emitted;
+  };
+
+  return {
+    push(delta: string): string[] {
+      if (!delta) return [];
+      const normalized = normalizeVoiceSpeechTextChunk(delta, state, false);
+      state = normalized.state;
+      if (normalized.text) buffer += normalized.text;
+      return drain(false);
+    },
+    flush(): string[] {
+      const normalized = normalizeVoiceSpeechTextChunk('', state, true);
+      state = null;
+      if (normalized.text) buffer += normalized.text;
+      const emitted = drain(true);
+      buffer = '';
+      firstSegment = true;
+      return emitted;
+    },
+    reset(): void {
+      state = null;
+      buffer = '';
+      firstSegment = true;
+    },
+  };
 }
 
 /** Ordered synthesis batches; never split a UTF-16 surrogate pair. */

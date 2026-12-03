@@ -1,4 +1,5 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
+import { logger } from '@/ui/logger';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -471,10 +472,37 @@ resolveServerFeaturesSnapshot?: () =>
               isCurrent: () => requesterAccountContext.isCurrent(),
             }
           : null;
+      const prepareRequesterLaunch = (signal?: AbortSignal) => {
+        if (!requesterSpawnCustody) return Promise.resolve(null);
+        return readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({
+          credentials,
+          ...(!requesterRuntime && requesterAccountContext ? { admittedAccount: requesterAccountContext } : {}),
+          machineAdmission: requesterSpawnCustody.machineAdmission,
+          attribution: requesterSpawnCustody.attribution,
+          homeServerIdentityId: requesterSpawnCustody.homeServerIdentityId,
+          boundary: {
+            serverId: params.serverId,
+            serverHttpBaseUrl: requesterSpawnCustody.serverHttpBaseUrl,
+            happyHomeDir: configuration.happyHomeDir,
+          },
+          verifyMachineAdmissionCurrent: requesterSpawnCustody.isCurrent,
+          ...(signal ? { signal } : {}),
+        }), signal);
+      };
+      let poolRequesterLaunch: ReturnType<typeof prepareRequesterLaunch> | undefined;
+      let poolLaunchTransferred = false;
       const sessionSpawnDirectTargetTransport =
         requesterSpawnCustody && resolvedSessionSpawnDirectTargetTransport
           ? {
               ...resolvedSessionSpawnDirectTargetTransport,
+              ...(resolvedSessionSpawnDirectTargetTransport.admitMultiProviderPoolLaunchRoute ? {
+                admitMultiProviderPoolLaunchRoute: async (candidate: Parameters<NonNullable<SessionSpawnDirectTargetTransport['admitMultiProviderPoolLaunchRoute']>>[0]) => {
+                  poolRequesterLaunch ??= prepareRequesterLaunch(candidate.signal);
+                  const prepared = await poolRequesterLaunch;
+                  if (!prepared) throw new Error('requester_session_custody_runtime_unavailable');
+                  return await resolvedSessionSpawnDirectTargetTransport.admitMultiProviderPoolLaunchRoute!(candidate, prepared.admitted);
+                },
+              } : {}),
               spawnedSession: {
                 ...resolvedSessionSpawnDirectTargetTransport.spawnedSession,
                 spawn: async (
@@ -482,22 +510,7 @@ resolveServerFeaturesSnapshot?: () =>
                     typeof resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn
                   >
                 ) => {
-                  const prepared = await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({
-                    credentials,
-                    ...(!requesterRuntime && requesterAccountContext ? { admittedAccount: requesterAccountContext } : {}),
-                    machineAdmission: requesterSpawnCustody.machineAdmission,
-                    attribution: requesterSpawnCustody.attribution,
-                    homeServerIdentityId: requesterSpawnCustody.homeServerIdentityId,
-                    boundary: {
-                      serverId: params.serverId,
-                      serverHttpBaseUrl:
-                        requesterSpawnCustody.serverHttpBaseUrl,
-                      happyHomeDir: configuration.happyHomeDir,
-                    },
-                    verifyMachineAdmissionCurrent: () =>
-                      requesterSpawnCustody.isCurrent(),
-                    ...(args[1]?.signal ? { signal: args[1].signal } : {}),
-                  }), args[1]?.signal);
+                  const prepared = await (poolRequesterLaunch ?? prepareRequesterLaunch(args[1]?.signal));
                   if (!prepared)
                     return {
                       type: 'error',
@@ -520,11 +533,14 @@ resolveServerFeaturesSnapshot?: () =>
                       typeof result !== 'object' ||
                       !('type' in result) ||
                       (result.type !== 'success' && result.type !== 'pending')
-                    )
-                      await prepared.cleanupOnFailure();
+                    ) {
+                      if (!poolRequesterLaunch) await prepared.cleanupOnFailure();
+                    } else {
+                      poolLaunchTransferred = true;
+                    }
                     return result;
                   } catch (error) {
-                    await prepared.cleanupOnFailure();
+                    if (!poolRequesterLaunch) await prepared.cleanupOnFailure();
                     throw error;
                   }
                 },
@@ -1672,6 +1688,11 @@ resolveServerFeaturesSnapshot?: () =>
           if (failure?.errorCode === 'admission_unavailable' && failure.effectAttempted === false) return failure;
           throw error;
         } finally {
+          if (poolRequesterLaunch && !poolLaunchTransferred) {
+            await poolRequesterLaunch.then(prepared => prepared?.cleanupOnFailure()).catch(error => {
+              logger.warn('[DAEMON] Pool launch requester custody cleanup failed', { errorClass: error instanceof Error ? error.name : 'unknown' });
+            });
+          }
           await composerAttachmentLease?.release();
           await timeApprovalPhase('approval.daemon.requester_release', () => release?.());
         }

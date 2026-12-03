@@ -21,7 +21,7 @@ describe('daemon Account catalog startup readiness', () => {
     const outcomes: unknown[] = [];
     await expect(settleDaemonOptionalCapability('account_catalogs', warmDaemonAccountCatalogs({
       credentials, signal: new AbortController().signal, logger: { debug() {} },
-    }), result => outcomes.push(result))).resolves.toMatchObject({ status: 'unavailable', capability: 'account_catalogs' });
+    }).catalogsReady, result => outcomes.push(result))).resolves.toMatchObject({ status: 'unavailable', capability: 'account_catalogs' });
     expect(outcomes).toEqual([expect.objectContaining({ status: 'unavailable', capability: 'account_catalogs' })]);
   });
 
@@ -53,7 +53,7 @@ describe('daemon Account catalog startup readiness', () => {
     });
     let ready = false;
     const warmup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal,
-      logger: { debug() {} } }).then(() => { ready = true; });
+      logger: { debug() {} } }).catalogsReady.then(() => { ready = true; });
     try {
       await requested;
       expect(ready).toBe(false);
@@ -111,7 +111,7 @@ describe('daemon Account catalog startup readiness', () => {
       }
       throw new Error(`Unexpected daemon activation boundary: ${path}`);
     });
-    const warmup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } });
+    const warmup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } }).catalogsReady;
     const plugin = definePlugin({ id: 'acme.account-ready', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
       activation: { events: [{ kind: 'startup' }] } });
     let activations = 0;
@@ -140,7 +140,7 @@ describe('daemon Account catalog startup readiness', () => {
       releaseAcp();
       const admitted = await fixture;
       await vi.waitFor(() => expect(notificationReads).toBe(1));
-      await warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } });
+      await warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } }).catalogsReady;
       expect(notificationReads).toBe(1);
       expect(admitted.registry.activatedPluginIds.has(plugin.manifest.id)).toBe(true);
       expect(activations).toBe(1);

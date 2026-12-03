@@ -189,7 +189,7 @@ import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
 import type { ExternalActionTargetV1, ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import type { MemorySearchQueryV1, MemorySearchResultV1 } from '../../memory/memorySearch.js';
 import type { MemoryWindowV1 } from '../../memory/memoryWindow.js';
-import type { MemorySettingsV1 } from '../../memory/memorySettings.js';
+import type { MemorySettingsV1, MemorySettingsWriteRequestV1 } from '../../memory/memorySettings.js';
 import type { MemoryStatusV1 } from '../../memory/memoryStatus.js';
 import type { SearchConversationsInputV1 } from '../actionSpecs.js';
 import type {
@@ -1088,6 +1088,7 @@ export type ActionExecutorContext = Readonly<{
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
+    multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;
     unavailableDefaults?: readonly ActionExecuteFailure[];
     managedPresetAcquisition?: import('../../machines/managed/actionsV1.js').ManagedAcquireInputV1;
     managedPresetControllerAccess?: import('../../machines/managed/managedMachineV1.js').ManagedControllerAccessV1;
@@ -2316,6 +2317,13 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<WorkspaceSyncConflictInspectActionOutputV1>;
+  /** Resolves authoring omissions before concrete host and Agent admission. */
+  prepareSessionSpawnNewInput?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2,
+    context: ActionExecutorContext) => Promise<Readonly<{
+      input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2
+        & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
+      defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
+    }>>;
   sessionSpawnNew?: (args: SessionSpawnNewInputV2 & SessionCreateOriginFieldsV1 & Readonly<{
     /** Exact admitted public intent for requester transport, before host launch expansion; never a wire field. */
     admittedInput?: SessionSpawnNewInputV2;
@@ -2368,12 +2376,6 @@ export type ActionExecutorDeps = Readonly<{
    * directory. A returned approval is retained by the existing Action
    * approval artifact and must be replayed back through this same owner.
    */
-  /** Resolves authoring omissions before concrete host and Agent admission. */
-  prepareSessionSpawnNewInput?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2,
-    context: ActionExecutorContext) => Promise<Readonly<{
-      input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionInputV2;
-      defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
-    }>>;
   sessionSpawnNewDirectoryApprovalPreflight?: (args: Readonly<{
     input: SessionSpawnNewInputV2;
     context?: ActionExecutorContext;
@@ -3148,7 +3150,7 @@ export type ActionExecutorDeps = Readonly<{
 
   // Daemon-local memory (machine-scoped RPC)
   daemonMemorySettingsGet?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<MemorySettingsV1>;
-  daemonMemorySettingsSet?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; settings: MemorySettingsV1; serverId?: string | null; signal?: AbortSignal }>) => Promise<MemorySettingsV1>;
+  daemonMemorySettingsSet?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; request: MemorySettingsWriteRequestV1; serverId?: string | null; signal?: AbortSignal }>) => Promise<unknown>;
   daemonMemoryStatus?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<MemoryStatusV1>;
   daemonMemoryClearIndex?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<{ ok: true }>;
   searchConversations?: (args: Readonly<{ input: SearchConversationsInputV1; context: ActionExecutorContext }>) => Promise<unknown>;

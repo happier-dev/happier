@@ -39,11 +39,13 @@ export const SETTINGS_PAGE_IDS = {
 
     agents: 'agents',
     providers: 'providers',
+    backgroundTasks: 'backgroundTasks',
     subAgent: 'subAgent',
     profiles: 'profiles',
     roles: 'roles',
     connectedServices: 'connectedServices',
     connectedServicesAgentSignIn: 'connectedServicesAgentSignIn',
+    connectedServicesPools: 'connectedServicesPools',
     skills: 'skills',
     mcp: 'mcp',
     plugins: 'plugins',

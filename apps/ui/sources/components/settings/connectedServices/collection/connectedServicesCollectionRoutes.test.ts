@@ -63,6 +63,14 @@ describe('resolveConnectedServicesSelection', () => {
             .toEqual({ kind: 'gateway', connectionId: 'pc_work' });
         expect(resolveConnectedServicesSelection(pathname, { contributionKey: 'local' })).toEqual({ kind: 'other' });
     });
+
+    it('opens multi-provider pool settings and preserves a pool link from a Session', () => {
+        const pathname = '/settings/connected-services/pools';
+        expect(resolveConnectedServicesChildRoute(pathname)).toBe('pools');
+        expect(resolveConnectedServicesSelection(pathname, {})).toEqual({ kind: 'multiProviderPools', poolId: null });
+        expect(resolveConnectedServicesSelection(pathname, { poolId: 'work' }))
+            .toEqual({ kind: 'multiProviderPools', poolId: 'work' });
+    });
 });
 
 describe('resolveConnectedServicesIndexRoot', () => {

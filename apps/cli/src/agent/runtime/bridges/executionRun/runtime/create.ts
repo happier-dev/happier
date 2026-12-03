@@ -1,3 +1,4 @@
+import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
@@ -49,7 +50,7 @@ import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/p
 
 import { withExecutionRunHostRuntimeCleanup } from '../hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from '../hostRuntime/lazy';
-import { sanitizeExecutionRunError } from '../errors';
+import { createExecutionRunProviderRefusal, sanitizeExecutionRunError } from '../errors';
 import {
     ExecutionRunConnectedServicesError,
     hasConnectedExecutionRunBinding,
@@ -67,6 +68,8 @@ import {
 } from './providerLaunch';
 import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
 import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
+import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 /**
  * The Run's resolved connected-services selection, reported to its Run owner
@@ -154,6 +157,7 @@ type LazyExecutionRunRuntimeShellConfig = Parameters<typeof createLazyExecutionR
 }>;
 
 function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
+    backgroundTaskDirect?: true | 'voice_auto';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
     nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
@@ -255,7 +259,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ? readBackendTargetRefV2(resolveExecutionRunRuntimeBackendTarget(opts.runnerAgentTarget, opts.engineRegistry?.contributions)!)
                 : opts.backendTarget ? readBackendTargetRefV2(opts.backendTarget) : null;
             const runtimeCore = engineResolution.engineAdapter.runtimeCore;
-            if (typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+            if (!opts.backgroundTaskDirect && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
                 throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
             }
             const effectiveBackendTarget = opts.backendTarget
@@ -325,6 +329,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             )) {
                 providerLaunch = await prepareExecutionRunRuntimeProviderLaunch({
                     signal,
+                    ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
                     scope: opts.scope,
                     providerLaunch: opts.providerLaunch,
                     controllerOccurrenceId: opts.controllerOccurrenceId,
@@ -354,6 +359,22 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         ? { prepareTeamCredentialProviderBinding: prepareRunTeamCredentialProviderBinding }
                         : {}),
                 });
+            }
+            if (opts.backgroundTaskDirect && providerLaunch?.generateBackgroundTaskText) {
+                if (!opts.runId) {
+                    throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
+                }
+                const current = await providerLaunch.revalidateBeforeCommit(signal);
+                if (!current.ok) throw createExecutionRunProviderRefusal(current.error);
+                const generate = providerLaunch.generateBackgroundTaskText;
+                if (opts.backgroundTaskDirect === 'voice_auto') {
+                    if (!generate.createStreaming) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
+                    return createBackgroundTaskRuntime(opts.runId, generate, bindDirectVoiceTurn(generate.createStreaming));
+                }
+                return createBackgroundTaskRuntime(opts.runId, generate);
+            }
+            if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+                throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
             }
             let materializedConnectedServicesSelection:
                 ResolvedExecutionRunConnectedServicesSelection | null =
@@ -641,11 +662,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 const providerCurrent = providerLaunch
                     ? await trace('runtime_provider_commit', () => providerLaunch.revalidateBeforeCommit(signal)) : undefined;
                 if (providerCurrent && !providerCurrent.ok) {
-                    const error = Object.assign(
-                        new Error(providerCurrent.error.code),
-                        { code: providerCurrent.error.code },
-                    );
-                    throw error;
+                    throw createExecutionRunProviderRefusal(providerCurrent.error);
                 }
                 const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review'
                     ? providerLaunch?.providerBinding && effectiveBackendTarget
@@ -653,7 +670,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             prepared: providerLaunch, signal })
                         : await opts.start.readSelectedModelStructuredOutputSupport?.(signal) ?? false
                     : undefined;
-                runtime = await trace('runtime_create', () => runtimeCore.createExecutionRunBackend!({
+                runtime = await trace('runtime_create', () => runtimeCore!.createExecutionRunBackend!({
                     ...runtimeOpts,
                     ...(selectedModelSupportsStructuredOutput !== undefined ? { selectedModelSupportsStructuredOutput } : {}),
                 }));
@@ -734,6 +751,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 }
 
 export function createExecutionRunRuntime(opts: Readonly<{
+    backgroundTaskDirect?: true | 'voice_auto';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
     nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
@@ -818,6 +836,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
         }
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
+            ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,
             ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),

@@ -46,14 +46,6 @@ export const MEMORY_SETTINGS = defineSettingsPage({
                 embeddingWeight: {},
             },
         },
-        hints: {
-            titleKey: 'memorySearchSettings.hints.title',
-            settings: {
-                summarizerBackend: {},
-                summarizerModel: {},
-                permissions: {},
-            },
-        },
         budgets: {
             titleKey: 'memorySearchSettings.budgets.groupTitle',
             settings: {

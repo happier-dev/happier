@@ -14,7 +14,8 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { acquireDaemonLock, releaseDaemonLock, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { acquireDaemonLock, clearDaemonStateForLockOwner, releaseDaemonLock, writeDaemonStateForLockOwner,
+  writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { prepareDaemonBootstrapContext } from './prepareDaemonBootstrapContext';
 
@@ -93,7 +94,11 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
   const { machineId: ownMachineId } = await ensureMachineIdForCredentials(credentials);
   const lock = await acquireDaemonLock(5, 200);
   if (!lock) throw new Error('Missing test daemon lock');
+  const startupState = { pid: process.pid, httpPort: 0, startedAt: Date.now(),
+    startedWithCliVersion: configuration.currentCliVersion, startedWithPublicReleaseChannel: 'dev' as const,
+    startupSource: 'manual' as const, runtimeId: 'approval-recovery-fixture', machineControlReady: false };
   try {
+    expect(writeDaemonStateForLockOwner(lock, startupState)).toBe(true);
     await runWithServerHttpBaseUrl(origin, async () => {
       const store = createCliApprovalsArtifactStore({ credentials });
       const seed = async (machineId: string, requestId: string, status: 'executing' | 'approved', liveOnly = false) => {
@@ -139,6 +144,7 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       const builtInOther = await seedBuiltIn('machine-2', 'other-built-in-claimed', 'executing');
       const builtInUnclaimed = await seedBuiltIn(ownMachineId, 'own-built-in-unclaimed', 'approved');
       const appClaim = await seedBuiltIn(undefined, 'app-archive-claimed', 'executing');
+      const startupFileOpens = vi.spyOn(fsPromises, 'open');
       const startupFileReads = vi.spyOn(fsPromises, 'readFile');
       const preparedHomeCredentials: (StoredCredentials | null)[] = [];
       const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: lock,
@@ -162,8 +168,10 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
         releaseRecovery();
         await bootstrapPromise.catch(() => undefined);
       }
-      expect(startupFileReads.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
+      expect(startupFileOpens.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
         'Home preparation and daemon identity share one read of the stored credential').toHaveLength(1);
+      expect(startupFileReads.mock.calls.filter(([path]) => path === configuration.daemonStateFile),
+        'The startup lock owner must not re-read its own startup state').toHaveLength(0);
       const states = (selection: URLSearchParams) => selection.get('approvalStates');
       expect(selections.filter(selection => states(selection) === JSON.stringify(['executing'])),
         'Startup must reach its one recovery selection').toHaveLength(1);
@@ -190,5 +198,10 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       expect(await store.approvalsGet({ artifactId: appClaim, serverId: null })).toMatchObject({ status: 'executing' });
       expect(selections[0]?.get('approvalStates')).toBe(JSON.stringify(['executing']));
     });
-  } finally { await releaseDaemonLock(lock); restoreHttp(); await app.close(); }
+  } finally {
+    clearDaemonStateForLockOwner(lock, startupState);
+    await releaseDaemonLock(lock);
+    restoreHttp();
+    await app.close();
+  }
 });

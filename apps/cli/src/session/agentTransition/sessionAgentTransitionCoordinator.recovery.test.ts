@@ -16,6 +16,10 @@ import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServic
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { recoverMultiProviderPoolForSession } from '@/daemon/connectedServices/runtimeAuth/recoverMultiProviderPoolForSession';
 import {
   buildRawSession,
   buildTransitionRequest,
@@ -37,6 +41,17 @@ const TARGET_CURRENT_METADATA = {
   machineId: 'machine-1',
   codexSessionId: 'codex-1',
 } as const;
+
+const POOL_SERVICES = [
+  { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+  { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+] as const;
+
+const POOL_PIN = {
+  v: 1,
+  pool: { id: 'my-pool', label: 'My pool', legs: POOL_SERVICES.map(service => ({ group: { service, groupId: 'work' } })), models: [] },
+  activeLegIndex: 0,
+} as const satisfies MultiProviderPoolPinV1;
 
 function foundDivider(
   payload: Readonly<{ fromAgentId: string; toAgentId: string; sourceCutoffSeqInclusive?: number }>,
@@ -81,6 +96,112 @@ async function runTransition(harness: TransitionDepsHarness): Promise<SessionAge
 }
 
 describe('section 7.5 recovery projection', () => {
+  it.each([false, true])('settles the last pinned leg without opening another account after explicit Stop=%s', async stopped => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const resolveRequesterTransition = vi.fn(async () => null);
+    const recovery = await recoverMultiProviderPoolForSession({
+      sessionId: TEST_SESSION_ID, attemptId: TEST_LOCAL_ID,
+      sourceMetadata: { ...TARGET_CURRENT_METADATA, multiProviderPoolPinV1: { ...POOL_PIN, activeLegIndex: 1 },
+        ...(stopped ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop-1', requestedAtMs: 1 } } : {}) },
+      exhaustion: {
+        sourceAuthorization: { status: 'authorized', tracked: null, inactive: null },
+        selection: { serviceId, groupId: 'work' },
+        classification: { kind: 'usage_limit', serviceId, groupId: 'work', profileId: 'work-profile',
+          resetsAtMs: 2000, rateLimits: null, planType: null, quotaScope: 'account', source: 'structured_provider_error' },
+        result: { status: 'no_eligible_member', generation: 1, activeProfileId: 'work-profile', groupExhausted: true,
+          retryAtMs: 1500, excluded: [{ profileId: 'work-profile', reason: 'quota_exhausted', retryAtMs: 1500 }] },
+      },
+      resolveRequesterTransition,
+    });
+    expect(recovery).toEqual({ ...(stopped ? { status: 'multi_provider_pool_blocked', errorCode: 'held_by_person' }
+      : { status: 'multi_provider_pool_exhausted' }), multiProviderPoolRecoveryV1: {
+      v: 1, poolId: 'my-pool', legs: [{ legIndex: 1, serviceId, quotaExhaustedCount: 1,
+        exclusionReasons: ['quota_exhausted'], retryAtMs: 1500, resetAtMs: 2000 }],
+    } });
+    expect(resolveRequesterTransition).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original runtime and transcript when the pinned target lacks a mapping', async () => {
+    const harness = createTransitionDepsHarness();
+    harness.setMetadata({ ...CLAUDE_SOURCE_METADATA, multiProviderPoolPinV1: POOL_PIN });
+    await expect(runSessionAgentTransition({ credentials: TEST_CREDENTIALS, actionRequestId: TEST_LOCAL_ID,
+      request: buildTransitionRequest({ input: undefined, selection: { v: 1, agentId: 'claude', multiProviderPoolLegIndex: 1 } }),
+      deps: harness.deps,
+    })).resolves.toMatchObject({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none',
+      errorDetail: { code: 'multi_provider_pool_mapping_missing' } });
+    expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+    expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+  });
+
+  it('refuses a leg that would change the current Session permission mode before touching its runtime', async () => {
+    const harness = createTransitionDepsHarness();
+    harness.setMetadata(applyPermissionModeIntentSessionMetadata({ ...CLAUDE_SOURCE_METADATA,
+      multiProviderPoolPinV1: { ...POOL_PIN, pool: { ...POOL_PIN.pool, legs: POOL_PIN.pool.legs.map((leg, index) => index === 1
+        ? { ...leg, fallback: { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex }, modelId: 'gpt-test' } }
+        : leg) } },
+    }, { v: 1, permissionMode: 'plan', updatedAt: 1 }));
+    await expect(runSessionAgentTransition({ credentials: TEST_CREDENTIALS, actionRequestId: TEST_LOCAL_ID,
+      request: buildTransitionRequest({ input: undefined, selection: { v: 1, agentId: 'claude', multiProviderPoolLegIndex: 1 } }),
+      deps: harness.deps,
+    })).resolves.toMatchObject({ type: 'rejected', code: 'forbidden', sourceEffect: 'none' });
+    expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+    expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+  });
+
+  it('resumes the committed pool recovery target without creating another user message', async () => {
+    let metadata = CLAUDE_SOURCE_METADATA;
+    const harness = createTransitionDepsHarness({
+      decryptOwnerMetadataView: () => metadata,
+      applySessionAgentTransitionCutover: vi.fn(async ({ currentView }) => {
+        if (currentView.kind !== 'legacy_v0') throw new Error('Expected layout-0 cutover');
+        metadata = JSON.parse(currentView.metadataCiphertext);
+        return { ok: true, dividerSeq: 77 };
+      }),
+    });
+    const invocation = {
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ input: undefined }),
+      actionRequestId: TEST_LOCAL_ID,
+      runtimeRecovery: { resumeAfterTransition: true },
+      deps: harness.deps,
+    };
+
+    await expect(runSessionAgentTransition(invocation)).resolves.toMatchObject({ type: 'accepted' });
+    expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      metadata: expect.objectContaining({ flavor: 'codex' }),
+      sessionId: TEST_SESSION_ID,
+    }));
+    expect(harness.deps.sendSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['none', 'unknown'] as const)('only restores a pool recovery source after a definite failed cutover (%s)', async effect => {
+    const harness = createTransitionDepsHarness({
+      applySessionAgentTransitionCutover: vi.fn(async () => effect === 'none'
+        ? { ok: false as const, effect, error: 'internal' as const }
+        : { ok: false as const, effect, error: 'transport' as const }),
+    });
+    const invocation = {
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ input: undefined }),
+      actionRequestId: TEST_LOCAL_ID,
+      runtimeRecovery: { resumeAfterTransition: true },
+      deps: harness.deps,
+    };
+
+    const result = await runSessionAgentTransition(invocation);
+    expect(harness.deps.requestSessionStop).toHaveBeenCalledOnce();
+    expect(harness.deps.sendSessionMessage).not.toHaveBeenCalled();
+    if (effect === 'none') {
+      expect(result).toMatchObject({ type: 'partially_applied', applied: 'source_stopped', code: 'context_unavailable' });
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID, metadata: CLAUDE_SOURCE_METADATA,
+      }));
+    } else {
+      expect(result).toMatchObject({ type: 'outcome_unknown' });
+      expect(harness.deps.requestInactiveSessionResume).not.toHaveBeenCalled();
+    }
+  });
+
   it('keeps the first preflight-refused launch recoverable with the committed handoff and input', async () => {
     const seed = {
       v: 1 as const,

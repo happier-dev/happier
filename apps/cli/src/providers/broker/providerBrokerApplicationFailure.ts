@@ -4,6 +4,8 @@ import type { ProviderBrokerRequestHandler } from './providerBrokerRequestHandle
 import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { TeamCredentialUsageLimitDenialV1Schema } from '@happier-dev/protocol/teams/credentials/usageV1';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import {
     PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER,
@@ -61,12 +63,35 @@ export function readTrustedProviderBrokerApplicationFailure(
     return { ok: false, reasonCode: reason.data, ...(usageLimit?.success ? { usageLimit: usageLimit.data } : {}) };
 }
 
+/** The caller must receive this response through an authenticated Broker hop. */
+export async function readTrustedProviderBrokerApplicationResponseFailure(
+    status: number,
+    headers: Readonly<Record<string, string | undefined>>,
+    readBody: () => Promise<unknown>,
+): Promise<ProviderBrokerApplicationFailure | null> {
+    const failure = readTrustedProviderBrokerApplicationFailure(status, headers);
+    if (!failure) return null;
+    const body = await readBody().catch(() => undefined);
+    const error = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
+    const cause = ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object'
+        && 'failureCause' in error ? error.failureCause : undefined);
+    return cause.success ? { ...failure, failureCause: cause.data } : failure;
+}
+
 /** Carries a host refusal through managed-service access to the one HTTP writer. */
 export class ProviderBrokerApplicationFailureError extends Error {
     constructor(readonly failure: ProviderBrokerApplicationFailure) {
         super('Provider broker application refused');
         this.name = 'ProviderBrokerApplicationFailureError';
     }
+}
+
+export async function unwrapTrustedManagedBrokerResponse(response: ManagedServiceResponse): Promise<ManagedServiceResponse> {
+    const failure = await readTrustedProviderBrokerApplicationResponseFailure(response.status, response.headers,
+        () => new Response(response.body).json());
+    if (!failure) return response;
+    await response.body?.cancel().catch(() => undefined);
+    throw new ProviderBrokerApplicationFailureError(failure);
 }
 
 /** Provider-compatible refusal shared by target HTTP admission and local carrier admission. */

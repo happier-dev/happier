@@ -2,6 +2,7 @@ import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, read
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { join } from 'node:path';
 
+import { createExecutionRunProviderRefusal } from '../errors';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, TeamCredentialProviderModelSelectionV1, ProviderErrorV1 } from '@happier-dev/protocol';
@@ -19,12 +20,15 @@ import type { ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope'
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
+import { bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
+import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 
 type Cleanup = (() => void | Promise<void>) | null;
 
@@ -34,6 +38,7 @@ export type ExecutionRunConnectedAccountProviderLaunch = Pick<ManagedPurposeLaun
 
 export type ExecutionRunProviderSelectionInput = Readonly<{
     signal?: AbortSignal;
+    backgroundTaskDirect?: true | 'voice_auto';
     selection: PersonalSessionModelRef;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     backendTarget: BackendTargetRefV2Input;
@@ -65,6 +70,7 @@ export type ExecutionRunProviderLaunchRequest = Readonly<{
     agentId: string;
     runId: string;
     controllerOccurrenceId?: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
     expectedAccountSettingsScopeKey: string;
 }>;
@@ -78,6 +84,7 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerBinding?: AgentSessionProviderBinding;
+    generateBackgroundTaskText?: GenerateBackgroundTaskText;
     sanitizeDiagnosticText: (value: string) => string;
     additionalRedactionValues: readonly string[];
     revalidateBeforeCommit: (signal?: AbortSignal) => Promise<Readonly<
@@ -99,14 +106,11 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     providerSettingsOperationContext?: SavedSecretOperationContextV1;
 }>) => Promise<Readonly<{
     providerBinding: AgentSessionProviderBinding;
+    backgroundTaskRequest?: BackgroundTaskBrokerRequest;
     environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
     additionalRedactionValues: readonly string[];
     cleanup(): void | Promise<void>;
 }> | null>;
-
-function refusal(error: ProviderErrorV1): Error & { code: string } {
-    return Object.assign(new Error(error.code), { code: error.code, details: { providerError: error } });
-}
 
 function validateExecutionRunProviderSelectionInput(input: ExecutionRunProviderSelectionInput): void {
     const connectionId = readSessionModelRefProviderConnectionId(input.selection);
@@ -114,8 +118,8 @@ function validateExecutionRunProviderSelectionInput(input: ExecutionRunProviderS
         connectionId: connectionId ?? undefined,
         ...(input.machineId ? { machineId: input.machineId } : {}),
     };
-    if (!input.runId.trim()) throw refusal(createProviderErrorV1('provider_agent_runtime_unsupported', context));
-    if (connectionId !== null && !input.accountSettingsSnapshot) throw refusal(createProviderErrorV1('provider_connection_not_found', context));
+    if (!input.runId.trim()) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_agent_runtime_unsupported', context));
+    if (connectionId !== null && !input.accountSettingsSnapshot) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_connection_not_found', context));
 }
 
 function createExecutionRunProviderPreparation(
@@ -154,6 +158,7 @@ function createExecutionRunProviderPreparation(
             createRuntimeProviderSpawnAuthorizationAttempt({
                 signal: input.signal,
                 selection, machineId, agentTargetKey, agentId, lease,
+                backgroundTaskDirect: input.backgroundTaskDirect ? true : undefined,
                 sessionConfigOptionOverrides: input.sessionConfigOptionOverrides,
                 // Each child is authorized against its owning Account, never
                 // the process-global Account of another active Session.
@@ -194,6 +199,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     machineId?: string;
     agentId: string;
     runId: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
     featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
     happyHomeDir: string;
@@ -236,6 +242,21 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             const cleanupOnExit = async () => {
                 try { await teamBinding.cleanup(); } finally { redaction.close(); }
             };
+            let generateBackgroundTaskText: GenerateBackgroundTaskText | undefined;
+            const route = input.backgroundTaskDirect
+                ? readProviderBrokerGenerationRouteV1(teamBinding.providerBinding.upstream.protocol)
+                : null;
+            const request = teamBinding.backgroundTaskRequest;
+            if (input.backgroundTaskDirect === true || (route && (request || input.teamCredentialModel?.deliveryMode === 'brokered'))) {
+                if (!route || !request) {
+                    try { await cleanupOnExit(); } catch (error) { logProviderUnexpectedFailure('launch', error); }
+                    throw createExecutionRunProviderRefusal(createProviderErrorV1(
+                        route ? 'provider_endpoint_unavailable' : 'provider_incompatible_with_agent'));
+                }
+                generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request,
+                    modelId: teamBinding.providerBinding.model.id, redaction,
+                    configOptions: input.sessionConfigOptionOverrides });
+            }
             input.retainCleanup?.(cleanupOnExit);
             return Object.freeze({
                 environment: Object.freeze(environment),
@@ -244,6 +265,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
                     ? { connectedServices: input.connectedServices }
                     : {}),
                 providerBinding: teamBinding.providerBinding,
+                ...(generateBackgroundTaskText ? { generateBackgroundTaskText } : {}),
                 sanitizeDiagnosticText: redaction.redact,
                 additionalRedactionValues: redaction.values(),
                 revalidateBeforeCommit: async () => Object.freeze({ ok: true as const }),
@@ -271,6 +293,8 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         signal: input.signal,
         ...launchInput,
         scope: { kind: 'execution_run', executionRunId: input.runId },
+        ...(input.backgroundTaskDirect ? { backgroundTaskDirect: input.backgroundTaskDirect,
+            sessionConfigOptionOverrides: input.sessionConfigOptionOverrides } : {}),
     }, {
         initialResources: input.runtimeRegistryLease ? [] : [{
             onFailure: lease.release,
@@ -283,9 +307,14 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     });
 
     if (!direct.ok) {
-        throw refusal(direct.error);
+        throw createExecutionRunProviderRefusal(direct.error);
     }
     if (direct.kind === 'native') return nativeLaunch;
+    if (direct.kind === 'backgroundTask') return Object.freeze({ ...nativeLaunch,
+        generateBackgroundTaskText: direct.generateBackgroundTaskText,
+        revalidateBeforeCommit: direct.revalidateBeforeCommit,
+        cleanupOnExit: direct.cleanupOnExit,
+    });
     if (direct.kind === 'managedPurpose') return Object.freeze({
         environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
         connectedServices: direct.connectedServices ?? { v: 2, bindingsByServiceId: {} },
@@ -297,7 +326,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     const connectionId = selection ? readSessionModelRefProviderConnectionId(selection) : null;
     if (!selection || connectionId === null) {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_incompatible_with_agent'));
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_incompatible_with_agent'));
     }
 
     let projectedProviderBinding: AgentSessionProviderBinding;
@@ -308,7 +337,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         });
     } catch {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_materialization_failed', {
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_materialization_failed', {
             connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
         }));
@@ -318,7 +347,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         || projectedProviderBinding.model.id !== selection.modelId
     ) {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_authorization_changed', {
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_authorization_changed', {
             connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
         }));

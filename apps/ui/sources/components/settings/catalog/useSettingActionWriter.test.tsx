@@ -149,6 +149,26 @@ describe('declared setting Action writer', () => {
             expect(account.persistedSettings.voice.providerId).toBeNull();
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('opens the Credentials pool linked from a Session and loads its saved definition', async () => {
+        const group = { service: { pluginId: 'test.provider', localId: 'work' }, groupId: 'accounts' };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            multiProviderPoolsV1: [
+                { id: 'personal', label: 'Personal routes', legs: [{ group }], models: [] },
+                { id: 'work', label: 'Work routes', legs: [{ group }], models: [] },
+            ],
+            defaultMultiProviderPoolIdV1: 'personal',
+        }) });
+        try {
+            routeParams.current = { poolId: 'work' };
+            const { WorkspaceRouteBody } = await import('@/app/(app)/settings/connected-services/pools');
+            const screen = await renderScreen(<WorkspaceRouteBody />);
+            expect(screen.findByTestId('multi-provider-pool:name')?.props.value).toBe('Work routes');
+            expect(screen.findByTestId('multi-provider-pool:default-picker')).not.toBeNull();
+        } finally {
+            await account.dispose();
+        }
+    });
+
     it('reflects an agent’s selected public Services column and scoped reset in the mounted list', async () => {
         const sibling = { orderedIds: ['state'], placements: {} };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({

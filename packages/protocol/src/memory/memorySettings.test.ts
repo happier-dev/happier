@@ -33,7 +33,7 @@ describe('memorySettings', () => {
 
     expect(source).not.toContain('../agents/generated/memory/defaults.js');
     expect(source).not.toContain('@happier-dev/plugins-');
-    expect(normalizeMemorySettings({ v: 1 }).hints.summarizerRunner).toEqual({ v: 1, mode: 'auto' });
+    expect(normalizeMemorySettings({ v: 1 }).hints.summarizerRunner).toBeUndefined();
   });
 
   // Real 0.2 shape (../0.2 packages/protocol/src/memory/memorySettings.ts): the daemon persisted
@@ -82,7 +82,7 @@ describe('memorySettings', () => {
     expect(parsed.indexMode).toBe('deep');
     expect(parsed.hints.enabled).toBe(false);
     expect(parsed.embeddings.mode).toBe('disabled');
-    expect(parsed.hints.summarizerRunner).toEqual({ v: 1, mode: 'auto' });
+    expect(parsed.hints.summarizerRunner).toBeUndefined();
   });
 
   it('enables keyword indexing by default without enabling model-backed hints or embeddings', () => {

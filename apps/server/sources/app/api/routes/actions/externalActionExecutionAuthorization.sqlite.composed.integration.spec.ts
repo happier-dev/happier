@@ -16153,7 +16153,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('bounds transition phase proofs to the named Session lifecycle and cutover purposes', async () => {
+    it('bounds transition phase proofs to the named Session lifecycle, Team delivery, and cutover purposes', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { app } = await createApp(fixture.team.id);
         try {
@@ -16195,6 +16195,8 @@ describe("external Action execution authorization", () => {
             expect(await verifyHttp('GET', `/v2/sessions/${sessionId}`)).not.toBeNull();
             expect(await verifyHttp('GET', `/v1/machines/${fixture.machine.id}`)).not.toBeNull();
             expect(await verifyHttp('GET', '/v1/account/encryption/currentness')).not.toBeNull();
+            expect(await verifyHttp('POST', `/v2/sessions/${sessionId}/agent-transition/team-bindings/validate`, { v: 1 })).not.toBeNull();
+            expect(await verifyHttp('POST', '/v2/sessions/other/agent-transition/team-bindings/validate', { v: 1 })).toBeNull();
             expect(await verifyHttp('POST', `/v2/sessions/${sessionId}/agent-transition/cutover`, { v: 1 })).not.toBeNull();
             // Source Stop retires its control projection through the same owner
             // tuple writer as standalone Stop, before the target cutover.

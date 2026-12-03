@@ -26,6 +26,7 @@ import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connected
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentCore } from '@happier-dev/agents';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -80,6 +81,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
     recoverRetiredSelection?: (serviceId: string, binding: ConnectedServicesServiceBinding) => boolean,
   ) => boolean;
   connectedServicesBindingsPayload: ConnectedServiceBindingsV2 | null;
+  hasExplicitBindings: boolean;
   connectedServicesModelProbeCacheIdentity: string | null;
   connectedServicesAuthChip: AgentInputExtraActionChip | null;
   selectedCredentialMachineAgent: MachineAgent | null;
@@ -108,6 +110,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
   /** The selected Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
   routeSources?: SessionRouteSources;
   nativeAgentTargetKey?: string;
+  agentTarget?: AgentExecutionTargetV1 | null;
   managedSessionDefaults?: ManagedSessionDefaultsContext;
   modelRouteTeamSources?: SessionRoutePresentationInput['teamSources'];
   providerSettings?: Pick<ProviderSettingsV1, 'connections' | 'secretBindingsByConnectionId'>;
@@ -281,6 +284,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       declarations: connectedAccounts,
       managedSessionDefaults: params.managedSessionDefaults,
       agentTargetKey: params.nativeAgentTargetKey,
+      agentTarget: params.agentTarget ?? undefined,
       explicitBindings,
     }).bindingsByServiceId;
   }, [
@@ -290,6 +294,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     explicitBindings,
     params.managedSessionDefaults,
     params.nativeAgentTargetKey,
+    params.agentTarget,
     purposeCatalog.value,
   ]);
 
@@ -300,10 +305,11 @@ export function useNewSessionConnectedServices(params: Readonly<{
       purposeBindings: purposeCatalog.value,
       consumer: defaultAuthConsumer, declarations: connectedAccounts,
       managedSessionDefaults: params.managedSessionDefaults, agentTargetKey: params.nativeAgentTargetKey,
+      agentTarget: params.agentTarget ?? undefined,
     }).bindingsByServiceId;
   }, [needsNativeSignInRecovery, defaultAuthAgentId, defaultAuthConsumer, purposeCatalog.status, purposeCatalog.stale,
     purposeCatalog.value,
-    connectedAccounts, params.managedSessionDefaults, params.nativeAgentTargetKey]);
+    connectedAccounts, params.managedSessionDefaults, params.nativeAgentTargetKey, params.agentTarget]);
   const connectedServiceOptionsInput = React.useMemo(() => ({
     connectedAccounts,
     supportedServiceIds: supportedConnectedServiceIds,
@@ -705,6 +711,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const nativeSourceLabel = supportedConnectedServiceIds.length > 0
     ? presentNativeRouteSourceLabel({ label: authLabel.label, authSource: nativeAuthSource }) : null;
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, connectedServicesRecoveryAction };
 }

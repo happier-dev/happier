@@ -6,6 +6,13 @@ import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealt
 import {
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../state/memberRuntimeState';
+import {
+  isConnectedServiceAuthGroupMeterExhausted as meterIsExhausted,
+  isConnectedServiceAuthGroupQuotaSnapshotExhausted as isQuotaExhausted,
+  isConnectedServiceAuthGroupRateLimitMeter as isRateLimitMeter,
+  isConnectedServiceAuthGroupUsageMeter as isQuotaMeter,
+  resolveConnectedServiceAuthGroupQuotaUsability,
+} from '../quotas/quotaUsability';
 
 export type { ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol';
 
@@ -283,19 +290,6 @@ function isQuotaSnapshotWithinFreshnessWindow(
   });
 }
 
-function meterIsExhausted(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
-  const remaining = numberOrNull(meter.remainingPct);
-  return remaining !== null && remaining <= 0;
-}
-
-function isQuotaMeter(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
-  return meter.limitCategory === 'usage_limit';
-}
-
-function isRateLimitMeter(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
-  return meter.limitCategory === 'rate_limit';
-}
-
 function selectedProviderLimitIds(
   policy: ConnectedServiceAuthGroupPolicyV2,
 ): ReadonlySet<string> | null {
@@ -347,14 +341,16 @@ export function projectConnectedServiceAuthGroupQuotaSnapshot(
       const remainingDelta = (left.remainingPct ?? 100) - (right.remainingPct ?? 100);
       return remainingDelta !== 0 ? remainingDelta : left.meterId.localeCompare(right.meterId);
     })[0] ?? null;
-  return {
+  const projected = {
     ...snapshot,
     meters,
     effectiveMeterId: effective?.meterId ?? null,
     effectiveRemainingPercent: effective?.remainingPct ?? null,
-    exhausted: meters.some((meter) => (
-      (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter)
-    )),
+  };
+  return {
+    ...projected,
+    // Credits are account-wide, so a Pool's allowance filter keeps the credit headroom as observed.
+    exhausted: isQuotaExhausted({ ...projected, exhausted: false }),
     planUnavailable: meters.length > 0 && meters.every((meter) => (
       meter.limitCategory !== 'usage_limit'
       && meter.limitCategory !== 'rate_limit'
@@ -363,16 +359,23 @@ export function projectConnectedServiceAuthGroupQuotaSnapshot(
   };
 }
 
-function isQuotaExhausted(snapshot: ConnectedServiceAuthGroupQuotaSnapshot): boolean {
-  if (snapshot.exhausted) return true;
-  if ((snapshot.meters ?? []).some((meter) => (
-    (isQuotaMeter(meter) || isRateLimitMeter(meter))
-    && meterIsExhausted(meter)
-  ))) {
-    return true;
-  }
-  const remaining = numberOrNull(snapshot.effectiveRemainingPercent);
-  return remaining !== null && remaining <= 0;
+type CreditsOnlyEvidenceInput = Pick<Parameters<typeof selectConnectedServiceAuthGroupCandidate>[0],
+  'memberStatesByProfileId' | 'policy' | 'modelId' | 'nowMs'>;
+
+/** Usable only through provider credits per fresh quota: ranked after, and reset before, included quota. */
+function isCreditsOnlyMember(params: CreditsOnlyEvidenceInput, profileId: string): boolean {
+  const snapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
+    params.memberStatesByProfileId.get(profileId)?.quotaSnapshot ?? null, params.policy, params.modelId);
+  return isFreshQuotaSnapshot(snapshot, params.nowMs) && snapshot !== null
+    && resolveConnectedServiceAuthGroupQuotaUsability(snapshot) === 'credits_only';
+}
+
+/** A selection that can serve work from included quota; a credits-only pick is only the paid fallback. */
+export function hasConnectedServiceAuthGroupIncludedQuotaSelection(
+  selection: ConnectedServiceAuthGroupCandidateSelection,
+  params: CreditsOnlyEvidenceInput,
+): boolean {
+  return selection.selected !== null && !isCreditsOnlyMember(params, selection.selected.profileId);
 }
 
 /** A reset is a quota remedy, not a fallback for every reason a pool cannot select. */
@@ -380,24 +383,35 @@ export function resolveConnectedServiceAuthGroupQuotaResetCandidates(
   params: Parameters<typeof selectConnectedServiceAuthGroupCandidate>[0],
 ): ReadonlyArray<ConnectedServiceAuthGroupMember & Readonly<{ providerLimitIds: ReadonlyArray<string> }>> {
   const selection = selectConnectedServiceAuthGroupCandidate({ ...params, allowCurrentProfileRetry: true });
-  if (selection.selected || selection.reason === 'manual_strategy') return [];
+  if (hasConnectedServiceAuthGroupIncludedQuotaSelection(selection, params) || selection.reason === 'manual_strategy') return [];
   const resettable = new Map<string, ReadonlyArray<string>>();
-  for (const excluded of selection.excluded) {
-    if (excluded.reason === 'disabled' || excluded.reason === 'auth_invalid' || excluded.reason === 'plan_unavailable') continue;
-    if (excluded.reason !== 'quota_exhausted') return [];
+  const exhaustedUsageLimitIds = (profileId: string): ReadonlyArray<string> | null => {
     const snapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
-      params.memberStatesByProfileId.get(excluded.profileId)?.quotaSnapshot ?? null,
+      params.memberStatesByProfileId.get(profileId)?.quotaSnapshot ?? null,
       params.policy,
       params.modelId,
     );
-    if (!isFreshQuotaSnapshot(snapshot, params.nowMs) || !snapshot) return [];
+    if (!isFreshQuotaSnapshot(snapshot, params.nowMs) || !snapshot) return null;
     // Banked usage resets cannot repair request-rate or capacity throttling.
-    if (!(snapshot.meters ?? []).some((meter) => isQuotaMeter(meter) && meterIsExhausted(meter))) return [];
-    if ((snapshot.meters ?? []).some((meter) => isRateLimitMeter(meter) && meterIsExhausted(meter))) return [];
-    resettable.set(excluded.profileId, [...new Set((snapshot.meters ?? [])
+    if (!(snapshot.meters ?? []).some((meter) => isQuotaMeter(meter) && meterIsExhausted(meter))) return null;
+    if ((snapshot.meters ?? []).some((meter) => isRateLimitMeter(meter) && meterIsExhausted(meter))) return null;
+    return [...new Set((snapshot.meters ?? [])
       .filter((meter) => isQuotaMeter(meter) && meterIsExhausted(meter))
       .map((meter) => meter.providerLimitId?.trim())
-      .filter((id): id is string => Boolean(id)))]);
+      .filter((id): id is string => Boolean(id)))];
+  };
+  // Paid credits are the last tier: a banked free reset on a spent account outranks them.
+  for (const candidate of selection.decisionTrace.orderedEligibleCandidates) {
+    if (!isCreditsOnlyMember(params, candidate.profileId)) continue;
+    const limitIds = exhaustedUsageLimitIds(candidate.profileId);
+    if (limitIds) resettable.set(candidate.profileId, limitIds);
+  }
+  for (const excluded of selection.excluded) {
+    if (excluded.reason === 'disabled' || excluded.reason === 'auth_invalid' || excluded.reason === 'plan_unavailable') continue;
+    if (excluded.reason !== 'quota_exhausted') return [];
+    const limitIds = exhaustedUsageLimitIds(excluded.profileId);
+    if (!limitIds) return [];
+    resettable.set(excluded.profileId, limitIds);
   }
   return params.members.filter((member) => resettable.has(member.profileId)).sort(comparePriority).map((member) => ({
     ...member, providerLimitIds: resettable.get(member.profileId) ?? [],
@@ -561,9 +575,9 @@ function resolveCurrentCandidate(
  * reset because it hit a limit, and that reset time is now in the past. Paired with an existing
  * limiter-context marker so a never-limited member (whose `providerResetsAtMs` is merely a future
  * scheduled window, or absent) is never treated as "recovered from a limit". This is the
- * "we are off the primary BECAUSE it was limited AND its limit has since reset" precondition.
+ * "we left this member BECAUSE it was limited AND its limit has since reset" precondition.
  */
-function primaryLeftForLimitAndResetLanded(
+function memberLeftForLimitAndResetLanded(
   state: ConnectedServiceAuthGroupMemberRuntimeState | null,
   nowMs: number,
 ): boolean {
@@ -580,43 +594,39 @@ function primaryLeftForLimitAndResetLanded(
 }
 
 /**
- * Restore an eligible priority primary on fresh healthy quota after an automatic limit fallback.
+ * Restore the highest-priority eligible member ahead of the active member after an automatic limit fallback.
  * Group switch provenance survives member failure-state reconciliation and also distinguishes a
  * deliberate manual selection. Older groups without provenance retain their landed-reset proof.
  * Eligibility and fresh headroom remain owned by the normal candidate path.
  */
-function resolvePrimaryRestorePreferredCandidate(params: Readonly<{
+function resolvePriorityRestorePreferredCandidate(params: Readonly<{
   members: ReadonlyArray<ConnectedServiceAuthGroupMember>;
   candidates: ReadonlyArray<ConnectedServiceAuthGroupCandidate>;
   activeProfileId: string | null;
-  lastSwitchReason?: string | null;
-  lastSwitchAt?: number | null;
   policy: ConnectedServiceAuthGroupPolicyV2;
   memberStatesByProfileId: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>;
   nowMs: number;
+  lastSwitchReason?: string | null;
+  lastSwitchAt?: number | null;
 }>): ConnectedServiceAuthGroupCandidate | null {
   if (!params.policy.autoRestorePrimaryWhenReset) return null;
   if (params.policy.strategy !== 'priority') return null;
   if (!params.activeProfileId) return null;
-  const primaryProfileId = resolveConnectedServiceAuthGroupPriorityPrimaryProfileId(params.members);
-  if (!primaryProfileId || primaryProfileId === params.activeProfileId) return null;
-  const primaryCandidate = params.candidates.find((candidate) => candidate.profileId === primaryProfileId) ?? null;
-  if (!primaryCandidate) return null;
-  const primaryState = params.memberStatesByProfileId.get(primaryProfileId) ?? null;
-  if (params.lastSwitchReason) {
-    if (!['usage_limit', 'rate_limit', 'capacity', 'soft_threshold', 'same_provider_account_exhausted'].includes(params.lastSwitchReason)) return null;
-    const capturedAtMs = numberOrNull(primaryState?.quotaSnapshot?.capturedAtMs);
-    const lastSwitchAt = numberOrNull(params.lastSwitchAt);
-    if (lastSwitchAt !== null && (capturedAtMs === null || capturedAtMs <= lastSwitchAt)) return null;
-  } else if (!primaryLeftForLimitAndResetLanded(primaryState, params.nowMs)) {
-    return null;
-  }
-  if (primaryCandidate.leastLimitedScore === null) return null;
+  const activeMember = params.members.find((member) => member.profileId === params.activeProfileId);
+  if (!activeMember) return null;
+  if (params.lastSwitchReason
+    && !['usage_limit', 'rate_limit', 'capacity', 'soft_threshold', 'same_provider_account_exhausted'].includes(params.lastSwitchReason)) return null;
   const threshold = resolveSoftSwitchRemainingPercent(params.policy);
-  if (threshold !== null && primaryCandidate.leastLimitedScore <= threshold) {
-    return null;
-  }
-  return primaryCandidate;
+  return params.candidates
+    .find((candidate) => {
+      if (comparePriority(candidate, activeMember) >= 0) return false;
+      if (candidate.leastLimitedScore === null || (threshold !== null && candidate.leastLimitedScore <= threshold)) return false;
+      const state = params.memberStatesByProfileId.get(candidate.profileId) ?? null;
+      if (!params.lastSwitchReason) return memberLeftForLimitAndResetLanded(state, params.nowMs);
+      const capturedAtMs = numberOrNull(state?.quotaSnapshot?.capturedAtMs);
+      const lastSwitchAt = numberOrNull(params.lastSwitchAt);
+      return lastSwitchAt === null || (capturedAtMs !== null && capturedAtMs > lastSwitchAt);
+    }) ?? null;
 }
 
 function resolveSoftSwitchPreferredCandidate(params: Readonly<{
@@ -726,6 +736,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   }
 
   let candidates: ConnectedServiceAuthGroupCandidate[] = [];
+  const creditsOnlyProfileIds = new Set<string>();
   const decisionTraceCandidates: ConnectedServiceAuthGroupCandidateDecisionTraceEntry[] = [];
 
   const requiredModelIds = new Set([...(params.requiredModelIds ?? []), params.providerLimitId]);
@@ -845,6 +856,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
         continue;
       }
     }
+    if (quotaSnapshot && resolveConnectedServiceAuthGroupQuotaUsability(quotaSnapshot) === 'credits_only') {
+      creditsOnlyProfileIds.add(member.profileId);
+    }
     candidates.push({
       ...candidate,
       ...(params.policy.strategy === 'expiry_first' ? {
@@ -887,8 +901,11 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   } else {
     candidates.sort(comparePriority);
   }
+  // Credits are the fallback for every strategy: a stable partition keeps each tier's strategy order.
+  candidates.sort((left, right) => Number(creditsOnlyProfileIds.has(left.profileId))
+    - Number(creditsOnlyProfileIds.has(right.profileId)));
 
-  const primaryRestorePreferred = resolvePrimaryRestorePreferredCandidate({
+  const priorityRestorePreferred = resolvePriorityRestorePreferredCandidate({
     members: params.members,
     candidates,
     activeProfileId: params.activeProfileId,
@@ -906,9 +923,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     allowCurrentProfileRetry: params.allowCurrentProfileRetry,
   });
 
-  const selected = primaryRestorePreferred ?? softSwitchPreferred ?? candidates[0] ?? null;
+  const selected = priorityRestorePreferred ?? softSwitchPreferred ?? candidates[0] ?? null;
   const reason = selected ? 'selected' : 'no_eligible_members';
-  const sticky = !primaryRestorePreferred && softSwitchPreferred !== null
+  const sticky = !priorityRestorePreferred && softSwitchPreferred !== null
     && softSwitchPreferred.profileId === params.activeProfileId;
   const candidateDecisions = decisionTraceCandidates.map(candidate => (
     softSwitchExcludedProfileIds.has(candidate.profileId)
@@ -932,7 +949,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       reason,
       strategy: params.policy.strategy,
       selectionBasis: !selected ? 'no_eligible_members'
-        : primaryRestorePreferred ? 'primary_restore'
+        : priorityRestorePreferred ? 'primary_restore'
           : sticky ? 'active_stickiness'
             : softSwitchPreferred ? 'soft_switch' : 'preference',
       sticky,

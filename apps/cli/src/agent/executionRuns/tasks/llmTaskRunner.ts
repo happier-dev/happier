@@ -3,6 +3,7 @@ import { projectLlmTaskRunnerCandidatesFromCatalog } from '@happier-dev/protocol
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import {
   needsLlmTaskRunnerCandidatesV1,
+  resolveLlmTaskRunnerChoiceV1,
   resolveLlmTaskRunnerV1,
   type LlmTaskIdV1,
   type LlmTaskRunnerCandidateV1,
@@ -17,6 +18,18 @@ export type LlmTaskRunnerMachineCandidates = Readonly<{
   candidates: readonly LlmTaskRunnerCandidateV1[];
   unavailableAgents: readonly LlmTaskRunnerUnavailableAgentV1[];
 }>;
+
+export function readBackgroundRunTaskChoice(params: Readonly<{
+  task: 'scm_commit_message' | 'session_title' | 'voice_cleanup';
+  settings: AccountSettings;
+  invocationChoice?: LlmTaskRunnerChoiceV1;
+}>): LlmTaskRunnerChoiceV1 | null | undefined {
+  const { task, settings, invocationChoice } = params;
+  const taskChoice = task === 'scm_commit_message' ? settings.scmCommitMessageGeneratorRunnerV1 ?? undefined
+    : task === 'session_title' ? settings.sessionTitleRunnerV1 ?? undefined
+      : settings.voiceCleanupRunnerV1 === 'inherit' ? undefined : settings.voiceCleanupRunnerV1;
+  return resolveLlmTaskRunnerChoiceV1({ task, invocationChoice, taskChoice, backgroundDefault: settings.backgroundTasksDefaultRunnerV1 });
+}
 
 /** Typed failure for the task's existing failure/back-off owner. */
 export class LlmTaskRunnerUnavailableError extends Error {
@@ -43,8 +56,9 @@ export async function readLlmTaskRunnerCandidatesOnThisMachine(
 ): Promise<LlmTaskRunnerMachineCandidates> {
   const { createCliSettingsCatalogServices } = await import('@/session/actions/settingsCatalogServices');
   const catalog = await createCliSettingsCatalogServices(services).readScmDiffSummaryCatalog?.(settings, '');
-  const current = services.savedSecretOperationContext?.readSnapshot()?.settings ?? getActiveAccountSettingsSnapshot()?.settings ?? settings;
-  return projectLlmTaskRunnerCandidatesFromCatalog(catalog?.isCurrent(current) ? catalog : { profiles: [] });
+  const operation = services.savedSecretOperationContext;
+  const current = operation ? operation.readSnapshot()?.settings : getActiveAccountSettingsSnapshot()?.settings ?? settings;
+  return projectLlmTaskRunnerCandidatesFromCatalog(current && catalog?.isCurrent(current) ? catalog : { profiles: [] });
 }
 
 /** Resolves a task's runner using this Machine's candidates when the task needs them. */

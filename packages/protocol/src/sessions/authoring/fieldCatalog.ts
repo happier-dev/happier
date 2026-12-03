@@ -6,6 +6,7 @@ import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.j
 
 import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
+import { MultiProviderPoolIdV1Schema } from '../../connect/multiProviderPoolV1.js';
 import {
   ConnectedServiceBindingsV2IngressSchema,
 } from '../../connect/connectedServiceBindings.js';
@@ -541,6 +542,15 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
       automationExistingSession: 'inherited',
     },
     default: null,
+  },
+  multiProviderPoolId: {
+    schema: z.optional(z.nullable(MultiProviderPoolIdV1Schema)),
+    description: 'Saved pool for this Session. Omission follows admission defaults; null opts out.',
+    storageClass: 'template',
+    draftStorage: 'sync',
+    contexts: ['newSession'],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable' },
   },
   terminal: {
     schema: SessionAuthoringSelectionFieldsV1.terminal,

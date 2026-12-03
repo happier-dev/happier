@@ -45,6 +45,7 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
     | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey'
     | 'connectedAccountStatusEnabledByTargetKey' | 'connectedServicesAccountUsageReadsByServiceIdV1'
+    | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
     | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
     | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
@@ -71,6 +72,24 @@ export type PreparedPortableAccountSettingBindingV1 = PortableAccountSettingBind
 
 const boolean = (value: unknown) => typeof value === 'boolean' ? { success: true as const, value } : { success: false as const };
 const owner = { scope: 'account', kind: 'owner', access: 'read_write' } as const;
+function mutateMultiProviderPools(settings: Readonly<{ defaultMultiProviderPoolIdV1?: unknown }>, value: SettingDomainValueV1): Partial<CoupledSettings> | null {
+    const parsed = ACCOUNT_SETTING_DEFINITIONS.multiProviderPoolsV1.parseMutationValue(value);
+    if (!parsed.success) return null;
+    const defaultId = settings.defaultMultiProviderPoolIdV1;
+    const clearDefault = typeof defaultId === 'string' && !parsed.data.some(pool => pool.id === defaultId);
+    return { multiProviderPoolsV1: parsed.data, ...(clearDefault ? { defaultMultiProviderPoolIdV1: null } : {}) };
+}
+const multiProviderPoolsStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => settings.multiProviderPoolsV1,
+    parse: value => {
+        const parsed = ACCOUNT_SETTING_DEFINITIONS.multiProviderPoolsV1.parseMutationValue(value);
+        if (!parsed.success) return { success: false };
+        const json = StrictJsonValueSchema.safeParse(parsed.data);
+        return json.success ? { success: true, value: json.data } : { success: false };
+    },
+    mutate: mutateMultiProviderPools,
+    mutatePersisted: mutateMultiProviderPools,
+};
 const ExternalSessionsAutoLinkSourceIntentSchema = z.union([
     ExternalSessionsAutoLinkSourcePolicyV1Schema, ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema,
 ]);
@@ -549,6 +568,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
     const storage = declaration.storage;
     const args: readonly unknown[] = Array.isArray(storage?.options) ? storage.options : [];
     switch (storage?.owner) {
+        case 'multiProviderPoolsStorage': return multiProviderPoolsStorage;
         case 'collectionDisplayStorageBinding': return collectionDisplayStorageBinding;
         case 'artifactCollectionDisplayStorageBinding': return artifactCollectionDisplayStorageBinding;
         case 'externalSessionsAutoLinkSourceStorage': return externalSessionsAutoLinkSourceStorage;

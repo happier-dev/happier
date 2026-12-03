@@ -142,7 +142,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   beforeSessionRunnerLaunch?: () => Promise<boolean | SessionSpawnLaunchErrorV1>;
   /** Invocation-only admitted Resume caller; raw spawn requests cannot supply this. */
   resumeActionContext?: ActionExecutorContext;
-  /** Verified original spawn invocation for its exact native-install child. Never serialized or reused for release. */
+  /** Verified spawn invocation and its reviewed native children. Never serialized or reused for release. */
   spawnActionContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext;
   machineId?: string;
   directory: string;
@@ -194,6 +194,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   manager?: SessionManagerV1;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
+  /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */
+  /** Target-local pool decision captured before the first committed Session launch. */
+  multiProviderPoolLaunchAdmission?: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchAdmission;
   primaryTeamId?: string | null;
   teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
   /** Ephemeral producer custody promoted by the child after the real session exists. */

@@ -301,8 +301,6 @@ import { createDaemonPluginRegistryProjectionInvalidation } from './pluginRegist
 import { withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import { resolveConnectedServiceQuotaFetcherDescriptors } from '@/plugins/projection/registry/connectedServiceQuotaFetchers';
-import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import {
   resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
@@ -1902,7 +1900,7 @@ export async function startDaemon(
       signal: homeTransportCancellation.signal,
     });
     const accountCatalogReadiness = settleDaemonOptionalCapability(
-      'account_catalogs', accountCatalogWarmup, reportOptionalCapabilityUnavailable,
+      'account_catalogs', accountCatalogWarmup.catalogsReady, reportOptionalCapabilityUnavailable,
     );
     releaseAcpCatalogHydrationObserver = installDaemonAcpCatalogHydrationObserver({ credentials,
       onReady: async input => {
@@ -2749,6 +2747,7 @@ export async function startDaemon(
       readMaterializedStateObservationBinding,
       resolveExecutionRunLiveBrokerAuthority,
       readRequesterNativeOfferedModel,
+      multiProviderPoolLaunch,
       withSessionConfigOptionEnvironment,
       readSessionConnectedServiceAuthOptions,
       withSessionAccountContext,
@@ -3761,14 +3760,6 @@ export async function startDaemon(
     refreshBrowserRouteOwners = refreshBrowserRouteOwnersFromSessionControl;
     void refreshServerFeaturesAndBrowserRouteOwners();
     const filesystemAccessPolicy = resolveFilesystemAccessPolicy({ env: process.env });
-    const connectedServiceQuotaFetcherDescriptors = await resolveMergedContributionRegistry({
-      happyHomeDir: configuration.happyHomeDir,
-    })
-      .then((registry) => resolveConnectedServiceQuotaFetcherDescriptors(registry))
-      .catch((error) => {
-        logger.debug('[DAEMON RUN] Failed to resolve connected-service quota fetcher contributions; continuing without provider quota fetchers', error);
-        return [];
-      });
     const resolveConnectedAccountUsageIdentity: NonNullable<Parameters<typeof startDaemonRuntimeBootstrap>[0]['resolveConnectedAccountUsageIdentity']> = async (service) => {
         const contributes = await readAdmittedAgentCatalogSnapshotForRequest();
         if (!contributes) throw new PluginDaemonRuntimeUnavailableError();
@@ -3833,6 +3824,7 @@ export async function startDaemon(
       });
     const runtimeBootstrap = await startDaemonRuntimeBootstrap({
       quotaStartupSignal: homeTransportCancellation.signal,
+      nativeAccountSettingsReady: accountCatalogWarmup.settingsReady,
       publishConnectedServiceObservation: observation => {
         const target = machineResourceTarget();
         const serverId = resolveBoundHomeServerIdentityId();
@@ -3942,7 +3934,6 @@ export async function startDaemon(
       connectedServiceRuntimeQuotaSnapshots,
       // Canonical provider-account usage source of truth for quota switching/fanout policy.
       providerAccountUsageStore,
-      connectedServiceQuotaFetcherDescriptors,
     });
     const {
       fileState,
@@ -4066,6 +4057,7 @@ export async function startDaemon(
         resolveRequesterSessionRuntimeContext,
         resolveExecutionRunLiveBrokerAuthority,
         readRequesterNativeOfferedModel,
+        multiProviderPoolLaunch,
         withSessionConfigOptionEnvironment,
         readSessionConnectedServiceAuthOptions,
         withSessionAccountContext,

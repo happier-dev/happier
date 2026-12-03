@@ -45,7 +45,7 @@ describe('memorySettings', () => {
     expect(settings.hints.updateMode).toBe('onIdle');
     expect(settings.hints.idleDelayMs).toBe(15_000);
     expect(settings.hints.maxRunsPerHour).toBe(12);
-    expect(settings.hints.summarizerRunner).toEqual({ v: 1, mode: 'auto' });
+    expect(settings.hints.summarizerRunner).toBeUndefined();
     await expect(readFile(configuration.deviceLocalSecretKeyFile, 'utf8')).rejects.toMatchObject({
       code: 'ENOENT',
     });

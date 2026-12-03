@@ -1,4 +1,4 @@
-import { readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -33,8 +33,12 @@ import type { ACPMessageData, ACPProvider } from '../../../../api/session/sessio
 import type { StreamedTranscriptWriterSession } from '../../../../api/session/streamedTranscriptWriter';
 import type { ExecutionBudgetRegistry } from '../../../../daemon/executionBudget/ExecutionBudgetRegistry';
 import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
-import { buildBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -85,9 +89,11 @@ import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveReplaySeedDraft } from '@/session/replay/resolveReplaySeedDraft';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
-import { readLlmTaskRunnerCandidatesOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
+import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
+import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
   createExecutionRunSnapshotLease,
   executionRunContributionSnapshotUnavailable,
@@ -135,13 +141,13 @@ import type {
   HostContextOnlySourceInput,
   PreparedWorkerContextItem,
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
-import { omitExecutionRunRoleCompositionContext, startExecutionRun } from './startExecutionRun';
+import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildPromotedSideQuestionTranscriptResult } from './executionRunTranscriptPublisher';
 import type { ExecutionRunSessionStateTarget } from './sessionStateDelivery';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
-import type { ExecutionRunHostBridgeContract } from './executionRunBridgeContract';
+import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
@@ -177,7 +183,7 @@ import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCusto
 import { logger } from '@/ui/logger';
 import { runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -247,6 +253,7 @@ export function buildExecutionRunSessionPromptContext(params: Readonly<{
 }
 
 type ExecutionRunRuntimeCreateOptions = Readonly<{
+  backgroundTaskDirect?: true | 'voice_auto';
   runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
   nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
   functionTools?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['functionTools'];
@@ -369,11 +376,12 @@ async function prepareExecutionRunManagerStartParams(
     ? await readExecutionRunOfferedModel({ ...params, cwd }) : undefined;
   const startProfilePatch = await runWithScmExecutionRunAccountScope({
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
-    executionAuthorization: params.projectLaunchContext?.ingress?.callerInputAuthorization,
+    executionAuthorization: params.requesterExecutionAuthorization ?? params.projectLaunchContext?.ingress?.callerInputAuthorization,
     workflowOriginSessionId: params.workflowOriginSessionId,
   }, () => profile.prepareStartParams?.({
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
+    ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
     ...(offeredModel?.contextWindowTokens ? { contextWindowTokens: offeredModel.contextWindowTokens } : {}),
   }));
@@ -1538,6 +1546,69 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return resolver?.forInvocation ? resolver.forInvocation(ingress) : resolver;
   }
 
+  private async prepareBackgroundTaskStart(
+    task: Exclude<ReturnType<typeof readExecutionRunBackgroundTaskIdV1>, 'memory_hints' | undefined>,
+    request: ExecutionRunIngressStartParams,
+    accountSnapshotResolver?: AccountSettingsSnapshotResolver,
+    authorization?: ExternalActionExecutionAuthorizationV1,
+    callerConstraints?: ExecutionRunTaskCallerConstraints,
+  ): Promise<ExecutionRunManagerStartParams> {
+    const requester = readRequesterAccountActionContext(authorization);
+    if (!requester && !hasInstalledRuntimeAccountCustody(request.projectLaunchContext?.ingress?.machineAdmission, authorization)) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable',
+        error: 'Requester account settings are unavailable.' });
+    }
+    const operation = requester?.savedSecretOperationContext ?? accountSnapshotResolver?.readOperationContext?.() ?? undefined;
+    const snapshot = operation ? operation.readSnapshot() : await accountSnapshotResolver?.({ signal: request.signal });
+    if (operation && !snapshot) throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable',
+      error: 'Requester account settings are unavailable.' });
+    const settings = snapshot?.settings ?? accountSettingsParse(request.accountSettings ?? {});
+    const requestedTarget = request.runnerAgentTarget ?? request.backendTarget;
+    let model: SessionModelRef | undefined;
+    if (request.teamCredentialModel) {
+      const { kind: _kind, ...ref } = request.teamCredentialModel;
+      model = { source: 'team_resource', ...ref };
+    } else {
+      model = request.modelSelection ?? (requestedTarget ? {
+        agentTargetKey: resolveBackendTargetKeyV2(requestedTarget), providerConnectionId: null, modelId: request.modelId ?? 'default',
+      } : undefined);
+    }
+    const choice = readBackgroundRunTaskChoice({ task, settings, invocationChoice: model ? {
+      v: 1, modelSelection: model, connectedServices: request.connectedServices,
+      sessionConfigOptionOverrides: request.sessionConfigOptionOverrides,
+    } : undefined });
+    const parentHost = this.sessionInteractionHost;
+    const parent = parentHost && parentHost.session.sessionId === request.sessionId
+      ? resolveBackendTargetFromSessionMetadata(parentHost.session.getMetadataSnapshot()) : null;
+    const titleContext = task === 'session_title' && request.intentInput && typeof request.intentInput === 'object'
+      && 'input' in request.intentInput ? SessionTitleTaskInputV1Schema.safeParse(request.intentInput.input).data : undefined;
+    const selected = await resolveLlmTaskRunnerOnThisMachine({ task, choice, signal: request.signal,
+      sessionAgentTargetKey: parent ? resolveBackendTargetKeyV2(parent) : titleContext?.sessionAgentTargetKey,
+      readCandidates: () => readLlmTaskRunnerCandidatesOnThisMachine({ credentials: operation?.credentials ?? request.promptCredentials,
+        machineId: this.machineId ?? undefined, savedSecretOperationContext: operation, signal: request.signal }, settings) });
+    if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.errorCode,
+      error: selected.reason === 'no_ready_agent' ? 'No Agent is ready to run this task.' : 'No ready Agent offers a model for this task.',
+      details: { llmTaskRunner: projectLlmTaskRunnerResolutionWireV1(selected) } });
+    const { runner } = selected;
+    const target = parseBackendTargetKeyV2(runner.modelSelection.agentTargetKey);
+    const backendTarget = resolveExecutionRunRuntimeBackendTarget(target);
+    if (!backendTarget) throw createExecutionRunCodedError('target_unavailable', 'The task runner Agent is unavailable.');
+    const prepared = {
+      ...request, accountSettings: settings, backendTarget,
+      runnerAgentTarget: target.kind === 'agent' ? target : undefined,
+      modelId: runner.modelSelection.modelId, modelSelection: undefined, teamCredentialModel: undefined,
+      ...projectSessionModelRefToExecutionModelSelection(runner.modelSelection),
+      connectedServices: runner.connectedServices, connectedServicesDefaultServiceIds: undefined,
+      sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides, childSelection: undefined,
+      permissionMode: runner.permissionMode ?? 'no_tools',
+      roleId: undefined, resolvedRole: undefined, launchProfileId: undefined, profileId: undefined,
+      initialContext: undefined, initialInput: undefined, structuredInput: undefined, resultContract: undefined,
+    } satisfies ExecutionRunManagerStartParams;
+    const denied = callerConstraints && refuseExecutionRunStartOutsideCallerModelsV1(prepared, callerConstraints);
+    if (denied) throw createActionExecuteFailureError(denied);
+    return prepared;
+  }
+
   private createExecutionRunRuntime(opts: ExecutionRunRuntimeCreateOptions): ExecutionRunHostRuntime {
     let toolNormalizationSource: ExecutionRunHostRuntime['toolNormalizationSource'];
     const run = opts.runId ? this.runs.get(opts.runId) : undefined;
@@ -1639,6 +1710,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         : {}),
       modelId: opts.modelId,
       modelSelectionSource: opts.modelSelectionSource,
+      ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
       onEffectiveEngine: (engine) => {
         const run = opts.runId ? this.runs.get(opts.runId) : null;
         if (run) {
@@ -1775,11 +1847,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(this.prepareManagedEndpoint ? { prepareManagedEndpoint: async (input) => {
         const runId = opts.runId;
         const controller = runId ? this.controllers.get(runId) : null;
-        if (!runId || !controller || controller.kind !== 'backend'
+        if (!runId || !controller || (controller.kind !== 'backend' && controller.kind !== 'voice_agent')
           || controller.controllerOccurrenceId !== opts.controllerOccurrenceId) {
           throw Object.assign(new Error('provider_authorization_changed'), { code: 'provider_authorization_changed' });
         }
-        const signal = controller.backend.getRuntimeLifetimeSignal();
+        const signal = controller.kind === 'backend' ? controller.backend.getRuntimeLifetimeSignal() : input.signal;
         const isCurrent = () => !signal.aborted && this.runs.get(runId)?.status === 'running'
           && isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers });
         if (!isCurrent()) throw Object.assign(new Error('provider_authorization_changed'), { code: 'provider_authorization_changed' });
@@ -1821,6 +1893,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    */
   private createResumeExecutionRunRuntime(opts: Readonly<{
     functionTools?: ExecutionRunRuntimeCreateOptions['functionTools'];
+    backgroundTaskDirect?: true;
     start?: ExecutionRunBackendStartContext;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
@@ -1878,6 +1951,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       workspaceWrites: resumeOptions.workspaceWrites,
       nativeSandbox: resumeOptions.nativeSandbox,
       modelSelectionSource: opts.modelSelectionSource ?? resumeOptions.modelSelectionSource,
+      ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),
       ...(opts.causalPermissionAuthority
         ? { causalPermissionAuthority: opts.causalPermissionAuthority }
@@ -2591,8 +2665,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (applied?.status === 'applied') return readBackendTargetRefV2(applied.backendTarget);
   }
 
-  async start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult> {
-    return await this.startWithRetainedRuntime(params);
+  async start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult> {
+    return await this.startWithRetainedRuntime(params, undefined, undefined, taskCallerConstraints);
   }
 
   /** The Run's store, created once; a start binds the store its launch already registered into. */
@@ -2606,33 +2680,69 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async startWithRetainedRuntime(
-    params: ExecutionRunManagerStartParams,
+    params: ExecutionRunIngressStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
+    taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
   ): Promise<ExecutionRunStartResult> {
     // The Run id exists only once Start allocates it; its launch registers into this store first.
     const secrets = retained ? this.readRunTranscriptSecrets(retained.runId) : new Map<string, number>();
     return await runInExecutionRunTranscriptSecretScope(secrets, () => (
-      this.startInRunSecretScope(secrets, params, retained, capturedAccountSource)));
+      this.startInRunSecretScope(secrets, params, retained, capturedAccountSource, taskCallerConstraints)));
   }
 
   private async startInRunSecretScope(
     secrets: Map<string, number>,
-    params: ExecutionRunManagerStartParams,
+    request: ExecutionRunIngressStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
+    taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
   ): Promise<ExecutionRunStartResult> {
-    if (params.actionRequestAttributionV1) params = { ...params,
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) };
-    if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
+    if (request.actionRequestAttributionV1) request = { ...request,
+      actionRequestAttributionV1: materializeActionRequestAttributionV1(request.actionRequestAttributionV1) };
+    if (request.intent === 'voice_agent') request.signal?.throwIfAborted();
     const accountSnapshotResolver = capturedAccountSource
       ? capturedAccountSource.resolveAccountSettingsSnapshot
-      : this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
-    const captureAccount = !retained && params.sessionId === null ? accountSnapshotResolver?.captureForDetachedRun : undefined;
+      : this.bindInvocationAccountSettingsSnapshot(request.projectLaunchContext?.ingress);
+    const captureAccount = !retained && request.sessionId === null ? accountSnapshotResolver?.captureForDetachedRun : undefined;
     let admittedAccount: Awaited<ReturnType<NonNullable<typeof captureAccount>>> | undefined;
+    let daemonAdmission: Promise<void> | undefined;
+    const admitStart = this.admitStart || captureAccount ? async () => {
+      await (daemonAdmission ??= this.admitStart?.() ?? Promise.resolve());
+      if (captureAccount) admittedAccount ??= await captureAccount(request.signal);
+      return admittedAccount?.authorization;
+    } : undefined;
+    let params: ExecutionRunManagerStartParams;
+    const task = readExecutionRunBackgroundTaskIdV1(request);
+    const usesBackgroundTaskRunner = task !== undefined && task !== 'memory_hints';
+    if (!retained && usesBackgroundTaskRunner) {
+      const requestId = request.actionRequestId?.trim();
+      if (requestId) {
+        await this.recoverRetainedRuns();
+        const existing = this.runs.get(deriveExecutionRunIdFromActionRequestId(requestId));
+        if (existing) {
+          if (!this.isRunInRequestScope(existing, request.sessionId, request.requesterWorkAttributionV1)) {
+            throw createExecutionRunCodedError('execution_run_not_found', 'The requested Run is unavailable.');
+          }
+          return projectExistingExecutionRunStartResult(existing);
+        }
+      }
+      try {
+        const authorization = await admitStart?.();
+        params = await this.prepareBackgroundTaskStart(task, request, admittedAccount?.read ?? accountSnapshotResolver,
+          request.requesterExecutionAuthorization ?? authorization, taskCallerConstraints);
+      } catch (error) {
+        await admittedAccount?.release().catch(() => {});
+        throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
+      }
+    } else {
+      if (!request.backendTarget) throw createExecutionRunCodedError('target_unavailable', 'The Run requires an Agent target');
+      params = { ...request, backendTarget: request.backendTarget };
+    }
     if (retained) await this.recoverRetainedRuns();
     this.ensurePermissionResponseTargetHandlerRegistered();
-    const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false, params.runnerAgentTarget).catch((error: unknown) => {
+    const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false, params.runnerAgentTarget).catch(async (error: unknown) => {
+      await admittedAccount?.release().catch(() => {});
       throw markExecutionRunStartPreparationFailure(error, 'execution_run_contribution_snapshot_unavailable');
     });
     let nativeSandbox: ExecutionRunRuntimeCreateOptions['nativeSandbox'] = params.nativeSandbox;
@@ -2689,9 +2799,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             approvalProfileId: defaults.approvalProfileId,
             approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
               ? defaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
-            permissionMode: defaults.permissionMode ?? params.permissionMode,
+            permissionMode: usesBackgroundTaskRunner ? params.permissionMode : defaults.permissionMode ?? params.permissionMode,
             connectedServices: defaults.connectedServices,
-            ...(defaults.teamCredentialModel ? { teamCredentialModel: defaults.teamCredentialModel }
+            ...(usesBackgroundTaskRunner ? {} : defaults.teamCredentialModel ? { teamCredentialModel: defaults.teamCredentialModel }
               : defaults.modelSelection ? { modelSelection: defaults.modelSelection,
                 modelId: defaults.modelSelection.modelId } : {}),
           };
@@ -2857,13 +2967,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return { ...current, ...patch };
         } : undefined;
       const started = await startExecutionRun({
-        admitStart: captureAccount ? async () => {
-          await this.admitStart?.();
-          // Start awaits its admission callbacks in sequence. The second
-          // consultation reuses the custody acquired by the first.
-          admittedAccount ??= await captureAccount(preparedParams.signal);
-          return admittedAccount.authorization;
-        } : this.admitStart,
+        admitStart,
         recoverRetainedRuns: retained ? undefined : this.recoverRetainedRuns.bind(this),
         params: preparedParams,
         resolveSideQuestionNativeFork: (current, parent, callbacks) => {
@@ -2963,7 +3067,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(finalizeStartParamsForRuntime ? { finalizeStartParamsForRuntime } : {}),
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
         childSelectionContext: {
-          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId ? 'independent' : 'attached',
+          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId || usesBackgroundTaskRunner ? 'independent' : 'attached',
           readAppliedParentSelection: this.sessionInteractionHost?.readAppliedChildSelection,
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },

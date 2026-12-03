@@ -18,7 +18,7 @@ import {
     type AccountUsageResetsAction,
 } from '@/components/settings/connectedServices/usage/AccountUsageFacts';
 import { ConnectedAccountPrivacyToggle } from '@/components/settings/connectedServices/usage/ConnectedAccountPrivacyToggle';
-import { UsageMeterRow, UsageMeterStack } from '@/components/settings/connectedServices/usage/UsageMeterRow';
+import { UsageMeterRow, UsageMeterStack, type UsageMeterRowProps } from '@/components/settings/connectedServices/usage/UsageMeterRow';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -94,6 +94,7 @@ export type UsagePopoverWindow = Readonly<{
     tone: MeterTone;
     reportedAmount?: ConnectedServiceQuotaReportedAmount;
     status?: ConnectedServiceQuotaMeterV1['status'];
+    pace?: UsageMeterRowProps['pace'];
 }>;
 
 /**
@@ -595,12 +596,14 @@ const UsageAccountGroup = React.memo(function UsageAccountGroup(props: Readonly<
                     {account.windows.map((window) => (
                         <UsageMeterRow
                             key={window.meterId}
+                            testID={`sidebar-usage-account-${account.key}.meter-${window.meterId}`}
                             label={window.label}
                             remainingPct={window.remainingPct}
                             amount={formatConnectedServiceQuotaAllowance(window.reportedAmount)}
                             estimated={window.status === 'estimated'}
                             resetsAt={window.resetsAt}
                             tone={expired ? 'neutral' : window.tone}
+                            pace={expired ? undefined : window.pace}
                         />
                     ))}
                 </UsageMeterStack>
@@ -634,12 +637,14 @@ function OwnSignInGroup(props: Readonly<{ group: NonNullable<UsagePopoverSession
                 {props.group.windows.map((window) => (
                     <UsageMeterRow
                         key={window.meterId}
+                        testID={`usage-popover-own-sign-in.meter-${window.meterId}`}
                         label={window.label}
                         remainingPct={window.remainingPct}
                         amount={formatConnectedServiceQuotaReportedAmount(window.reportedAmount)}
                         estimated={window.status === 'estimated'}
                         resetsAt={window.resetsAt}
                         tone={window.tone}
+                        pace={window.pace}
                     />
                 ))}
             </UsageMeterStack>

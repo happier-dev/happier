@@ -1,6 +1,7 @@
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { resolveSettingsNestedRouteName } from '@/components/settings/navigation/settingsRouteMatching';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { QualifiedConnectedAccountPurposeBindingGroupTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 
 export const CONNECTED_SERVICES_COLLECTION_ROUTE = '/settings/connected-services';
@@ -8,6 +9,11 @@ export const CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE = '/settings/connected-servi
 export const CONNECTED_SERVICES_GATEWAY_ROUTE = '/settings/connected-services/gateway';
 /** Saved Secrets, folded into Credentials (owner 10-30): one page in the collection, a secret selected by `secret`. */
 export const CONNECTED_SERVICES_SECRETS_ROUTE = '/settings/connected-services/secrets';
+
+export function buildMultiProviderPoolSettingsRoute(poolId?: string | null): string {
+    const query = poolId ? `?${new URLSearchParams({ poolId })}` : '';
+    return `/(app)${SETTINGS_ROUTES.connectedServicesPools}${query}`;
+}
 
 /** A Saved Secret beside the rail (`ref`), or the new-secret draft (`add`). */
 export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serverId?: string }> | Readonly<{ add: true }>): string {
@@ -42,6 +48,7 @@ export type ConnectedServicesSelection =
     | Readonly<{ kind: 'service'; serviceKey: string }>
     | Readonly<{ kind: 'account'; serviceKey: string; accountId: string }>
     | Readonly<{ kind: 'pool'; serviceKey: string; groupId: string }>
+    | Readonly<{ kind: 'multiProviderPools'; poolId: string | null }>
     | Readonly<{ kind: 'accountDraft'; serviceKey: string }>
     | Readonly<{ kind: 'poolDraft'; serviceKey: string }>
     | Readonly<{ kind: 'gatewayDraft'; contributionKey: string }>
@@ -89,6 +96,7 @@ export function resolveConnectedServicesSelection(pathname: string, params: Para
     }
     if (normalized === CONNECTED_SERVICES_COLLECTION_ROUTE) return { kind: 'index' };
     if (normalized === CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE) return { kind: 'agentSignIn' };
+    if (normalized === SETTINGS_ROUTES.connectedServicesPools) return { kind: 'multiProviderPools', poolId: readParam(params, 'poolId') };
     if (normalized === CONNECTED_SERVICES_SECRETS_ROUTE) {
         const ref = readParam(params, 'secret');
         if (ref) return { kind: 'secret', ref };

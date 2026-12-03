@@ -105,9 +105,8 @@ export class ExecutionBudgetRegistry {
     this.releaseToken(runId);
   }
 
-  tryAcquireOneShotTask(taskId: string, kind?: 'automation' | 'scm_commit_message', attribution?: RequesterWorkAttributionV1): boolean {
-    const cls = kind === 'automation' ? 'automation' : 'scm_commit_message';
-    return this.tryAcquireToken(taskId, cls, attribution);
+  tryAcquireOneShotTask(taskId: string, kind: 'automation' | 'scm_commit_message' | 'background_task' = 'scm_commit_message', attribution?: RequesterWorkAttributionV1): boolean {
+    return this.tryAcquireToken(taskId, kind, attribution);
   }
 
   releaseOneShotTask(taskId: string): void {
@@ -122,7 +121,7 @@ export class ExecutionBudgetRegistry {
     let oneShotTasks = 0;
     for (const token of this.inFlightByTokenId.values()) {
       if (!token.acquired) continue;
-      if (token.cls === 'automation' || token.cls === 'scm_commit_message') oneShotTasks += 1;
+      if (token.cls === 'automation' || token.cls === 'scm_commit_message' || token.cls === 'background_task') oneShotTasks += 1;
       else executionRuns += 1;
     }
     return { executionRuns, oneShotTasks };

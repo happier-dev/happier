@@ -110,15 +110,25 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
     }
   }
   const authorityError = readRecord(input.error);
-  if (readStringField(authorityError, 'name') === 'ConnectedServiceSpawnAuthGroupAuthorityError'
-    && readStringField(authorityError, 'kind') === 'active_profile_missing') {
-    const code = 'connected_service_auth_group_authority_active_profile_missing';
-    const message = 'The selected Connected Account profile is unavailable in your Account. Select a profile in your own Account and update the launch selection. For a Workflow, edit its Connected Account selection before starting a new Run.';
+  const authorityCode = readStringField(authorityError, 'code');
+  const authorityName = readStringField(authorityError, 'name');
+  let authorityMessage: string | undefined;
+  if (authorityName === 'ConnectedServiceSpawnModelUnavailableError') {
+    authorityMessage = 'No eligible member of the selected Connected Account group can serve the requested model.';
+  } else if (authorityName === 'ConnectedServiceSpawnAuthGroupAuthorityError') {
+    const kind = readStringField(authorityError, 'kind');
+    authorityMessage = kind === 'active_profile_missing'
+      ? 'The selected Connected Account profile is unavailable in your Account. Select a profile in your own Account and update the launch selection. For a Workflow, edit its Connected Account selection before starting a new Run.'
+      : kind === 'group_missing'
+        ? 'The selected Connected Account group is unavailable in your Account.'
+        : 'Happier could not verify the selected Connected Account group.';
+  }
+  if (authorityCode && authorityMessage) {
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: message,
-      errorDetail: { kind: 'launch_error', code, message },
+      errorMessage: authorityMessage,
+      errorDetail: { kind: 'launch_error', code: authorityCode, message: authorityMessage },
     };
   }
   if (readStringField(authorityError, 'name') === 'ConnectedServiceCredentialResolutionError') {

@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { SessionAgentTransitionRequestV1 } from '@happier-dev/protocol';
 
@@ -118,7 +119,9 @@ export function buildAgentCatalogContribution(params: Readonly<{
   const primary = params.primary ?? 'sessions';
   return {
     id: params.id,
-    identity: { pluginId: params.id, localId: params.id },
+    identity: isBundledAgentId(params.id)
+      ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[params.id]
+      : { pluginId: params.id, localId: params.id },
     richDefinition: {
       provenance: 'first_party',
       definition: {

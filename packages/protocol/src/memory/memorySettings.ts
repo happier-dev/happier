@@ -96,8 +96,8 @@ export const MemoryHintsSettingsV1Schema = lazyZodSchema(() => (<I extends z.cor
   return value;
 }), z.looseObject({
     enabled: z._default(z.boolean(), false),
-    /** Null means the stored explicit runner could not be migrated and needs a new choice. */
-    summarizerRunner: z._default(z.nullable(LlmTaskRunnerChoiceV1Schema), { v: 1, mode: 'auto' }),
+    /** A missing choice inherits the default. Null disables hint generation, including after an unresolved migration. */
+    summarizerRunner: z.optional(z.nullable(LlmTaskRunnerChoiceV1Schema)),
     windowSizeMessages: z._default(z.number().check(z.int(), z.minimum(5), z.maximum(500)), 40),
     targetShardMessages: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(500)), 16),
     minShardMessages: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(500)), 1),
@@ -337,6 +337,22 @@ export const MemorySettingsV1Schema = lazyZodSchema(() => (<I extends z.core.$Zo
   })));
 
 export type MemorySettingsV1 = z.infer<typeof MemorySettingsV1Schema>;
+
+// The patch omits the full document's required `v`, so earlier daemons refuse it
+// without treating it as a replacement. `inherit` is an explicit removal on the wire.
+export const MemoryHintRunnerPatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  patch: z.strictObject({
+    hints: z.strictObject({
+      summarizerRunner: z.union([z.literal('inherit'), z.nullable(LlmTaskRunnerChoiceV1Schema)]),
+    }),
+  }),
+}));
+export type MemoryHintRunnerPatchRequestV1 = z.infer<typeof MemoryHintRunnerPatchRequestV1Schema>;
+export const MemorySettingsWriteRequestV1Schema = lazyZodSchema(() => z.union([
+  MemorySettingsV1Schema,
+  MemoryHintRunnerPatchRequestV1Schema,
+]));
+export type MemorySettingsWriteRequestV1 = z.infer<typeof MemorySettingsWriteRequestV1Schema>;
 
 export const DEFAULT_MEMORY_SETTINGS: MemorySettingsV1 = lazyDefinition(() => MemorySettingsV1Schema.parse({ v: 1 }));
 

@@ -16,6 +16,7 @@ import { getDaemonMemoryEmbeddingsStatusTranslationKey } from '@/sync/domains/me
 import { presentDaemonMemoryStatus } from '@/sync/domains/memory/presentDaemonMemoryStatus';
 import { presentDaemonMemoryEmbeddingsStatus } from '@/sync/domains/memory/presentDaemonMemoryEmbeddingsStatus';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useSetting } from '@/sync/domains/state/storage';
 
 import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
 import { MemorySettingsArchivedRow } from './MemorySettingsArchivedSection';
@@ -28,7 +29,10 @@ import { MemorySettingsPrivacySection } from './MemorySettingsPrivacySection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
-import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
+import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgroundTasksSettings';
+import { backgroundRunnerSummary } from '@/components/settings/llmTasks/backgroundRunnerSummary';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { useMachineMemorySettings } from '@/components/settings/memory/useMachineMemorySettings';
 
 /**
@@ -50,6 +54,7 @@ const PENDING_VALUE_LINE = '\u00A0';
 export const MemorySettingsView = React.memo(function MemorySettingsView() {
     const router = useRouter();
     const memorySearchEnabled = useFeatureEnabled('memory.search');
+    const backgroundTasksDefaultRunnerV1 = useSetting('backgroundTasksDefaultRunnerV1');
     const {
         administrationTargetSelection,
         access,
@@ -70,8 +75,6 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         { id: 'last_30_days' as const, label: t('memorySearchSettings.backfill.options.last30DaysTitle'), description: t('memorySearchSettings.backfill.options.last30DaysSubtitle') },
         { id: 'all_history' as const, label: t('memorySearchSettings.backfill.options.allHistoryTitle'), description: t('memorySearchSettings.backfill.options.allHistorySubtitle') },
     ], []);
-    // Hints run on the machine this page manages; its Agents and Auto's pick come from there.
-    const summarizerMachine = administrationTargetSelection.resolveExecutionTarget();
 
     const statusPresentation = React.useMemo(() => presentDaemonMemoryStatus(memoryStatus), [memoryStatus]);
     const embeddingsStatusPresentation = React.useMemo(
@@ -278,27 +281,12 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
 
                     <MemorySettingsEmbeddingsSection settings={settings} writeSettings={writeSettings} />
 
-                    <ItemGroup
-                        title={t('memorySearchSettings.hints.title')}
-                        description={t(settings.hints.summarizerRunner === null
-                            ? 'newSession.selectAiBackendTitle'
-                            : 'memorySearchSettings.hints.footer')}
-                    >
-                        <SettingAnchor settings={[MEMORY_SETTINGS.settings.summarizerBackend, MEMORY_SETTINGS.settings.summarizerModel, MEMORY_SETTINGS.settings.permissions]}>
-                            <LlmTaskRunnerPicker
-                                task="memory_hints"
-                                value={settings.hints.summarizerRunner}
-                                unsetMeansAuto={false}
-                                onChange={(summarizerRunner) => {
-                                    void writeSettings({ ...settings, hints: { ...settings.hints, summarizerRunner } });
-                                }}
-                                machineId={summarizerMachine?.machine.id ?? null}
-                                serverId={summarizerMachine?.serverId ?? null}
-                                engineFieldTitle={t(MEMORY_SETTINGS.settings.summarizerBackend.titleKey)}
-                                permissionTitle={t(MEMORY_SETTINGS.settings.permissions.titleKey)}
-                                testIDPrefix="memory-settings-summarizer"
-                            />
-                        </SettingAnchor>
+                    <ItemGroup title={t('memorySearchSettings.hints.title')}>
+                        <Item title={t(BACKGROUND_TASKS_SETTINGS.settings.memoryRunner.titleKey)}
+                            detail={settings.hints.summarizerRunner === null
+                                ? t('settingsBackgroundTasks.off')
+                                : backgroundRunnerSummary(settings.hints.summarizerRunner ?? backgroundTasksDefaultRunnerV1, 'auto')}
+                            onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.backgroundTasks, BACKGROUND_TASKS_SETTINGS.settings.memoryRunner))} />
                     </ItemGroup>
 
                     <MemorySettingsBudgetsSection settings={settings} writeSettings={writeSettings} />

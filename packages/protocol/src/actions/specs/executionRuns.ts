@@ -21,7 +21,8 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
-import { ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, refineExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, refineExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
 import { ExecutionRunResultContractV1Schema } from '../../execution/runs/resultContractV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
@@ -87,6 +88,7 @@ export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
 
 export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   target: z.optional(z.strictObject({ kind: z.literal('detached') })),
+  previousRoundContext: z.optional(StrictJsonValueSchema),
   permissionMode: z._default(ExecutionRunActionPermissionModeSchema, 'read_only'),
   retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), 'ephemeral'),
   runClass: z._default(z.enum(['bounded', 'long_lived']), 'bounded'),
@@ -139,6 +141,18 @@ export function preprocessRunStartConnectedServicesInput(raw: ExecutionRunStartA
   const normalized = normalizeConnectedServiceSelectionInput(selection);
   if (!normalized.ok) return raw;
   return { ...record, connectedServices: normalized.bindings };
+}
+
+function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput): unknown {
+  if (raw?.intent === 'task' && raw.kind === undefined && raw.intentInput
+    && typeof raw.intentInput === 'object' && 'taskId' in raw.intentInput
+    && raw.intentInput.taskId === 'scm_commit_message'
+    && Object.keys(raw.intentInput).every(key => key === 'taskId' || key === 'input')) {
+    const scmInput = 'input' in raw.intentInput ? raw.intentInput.input : undefined;
+    return preprocessRunStartConnectedServicesInput({ ...raw, intent: 'scm_commit_message',
+      kind: EXECUTION_RUN_KIND_BY_INTENT.scm_commit_message, intentInput: scmInput });
+  }
+  return preprocessRunStartConnectedServicesInput(raw);
 }
 
 export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
@@ -216,7 +230,7 @@ export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(E
   }
 })));
 
-export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessRunStartConnectedServicesInput), ExecutionRunStartActionRequestSchema));
+export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartActionRequestSchema));
 
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
@@ -352,10 +366,15 @@ export type ExecutionRunActionSpecs = readonly [
   }>,
 ];
 
+function executionRunStartAgentAsk(input: unknown): false | 'egress' {
+  return readExecutionRunBackgroundTaskIdV1(readRecord(input)) === undefined ? false : 'egress';
+}
+
 function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   return Object.freeze([
   {
     id: 'execution.run.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPolicy: { agentDefaultForInput: executionRunStartAgentAsk },
     originalExecution: { machineAdmission: 'requester_own_work' },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
@@ -593,6 +612,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.ensure_or_start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPolicy: { agentDefaultForInput: input => {
+      const { runId, start } = readRecord(input);
+      return readNonEmptyString(runId) ? false : executionRunStartAgentAsk(start);
+    } },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ensure or start execution run',
@@ -774,6 +797,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Home still admits the attached Session effect. Generic Run controls use its owner-only route.
+    originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const action = ExecutionRunActionInputSchema.safeParse(input);
       return action.success && (action.data.sessionId === null

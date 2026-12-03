@@ -51,6 +51,7 @@ import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransp
 export type NativeAgentSessionRunToolBindingRequest = Readonly<{
     actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
     mcpPermissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
+    unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
     runId: string;
     /** The child Run's Agent, independently of the parent's Agent. */
     agentId: string;
@@ -188,6 +189,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         providerBinding: AgentSessionProviderBinding;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
+        backgroundTaskRequest?: import('@/providers/broker/backgroundTaskRequest').BackgroundTaskBrokerRequest;
         cleanup(): void | Promise<void>;
     }> | null>;
 }>;

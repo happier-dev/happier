@@ -102,6 +102,7 @@ export type ProviderSpawnAuthorization = ProviderSpawnAuthorizationBase & Readon
       deployment: Readonly<{ kind: 'external' }>;
       binding: AgentProviderBindingResolvedFacts;
       credentialReference: Exclude<ProviderCredentialReference, { kind: 'team_direct' }>;
+      authorizeDestination?: ProviderDispatchGrantAuthorization;
     }
   | {
       deployment: Readonly<{
@@ -1433,6 +1434,7 @@ function completeProviderSpawnAuthorization(
           : null,
       }),
       binding,
+      authorizeDestination: captureProviderDispatchGrantAuthorization({ record, providerSettings, endpointTemplateId: endpoint.endpointTemplateId }),
       prepared,
       support: adapter.support,
       adapterVersion: adapter.adapter.adapterVersion,

@@ -16,6 +16,7 @@ export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): Spaw
         manager: _manager,
         initialSessionRolesV1: _initialSessionRolesV1,
         authoringOrigin: _authoringOrigin,
+        multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
         freshSessionCreation: _freshSessionCreation,
         managedDirectorySeed: _managedDirectorySeed,
         primaryTeamId: _primaryTeamId,

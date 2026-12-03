@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { ProviderBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { ProviderSourceModelCatalog } from '@/providers/modelManagement/sourceCatalog';
-import { evaluateTeamCredentialRequestPolicyV1, sanitizeProviderBrokerRequestV1, type TeamCredentialRequestPolicyFailureCodeV1 } from './requestPolicyV1';
+import { evaluateTeamCredentialRequestPolicyV1, readProviderBrokerGenerationRouteV1, sanitizeProviderBrokerRequestV1, type TeamCredentialRequestPolicyFailureCodeV1 } from './requestPolicyV1';
 import type {
     TeamCredentialProviderBrokerApplicationCarrierRequestV1,
     TeamCredentialRequestPolicyV1,
@@ -291,9 +291,7 @@ function routeMatchesApplicationProtocol(
     routeKind: TeamCredentialRequestProtocolKindV1,
     protocol: string,
 ): boolean {
-    if (routeKind === 'openai_responses') return protocol === 'openai-responses';
-    if (routeKind === 'openai_chat_completions') return protocol === 'openai-chat';
-    return protocol === 'anthropic';
+    return readProviderBrokerGenerationRouteV1(protocol)?.kind === routeKind;
 }
 
 export function createProviderBrokerRequestHandler(input: Readonly<{

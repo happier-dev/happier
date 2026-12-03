@@ -1,5 +1,6 @@
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import type { PredictiveSoftSwitchCapability } from '../accountGroups/switching/predictiveSoftSwitchPolicy';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 
 import {
@@ -149,6 +150,9 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 QualifiedConnectedAccountServiceRef
             >,
         ) => Promise<ConnectedServiceAuthGroupGenerationApplyResult>;
+        resolvePredictiveSoftSwitchMode?: (
+            input: ConnectedServiceAuthGroupGenerationApplyInput<QualifiedConnectedAccountServiceRef>,
+        ) => Promise<PredictiveSoftSwitchCapability>;
         prepareCandidateForSwitch?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef;
@@ -210,7 +214,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         await assertCurrent(input.signal);
         const ownedMembers = group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4);
         const includeBorrowedForSelectionRead = input.observationOnly === true;
-        if (!includeBorrowedForSelectionRead && ownedMembers.length !== group.members.length) {
+        if (!includeBorrowedForSelectionRead && group.activeTeamCredentialMemberKey) {
             throw new Error('qualified_connected_account_group_member_missing');
         }
         if (includeBorrowedForSelectionRead && ownedMembers.length === 0) {
@@ -468,6 +472,9 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             });
         },
         applyGeneration: async (input) => { await assertCurrent(); return await params.applyGeneration(input); },
+        ...(params.resolvePredictiveSoftSwitchMode
+            ? { resolvePredictiveSoftSwitchMode: params.resolvePredictiveSoftSwitchMode }
+            : {}),
         resolveGenerationConflict:
             resolveQualifiedGroupGenerationConflict,
         ...(params.emitEvent

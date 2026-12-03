@@ -9,7 +9,7 @@ import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeErr
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -88,7 +88,7 @@ type DeploymentReviewTransport = Readonly<{
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
 /** Portable transport placement keeps the prepared Machine selection on the same Home as its target. */
-export function projectSessionSpawnHome(input: Parameters<typeof admitSessionSpawnNewActionInputV2>[0],
+export function projectSessionSpawnHome(input: SessionSpawnNewActionAuthoringInputV2,
     executionTarget: { serverId: string; machineId: string }) {
     return { ...input, executionTarget,
         ...(input.sessionPlacement?.kind === 'machine'
@@ -348,7 +348,7 @@ export async function executeOriginalAccountActionTransport(params: OriginalAcco
 }
 
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
-    admitted?: Readonly<{ spawnInput?: Parameters<typeof admitSessionSpawnNewActionInputV2>[0] }>): Promise<ActionExecuteResult> {
+    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>): Promise<ActionExecuteResult> {
     const { account, binding } = params;
     const headers = { 'Content-Type': 'application/json',
         ...(params.reviewedChild ? { [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: binding.actionId,
@@ -409,7 +409,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     };
     const spawnInput = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
-        ? admitSessionSpawnNewActionInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewActionInputV2Schema.parse(input),
+        ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     const presetAcquisition = spawnInput?.sessionPlacement?.kind === 'preset'
         ? params.invocation?.sessionCreationDefaults?.managedPresetAcquisition : undefined;

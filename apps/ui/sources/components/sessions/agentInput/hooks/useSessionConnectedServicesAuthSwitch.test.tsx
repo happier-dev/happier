@@ -1,11 +1,16 @@
 import { createDeferred, renderHook as renderBaseHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import * as React from 'react';
-import { AuthProvider } from '@/auth/context/AuthContext';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t, type TranslationKey } from '@/text';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import type { SessionConnectedServiceAuthSwitchOption } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import type { SessionConnectedServiceAuthSwitchErrorCode } from '@/sync/ops/connectedServices/sessionAuthSwitch';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -14,9 +19,11 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { IModal } from '@/modal';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -45,18 +52,8 @@ const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalConfirmMock = vi.hoisted(() => vi.fn());
 const routerPushMock = vi.hoisted(() => vi.fn());
 const modalShowMock = vi.hoisted(() => vi.fn((_config: Parameters<IModal['show']>[0]) => 'connect-sheet'));
-const authOptionsRpc = vi.hoisted(() => vi.fn());
-
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
-    return {
-        ...actual,
-        machineRpcWithServerScope: (params: Parameters<typeof actual.machineRpcWithServerScope>[0]) =>
-            params.method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS
-                ? authOptionsRpc(params)
-                : actual.machineRpcWithServerScope(params),
-    };
-});
+const authOptionsRpc = vi.fn<(params: ServerScopedMachineRpcParams<unknown>) => Promise<unknown>>();
+const poolSelectionRpc = vi.fn<(params: ServerScopedMachineRpcParams<unknown>) => Promise<unknown>>();
 
 function expectConnectSheet(service: { pluginId: string; localId: string }, accountId?: string) {
     expect(modalShowMock).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({
@@ -371,6 +368,7 @@ vi.mock('@/text', async () => {
             if (key === 'connectedServices.authSwitch.status.restarting') {
                 return 'Restarting session';
             }
+            if (key === 'usage.board.plans.cellLeft') return `${key}:${String(params?.percent)}`;
             if (key === 'connectedServices.authSwitch.status.partialApplicationServiceFailed') {
                 return `${String(params?.service ?? '')} auth failed`;
             }
@@ -396,6 +394,18 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputChipLabel', () =>
 // Load the canonical runtime once, after its transport boundaries are installed.
 // Cold source-module compilation is file setup, not a per-test lifecycle hook.
 await loadSyncSingletonForTests();
+
+const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+function observePickerRpc() {
+    const original = machineRpc.machineRpcWithServerScope;
+    return vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(params: ServerScopedMachineRpcParams<A>) => {
+        const reply = params.method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS ? authOptionsRpc
+            : params.method === CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD ? poolSelectionRpc : null;
+        if (!reply) return original<R, A>(params);
+        params.onIssued?.();
+        return await reply(params) as R;
+    });
+}
 
 const { useSessionConnectedServicesAuthSwitch: useAuthSwitch } = await import('./useSessionConnectedServicesAuthSwitch');
 type AuthSwitchParams = Parameters<typeof useAuthSwitch>[0];
@@ -529,7 +539,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
     });
 
-    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile'] as const)('renders the Muse route options with %s', async (scenario) => {
+    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile', 'pinned legs', 'pinned Session retarget'] as const)('renders the Muse route options with %s', async (scenario) => {
         const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
         const serviceId = buildQualifiedPluginContributionKey(service);
         const consumer = { pluginId: service.pluginId, localId: 'muse' };
@@ -549,50 +559,108 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             configurationReady: false, accessMode: 'subscription',
         }] : [] });
         const reply = createDeferred<unknown>();
+        const nextReply = createDeferred<unknown>();
         authOptionsRpc.mockReset().mockReturnValueOnce(reply.promise).mockResolvedValue({ ok: true, options });
+        if (scenario === 'pinned Session retarget') authOptionsRpc.mockReturnValueOnce(nextReply.promise);
+        poolSelectionRpc.mockReset().mockResolvedValue({ status: 'unavailable' });
+        const pin = MultiProviderPoolPinV1Schema.parse({ v: 1, activeLegIndex: 0, pool: {
+            id: 'muse-pool', label: 'Pinned plan', models: [], legs: ['current', 'shared', 'shared', 'unrelated'].map(groupId => ({ group: { service, groupId } })),
+        } });
         const features = createRootLayoutFeaturesResponse();
+        const sessionId = 'muse-route-picker';
+        const nextSessionId = 'muse-next-route-picker';
+        const pinned = scenario === 'pinned legs' || scenario === 'pinned Session retarget';
+        const source = createSessionFixture({ id: sessionId, metadata: { machineId: 'machine-1', flavor: 'muse', host: 'test', path: '/test' } });
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://muse-route-picker.test', accountId: 'account-a',
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
                 if (path === '/v1/account/profile') return Response.json(profile);
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(source));
+                if (path === `/v2/sessions/${nextSessionId}`) return Response.json(createPlainSessionByIdResponseFixture({ ...source, id: nextSessionId }));
+                const machine = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
+                if (machine) return machine;
                 return createEmptyAccountBootstrapHttpResponse(path, init);
             },
         });
+        const transport = observePickerRpc();
+        const restoreExecutor = await installRealActionExecutorModuleLoader();
+        const account = await captureLazyActionAccountContext(connection.home.id);
         try {
             storage.setState({ profileScope: { serverId: connection.home.id, accountId: 'account-a' }, profile });
-            const sessionId = 'muse-route-picker';
-            const hook = await renderBaseHook(() => useAuthSwitch({
-                sessionId, machineId: 'machine-1', serverId: connection.home.id, agentId: 'muse', agentIdentity: consumer,
+            const lifetime = account.accountLifetime;
+            const hook = await renderBaseHook((targetSessionId: string) => useAuthSwitch({
+                sessionId: targetSessionId, machineId: 'machine-1', serverId: connection.home.id, agentId: 'muse', agentIdentity: consumer,
                 connectedAccounts: [{ purpose, service }], connectedToNativeSwitchUnsupported: true,
                 sessionMetadata: { connectedServices: { v: 2, bindingsByServiceId: scenario === 'empty' ? {} : { [serviceId]: failedBinding } } },
                 settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
                 applyBinding: setSessionConnectedServiceAuthBindingMock, readRoutingOptions: async () => [],
-            }));
+                ...(pinned ? { pinnedPool: { pin, lifetime } } : {}),
+            }), { initialProps: sessionId });
             try {
-                const renderContent = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.renderContent;
-                if (typeof renderContent !== 'function') throw new Error('Expected a route picker render function');
-                const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
-                if (!React.isValidElement(content)) throw new Error('Expected a route picker');
-                const picker = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>{content}</AuthProvider>);
+                expect(lifetime.isCurrent()).toBe(true);
+                expect(authOptionsRpc).toHaveBeenCalledTimes(0);
+                expect(poolSelectionRpc).toHaveBeenCalledTimes(0);
+                const renderPicker = () => {
+                    const renderContent = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.renderContent;
+                    if (typeof renderContent !== 'function') throw new Error('Expected a route picker render function');
+                    const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
+                    if (!React.isValidElement(content)) throw new Error('Expected a route picker');
+                    return <InjectedAuthProvider credentials={connection.credentials}>{content}</InjectedAuthProvider>;
+                };
+                const picker = await renderScreen(renderPicker());
                 try {
                     const empty = 'connectedServices.authModal.notConnectedTitle';
                     if (scenario === 'retry') {
                         expect(picker.getTextContent()).toContain('common.loading');
                         expect(picker.getTextContent()).not.toContain(empty);
                     }
-                    await vi.waitFor(() => expect(authOptionsRpc).toHaveBeenCalledWith(expect.objectContaining({
-                        payload: { sessionId }, requestId: expect.any(String),
+                    await vi.waitFor(() => expect(authOptionsRpc, picker.getTextContent()).toHaveBeenCalledWith(expect.objectContaining({
+                        machineId: 'machine-1', authorization: { kind: 'session.read', sessionId },
+                        payload: { sessionId, ...(pinned ? { includeManualPinnedLegs: true } : {}) },
+                        requestId: expect.any(String),
                     })));
+                    if (scenario === 'pinned Session retarget') {
+                        await hook.rerender(nextSessionId);
+                        await picker.update(renderPicker());
+                        await vi.waitFor(() => expect(authOptionsRpc).toHaveBeenLastCalledWith(expect.objectContaining({
+                            authorization: { kind: 'session.read', sessionId: nextSessionId },
+                            payload: { sessionId: nextSessionId, includeManualPinnedLegs: true },
+                        })));
+                        await act(async () => { reply.resolve({ ok: true, options, manualPinnedLegs: {
+                            label: 'Previous Session', agentId: 'muse', choices: [{ legIndex: 1, serviceId }],
+                        } }); });
+                        expect(picker.getTextContent()).not.toContain('Previous Session');
+                        expect(picker.findByTestId('provider-pool-leg-1')).toBeFalsy();
+                        await act(async () => { nextReply.resolve({ ok: true, options, manualPinnedLegs: {
+                            label: 'Current Session', agentId: 'muse', choices: [{ legIndex: 2, serviceId }],
+                        } }); });
+                        await vi.waitFor(() => expect(picker.findByTestId('provider-pool-leg-2')).toBeTruthy());
+                        expect(authOptionsRpc).toHaveBeenCalledTimes(2);
+                        expect(poolSelectionRpc).not.toHaveBeenCalled();
+                        return;
+                    }
                     const requestId = authOptionsRpc.mock.calls[0]?.[0]?.requestId;
                     await act(async () => {
                         if (scenario === 'timeout') {
                             reply.reject(Object.assign(new Error('Machine RPC timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }));
                         } else {
                             reply.resolve(scenario === 'retry' ? { ok: false, errorCode: 'unavailable' }
-                                : { ok: true, options: scenario === 'empty' ? [] : options });
+                                : { ok: true, options: scenario === 'empty' ? [] : options,
+                                    ...(scenario === 'pinned legs' ? { manualPinnedLegs: {
+                                        label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 2, serviceId }],
+                                    } } : {}) });
                         }
                     });
+                    if (scenario === 'pinned legs') {
+                        expect(authOptionsRpc).toHaveBeenCalledTimes(1);
+                        expect(poolSelectionRpc).toHaveBeenCalledTimes(0);
+                        await vi.waitFor(() => expect(picker.getTextContent()).toContain('Pinned plan'));
+                        expect(picker.findByTestId('provider-pool-leg-2')).toBeTruthy();
+                        expect(picker.findByTestId('provider-pool-leg-1')).toBeFalsy();
+                        expect(picker.findByTestId('provider-pool-leg-3')).toBeFalsy();
+                    }
                     if (scenario === 'empty') {
                         await vi.waitFor(() => expect(picker.getTextContent()).toContain(empty));
                         return;
@@ -614,7 +682,76 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                     }));
                 } finally { await picker.unmount(); }
             } finally { await hook.unmount(); }
-        } finally { await connection.dispose(); }
+        } finally { account.dispose(); restoreExecutor(); transport.mockRestore(); await connection.dispose(); }
+    });
+
+    it('reads a shared routing-hint pool once per Account and clears the previous Account selection', async () => {
+        const restoreExecutor = await installRealActionExecutorModuleLoader();
+        const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
+        const { resolveAgentCatalogProjection } = await import('@/agents/backendCatalog/agentCatalogProjection');
+        const catalogEntry = resolveAgentCatalogProjection('codex', { enabledAgentIds: ['codex'] });
+        const { identity } = catalogEntry;
+        const declaration = catalogEntry.connectedAccounts[0];
+        if (!identity || !declaration) throw new Error('Expected the bundled Agent purpose');
+        const { service } = declaration;
+        const group = { service, groupId: 'identical-pool' };
+        const entry = { ...catalogEntry, connectedAccounts: [declaration, { ...declaration, purpose: 'another-pool-purpose' }] };
+        const record = { key: 'purposes', value: { v: 1, bindings: entry.connectedAccounts.map(({ purpose }) => ({
+            purpose: { consumer: identity, purpose }, target: { kind: 'group', ...group },
+        })) } } as const;
+        const accountA = createDeferred<unknown>();
+        const accountB = createDeferred<unknown>();
+        poolSelectionRpc.mockReset().mockReturnValueOnce(accountA.promise).mockReturnValueOnce(accountB.promise);
+        const features = createRootLayoutFeaturesResponse();
+        const requestFor = (accountId: string): NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> => async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ ...profileDefaults, id: accountId }));
+            if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: record } });
+            }
+            const machine = createPlainMachineReadHttpResponseFixture(path, init, accountId);
+            if (machine) return machine;
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        };
+        const install = (serverId: string, accountId: string) => {
+            storage.setState({ profileScope: { serverId, accountId }, profile: AccountProfileSchema.parse({ ...profileDefaults, id: accountId }) });
+            applyConnectedAccountCatalogSnapshot({ serverId, accountId }, 'purposes', {
+                status: 'ready', revision: 1, record: { ...record, value: { ...record.value, bindings: [...record.value.bindings] } },
+            }, true);
+        };
+        const selection = (remainingPercent: number) => {
+            const profileId = 'ready-account';
+            const candidate = { profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+            return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 1, selection: { selected: candidate, reason: 'selected', excluded: [],
+                decisionTrace: { activeProfileId: profileId, reason: 'selected', strategy: 'priority', selectionBasis: 'preference', sticky: false,
+                    orderedEligibleCandidates: [candidate], candidates: [{ profileId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent } }] },
+            } });
+        };
+        const first = await restoreServerAccountForTest({ serverUrl: 'https://hint-account-switch.test', accountId: 'account-a', request: requestFor('account-a') });
+        const transport = observePickerRpc();
+        try {
+            install(first.home.id, 'account-a');
+            const picker = await renderScreen(<InjectedAuthProvider credentials={first.credentials}><SessionModelRoutingHint entry={entry} machineId="machine-1" /></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(poolSelectionRpc, picker.getTextContent()).toHaveBeenCalledTimes(1));
+                await act(async () => { accountA.resolve(selection(18)); });
+                await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '18%' })));
+                let next: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+                try {
+                    await act(async () => {
+                        next = await restoreServerAccountForTest({ serverUrl: 'https://hint-account-switch.test',
+                            accountId: 'account-b', activation: 'switch', request: requestFor('account-b') });
+                        install(next.home.id, 'account-b');
+                    });
+                    expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '18%' }));
+                    await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(2));
+                    await act(async () => { accountB.resolve(selection(72)); });
+                    await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '72%' })));
+                } finally { await next?.dispose(); }
+            } finally { await picker.unmount(); }
+        } finally { transport.mockRestore(); await first.dispose(); restoreExecutor(); }
     });
 
     it('retains absent status badges when only fresh-session configuration changes', async () => {

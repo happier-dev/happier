@@ -4940,9 +4940,10 @@ async function isSessionAgentTransitionHttpPurpose(verified: VerifiedExternalAct
         return isExternalActionSessionTargetWithinGrant(verified.binding, sessionId);
     }
     if (verified.binding.actionId !== 'session.agent.transition' || verified.target.kind !== 'session') return false;
+    const transitionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}/agent-transition`;
     return isSessionOwnerMetadataHttpPatch(proof, verified.target.sessionId)
         || method === 'POST' && url.search === ''
-            && url.pathname === `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}/agent-transition/cutover`;
+            && (url.pathname === `${transitionPath}/cutover` || url.pathname === `${transitionPath}/team-bindings/validate`);
 }
 
 /** No generic descendant grant: first-input custody, the transition fence, stop and same-Session resume only. */

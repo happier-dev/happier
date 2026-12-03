@@ -279,11 +279,12 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const base = group({ activeConnectedAccountId: 'backup', generation: 7, runtimeStateRevision: 3 });
         const currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
             ...base,
+            members: [...base.members, { ...base.members[0]!, connectedAccountId: 'exhausted', priority: 5 }],
             policy: { ...base.policy, strategy: 'priority', autoRestorePrimaryWhenReset: true, softSwitchRemainingPercent: 0 },
             state: { lastSwitchReason, lastSwitchAt: 400, activeSince: { accountId: 'backup', atMs: 400 } },
         });
         const accountUsageStore = createProviderAccountUsageStore();
-        for (const [profileId, remainingPct] of [['primary', 37], ['backup', 9]] as const) {
+        for (const [profileId, remainingPct] of [['exhausted', 0], ['primary', 37], ['backup', 9]] as const) {
             const recordKey = { providerId: 'example', accountSubjectId: profileId, subjectKind: 'subscription' as const, quotaScope: 'account' as const };
             accountUsageStore.recordSnapshot({
                 v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'example',
@@ -296,10 +297,12 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             }, { sources: [{ serviceId: buildQualifiedPluginContributionKey(service), profileId,
                 bindingKind: 'group_member', groupId: 'fallbacks', groupGeneration: 7 }] });
         }
+        const listed = accounts();
+        listed.accounts.push({ ...listed.accounts[0]!, ref: { service, accountId: 'exhausted' } });
         const forbiddenEffect = async () => { throw new Error('selection read must not mutate'); };
         const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
             token: 'read-token', nowMs: () => 1_000, accountUsageStore,
-            api: { readGroup: async () => currentGroup, listAccounts: async () => accounts(),
+            api: { readGroup: async () => currentGroup, listAccounts: async () => listed,
                 setActiveAccount: forbiddenEffect, updateRuntimeState: forbiddenEffect },
             applyGeneration: forbiddenEffect,
         });

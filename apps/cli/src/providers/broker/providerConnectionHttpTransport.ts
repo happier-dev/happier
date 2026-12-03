@@ -1,6 +1,7 @@
 import type { ManagedServiceRequest, ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { openPinnedHttpStream, type PinnedHttpStreamResponse, type PinnedHttpStreamTransport } from '@/network/pinnedHttp';
 import type { ManagedProviderEndpointAccessProjection } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
@@ -8,9 +9,11 @@ import type { resolveRuntimeProviderCredential } from '@/providers/spawn/runtime
 
 import { ProviderBrokerApplicationFailureError, providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import { withProviderBrokerGenerationHeaderDefaultsV1 } from './requestPolicyV1';
 
 type RuntimeCredentialLease = Extract<Awaited<ReturnType<typeof resolveRuntimeProviderCredential>>, { ok: true }>['lease'];
-type RequestCredentialLease = RuntimeCredentialLease & Readonly<{
+export type RequestCredentialLease = Omit<RuntimeCredentialLease, 'credential'> & Readonly<{
+  credential?: RuntimeCredentialLease['credential'];
   queryParameters?: Readonly<Record<string, string>>;
   onResponse?(status: number, signal: AbortSignal): Promise<void>;
 }>;
@@ -71,9 +74,9 @@ function requestTarget(input: OpenInput, basePath: string, pathAndQuery: string)
   return target;
 }
 
-function requestHeaders(input: OpenInput, request: ManagedServiceRequest, lease: RequestCredentialLease): Record<string, string> {
+function requestHeaders(input: OpenInput, request: ManagedServiceRequest, lease: RequestCredentialLease): Readonly<Record<string, string>> {
   const material = new Map<string, string>();
-  for (const credential of [lease.credential, ...(lease.credential.additionalCredentials ?? [])]) {
+  for (const credential of lease.credential ? [lease.credential, ...(lease.credential.additionalCredentials ?? [])] : []) {
     const name = credential.name.toLowerCase();
     if (credential.kind !== 'httpHeader' || !credential.value || /[\u0000-\u001f\u007f]/u.test(credential.value)
       || material.has(name) || Object.hasOwn(input.endpoint.publicHeaders, name)) throw sourceUnavailable();
@@ -86,7 +89,8 @@ function requestHeaders(input: OpenInput, request: ManagedServiceRequest, lease:
     if (Object.hasOwn(input.endpoint.publicHeaders, name)) throw sourceUnavailable();
     headers[name] = value;
   }
-  return Object.assign(headers, input.endpoint.publicHeaders, Object.fromEntries(material), { 'accept-encoding': 'identity' });
+  return withProviderBrokerGenerationHeaderDefaultsV1(request,
+    Object.assign(headers, input.endpoint.publicHeaders, Object.fromEntries(material), { 'accept-encoding': 'identity' }));
 }
 
 function streamResponseBody(response: PinnedHttpStreamResponse, signal: AbortSignal, lease: RequestCredentialLease): ReadableStream<Uint8Array> {
@@ -152,6 +156,8 @@ export function createProviderConnectionHttpTransport(
         signal.throwIfAborted();
         const target = requestTarget(input, basePath, requestInput.pathAndQuery);
         const lease = await input.acquireRequestCredential(signal).catch(error => {
+          const providerError = ProviderErrorV1Schema.safeParse(error);
+          if (providerError.success) throw providerError.data;
           preserveBrokerSourceHealthFailure(error);
           throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'source_unavailable',
             failureCause: projectActionFailureCauseV1(error) });

@@ -86,13 +86,14 @@ describe('Usage identity privacy through real Action wiring', () => {
     );
 });
 
-it('renders subscriptions for twelve connected accounts without reopening their provider usage records', async () => {
+it('renders quota pace from qualified reads without reopening provider usage records', async () => {
     const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
     const { buildProviderAccountUsageRecordId } = await import('@happier-dev/protocol/connect/account-usage-primitives');
     const { createQualifiedQuotaTestHarness, quotaTestResponse, quotaTestSnapshot,
         quotaTestProviderUsageSnapshot, quotaTestProviderUsageResponse } =
         await import('@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness');
     const now = Date.now();
+    const observedAtMs = now - 10_000;
     const subscription = { status: 'subscribed', renewal: 'on', observedAtMs: now,
         staleAfterMs: 60_000, currentPeriodEndAtMs: now + 86_400_000 } as const;
     const accounts = Array.from({ length: 12 }, (_, index) => {
@@ -100,8 +101,10 @@ it('renders subscriptions for twelve connected accounts without reopening their 
         const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId };
         const seed = quotaTestProviderUsageSnapshot(now);
         const recordKey = { ...seed.recordKey, providerId: 'codex', accountSubjectId: accountId };
+        const meters = index === 0 ? [{ ...seed.meters[0]!, used: 80, remainingPct: 20,
+            resetsAt: observedAtMs + 50_000, windowDurationMs: 100_000 }] : seed.meters;
         const reading = { ...seed, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: 'codex',
-            accountSubject: { kind: 'providerSubject' as const, id: accountId }, subscription };
+            accountSubject: { kind: 'providerSubject' as const, id: accountId }, subscription, observedAtMs, meters };
         return { ref, reading };
     });
     const quotaHome = await createQualifiedQuotaTestHarness();
@@ -113,9 +116,10 @@ it('renders subscriptions for twelve connected accounts without reopening their 
         quotaHome.read.mockImplementation(async ref => {
             const account = accounts.find(row => row.ref.accountId === ref.accountId);
             if (!account) throw new Error(`Unexpected quota read for ${ref.accountId}`);
-            const { reading: { recordId, meters } } = account;
+            const { recordId, meters } = account.reading;
             const value = quotaTestResponse({ ...quotaTestSnapshot, ref, activeAccountId: ref.accountId,
-                fetchedAt: now, meters, subscription });
+                fetchedAt: now, meters, subscription, state: 'loaded_data', confidence: 'exact',
+                evidence: { observedAtMs } });
             return Response.json({ ...value, sourceResolution: { ...value.sourceResolution, recordId } });
         });
         quotaHome.usageRead.mockImplementation(async recordId => {
@@ -134,6 +138,9 @@ it('renders subscriptions for twelve connected accounts without reopening their 
         const facts = () => Object.values(screen?.findAllByType(SidebarUsagePopoverView)[0]?.props.facts.accounts ?? {});
         await vi.waitFor(() => expect(facts().filter(row => row.subscription?.renewal === 'on')).toHaveLength(accounts.length));
         await flushHookEffects();
+        const meter = 'sidebar-usage-account-happier.agent.codex%2Fopenai-codex/codex-0.meter-weekly';
+        expect(screen.findHostByTestId(`${meter}:bar-even-pace`)).toBeTruthy();
+        expect(screen.findByTestId(`${meter}:depletion`)).toBeTruthy();
         expect(quotaHome.read).toHaveBeenCalledTimes(accounts.length);
         expect(quotaHome.usageRead).toHaveBeenCalledTimes(0);
     } finally {

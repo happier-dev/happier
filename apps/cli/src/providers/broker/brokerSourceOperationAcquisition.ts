@@ -6,7 +6,8 @@ import type { SharedManagedProviderGatewayBinding } from '@/plugins/runtime/invo
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
-import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
+import { unwrapTrustedManagedBrokerResponse } from './providerBrokerApplicationFailure';
+import { withProviderBrokerGenerationHeaderDefaultsV1 } from './requestPolicyV1';
 
 type AcquiredBrokerSourceOperation = Readonly<{
   projection: NonNullable<Awaited<ReturnType<ManagedProviderExplicitStartCustody['acquire']>>>;
@@ -110,19 +111,16 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
       operationClaim: input.operationClaim,
       signal,
     });
-    if (!projection || !hasBrokerFailureHeaders) return projection;
+    if (!projection || input.sourceEnvelopeTransport !== 'cpx-v1') return projection;
     return {
       ...projection,
       access: {
         ...projection.access,
         request: async (request: Parameters<typeof projection.access.request>[0]) => {
-          const response = await projection.access.request(request);
-          const failure = readTrustedProviderBrokerApplicationFailure(response.status, response.headers);
-          if (failure) {
-            await response.body?.cancel().catch(() => undefined);
-            throw new ProviderBrokerApplicationFailureError(failure);
-          }
-          return response;
+          const response = await projection.access.request({
+            ...request, headers: withProviderBrokerGenerationHeaderDefaultsV1(request, request.headers ?? {}),
+          });
+          return hasBrokerFailureHeaders ? await unwrapTrustedManagedBrokerResponse(response) : response;
         },
       },
     };

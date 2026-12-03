@@ -8,6 +8,22 @@ import {
 } from '../parseConnectedServicesBindings';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 
+export function readPinnedTeamPoolRecoverySelection(
+    metadata: Readonly<Record<string, unknown>>,
+    serviceId: ConnectedAccountServiceKey,
+) {
+    const pin = MultiProviderPoolPinV1Schema.safeParse(metadata.multiProviderPoolPinV1);
+    if (!pin.success) return null;
+    const leg = pin.data.pool.legs[pin.data.activeLegIndex];
+    if (!leg || buildQualifiedPluginContributionKey(leg.group.service) !== serviceId) return null;
+    const binding = parseConnectedServiceBindingSelections(metadata.connectedServices)
+        .find(candidate => candidate.serviceId === serviceId);
+    if (binding?.kind !== 'team_resource') return null;
+    return { kind: 'pinned_team_group' as const, serviceId, groupId: leg.group.groupId, binding };
+}
+
+export type PinnedTeamPoolRecoverySelection = NonNullable<ReturnType<typeof readPinnedTeamPoolRecoverySelection>>;
+
 export type RuntimeRecoverySelection =
     | Readonly<{
         kind: 'profile';

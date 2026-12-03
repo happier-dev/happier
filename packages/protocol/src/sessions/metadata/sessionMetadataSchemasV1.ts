@@ -43,6 +43,7 @@ import {
   ConnectedServiceBindingsV2IngressSchema,
 } from '../../connect/connectedServiceBindings.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../../connect/connectedServiceSchemas.js';
+import { MultiProviderPoolPinV1Schema } from '../../connect/multiProviderPoolV1.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { PluginAgentSessionCompactionCapabilityV2Schema } from '../../plugins/contributions/agentSessionCapabilities.js';
 import {
@@ -475,6 +476,7 @@ export function validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1(
 export const SessionSharedSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   text: PresentationTextSchema,
   updatedAt: TimestampSchema,
+  source: z.optional(z.literal('background_task')),
 }));
 export type SessionSharedSummaryV1 = z.infer<
   typeof SessionSharedSummaryV1Schema
@@ -1161,6 +1163,7 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
 
 const SessionOwnerConnectedServicesV1Schema = lazyZodSchema(() => z.strictObject({
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
+  multiProviderPoolPinV1: z.optional(MultiProviderPoolPinV1Schema),
   connectedServicesUpdatedAt: z.optional(TimestampSchema),
   connectedServiceMaterializationIdentityV1: z.optional(z.strictObject({
     v: z.literal(1),
@@ -2091,6 +2094,7 @@ const RUNTIME_OWNER_KEYS = [
 ] as const;
 const CONNECTED_SERVICE_OWNER_KEYS = [
   'connectedServices',
+  'multiProviderPoolPinV1',
   'connectedServicesUpdatedAt',
   'connectedServiceMaterializationIdentityV1',
   'providerAccountUsageRefsV1',

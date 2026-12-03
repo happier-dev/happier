@@ -62,7 +62,9 @@ import {
   type RetainedManagedProviderAuthorizationCurrentnessCheck,
 } from '../sessions/retainedManagedProviderPolicy';
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
-import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError } from './runtimeCredential';
+import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, resolveRuntimeProviderCredential } from './runtimeCredential';
+import { bindExternalBackgroundTaskBrokerRequest, createHeaderlessBackgroundTaskCredentialLease } from '../broker/backgroundTaskExternalRequest';
+import type { BackgroundTaskBrokerRequest } from '../broker/backgroundTaskRequest';
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { readProviderSpawnCatalogSnapshot } from './catalogAdmission';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -170,6 +172,7 @@ export type ProviderSpawnAuthorizationAttempt =
       & {
         deployment: ExternalProviderSpawnAuthorization['deployment'];
         materializeAfterHooks: (sessionId?: string) => Promise<ProviderSpawnMaterializationResult>;
+        backgroundTaskRequest?: BackgroundTaskBrokerRequest;
       }
     >
   | Readonly<
@@ -187,6 +190,7 @@ type ProviderSpawnAuthorizationAttemptInput<TAuthorization extends ProviderSpawn
   initial: TAuthorization;
   signal?: AbortSignal;
   resolveCredential: () => ProviderCredentialPlaintextResultForSpawn;
+  createBackgroundTaskRequest?: (authorization: ExternalProviderSpawnAuthorization) => BackgroundTaskBrokerRequest;
   materialize: (input: Readonly<{
     authorization: TAuthorization;
     binding: AgentProviderBindingResolvedFacts;
@@ -377,6 +381,7 @@ export function createProviderSpawnAuthorizationAttempt<
       ...common,
       deployment: authorization.deployment,
       authorization,
+      ...(input.createBackgroundTaskRequest ? { backgroundTaskRequest: input.createBackgroundTaskRequest(authorization) } : {}),
       materializeAfterHooks: async (sessionId?: string) => {
       const current = await revalidate();
       if (!current.ok) return current;
@@ -484,6 +489,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   /** Explicit binding recovery admits against the catalog reviewed since the previous launch. */
   reobserveProviderCatalog?: boolean;
+  backgroundTaskDirect?: true;
   subscribeAccountSettingsSnapshot?: (listener: () => void, keys: ActiveAccountSettingsKeys) => () => void;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
   runtimeModelDescriptor?:
@@ -893,6 +899,23 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       initial: initial.authorization,
       nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
       signal: admissionLifetime.signal,
+      ...(input.backgroundTaskDirect ? { createBackgroundTaskRequest: authorization => bindExternalBackgroundTaskBrokerRequest({
+        authorization, signal: admissionLifetime.signal,
+        isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === initialScopeKey && !admissionLifetime.signal?.aborted,
+        acquireRequestCredential: async signal => {
+          if (authorization.credentialReference.kind === 'none') return createHeaderlessBackgroundTaskCredentialLease();
+          const transport = authorization.binding.runtimeCredentialTransport;
+          if (!transport || !savedSecretMaterializer) throw createProviderErrorV1('provider_credential_transport_unavailable');
+          const result = await resolveRuntimeProviderCredential({
+            credentialRef: { connectionId: authorization.ticket.connectionId, machineId: input.machineId,
+              reference: authorization.credentialReference, transport, protocol: authorization.binding.endpoint.protocol,
+              admittedSnapshot: admittedSnapshot ?? undefined },
+            getAccountSettingsSnapshot, signal, resolveSavedSecretMaterializer: async () => savedSecretMaterializer,
+          });
+          if (!result.ok) throw result.error;
+          return result.lease;
+        },
+      }) } : {}),
       resolveCredential: () => {
         const snapshot = admittedSnapshot;
         if (!snapshot || getAccountSettingsSnapshot()?.scopeKey !== initialScopeKey) {

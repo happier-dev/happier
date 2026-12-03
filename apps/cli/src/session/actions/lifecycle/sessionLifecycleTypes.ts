@@ -11,7 +11,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 
 export type SessionLifecycleActionHandler = (
     rawParams: unknown,
-    context?: Readonly<{ signal?: AbortSignal }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints'>
+    context?: Readonly<{ signal?: AbortSignal }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'multiProviderPoolLaunchAdmission'>
         & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap' | 'beforeSessionRunnerLaunch' | 'localActionContext'
             | 'callerInputAuthorization' | 'originalActionEnvelope' | 'callerAuthority' | 'sessionActionOrigin'>,
 ) => Promise<unknown>;

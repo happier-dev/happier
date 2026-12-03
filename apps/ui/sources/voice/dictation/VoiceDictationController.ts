@@ -1,3 +1,7 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
     LocalVoiceCaptureOwner,
@@ -93,7 +97,7 @@ function resolveDictationTranscriptionFailureReason(
 
 export type VoiceDictationToggleResult =
     | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'completed'; text: string | null }>
+    | Readonly<{ kind: 'completed'; text: string | null; cleanupFailure?: VoiceDictationCleanupFailure }>
     | Readonly<{ kind: 'cancelled' }>;
 
 export type VoiceDictationTarget = Readonly<{
@@ -128,10 +132,26 @@ type ActiveDictation = {
     cleanupPromise: Promise<void> | null;
 };
 
+type VoiceDictationCleanupFailure = Readonly<{
+    errorCode?: string;
+    failureCause?: ActionFailureCauseV1;
+    providerError?: ProviderErrorV1;
+}>;
+
+export type VoiceDictationCleanupResult = string | VoiceDictationCleanupFailure | null;
+
+export type FinalizedDictationCleanup = (input: Readonly<{
+    text: string;
+    sessionId: string | null;
+    executionMachineId: string | null;
+    signal: AbortSignal;
+    invocation?: ActionExecutorContext;
+}>) => Promise<VoiceDictationCleanupResult> | null;
+
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
-    retry: (sessionId: string) => Promise<VoiceDictationToggleResult>;
+    retry: (sessionId: string, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
     dismissFailure: (failureId: number) => void;
     getSnapshot: () => VoiceDictationSnapshot;
     getPartialTranscript: (sessionId: string) => string | null;
@@ -139,7 +159,7 @@ export type VoiceDictationController = Readonly<{
     reportPartialTranscript: (partial: Readonly<{ controlSessionId: string; transcript: string }>) => void;
     reportCaptureError: (error: VoiceDictationCaptureError) => void;
     subscribe: (listener: () => void) => () => void;
-    toggle: (target: string | VoiceDictationTarget) => Promise<VoiceDictationToggleResult>;
+    toggle: (target: string | VoiceDictationTarget, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
 }>;
 
 export function createVoiceDictationController(deps: Readonly<{
@@ -147,6 +167,7 @@ export function createVoiceDictationController(deps: Readonly<{
     getSettings: () => any;
     nativeAudioSessionCoordinator?: VoiceAudioSessionCoordinator | null;
     resolveExecutionMachineId?: () => string | null;
+    cleanupFinalizedText?: FinalizedDictationCleanup;
     transcribeRecordedAudio: (
         params: RecordedAudioTranscriptionRequest,
     ) => Promise<string | null>;
@@ -365,6 +386,7 @@ export function createVoiceDictationController(deps: Readonly<{
 
     const finishAttempt = async (
         attempt: ActiveDictation,
+        invocation?: ActionExecutorContext,
     ): Promise<VoiceDictationToggleResult> => {
         attempt.phase = 'transcribing';
         publish({
@@ -436,6 +458,21 @@ export function createVoiceDictationController(deps: Readonly<{
                     return { kind: 'cancelled' } as const;
                 }
                 const text = normalizeRecognizedTranscriptText(rawText);
+                if (text && deps.cleanupFinalizedText) {
+                    try {
+                        const cleanup = deps.cleanupFinalizedText({ text, sessionId: attempt.transcriptionSessionId,
+                            executionMachineId: attempt.executionMachineId, signal: attempt.abortController.signal, invocation });
+                        if (cleanup) {
+                            void stopSessionAfterCapture(attempt);
+                            const cleaned = await cleanup;
+                            return cleaned !== null && typeof cleaned !== 'string'
+                                ? { kind: 'completed', text, cleanupFailure: cleaned } as const
+                                : { kind: 'completed', text: cleaned?.trim() || text } as const;
+                        }
+                    } catch {
+                        // The finalized original is still usable if the optional Run fails.
+                    }
+                }
                 return { kind: 'completed', text } as const;
             });
             if (result === TRANSCRIPTION_CANCELLED) {
@@ -637,7 +674,7 @@ export function createVoiceDictationController(deps: Readonly<{
     return {
         cancel,
         discard: (sessionId) => cancel(sessionId, { awaitTeardown: true }),
-        retry: async (sessionId) => {
+        retry: async (sessionId, invocation) => {
             const attempt = active;
             if (!attempt || attempt.sessionId !== sessionId.trim() || !attempt.failed || snapshot.failure?.canRetry !== true) {
                 return { kind: 'cancelled' };
@@ -645,7 +682,7 @@ export function createVoiceDictationController(deps: Readonly<{
             attempt.failed = false;
             attempt.retryableRecording = false;
             attempt.abortController = new AbortController();
-            return await finishAttempt(attempt);
+            return await finishAttempt(attempt, invocation);
         },
         dismissFailure: (failureId) => {
             if (snapshot.failure?.id !== failureId) return;
@@ -694,7 +731,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 listeners.delete(listener);
             };
         },
-        toggle: async (requestedTarget) => {
+        toggle: async (requestedTarget, invocation) => {
             const sessionId = (typeof requestedTarget === 'string'
                 ? requestedTarget
                 : requestedTarget.controlId).trim();
@@ -732,7 +769,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 return await start(sessionId, transcriptionSessionId);
             }
             if (snapshot.status === 'listening') {
-                return await finishAttempt(attempt);
+                return await finishAttempt(attempt, invocation);
             }
             if (snapshot.status === 'transcribing') {
                 await cancel(sessionId, { awaitTeardown: true });

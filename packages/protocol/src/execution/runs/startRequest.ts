@@ -8,6 +8,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import {
   BackendTargetRefV2Schema,
+  BackendTargetKeyV2InputSchema,
   BackendTargetKeyV2Schema,
   PersistedAgentTargetRefV1Schema,
   PersistedBackendTargetRefV2Schema,
@@ -27,6 +28,7 @@ import {
   HappierReplayWireMaxSeedCharsSchema,
 } from '../../sessions/replaySeedBudget.js';
 import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
+import { BackgroundExecutionRunTaskIdV1Schema } from '../../llm/tasks/llmTaskRunnerSelection.js';
 import {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
@@ -50,7 +52,7 @@ import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredIn
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
 import { AgentNativeSandboxChoiceV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
-import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import { ReviewOutputSelectionSchema } from '../../reviews/reviewNarration.js';
 
@@ -332,10 +334,35 @@ export type ExecutionRunVoiceAgentIntentInputV1 = z.infer<typeof ExecutionRunVoi
 export const EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS = 200_000;
 
 export const ExecutionRunTaskIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
+  taskId: zMini.optional(BackgroundExecutionRunTaskIdV1Schema),
   input: zMini.optional(StrictJsonValueSchema),
   resultSchema: zMini.optional(PluginJsonSchemaV2Schema),
 }));
 export type ExecutionRunTaskIntentInputV1 = z.infer<typeof ExecutionRunTaskIntentInputV1Schema>;
+
+export const VoiceCleanupTaskInputV1Schema = lazyZodSchema(() => z.strictObject({
+  transcript: z.string().check(z.minLength(1)),
+}));
+
+export const SessionTitleTaskInputV1Schema = lazyZodSchema(() => z.strictObject({
+  userText: z.string().check(z.minLength(1)),
+  currentTitle: z.nullable(z.string()),
+  sessionAgentTargetKey: z.optional(BackendTargetKeyV2InputSchema),
+}));
+
+/** Background task identity, including SCM's existing intent and its Action alias. */
+export function readExecutionRunBackgroundTaskIdV1(value: Readonly<{
+  intent?: unknown; intentInput?: unknown; runClass?: unknown; ioMode?: unknown;
+}>): 'scm_commit_message' | 'memory_hints' | ExecutionRunTaskIntentInputV1['taskId'] {
+  if ((value.runClass !== undefined && value.runClass !== 'bounded')
+    || (value.ioMode !== undefined && value.ioMode !== 'request_response')) return undefined;
+  if (value.intent === 'scm_commit_message' || value.intent === 'memory_hints') return value.intent;
+  if (value.intent !== 'task' || !value.intentInput || typeof value.intentInput !== 'object'
+    || !('taskId' in value.intentInput)) return undefined;
+  const taskId = value.intentInput.taskId;
+  if (taskId === 'scm_commit_message') return taskId;
+  return BackgroundExecutionRunTaskIdV1Schema.safeParse(taskId).data;
+}
 
 export const ExecutionRunAgentIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   input: zMini.optional(StrictJsonValueSchema),
@@ -563,8 +590,10 @@ export function refineExecutionRunStartRequest(
   }
   const modelTarget = value.runnerAgentTarget ?? value.backendTarget;
   const modelTargetKey = modelTarget ? buildBackendTargetKeyV2(modelTarget) : undefined;
+  const task = readExecutionRunBackgroundTaskIdV1(value);
+  const taskSelectsRunner = task !== undefined && task !== 'memory_hints';
   if (!value.backendTarget && (
-    value.intent !== 'side_question' || value.sessionId === null || value.runnerAgentTarget !== undefined
+    (!taskSelectsRunner && (value.intent !== 'side_question' || value.sessionId === null)) || value.runnerAgentTarget !== undefined
     || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
   )) {
     ctx.addIssue({ code: 'custom', message: 'Backend target is required', path: ['backendTarget'] });
@@ -672,7 +701,7 @@ export function refineExecutionRunStartRequest(
   }
   if (value.intent === 'task') {
     const instructions = typeof value.instructions === 'string' ? value.instructions.trim() : '';
-    if (!instructions || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
+    if ((!taskSelectsRunner && !instructions) || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
       ctx.addIssue({
         code: "custom",
         message: `task instructions must be between 1 and ${EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS} characters`,
@@ -686,6 +715,9 @@ export function refineExecutionRunStartRequest(
         message: 'Invalid task intentInput',
         path: ['intentInput'],
       });
+    } else if ((task === 'voice_cleanup' && !VoiceCleanupTaskInputV1Schema.safeParse(parsedInput.data.input).success)
+      || (task === 'session_title' && !SessionTitleTaskInputV1Schema.safeParse(parsedInput.data.input).success)) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid declared task input', path: ['intentInput', 'input'] });
     }
     if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
       ctx.addIssue({
@@ -952,6 +984,11 @@ export function refineExecutionRunStartRequest(
 
 export const ExecutionRunStartRequestSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
 export type ExecutionRunStartRequest = z.infer<typeof ExecutionRunStartRequestSchema>;
+
+/** Live ingress may leave selection to the task owner. Stored Run recipes retain their concrete target. */
+export const ExecutionRunStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
+}).check(z.superRefine(refineExecutionRunStartRequest)));
 
 /**
  * Provider-visible prompt carriers are deliberately absent from durable

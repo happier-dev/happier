@@ -782,6 +782,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    */
   connectedServices?: ConnectedServiceBindingsV2,
   connectedServicesUpdatedAt?: number,
+  multiProviderPoolPinV1?: SessionOwnerCompatibilityViewV1['multiProviderPoolPinV1'],
   /**
    * Desired model override selected by the user (UI/CLI), if supported by the agent.
    *

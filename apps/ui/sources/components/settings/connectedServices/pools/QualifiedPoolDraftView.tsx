@@ -16,6 +16,8 @@ import {
     type QualifiedConnectedAccountPresentationAccount,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { useConnectedAccountStatusConsentConfirm } from '../consent/useConnectedAccountStatusConsentConfirm';
 
 const TEST_ID = 'connected-services-pool-draft';
 
@@ -45,6 +47,8 @@ export type QualifiedPoolDraftSubmission = Readonly<{
  * and the accounts it switches between. Nothing is written until Create; Discard leaves.
  */
 export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView(props: Readonly<{
+    /** The pool's service: a pool is consent to read its accounts' status, so Create asks for it first. */
+    service: PluginContributionIdentityV1;
     serviceLabel: string;
     accounts: readonly QualifiedPoolDraftAccount[];
     creating: boolean;
@@ -57,6 +61,7 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
     const [selected, setSelected] = React.useState<ReadonlySet<string>>(() => new Set());
     const sharedCandidates = props.sharedCandidates?.filter((candidate) => candidate.eligible) ?? [];
     const trimmed = name.trim();
+    const confirmAccountStatusConsent = useConnectedAccountStatusConsentConfirm();
     const { publish: publishDraftTitle } = useCollectionDraftTitle();
     React.useEffect(() => { publishDraftTitle(trimmed); }, [publishDraftTitle, trimmed]);
     React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
@@ -91,7 +96,10 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
                             .filter(accountId => selected.has(`owned:${accountId}`));
                         const teamCredentials = sharedCandidates.map(({ teamCredential }) => teamCredential)
                             .filter(({ resourceId }) => selected.has(`team:${resourceId}`));
-                        props.onCreate({ displayName: trimmed, accountIds, ...(teamCredentials.length > 0 ? { teamCredentials } : {}) });
+                        const input = { displayName: trimmed, accountIds, ...(teamCredentials.length > 0 ? { teamCredentials } : {}) };
+                        void confirmAccountStatusConsent([props.service]).then((confirmed) => {
+                            if (confirmed) props.onCreate(input);
+                        });
                     },
                 }}
                 description={t('connectedServicesPool.newPoolDescription', { service: props.serviceLabel })}
@@ -152,6 +160,7 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
  * identities through the one privacy presenter.
  */
 export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: Readonly<{
+    service: PluginContributionIdentityV1;
     serviceLabel: string;
     accounts: ReadonlyArray<QualifiedConnectedAccountPresentationAccount>;
     accountLabels: Readonly<Record<string, string | undefined>>;
@@ -176,6 +185,7 @@ export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: 
     }), [accountLabels, accounts, present, serviceLabel]);
     return (
         <QualifiedPoolDraftView
+            service={props.service}
             serviceLabel={serviceLabel}
             accounts={draftAccounts}
             sharedCandidates={props.sharedCandidates}

@@ -1,7 +1,14 @@
+import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
+import { connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { runSessionAgentTransitionOnMachine } from '@/sync/ops/sessionAgentTransition';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRoutingSchema, type SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
@@ -17,7 +24,7 @@ import type {
 import {
     CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
     type ConnectedServiceUxDiagnosticV1} from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isMachineRpcTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type {
     PluginProjectedAgentConnectedAccountPurposeV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
@@ -78,6 +85,7 @@ import {
     resolveProjectedConnectedAccountServiceKeys,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import {
+    readSessionConnectedServiceAuthOptions,
     type SessionConnectedServiceAuthSwitchErrorCode,
     type SessionConnectedServiceAuthSwitchResult as DaemonSessionConnectedServiceAuthSwitchResult,
 } from '@/sync/ops/connectedServices/sessionAuthSwitch';
@@ -368,18 +376,97 @@ function findSwitchRouting(options: readonly SwitchRouting[], serviceId: string,
         && areServiceBindingsEqual(option.bindings.bindingsByServiceId[serviceId], binding));
 }
 
+type PinnedPoolOptions = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    pin: MultiProviderPoolPinV1;
+    onChoose: () => void;
+}>;
+
+type ManualPinnedLegs = NonNullable<Extract<SessionConnectedServiceAuthSwitchOptionsResult, { ok: true }>['manualPinnedLegs']>;
+
+function usePinnedSessionAuthOptions(lifetime: ServerAccountScopeLifetime | undefined, machineId: string | null | undefined, sessionId: string) {
+    const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [loaded, setLoaded] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        machineId: string;
+        sessionId: string;
+        attempt: number;
+        published: InputFieldOptionsState;
+        legs?: ManualPinnedLegs;
+    }>>();
+    React.useEffect(() => {
+        if (!lifetime?.isCurrent() || !machineId) return;
+        const cancel = new AbortController();
+        const retirement = lifetime.onRetire(() => cancel.abort());
+        const requestId = randomUUID();
+        const settle = (published: InputFieldOptionsState, legs?: ManualPinnedLegs) => {
+            if (!cancel.signal.aborted && lifetime.isCurrent()) {
+                setLoaded({ lifetime, machineId, sessionId, attempt, published, legs });
+            }
+        };
+        const fail = (errorCode: string) => settle({ status: 'failed', options: EMPTY_INPUT_OPTIONS, errorCode, requestId });
+        void readSessionConnectedServiceAuthOptions({
+            machineId, sessionId, ...lifetime.scope, includeManualPinnedLegs: true,
+        }, { surface: 'ui', signal: cancel.signal, actionRequestId: requestId }).then(raw => {
+            const parsed = SessionConnectedServiceAuthSwitchOptionsResultSchema.safeParse(raw);
+            if (!parsed.success) return fail('invalid_response');
+            if (!parsed.data.ok) return fail(parsed.data.errorCode);
+            settle({ status: 'ready', options: parsed.data.options.map(({ routing, label }) => ({ label, value: routing })) },
+                parsed.data.manualPinnedLegs);
+        }, error => fail(isMachineRpcTimeoutError(error) ? 'timeout' : readRpcErrorCode(error) ?? 'unavailable'));
+        return () => { cancel.abort(); retirement.dispose(); };
+    }, [lifetime, machineId, sessionId, attempt]);
+    const current = loaded && loaded.lifetime === lifetime && loaded.machineId === machineId
+        && loaded.sessionId === sessionId && loaded.attempt === attempt && lifetime?.isCurrent() ? loaded : undefined;
+    return { published: current?.published ?? INPUT_OPTIONS_LOADING, legs: current?.legs, retry };
+}
+
+function PinnedPoolLegChoices({ legs, lifetime, onChoose, machineId, sessionId }: Readonly<{
+    legs: ManualPinnedLegs;
+    lifetime: ServerAccountScopeLifetime;
+    onChoose: () => void;
+    machineId: string;
+    sessionId: string;
+}>) {
+    if (legs.choices.length === 0) return null;
+    const { agentId } = legs;
+    return <ActionListSection title={legs.label} actions={legs.choices.map(({ legIndex, serviceId }) => ({
+        id: `provider-pool-leg-${legIndex}`,
+        testID: `provider-pool-leg-${legIndex}`,
+        label: connectedServicePoolServiceLabel(serviceId),
+        onPress: () => {
+            if (!lifetime.isCurrent()) return;
+            onChoose();
+            fireAndForget(runSessionAgentTransitionOnMachine({
+                machineId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                request: { v: 1, sessionId, expectedCurrentAgentId: agentId,
+                    selection: { v: 1, agentId, multiProviderPoolLegIndex: legIndex } },
+            }).then(result => {
+                if (!lifetime.isCurrent() || !('ok' in result) && result.type === 'accepted') return;
+                const message = 'ok' in result ? resolveActionExecutionFailureMessage(result, result.error)
+                    : 'errorDetail' in result && result.errorDetail ? result.errorDetail.message
+                        : 'code' in result ? result.code : undefined;
+                Modal.alert(t('common.requestFailed'), message ?? t('common.requestFailed'));
+            }), { tag: 'session-provider-pool-switch' });
+        },
+    }))} />;
+}
+
 function SessionConnectedServicesSwitchSelection({
-    sessionId, machineId, serverId, applyRouting, presentIdentity, ...props
+    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, ...props
 }: React.ComponentProps<typeof NewSessionConnectedServicesSelectionContent> & Readonly<{
     sessionId: string;
     machineId?: string | null;
     serverId?: string | null;
     applyRouting: (serviceId: string, binding: ConnectedServicesServiceBinding, routing: SwitchRouting) => void;
     presentIdentity: ConnectedAccountIdentityPresenter;
+    pinnedPool?: PinnedPoolOptions;
 }>) {
     const request = { actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, field: SWITCH_OPTIONS_FIELD };
-    const { state, retry } = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId), machineId, sessionId, serverId });
-    const published = state(SWITCH_OPTIONS_FIELD);
+    const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool, machineId, sessionId, serverId });
+    const pinned = usePinnedSessionAuthOptions(pinnedPool?.lifetime, machineId, sessionId);
+    const published = pinnedPool ? pinned.published : ordinary.state(SWITCH_OPTIONS_FIELD);
+    const retry = pinnedPool ? pinned.retry : ordinary.retry;
     const accountOptionsNotice = !machineId ? (
         <SurfaceStateCard kind="error" size="line" lineDensity="menu" title={t('session.collaboration.readiness.cause.machineMissing')} />
     ) : published.status === 'loading' ? (
@@ -418,6 +505,9 @@ function SessionConnectedServicesSwitchSelection({
         <NewSessionConnectedServicesSelectionContent
             {...props}
             accountOptionsNotice={accountOptionsNotice}
+            accountOptionsHeader={pinnedPool && pinned.legs && machineId
+                ? <PinnedPoolLegChoices legs={pinned.legs} lifetime={pinnedPool.lifetime}
+                    onChoose={pinnedPool.onChoose} machineId={machineId} sessionId={sessionId} /> : undefined}
             profileOptionsByServiceId={profileOptionsByServiceId}
             groupOptionsByServiceId={Object.fromEntries(Object.entries(props.groupOptionsByServiceId).map(([service, groups]) =>
                 [service, groups.filter(group => canChoose(service, { source: 'connected', selection: 'group', groupId: group.groupId }))]))}
@@ -475,6 +565,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         connectedServicesProviderStateSharingSettingsV1?: unknown;
     };
     switchingDisabledReason: SessionConnectedServicesAuthSwitchDisabledReason | null;
+    pinnedPool?: Omit<PinnedPoolOptions, 'onChoose'>;
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
     intentionalRestartRecoveryEvidenceAtMs?: number | null;
@@ -978,6 +1069,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             machineId={params.machineId}
             serverId={params.serverId}
             presentIdentity={present}
+            pinnedPool={params.pinnedPool && !params.switchingDisabledReason
+                ? { ...params.pinnedPool, onChoose: requestClose } : undefined}
             armedNote={armedNote}
             routeSources={params.routeSources}
             nativeAgentTargetKey={params.nativeAgentTargetKey ?? undefined}
@@ -1031,6 +1124,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         params.sessionId,
         params.routeSources,
         params.nativeAgentTargetKey,
+        params.pinnedPool,
+        params.switchingDisabledReason,
+        params.agentId,
         profileOptionsByServiceId,
         present,
         resolveOptionAvailability,

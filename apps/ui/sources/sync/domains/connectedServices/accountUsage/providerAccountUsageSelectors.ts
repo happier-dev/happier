@@ -168,6 +168,7 @@ export function computeProviderAccountUsageGaugeViewModel(params: Readonly<{
     activeModelId?: string | null;
     windowMode: ConnectedServiceQuotaGaugeWindowMode;
     windowModes?: readonly ConnectedServiceQuotaGaugeWindowMode[] | null;
+    numberWindowMode?: ConnectedServiceQuotaGaugeWindowMode;
     nowMs: number;
     formatter: ConnectedServiceQuotaGaugeLabelFormatter;
     providerDisplayName?: string | null;
@@ -176,18 +177,20 @@ export function computeProviderAccountUsageGaugeViewModel(params: Readonly<{
 }>): ConnectedServiceQuotaGaugeViewModel | null {
     if (!params.snapshot) return null;
     if (params.state === 'not_loaded' || params.state === 'loaded_empty') return null;
-    return computeConnectedServiceQuotaGaugeViewModel({
+    const gauge = computeConnectedServiceQuotaGaugeViewModel({
         snapshot: toGaugeQuotaSnapshot(params.snapshot),
         isStale: params.state === 'stale_data' || params.state === 'error_last_known_good',
         activeModelId: params.activeModelId,
         windowMode: params.windowMode,
         windowModes: params.windowModes,
+        numberWindowMode: params.numberWindowMode,
         nowMs: params.nowMs,
         formatter: params.formatter,
         providerDisplayName: params.providerDisplayName,
         activeAccountDisplayLabel: params.activeAccountDisplayLabel,
         presentIdentity: params.presentIdentity,
     });
+    return gauge && params.state === 'loaded_data' ? { ...gauge, paceReading: params.snapshot } : gauge;
 }
 
 export function normalizeProviderAccountUsageRecordIds(

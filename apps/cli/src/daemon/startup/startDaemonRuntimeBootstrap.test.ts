@@ -15,7 +15,6 @@ import {
   type QualifiedConnectedAccountProfileV4,
   type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
@@ -68,9 +67,6 @@ vi.mock('@/api/client/qualifiedConnectedAccountApi', async (importOriginal) => (
 
 vi.mock('../connectedServices/quotas/startConnectedServiceQuotasLoop', () => ({
   startConnectedServiceQuotasLoop: vi.fn(() => ({ stop: vi.fn(), pause: vi.fn(), resume: vi.fn(), wake: vi.fn() })),
-}));
-vi.mock('@/settings/accountSettings/warmActiveAccountSettingsSnapshot', () => ({
-  warmActiveAccountSettingsSnapshotBestEffort: vi.fn(async () => true),
 }));
 
 vi.mock('../connectedServices/refresh/ConnectedServiceRefreshCoordinator', () => ({
@@ -153,6 +149,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
       credentials: { token: capturedToken, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(true),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233, machineId: 'machine-1', machineIdProvider: () => 'machine-1',
@@ -229,9 +226,7 @@ describe('startDaemonRuntimeBootstrap', () => {
 
   it.each(['settings', 'Home inventory'] as const)('keeps manual quota reset preflight available when quota startup fails at %s', async boundary => {
     stubQuotaFeatureHttp(true);
-    if (boundary === 'settings') {
-      vi.mocked(warmActiveAccountSettingsSnapshotBestEffort).mockResolvedValueOnce(false);
-    } else {
+    if (boundary === 'Home inventory') {
       qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
     }
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
@@ -240,6 +235,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(boundary !== 'settings'),
       logger,
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233,
@@ -292,6 +288,7 @@ describe('startDaemonRuntimeBootstrap', () => {
   });
 
   it('delegates scheduler enablement to the canonical gates instead of inferring a server-wide legacy mode', async () => {
+    const codexService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     const getServerFeaturesSnapshot = vi.fn(async () => ({
@@ -305,9 +302,9 @@ describe('startDaemonRuntimeBootstrap', () => {
         capabilities: {},
       },
     }));
-    const loadQuota = vi.fn();
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         getServerFeaturesSnapshot,
         push: () => ({}),
@@ -352,13 +349,6 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServiceRuntimeQuotaSnapshots:
         new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({
-          serviceId: 'openai-codex',
-          loadQuota,
-        }),
-      }],
     });
 
     expect(result.connectedServiceRefreshCoordinator).not.toBeNull();
@@ -366,9 +356,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     expect(getServerFeaturesSnapshot).not.toHaveBeenCalled();
     expect(startConnectedServiceRefreshLoop).toHaveBeenCalledOnce();
     expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
-    expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalled();
-    expect(qualifiedConnectedAccountApi.listGroups).toHaveBeenCalled();
-    expect(loadQuota).not.toHaveBeenCalled();
+    expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ service: codexService }));
 
     const tickError = Object.assign(new Error('request failed token=private-refresh-token at /private/account/auth.json'), {
       code: 'ECONNRESET',
@@ -403,6 +391,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     };
 
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'github' }) => ({ serviceId, profiles: [] }),
       } as never,
@@ -492,6 +481,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(true),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41235, machineId: 'machine-1', machineIdProvider: () => 'machine-1',
@@ -545,6 +535,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     });
 
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: { push: () => ({}), listConnectedServiceProfiles: () => ({}) } as never,
       credentials: {
         token: 'token',
@@ -626,6 +617,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       return snapshot;
     });
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         push: () => ({}),
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'openai-codex' }) => ({
@@ -667,13 +659,6 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServiceRuntimeQuotaSnapshots:
         new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({
-          serviceId: 'openai-codex',
-          loadQuota: async () => null,
-        }),
-      }],
     });
     const coordinator = result.connectedServiceQuotasCoordinator;
     if (!coordinator) throw new Error('Expected activated quota coordinator');
@@ -721,6 +706,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     const providerAccountUsageStore = createProviderAccountUsageStore();
 
     const input = {
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'github' }) => ({ serviceId, profiles: [] }),
       } as never,
@@ -757,13 +743,6 @@ describe('startDaemonRuntimeBootstrap', () => {
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore,
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'github',
-        createFetcher: () => ({
-          serviceId: 'github',
-          loadQuota: async () => null,
-        }),
-      }],
     } satisfies Parameters<typeof startDaemonRuntimeBootstrap>[0] & {
       providerAccountUsageStore: ReturnType<typeof createProviderAccountUsageStore>;
     };
@@ -778,8 +757,5 @@ describe('startDaemonRuntimeBootstrap', () => {
     expect((result.connectedServiceQuotasCoordinator as unknown as {
       accountUsageStore?: unknown;
     }).accountUsageStore).toBe(providerAccountUsageStore);
-    expect((result.connectedServiceQuotasCoordinator as unknown as {
-      quotaFetchersByServiceId?: ReadonlyMap<string, unknown>;
-    }).quotaFetchersByServiceId?.has('github')).toBe(true);
   });
 });

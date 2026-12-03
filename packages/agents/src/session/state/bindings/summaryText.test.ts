@@ -8,6 +8,17 @@ import {
 import { createSessionStateFieldMetadataUpdater } from './publishField.js';
 
 describe('summaryTextBinding', () => {
+  it('clears background title ownership when the person renames the Session', () => {
+    const automatic = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Automatic title', updatedAt: 10, source: 'background_task',
+    })({});
+    expect(automatic).toEqual({ summary: { text: 'Automatic title', updatedAt: 10, source: 'background_task' } });
+    const renamed = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'My title', updatedAt: 11,
+    })(automatic);
+    expect(renamed).toEqual({ summary: { text: 'My title', updatedAt: 11 } });
+  });
+
   it('seeds a native title once and preserves an explicit title without publishing timestamp-only changes', () => {
     const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
       title: 'Request to Reply OK', updatedAt: 200, staleBehavior: 'drop', preserveExistingValue: true,

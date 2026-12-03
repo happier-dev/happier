@@ -15,6 +15,7 @@ import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionA
 import { AccountDetailFactsSections, AccountDetailUsedBySection, AccountDetailWorksOnSection } from './AccountDetailSections';
 import { QualifiedAccountDetailView, type QualifiedAccountDetailViewProps } from './QualifiedAccountDetailView';
 import { QualifiedAccountProviderUsage } from './QualifiedAccountProviderUsage';
+import { ConnectedAccountUsageReadsRows } from '../consent/ConnectedAccountUsageReadsRows';
 import { projectConnectedAccountSubscriptionFacts, resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 
 /**
@@ -88,6 +89,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                         signedOut={signedOut}
                         machineId={props.machineId}
                     />
+                    <ConnectedAccountUsageReadsRows account={props.account} serverId={props.serverId} />
                     {!signedOut && props.providerUsageProfile && props.serverId ? (
                         <QualifiedAccountProviderUsage profile={props.providerUsageProfile} machineId={props.machineId ?? null}
                             serverId={props.serverId} planLabel={quota.snapshot?.planLabel ?? null} serviceLabel={props.serviceLabel} />

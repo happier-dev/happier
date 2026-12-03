@@ -51,6 +51,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'account', navigator: 'connected-services', titleKey: 'settings.connectedServices' },
     { name: 'gateway', navigator: 'connected-services', titleKey: 'settings.connectedServices' },
     { name: 'sign-in', navigator: 'connected-services', titleKey: 'connectedServicesCollection.agentSignInTitle' },
+    { name: 'pools', navigator: 'connected-services', titleKey: 'multiProviderPools.title' },
     { name: 'secrets', navigator: 'connected-services', titleKey: 'settings.secrets' },
     { name: 'provider-state-sharing', navigator: 'connected-services', titleKey: 'connectedServicesSettings.perAgentTitle' },
     // Legacy deep-link redirects (`ConnectedAccountLegacyRouteRedirect`). They

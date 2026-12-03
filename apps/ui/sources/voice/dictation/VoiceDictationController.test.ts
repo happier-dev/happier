@@ -793,6 +793,54 @@ describe('createVoiceDictationController', () => {
         expect(transcribeRecordedAudio).not.toHaveBeenCalled();
     });
 
+    it.each(['cleaned', 'unavailable', 'failed', 'cancelled', 'recorded'] as const)('settles finalized dictation cleanup as %s', async (outcome) => {
+        const recorded = outcome === 'recorded';
+        const captureOwner = createRealCaptureBoundary(recorded
+            ? { recordedUri: () => 'file:///dictation.m4a' }
+            : { recognizedText: () => ' raw transcript ' });
+        const entered = createDeferred<void>();
+        const cleanupFailure = { errorCode: 'provider_endpoint_rate_limited',
+            failureCause: { phase: 'provider.broker', errorClass: 'TypeError', errorCode: null, httpStatus: 429 } } as const;
+        const response = createDeferred<string | null | typeof cleanupFailure>();
+        const cleanupFinalizedText = vi.fn(async (_input: { text: string; sessionId: string | null; signal: AbortSignal }) => {
+            entered.resolve();
+            return await response.promise;
+        });
+        const deps = {
+            captureOwner,
+            ...TEST_RECORDED_AUDIO_BOUNDARY,
+            getSettings: () => recorded ? { voice: {
+                providerId: 'local_conversation',
+                dictation: { sttBinding: 'same_as_local' },
+                providers: {
+                    local_conversation: { schemaVersion: 1, config: { stt: { provider: 'happier.voice.openai-compat/stt' } } },
+                },
+            } } : { voice: { dictation: { sttBinding: 'explicit', stt: { provider: 'device' } } } },
+            transcribeRecordedAudio: createTranscriptionProbe(async () => ' raw transcript '),
+            cleanupFinalizedText,
+        };
+        const controller = createVoiceDictationController(deps);
+        await expect(controller.toggle('session-1')).resolves.toEqual({ kind: 'started' });
+        expect(cleanupFinalizedText).toHaveBeenCalledTimes(0);
+        const finishing = controller.toggle('session-1');
+        await vi.waitFor(() => expect(cleanupFinalizedText).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 'session-1', text: 'raw transcript',
+        })));
+        await entered.promise;
+        if (outcome === 'cancelled') {
+            await controller.cancel('session-1');
+            expect(cleanupFinalizedText.mock.calls[0]?.[0].signal.aborted).toBe(true);
+            response.resolve('late cleanup');
+            await expect(finishing).resolves.toEqual({ kind: 'cancelled' });
+        } else {
+            response.resolve(outcome === 'unavailable' ? null : outcome === 'failed' ? cleanupFailure : 'Clean transcript.');
+            await expect(finishing).resolves.toEqual({
+                kind: 'completed', text: outcome === 'unavailable' || outcome === 'failed' ? 'raw transcript' : 'Clean transcript.',
+                ...(outcome === 'failed' ? { cleanupFailure } : {}),
+            });
+        }
+    });
+
     it('aborts and discards an in-flight transcription when its session is cancelled', async () => {
         let resolveTranscription: (value: string) => void = () => {};
         const captureOwner = createRealCaptureBoundary({ recordedUri: () => 'file:///dictation.m4a' });

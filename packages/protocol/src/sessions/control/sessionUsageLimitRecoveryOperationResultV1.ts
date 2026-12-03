@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
+import { MultiProviderPoolRecoveryV1Schema } from '../../connect/multiProviderPoolV1.js';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_OPERATION_RESULT_OK_STATUSES_V1 = [
   'ready',
@@ -70,6 +71,7 @@ export const SessionUsageLimitRecoveryOperationResultV1Schema = lazyZodSchema(()
       retryAfterMs: z.optional(OperationResultRetryAfterMsSchema),
       resumePromptMode: z.optional(OperationResultResumePromptModeSchema),
       uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+      multiProviderPoolRecoveryV1: z.optional(MultiProviderPoolRecoveryV1Schema),
       diagnostics: z.optional(OperationResultDiagnosticsV1Schema),
     }),
   z.strictObject({
@@ -81,6 +83,7 @@ export const SessionUsageLimitRecoveryOperationResultV1Schema = lazyZodSchema(()
       resumePromptMode: z.optional(OperationResultResumePromptModeSchema),
       issueFingerprint: z.optional(OperationResultIssueFingerprintSchema),
       uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+      multiProviderPoolRecoveryV1: z.optional(MultiProviderPoolRecoveryV1Schema),
       diagnostics: z.optional(OperationResultDiagnosticsV1Schema),
     }),
 ]));
@@ -167,6 +170,7 @@ function buildOkResult(
     );
   }
   const uxDiagnostic = readUxDiagnostic(raw, extra?.uxDiagnosticSource ?? null);
+  const pool = MultiProviderPoolRecoveryV1Schema.safeParse(raw?.multiProviderPoolRecoveryV1);
 
   return SessionUsageLimitRecoveryOperationResultV1Schema.parse({
     ok: true,
@@ -176,6 +180,7 @@ function buildOkResult(
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     ...(resumePromptMode ? { resumePromptMode } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}),
   });
 }
 
@@ -194,6 +199,7 @@ function buildErrorResult(
   const retryAfterMs = readRetryAfterMs(raw);
   const resumePromptMode = readResumePromptMode(raw);
   const uxDiagnostic = readUxDiagnostic(raw, extra?.uxDiagnosticSource ?? null);
+  const pool = MultiProviderPoolRecoveryV1Schema.safeParse(raw?.multiProviderPoolRecoveryV1);
 
   return SessionUsageLimitRecoveryOperationResultV1Schema.parse({
     ok: false,
@@ -204,6 +210,7 @@ function buildErrorResult(
     ...(resumePromptMode && resumePromptMode !== INVALID_RESUME_PROMPT_MODE ? { resumePromptMode } : {}),
     ...(issueFingerprint ? { issueFingerprint } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}),
     ...(extra?.diagnostics ? { diagnostics: extra.diagnostics } : {}),
   });
 }
@@ -287,7 +294,14 @@ function normalizeKnownStatus(
       return buildOkResult('waiting', raw, options);
     case 'credential_refreshed':
     case 'switched':
+    case 'multi_provider_pool_switched':
       return buildOkResult('switch_applied', raw, options);
+    case 'multi_provider_pool_exhausted':
+      return buildErrorResult('exhausted', status, raw, options);
+    case 'multi_provider_pool_blocked': {
+      const errorCode = readString(raw.errorCode) ?? status;
+      return buildErrorResult(statusFromErrorCode(errorCode), errorCode, raw, options);
+    }
     case 'observed_generation':
       return buildOkResult('switch_observed', raw, options);
     case 'no_eligible_member':

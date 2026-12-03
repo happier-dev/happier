@@ -36,6 +36,7 @@ type RuntimeProviderPreparation = Omit<Parameters<typeof prepareExecutionRunProv
     'featureEnabled' | 'accountSettingsSnapshot' | 'savedSecretOperationContext'> & Readonly<{
     scope: ExecutionRunRetainedInteractionScope;
     controllerOccurrenceId?: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
@@ -45,7 +46,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     input: RuntimeProviderPreparation,
 ): Promise<PreparedExecutionRunProviderLaunch> {
     assertExecutionRunProviderLaunchPlacement(input);
-    const { scope: _scope, controllerOccurrenceId, providerLaunch, resolveProvidersFeatureEnabled,
+    const { scope: _scope, controllerOccurrenceId, backgroundTaskDirect, providerLaunch, resolveProvidersFeatureEnabled,
         resolveAccountSettingsSnapshot, ...preparation } = input;
     const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
@@ -65,6 +66,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             throw Object.assign(new Error('provider_connection_not_found'), { code: 'provider_connection_not_found' });
         }
         const prepared = await trace('provider_launch', () => providerLaunch.prepareLaunch({
+            ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
             ...(nativeTeam ? { selection: { agentTargetKey: nativeTeam.agentTargetKey,
                 providerConnectionId: null, modelId: nativeTeam.modelId } } : selection ? { selection } : {}),
             ...(nativeTeam ? { teamCredentialModel: nativeTeam } : {}),
@@ -81,6 +83,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     }
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
         ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true, accountSettingsSnapshot,
+        ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
         savedSecretOperationContext: resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined,
     }));
 }

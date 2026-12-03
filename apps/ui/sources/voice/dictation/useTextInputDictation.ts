@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { useVoiceDictation } from './useVoiceDictation';
 import { resolveVoiceDictationFailureTranslationKey, resolveVoiceDictationStartErrorTranslationKey,
@@ -13,6 +14,7 @@ import { executeMountedCurrentUiContextCommand } from '@/components/appShell/cur
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CurrentUiContextCommandInvokeOutput } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -56,6 +58,7 @@ export function useTextInputDictation(input: Readonly<{
     presented: boolean;
     editable: boolean;
     transcriptionSessionId: string | null;
+    cleanupFinalizedDictation?: boolean;
     onTranscription(text: string): void;
 }>): TextInputDictation {
     const authorityRef = React.useRef(input);
@@ -66,7 +69,8 @@ export function useTextInputDictation(input: Readonly<{
     }, [input.controlId]);
     const dictation = useVoiceDictation(input.controlId || undefined, input.presented && input.enabled, input.editable, input.transcriptionSessionId);
     const available = useSettingsSelector(settings => resolveActionSurfaceAvailability({
-        actionId: dictation.status === 'listening' ? 'ui.voice_global.dictation.finish' : 'ui.voice_global.dictation.start',
+        actionId: dictation.status === 'listening' ? 'ui.voice_global.dictation.finish'
+            : input.cleanupFinalizedDictation && dictation.status === 'transcribing' ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
         surface: 'ui', settings: settings.actionsSettingsV1,
     }).available, ['actionsSettingsV1']);
     const dictationRef = React.useRef(dictation);
@@ -108,14 +112,20 @@ export function useTextInputDictation(input: Readonly<{
         commands?.clear();
     }, [input.enabled, input.presented, input.editable, commands]);
 
-    const toggleAndInsert = React.useCallback(async (isCurrent: () => boolean = () => true, retry = false) => {
-        const result = await (retry ? dictation.retry() : dictation.toggle());
+    const toggleAndInsert = React.useCallback(async (isCurrent: () => boolean, retry: boolean, invocation: ActionExecutorContext) => {
+        const requester = authorityRef.current.cleanupFinalizedDictation ? invocation : undefined;
+        const result = await (retry ? dictation.retry(requester) : dictation.toggle(requester));
         const owner = authorityRef.current;
         const inserted = result.kind === 'completed' && Boolean(result.text)
             && owner.controlId === input.controlId && owner.enabled && owner.presented && owner.editable && isCurrent();
-        if (inserted && result.kind === 'completed' && result.text) owner.onTranscription(result.text);
+        if (inserted && result.kind === 'completed' && result.text) {
+            owner.onTranscription(result.text);
+            if (result.cleanupFailure) {
+                showMessage(t(presentProviderError(result.cleanupFailure.providerError ?? result.cleanupFailure.errorCode).titleKey));
+            }
+        }
         return { result, inserted };
-    }, [dictation.retry, dictation.toggle, input.controlId]);
+    }, [dictation.retry, dictation.toggle, input.controlId, showMessage]);
     const deliveryRef = React.useRef(toggleAndInsert);
     deliveryRef.current = toggleAndInsert;
 
@@ -126,7 +136,7 @@ export function useTextInputDictation(input: Readonly<{
         if (focus.current?.account !== account) {
             focus.current?.dispose();
             const key = input.controlId;
-            const invoke = async (operation: VoiceDictationOperation, signal: AbortSignal): Promise<VoiceDictationActionResult> => {
+            const invoke = async (operation: VoiceDictationOperation, signal: AbortSignal, invocation: ActionExecutorContext): Promise<VoiceDictationActionResult> => {
                 captureErrorRef.current = null;
                 const unavailable = (code: Extract<VoiceDictationActionResult, { status: 'unavailable' }>['code']): VoiceDictationActionResult => ({ status: 'unavailable', code });
                 const current = () => account.isCurrent() && !signal.aborted && authorityRef.current.controlId === key
@@ -152,7 +162,7 @@ export function useTextInputDictation(input: Readonly<{
                 const cancel = () => { void controller.cancel(); };
                 signal.addEventListener('abort', cancel, { once: true });
                 try {
-                    const delivery = await deliveryRef.current(current, retry);
+                    const delivery = await deliveryRef.current(current, retry, invocation);
                     if (!current() || delivery.result.kind === 'cancelled') return unavailable('dictation_cancelled');
                     return { status: 'completed', dictationStatus: controller.getSnapshot().status, inserted: delivery.inserted };
                 } catch (error) {
@@ -168,7 +178,7 @@ export function useTextInputDictation(input: Readonly<{
                 commands: (['start', 'finish', 'cancel', 'dismiss', 'retry'] as const).map(operation => ({
                     title: t(operation === 'start' ? 'voiceAssistant.startDictation' : operation === 'finish' ? 'voiceAssistant.endDictation'
                         : operation === 'cancel' ? 'common.cancel' : operation === 'retry' ? 'common.retry' : 'common.close'),
-                    command: { kind: 'voiceDictation', operation, account, invoke: ({ signal }) => invoke(operation, signal) },
+                    command: { kind: 'voiceDictation', operation, account, invoke: ({ signal, context }) => invoke(operation, signal, context) },
                 })),
             } };
         }

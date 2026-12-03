@@ -1,5 +1,5 @@
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
-import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createHash, randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { toVoiceAgentStartError } from '@/agent/voice/agent/voiceAgentStartError';
@@ -17,7 +17,7 @@ import {
 } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
-import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -176,7 +176,7 @@ export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string)
   return `run_request_${createHash('sha256').update(actionRequestId, 'utf8').digest('hex')}`;
 }
 
-function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
+export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.teamCredentialModel?.modelId
       ?? run.launch?.modelSelection?.modelId
@@ -203,14 +203,9 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
   if (params.intent !== 'review') return;
   const intentInput = readRecord(params.intentInput);
 
-  // A run that names a selected pull request is scoped by that pull request or
-  // by nothing. The profile has already re-derived `scmReviewScope` from this
-  // run's own directory by the time we get here, so a scope that arrived
-  // damaged — or was rebuilt without its observation — would otherwise start a
-  // review of whatever happens to be checked out and report it as a review of
-  // the pull request. Refuse instead: never read the worktree scope in its
-  // place, and never complete it from a locally resolved head.
-  if (resolveScmPullRequestReviewScope(intentInput).status === 'scope_malformed') {
+  // Selected subjects must remain scoped even when the caller supplies prose.
+  const pullRequest = resolveScmPullRequestReviewScope(intentInput);
+  if (pullRequest.status === 'scope_malformed') {
     throw executionRunNotAllowed(
       'The selected pull request review scope is unreadable, so this review cannot be scoped to that pull request.',
     );
@@ -218,7 +213,10 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
 
   const parsedScope = ReviewScmScopeV1Schema.safeParse(intentInput?.[REVIEW_SCM_SCOPE_INPUT_KEY]);
   if (!parsedScope.success || parsedScope.data.status !== 'unsupported') return;
-  if ((params.instructions ?? '').trim().length > 0) return;
+  const selectedSubject = intentInput?.scope === 'repository'
+    || intentInput?.comparisonId !== undefined || intentInput?.selectedPaths !== undefined
+    || intentInput?.selectedFiles !== undefined || pullRequest.status === 'scope_present';
+  if (!selectedSubject && (params.instructions ?? '').trim().length > 0) return;
 
   const diagnosticMessage = parsedScope.data.diagnostics.find((diagnostic) => diagnostic.severity === 'error')?.message
     ?? parsedScope.data.diagnostics[0]?.message
@@ -315,6 +313,7 @@ type StartExecutionRunArgs = Readonly<{
   createRuntime: (opts: {
     runId?: string;
     controllerOccurrenceId?: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     callId?: string;
     sidechainId?: string;
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
@@ -458,6 +457,7 @@ async function startAdmittedExecutionRunInWorkspace(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
+  const task = readExecutionRunBackgroundTaskIdV1(args.params);
   // Bounded starts dispatch their first input directly, outside Session Pending admission.
   if (args.params.sessionId === null || args.params.runClass === 'bounded') {
     const authority = resolveExecutionRunInputAuthority({ permissionMode: args.params.permissionMode,
@@ -658,6 +658,10 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
+  const { modelSelection, teamCredentialModel } = childSelection;
+  const backgroundTaskDirect = task !== undefined && args.params.permissionMode === 'no_tools'
+    && (teamCredentialModel ? teamCredentialModel.deliveryMode === 'brokered'
+      : modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection));
   await assertStructuredAnalysisModelAllowed(args.params);
   let initialSecretReferenceEnvironment:
     Readonly<Record<string, string>> | undefined;
@@ -696,9 +700,7 @@ async function startAdmittedExecutionRunInWorkspace(
   const nativeReviewSupport = admittedNativeReviewSupport;
   const shouldMaterializeInTranscript = args.params.sessionId !== null
     && profile.transcriptMaterialization === 'full';
-  const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript
-    ? args.sendAcp
-    : async () => {};
+  const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript ? args.sendAcp : async () => {};
   const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
   const controllerOccurrenceId = randomUUID();
@@ -790,6 +792,8 @@ async function startAdmittedExecutionRunInWorkspace(
   }
   if (args.params.intent === 'scm_commit_message') {
     args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
+  } else if (task !== undefined) {
+    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
   } else {
     args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
   }
@@ -886,6 +890,7 @@ async function startAdmittedExecutionRunInWorkspace(
       let backendStartContext!: ExecutionRunBackendStartContext;
       const backend = args.createRuntime({
         runId,
+        ...(backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
         controllerOccurrenceId,
         callId,
         sidechainId,
@@ -1192,6 +1197,8 @@ async function startAdmittedExecutionRunInWorkspace(
               backendTarget,
               modelId,
               modelSelectionSource: roleSelection?.modelId ? roleSelection.modelSelectionSource : 'inherited',
+              ...(modelRole === 'chat' && roleSelection && usesExecutionRunProviderModel(roleSelection)
+                ? { backgroundTaskDirect: 'voice_auto' as const } : {}),
               ...(modelSelection ? { modelSelection } : {}),
               ...(teamCredentialModel ? { teamCredentialModel } : {}),
               ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),

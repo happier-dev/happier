@@ -52,7 +52,7 @@ import { CredentialsComposerGaugesGroup } from './index/CredentialsComposerGauge
 import { ConnectedServiceMark } from './ConnectedServiceMark';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { resolveConnectedServicesIndexRoot } from './collection/connectedServicesCollectionRoutes';
+import { buildMultiProviderPoolSettingsRoute, resolveConnectedServicesIndexRoot } from './collection/connectedServicesCollectionRoutes';
 import type { ConnectedServicesIndexSheet } from './model/buildConnectedServicesIndexModel';
 import { useConnectedServicesIndex } from './model/useConnectedServicesIndex';
 import { ConnectedAccountSettled } from './setup/ConnectedAccountSettled';
@@ -419,6 +419,8 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       onOpenAccount={openAccount}
       onOpenPool={(sheet, groupId) => navigate(
         buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServices.openPool')}
+      onOpenMultiProviderPools={accountGroupsEnabled ? () => navigate(
+        buildMultiProviderPoolSettingsRoute() as never, 'ConnectedServices.multiProviderPools') : undefined}
       renderNewPool={accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
         <NewPoolMenu
           testID="connected-services-index:new-pool-menu"

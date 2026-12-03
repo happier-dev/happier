@@ -5,7 +5,7 @@ import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1,
     type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1, type SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -46,7 +46,8 @@ import { buildManualSessionCreationKey, readManualSessionSpawnOperation, readMan
 import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
 export { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 
-export type StrictSessionSpawnNewInput = SessionSpawnNewInputV2 & Readonly<{
+export type StrictSessionSpawnNewInput = Omit<SessionSpawnNewInputV2, 'agentTarget'> & Readonly<{
+    agentTarget?: SessionSpawnNewInputV2['agentTarget'];
     creationKey: NonNullable<SessionSpawnNewInputV2['creationKey']>;
 }>;
 
@@ -212,7 +213,7 @@ export async function executeSessionSpawnNewAction(
     const observeCommit = onCommitted !== undefined
         && supportsMachineSessionSpawnProtocolVersionV1(observation?.operationProtocolCapabilities, 3);
     const dispatch = input.isolationOverride === 'directly' ? execute.confirmed : execute;
-    const result = await dispatch('session.spawn_new', projectSessionSpawnNewActionInputV2({
+    const result = await dispatch('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2({
         ...terminalInput, ...(observeCommit ? { observeSessionCommit: true } : {}),
     }), context);
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, input.executionTarget);

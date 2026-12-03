@@ -29,6 +29,7 @@ import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER, teamCredentialBrokerLocalCredentialTransport } from './providerBrokerPrivateProtocol';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
+import { bindBackgroundTaskBrokerRequest, type BackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from './managedProviderConsumerApplication';
 import { createBorrowedPoolWorkerApplication } from './borrowedPoolWorkerApplication';
 import type { SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
@@ -51,6 +52,7 @@ export type SessionTeamCredentialProviderBinding = Readonly<{
   providerBinding: AgentSessionProviderBinding;
   environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
   additionalRedactionValues: readonly string[];
+  backgroundTaskRequest?: BackgroundTaskBrokerRequest;
   cleanup(): Promise<void>;
 }>;
 
@@ -382,6 +384,9 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
     const endpointUrl = poolApplication?.endpointUrl ?? (exposure
       ? `${exposure.endpointUrl}${new URL(controllerEndpointUrl).pathname}`
       : controllerEndpointUrl);
+    const backgroundTaskRequest = poolApplication?.backgroundTaskRequest ?? bindBackgroundTaskBrokerRequest({
+      endpointUrl: controllerEndpointUrl, credentialHeader: MACHINE_HTTP_LOCAL_CAPABILITY_HEADER, credentialValue: tunnel.localCapability,
+    });
 
     composed = await observePhase('broker_agent_materialize', async () => {
       const bindingKey = `team_resource:${selection.resourceId}:revision:${selection.expectedResourceRevision}:route:brokered`;
@@ -451,6 +456,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         agentCredential,
         ...composed.additionalRedactionValues,
       ]),
+      ...(backgroundTaskRequest ? { backgroundTaskRequest } : {}),
       cleanup() {
         if (closed) return Promise.resolve();
         cleanupInFlight ??= (async () => {

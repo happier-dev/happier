@@ -19,6 +19,9 @@ export const ProviderAccountUsagePaceV1Schema = lazyZodSchema(() => z.discrimina
   z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['not_loaded','stale','unknown_window','zero_elapsed','outside_window','unknown_utilization','inconsistent_counters','counter_reset','reset_changed','denominator_changed','entitlement_changed','non_renewing_end']) }),
 ]));
 export type ProviderAccountUsagePaceV1 = z.infer<typeof ProviderAccountUsagePaceV1Schema>;
+/** Observations and entitlement facts required by the pace owner. */
+export type ProviderAccountUsagePaceReading = Pick<ProviderAccountUsageSnapshotV1,
+  'recordId' | 'observedAtMs' | 'staleAfterMs' | 'state' | 'confidence' | 'planLabel' | 'subscription' | 'meters'>;
 export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.strictObject({
   historyStatus: z.enum(['not_loaded', 'unavailable', 'partial', 'returned_page']),
   windows: z.array(z.strictObject({ window: ProviderAccountUsagePaceWindowV1Schema, value: z.discriminatedUnion('status', [
@@ -37,7 +40,7 @@ function readMeterPaceWindow(meter: ConnectedServiceQuotaMeterV1) {
   return { resetAtMs, windowStartAtMs: resetAtMs - duration, windowDurationMs: duration };
 }
 
-function readSnapshotComparison(snapshot: ProviderAccountUsageSnapshotV1) {
+function readSnapshotComparison(snapshot: ProviderAccountUsagePaceReading) {
   const subscription = snapshot.subscription;
   return { planLabel: snapshot.planLabel ?? null, status: subscription?.status ?? null, renewal: subscription?.renewal ?? null,
     periodStartAtMs: subscription?.currentPeriodStartAtMs ?? null, periodEndAtMs: subscription?.currentPeriodEndAtMs ?? null };
@@ -46,7 +49,7 @@ function readSnapshotComparison(snapshot: ProviderAccountUsageSnapshotV1) {
 /** Operands for one derivation pass; never retained across quota reads or clock changes. */
 export class ProviderAccountUsageDerivationOperands {
   private readonly windows = new Map<ConnectedServiceQuotaMeterV1, ReturnType<typeof readMeterPaceWindow>>();
-  private readonly snapshots = new Map<ProviderAccountUsageSnapshotV1, ReturnType<typeof readSnapshotComparison>>();
+  private readonly snapshots = new Map<ProviderAccountUsagePaceReading, ReturnType<typeof readSnapshotComparison>>();
   private readonly denominators = new Map<ConnectedServiceQuotaMeterV1, string>();
 
   readWindow(meter: ConnectedServiceQuotaMeterV1) {
@@ -57,7 +60,7 @@ export class ProviderAccountUsageDerivationOperands {
     return window;
   }
 
-  readSnapshot(snapshot: ProviderAccountUsageSnapshotV1) {
+  readSnapshot(snapshot: ProviderAccountUsagePaceReading) {
     let value = this.snapshots.get(snapshot);
     if (!value) { value = readSnapshotComparison(snapshot); this.snapshots.set(snapshot, value); }
     return value;
@@ -73,7 +76,7 @@ export class ProviderAccountUsageDerivationOperands {
   }
 }
 
-export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountUsageSnapshotV1, meterId: string, operands?: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceWindowV1 | null {
+export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountUsagePaceReading, meterId: string, operands?: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceWindowV1 | null {
   const meter = snapshot.meters.find(value => value.meterId === meterId);
   if (!meter) return null;
   const window = operands ? operands.readWindow(meter) : readMeterPaceWindow(meter);
@@ -200,7 +203,7 @@ function hasInconsistentCounters(meter: ConnectedServiceQuotaMeterV1): boolean {
   return !Number.isFinite(total) || Math.abs(total - meter.limit) > roundingError;
 }
 
-function exceedsNonRenewingEntitlement(snapshot: ProviderAccountUsageSnapshotV1, window: ProviderAccountUsagePaceWindowV1): boolean {
+function exceedsNonRenewingEntitlement(snapshot: ProviderAccountUsagePaceReading, window: ProviderAccountUsagePaceWindowV1): boolean {
   const subscription = snapshot.subscription;
   return subscription?.renewal === 'off' && subscription.currentPeriodEndAtMs != null && subscription.currentPeriodEndAtMs < window.resetAtMs;
 }
@@ -210,7 +213,7 @@ export function readProviderAccountUsageWindowComparabilityReason(input: Readonl
   return compareWindowObservations(input.current, input.meterId, operands)(input.previous);
 }
 
-function compareWindowObservations(current: ProviderAccountUsageSnapshotV1, meterId: string, operands: ProviderAccountUsageDerivationOperands) {
+function compareWindowObservations(current: ProviderAccountUsagePaceReading, meterId: string, operands: ProviderAccountUsageDerivationOperands) {
   // A missing label is neutral. Keep the first label actually supplied in this comparison.
   let witnessedPlanLabel: string | null = null;
   return (previous: ProviderAccountUsageSnapshotV1): 'unknown_window' | 'entitlement_changed' | 'denominator_changed' | null => {
@@ -249,7 +252,7 @@ function compareWindowObservations(current: ProviderAccountUsageSnapshotV1, mete
 }
 
 /** A ratio at the witnessed observation, not an assumed extrapolation to now. */
-export function deriveProviderAccountUsagePace(input: Readonly<{ snapshot: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, operands = new ProviderAccountUsageDerivationOperands()): ProviderAccountUsagePaceV1 {
+export function deriveProviderAccountUsagePace(input: Readonly<{ snapshot: ProviderAccountUsagePaceReading; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, operands = new ProviderAccountUsageDerivationOperands()): ProviderAccountUsagePaceV1 {
   return deriveWitnessedPace(input, false, operands);
 }
 
@@ -294,7 +297,7 @@ export function hasProviderAccountUsageWitnessedReset(input: Readonly<{ previous
     && readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId }, operands) === null;
 }
 
-function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, terminal: boolean, operands: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceV1 {
+function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePaceReading; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, terminal: boolean, operands: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceV1 {
   const { snapshot, meterId, nowMs } = input;
   const unavailable = (reason: Extract<ProviderAccountUsagePaceV1, { status: 'unavailable' }>['reason']): ProviderAccountUsagePaceV1 => ({ status: 'unavailable', reason });
   if (snapshot.state === 'not_loaded' || snapshot.state === 'loaded_empty') return unavailable('not_loaded');

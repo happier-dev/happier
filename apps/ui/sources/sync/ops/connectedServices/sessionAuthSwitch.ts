@@ -30,14 +30,15 @@ export function readSessionConnectedServiceAuthSwitchActionResult(result: Action
 }
 
 export async function readSessionConnectedServiceAuthOptions(
-    params: Readonly<{ sessionId: string; machineId: string; serverId?: string | null }>,
+    params: Readonly<{ sessionId: string; machineId: string; serverId?: string | null; accountId?: string; includeManualPinnedLegs?: true }>,
     context: ActionExecutorContext,
 ): Promise<unknown> {
     return await machineRpcWithServerScope({
         machineId: params.machineId,
         serverId: params.serverId ?? null,
+        ...(params.accountId ? { accountId: params.accountId } : {}),
         method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
-        payload: { sessionId: params.sessionId },
+        payload: { sessionId: params.sessionId, ...(params.includeManualPinnedLegs ? { includeManualPinnedLegs: true } : {}) },
         authorization: { kind: 'session.read', sessionId: params.sessionId },
         ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
         ...(context.signal ? { signal: context.signal } : {}),

@@ -18,6 +18,7 @@ import type { RunnerExecutionRunSnapshotV1 } from './executionRunSnapshotProtoco
 import { ExecutionRunScmCommitMessageScopeV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration } from '@/providers/broker/backgroundTaskRequest';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import type { ExecutionRunProviderLaunchServices } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -159,11 +160,26 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
             if (entry.value === null) unsetEnvKeys.push(entry.name);
             else environment[entry.name] = entry.value;
           }
-          const redaction = createProviderRedactionLease({ values: result.additionalRedactionValues });
+          const endpoint = result.voiceStreamingEndpoint;
+          const redaction = createProviderRedactionLease({ values: endpoint
+            ? [...result.additionalRedactionValues, endpoint.credentialValue] : result.additionalRedactionValues });
           let closed = false;
           return Object.freeze({ environment: Object.freeze(environment), unsetEnvKeys: Object.freeze(unsetEnvKeys),
             ...(result.connectedServices !== undefined ? { connectedServices: result.connectedServices } : {}),
             providerBinding: result.providerBinding, additionalRedactionValues: result.additionalRedactionValues,
+            ...(endpoint ? { generateBackgroundTaskText: bindBackgroundTaskGeneration({ ...endpoint,
+              configOptions: request.sessionConfigOptionOverrides, request: bindBackgroundTaskBrokerRequest(endpoint), redaction,
+            }) } : result.backgroundTaskGeneration ? { generateBackgroundTaskText: async (prompt: string, generationSignal: AbortSignal) => {
+              const generated = await dispatch({ kind: 'execution_run.provider.generate_background_task_v1', prompt }, snapshot.snapshotId,
+                signal ? AbortSignal.any([signal, generationSignal]) : generationSignal);
+              if (generated.kind !== 'execution_run.provider.background_task_result') return unavailable();
+              if (!generated.result.ok) {
+                const { code, providerError } = generated.result;
+                throw Object.assign(createExecutionRunCodedError(code, code),
+                  providerError ? { details: { providerError } } : {});
+              }
+              return generated.result.text;
+            } } : {}),
             sanitizeDiagnosticText: redaction.snapshotRedactor(),
             revalidateBeforeCommit: async (commitSignal?: AbortSignal) => {
               const current = await dispatch({ kind: 'execution_run.provider.revalidate_v1' }, snapshot.snapshotId,

@@ -8,7 +8,7 @@ import { act } from 'react-test-renderer';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
-import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -407,7 +407,10 @@ async function setupTaskHarness(options: Readonly<{ httpsHome?: boolean; current
 }
 
 /** Current Account launches use the installed HTTP Action carrier, not raw spawn RPC. */
-async function setupCurrentAccountSessionActionHarness(custodian?: Readonly<{ accountId: string; displayName: string }>) {
+async function setupCurrentAccountSessionActionHarness(
+  custodian?: Readonly<{ accountId: string; displayName: string }>,
+  executeAuthored?: (input: SessionSpawnNewActionAuthoringInputV2) => SessionSpawnNewResultV1,
+) {
   await selectNewSessionTestHome();
   const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
   const identified = await setServerProfileIdentityForUrl('https://server-a', 'srv_session_fixture');
@@ -420,7 +423,10 @@ async function setupCurrentAccountSessionActionHarness(custodian?: Readonly<{ ac
   const boundary = await createExternalActionAccountHttpBoundary({
     serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId, accountId: context.scope.accountId,
     machineId: 'm1', actionId: 'session.spawn_new', tokenEpoch: 0, ...(custodian ? { custodian } : {}),
-    execute: input => context.sessionSpawnNewActionBoundarySpy(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input))),
+    execute: input => {
+      const authoring = SessionSpawnNewActionInputV2Schema.parse(input);
+      return executeAuthored ? executeAuthored(authoring) : context.sessionSpawnNewActionBoundarySpy(admitSessionSpawnNewActionInputV2(authoring));
+    },
   });
   context.additionalBoundary.http = (url, init) => boundary.handle(url, init);
   return { ...context, machineAccess: boundary.machine.access };
@@ -1153,6 +1159,33 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await vi.waitFor(() => expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(2));
     expect(sessionSpawnNewActionBoundarySpy.mock.calls[1]?.[0])
       .toEqual(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0]);
+    await hook.unmount();
+  });
+
+  it('submits the pool choice through the Account Action and allows clearing a refused choice', async () => {
+    const daemonAdmission = vi.fn((_input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewResultV1 => ({
+      type: 'error', code: 'target_unavailable', retryable: false,
+      failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: 'multi_provider_pool_unavailable', httpStatus: null },
+    }));
+    const { useCreateNewSession, modalAlertSpy, storageState, scope } = await setupCurrentAccountSessionActionHarness(undefined, daemonAdmission);
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const clear = vi.fn();
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+      authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+        prompt: '', directory: '/tmp', multiProviderPoolId: 'work', connectedServices: null,
+      }),
+      poolLaunchSelection: { hasExplicitBindings: false, suppliesLaunchRoute: true, clear },
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const authored = daemonAdmission.mock.calls[0]?.[0];
+    expect(authored, JSON.stringify(modalAlertSpy.mock.calls)).toMatchObject({ multiProviderPoolId: 'work' });
+    expect(authored).not.toHaveProperty('agentTarget');
+    expect(authored).not.toHaveProperty('connectedServices');
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('multi_provider_pool_unavailable');
+    const buttons = modalAlertSpy.mock.calls.at(-1)?.[2] as ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
+    await act(async () => { buttons?.find(button => button.text === 'multiProviderPools.startWithoutPool')?.onPress?.(); });
+    expect(clear).toHaveBeenCalledOnce();
     await hook.unmount();
   });
 

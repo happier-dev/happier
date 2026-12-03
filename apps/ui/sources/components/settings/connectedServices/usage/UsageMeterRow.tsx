@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
-import { UsageMeterRow as PresentationUsageMeterRow } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { UsageMeterRow as PresentationUsageMeterRow, USAGE_METER_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { UsageMeterSize } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 
 import type { MeterTone } from '@/components/ui/lists/MeterBar';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -10,11 +12,21 @@ import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListR
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { formatResetCountdown, formatResetCountdownPhrase, readResetCountdownWakeAtMs } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '../account/accountBlockFormatters';
 
 export { UsageMeterStack, USAGE_METER_METRICS, type UsageMeterSize } from '@happier-dev/plugin-ui/presentation';
+
+export function formatUsagePaceDepletion(depletesAtMs: number, nowMs: number, resetsAtMs: number | null): string {
+    const time = formatMoment(depletesAtMs, nowMs);
+    const lead = resetsAtMs !== null && resetsAtMs > depletesAtMs
+        ? formatResetCountdown(depletesAtMs, resetsAtMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER)
+        : null;
+    return lead === null ? t('usage.board.plans.projectionRunsOut', { time })
+        : t('usage.board.plans.projectionRunsOutBeforeReset', { time, lead });
+}
 
 export type UsageMeterRowProps = Readonly<{
     /** The window's name as the provider reports it ("5-hour", "Weekly"). */
@@ -52,7 +64,12 @@ export type UsageMeterRowProps = Readonly<{
      * The B pace owner's facts on this meter's own "left" axis: a tick where an even pace would leave
      * the window now, and the share this pace uses before the reset drawn hatched. Absent means none.
      */
-    pace?: Readonly<{ evenPaceRemainingFraction: number; projectedRemainingFraction: number }>;
+    pace?: Readonly<{
+        evenPaceRemainingFraction: number;
+        projectedRemainingFraction: number;
+        freshUntilMs?: number;
+        depletesAtMs?: number | null;
+    }>;
     testID?: string;
 }>;
 
@@ -73,11 +90,17 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
         : props.estimated ? t('connectedServicesCollection.meterEstimated', { value: reported }) : reported;
     const viewed = useHostActivelyViewed();
     const presented = useLayoutPresentationActive();
-    const deadline = props.loading || props.resetText !== undefined ? null : props.resetsAt;
-    const readNextWake = React.useCallback((nowMs: number) => readResetCountdownWakeAtMs(nowMs, deadline), [deadline]);
+    const resetDeadline = props.loading || props.resetText !== undefined ? null : props.resetsAt;
+    const paceExpiry = props.loading ? undefined : props.pace?.freshUntilMs;
+    const readNextWake = React.useCallback((nowMs: number) => {
+        const countdownWake = readResetCountdownWakeAtMs(nowMs, resetDeadline);
+        if (paceExpiry === undefined || paceExpiry <= nowMs) return countdownWake;
+        return countdownWake === null ? paceExpiry : Math.min(countdownWake, paceExpiry);
+    }, [paceExpiry, resetDeadline]);
     const clockNow = useSessionListRuntimeDeadlineNowMs(readNextWake,
-        props.now === undefined && viewed && presented && deadline !== null && deadline >= Date.now());
+        props.now === undefined && viewed && presented && readNextWake(Date.now()) !== null);
     const now = props.now ?? clockNow;
+    const pace = props.pace?.freshUntilMs !== undefined && now >= props.pace.freshUntilMs ? undefined : props.pace;
     const countdown = formatResetCountdown(now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER);
     const relative = formatResetCountdownPhrase(now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER, (time) =>
         props.resetPrefix === 'next'
@@ -87,9 +110,9 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     const wideResetAt = props.resetText ?? (props.size === 'wide' && relative !== null && props.resetsAt !== null
         ? t('connectedServicesCollection.meterResetsAt', { countdown: relative, time: formatResetAtTime(props.resetsAt, now) })
         : resetAt);
-    const paceLabel = props.pace && remaining !== null ? t('usage.board.plans.meterPaceAccessibility', {
-        even: `${Math.round(props.pace.evenPaceRemainingFraction * 100)}%`,
-        projected: `${Math.round(props.pace.projectedRemainingFraction * 100)}%`,
+    const paceLabel = pace && remaining !== null ? t('usage.board.plans.meterPaceAccessibility', {
+        even: `${Math.round(pace.evenPaceRemainingFraction * 100)}%`,
+        projected: `${Math.round(pace.projectedRemainingFraction * 100)}%`,
     }) : null;
     const baseAccessibilityLabel = props.loading
         ? props.label
@@ -100,11 +123,30 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     const wideAccessibilityLabel = !props.loading && (amountMode || remaining === null || !countdown)
         ? `${props.label}, ${value}${wideResetAt ? `, ${wideResetAt}` : ''}${paceLabel ? `; ${paceLabel}` : ''}`
         : accessibilityLabel;
-    return <PresentationUsageMeterRow theme={presentationTheme} label={props.label} remainingPct={remaining}
+    const row = <PresentationUsageMeterRow theme={presentationTheme} label={props.label} remainingPct={remaining}
         value={value} valueKnown={valueKnown} amount={amountMode} resetText={resetAt} wideResetText={wideResetAt}
         accessibilityLabel={accessibilityLabel} wideAccessibilityLabel={wideAccessibilityLabel}
-        tone={props.tone} loading={props.loading} layout={props.layout} size={props.size} pace={props.pace}
+        tone={props.tone} loading={props.loading} layout={props.layout} size={props.size} pace={pace}
         neutralFillColor={theme.colors.state.neutral.foreground}
         trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
         placeholderColor={theme.colors.surface.pressedOverlay} testID={props.testID} />;
+    // The over-pace note reads under its own bar (the row's bar column), in the stack's rhythm. The row keeps
+    // its place in the tree whether or not the note shows, so a forecast arriving never remounts the meter.
+    const noteIndent = props.layout === 'stacked' ? 0
+        : (props.size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx) + USAGE_METER_METRICS.gapPx;
+    return <>
+        {row}
+        {pace?.depletesAtMs == null || props.remainingPct === 0 ? null : (
+            <Text testID={props.testID && `${props.testID}:depletion`} style={[styles.depletion, { marginLeft: noteIndent }]}>
+                {formatUsagePaceDepletion(pace.depletesAtMs, now, props.resetsAt)}
+            </Text>
+        )}
+    </>;
 });
+
+const styles = StyleSheet.create((theme) => ({
+    depletion: {
+        ...Typography.variant('micro'),
+        color: theme.colors.state.warning.foreground,
+    },
+}));

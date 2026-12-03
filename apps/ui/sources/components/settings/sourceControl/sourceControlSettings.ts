@@ -1,4 +1,4 @@
-import { commitMessageAgentStorage, scmGitRoutingStorage, scmBackendDefaultDiffStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import { scmGitRoutingStorage, scmBackendDefaultDiffStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { defineSettingsPage, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
 import { scmDiffSummarySettingBinding, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@/settings/scmDiffSummary/settings';
 
@@ -34,7 +34,6 @@ export const SOURCE_CONTROL_SETTINGS = defineSettingsPage({
                 gitIdentity: {},
                 commitStrategy: {},
                 commitMessageGenerator: {},
-                commitMessageAgent: { storage: commitMessageAgentStorage },
                 commitMessageInstructions: {},
                 includeCoAuthoredBy: {},
             },

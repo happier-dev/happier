@@ -113,6 +113,7 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     onSignInAgain: (sheet: ConnectedServicesIndexSheet, accountId: string, anchor?: PopoverAnchor) => void;
     onOpenAccount: (sheet: ConnectedServicesIndexSheet, accountId: string) => void;
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
+    onOpenMultiProviderPools?: () => void;
     /** "New pool" (a menu of services when there are several); absent when no service can hold one. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
 }>;
@@ -478,7 +479,10 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             onPress={onPress}
         />
     )) : undefined;
-    const pools = pooled.length === 0 ? null : grid ? (
+    const multiProviderPools = props.onOpenMultiProviderPools && (!needle || t('multiProviderPools.title').toLowerCase().includes(needle))
+        ? <Item testID="connected-services-index:multi-provider-pools" title={t('multiProviderPools.title')}
+            subtitle={t('multiProviderPools.description')} onPress={props.onOpenMultiProviderPools} /> : null;
+    const pools = pooled.length === 0 && !multiProviderPools ? null : grid ? (
         <ItemGroup
             title={poolsTitle}
             titleLeading={<Icon name="stack" size={15} color={theme.colors.text.secondary} />}
@@ -486,6 +490,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             action={newPool}
             surface="none"
         >
+            {multiProviderPools}
             <CardGrid columns={2}>
                 {pooled.map(({ sheet, pool }) => (
                     <View key={`${sheet.serviceKey}:${pool.ref.groupId}`} style={styles.cardCell}>
@@ -501,6 +506,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             action={newPool}
             surface="none"
         >
+            {multiProviderPools}
             {pooled.map(({ sheet, pool }, index) => (
                 <React.Fragment key={`${sheet.serviceKey}:${pool.ref.groupId}`}>
                     {props.renderPool({ sheet, pool, entry: poolEntryFor(sheet, pool), presentation: 'row', showDivider: index > 0 })}

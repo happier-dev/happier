@@ -41,7 +41,9 @@ export const SessionConnectedServiceAuthSwitchRoutingSchema = lazyZodSchema(() =
 );
 
 export const SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema = lazyZodSchema(() =>
-  z.pick(SessionConnectedServiceAuthSwitchRpcParamsSchema, { sessionId: true }),
+  z.extend(z.pick(SessionConnectedServiceAuthSwitchRpcParamsSchema, { sessionId: true }), {
+    includeManualPinnedLegs: z.optional(z.literal(true)),
+  }),
 );
 
 export const SessionConnectedServiceAuthSwitchOptionSchema = lazyZodSchema(() => z.strictObject({
@@ -52,8 +54,21 @@ export const SessionConnectedServiceAuthSwitchOptionSchema = lazyZodSchema(() =>
 export type SessionConnectedServiceAuthSwitchOption = z.infer<typeof SessionConnectedServiceAuthSwitchOptionSchema>;
 
 export const SessionConnectedServiceAuthSwitchOptionsResultSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true), options: z.array(SessionConnectedServiceAuthSwitchOptionSchema) }),
-  z.strictObject({ ok: z.literal(false), errorCode: z.enum(['session_not_found', 'agent_mismatch', 'unavailable']) }),
+  z.strictObject({
+    ok: z.literal(true),
+    options: z.array(SessionConnectedServiceAuthSwitchOptionSchema),
+    manualPinnedLegs: z.optional(z.strictObject({
+      label: z.string(),
+      agentId: z.string(),
+      choices: z.array(z.strictObject({
+        legIndex: z.number().check(z.int(), z.nonnegative()),
+        serviceId: ConnectedAccountServiceKeyIngressSchema,
+      })),
+    })),
+  }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum([
+    'session_not_found', 'agent_mismatch', 'unavailable', 'forbidden', 'requester_session_not_current',
+  ]) }),
 ]));
 
 export type SessionConnectedServiceAuthSwitchOptionsResult = z.infer<typeof SessionConnectedServiceAuthSwitchOptionsResultSchema>;

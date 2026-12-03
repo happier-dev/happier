@@ -22,6 +22,8 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     surfaceFocus?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
     runtimeIssue?: SessionRuntimeIssueV1 | null;
     onUseAnotherAccount?: () => void;
+    onManagePool?: () => void;
+    hasPinnedPool?: boolean;
     accountRecoveryIsPrimary?: boolean;
     /** The Session presenter's recovery for input blocked behind this limit; the card offers it, not a second line. */
     deliveryRecovery?: SessionActivationFailureRecovery | null;
@@ -30,12 +32,13 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 }>;
 
 // The clock subscription belongs to this leaf; a tick never rerenders SessionView or its transcript.
-export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
+export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
     const localizedCause = runtimeIssue ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
     const accountRecoveryLabel = issue.recovery
-        ?? (deliveryRecovery === 'choose_account' ? t('session.pendingActivation.actions.chooseAccount') : null);
+        ?? (hasPinnedPool || onManagePool || deliveryRecovery === 'choose_account'
+            ? t('session.pendingActivation.actions.chooseAccount') : null);
     const disclosure = useCoreDisclosureToggleBinding();
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const viewed = useViewed();
@@ -74,7 +77,9 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const callerActions = props.secondaryActions ?? [];
     const recoveryActions = callerActions.filter(action => action.key !== 'hide');
     const secondaryActions = [...callerActions.filter(action => action.key === 'hide'),
-        ...(accountAction ? [accountAction] : recoveryActions.slice(0, 1))];
+        ...(onManagePool ? [{ key: 'manage-pool', label: t('multiProviderPools.manage'), accessibilityLabel: t('multiProviderPools.manage'),
+            testID: `${props.testID}-manage-pool`, onPress: onManagePool }] : []),
+        ...(accountAction ? [accountAction] : onManagePool ? [] : recoveryActions.slice(0, 1))];
     return <WarningActionBanner
         {...props}
         content={<>{props.content}{issue.details ? <>

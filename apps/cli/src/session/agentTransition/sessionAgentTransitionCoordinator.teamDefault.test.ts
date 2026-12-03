@@ -3,14 +3,28 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { QualifiedConnectedAccountProfileV4Schema, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readMultiProviderPoolSwitchV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import type { ApiClient } from '@/api/api';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { recoverMultiProviderPoolForSession } from '@/daemon/connectedServices/runtimeAuth/recoverMultiProviderPoolForSession';
+import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import * as persistence from '@/persistence';
+import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import type { MultiProviderPoolSourceExhaustion } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 
 /**
  * The transition's TARGET connected-service binding, through the real
@@ -33,6 +47,7 @@ const {
   createTransitionDepsHarness,
   CLAUDE_SOURCE_METADATA,
   TEST_LOCAL_ID,
+  TEST_SESSION_ID,
 } = await import('./sessionAgentTransitionTestkit');
 const { resolveSessionSpawnConnectedServicesDefaultsPayload } =
   await import('@/session/services/spawnConnectedServicesDefaults');
@@ -97,7 +112,7 @@ function readSealedMetadata(currentView: unknown): Record<string, unknown> {
 function createHarness(input: Readonly<{
   readTeamCatalog: (teamIds: readonly string[]) => Promise<unknown>;
 }>) {
-  const captured: { currentView: unknown; teamCredentialBindings: unknown } = {
+  const captured: { currentView: unknown; teamCredentialBindings: unknown; divider?: Parameters<SessionAgentTransitionDeps['applySessionAgentTransitionCutover']>[0]['divider'] } = {
     currentView: null,
     teamCredentialBindings: undefined,
   };
@@ -106,12 +121,10 @@ function createHarness(input: Readonly<{
   const harness = createTransitionDepsHarness({
     // The Home's cutover route is the network boundary; what the daemon sends
     // it is the observable contract.
-    applySessionAgentTransitionCutover: vi.fn(async (request: {
-      currentView: unknown;
-      teamCredentialBindings?: unknown;
-    }) => {
+    applySessionAgentTransitionCutover: vi.fn(async (request: Parameters<SessionAgentTransitionDeps['applySessionAgentTransitionCutover']>[0]) => {
       captured.currentView = request.currentView;
       captured.teamCredentialBindings = request.teamCredentialBindings;
+      captured.divider = request.divider;
       return { ok: true as const, dividerSeq: 77 };
     }) as unknown as SessionAgentTransitionDeps['applySessionAgentTransitionCutover'],
     resolveSpawnConnectedServicesDefaults: resolveSessionSpawnConnectedServicesDefaultsPayload,
@@ -155,6 +168,297 @@ afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTe
  * with the Session already committed to it.
  */
 describe('runSessionAgentTransition — the target binding comes from the one spawn-defaulting owner', () => {
+  it.each(['automatic', 'manual', 'missing', 'restricted', 'stale', 'cancelled', 'cancelled-during-source-read', 'cancelled-before-write', 'cancelled-on-conflict-refresh', 'permission-denied', 'team-denied', 'team-admitted', 'team-model-blocked', 'team-quota-blocked', 'team-quota-blocked-with-personal-sibling', 'cutover-denied'] as const)('uses the pinned qualified group through requester custody for %s', async scenario => {
+    const groupExists = scenario !== 'missing';
+    const teamMember = scenario.startsWith('team-');
+    const sourceService = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const sourceServiceId = 'happier.agent.claude/claude-subscription';
+    const sourceAgent = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+    const targetAgent = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
+    const targetEffort = { optionId: 'reasoning_effort', valueId: 'high' };
+    const sourceModelRef = { agentTargetKey: buildBackendTargetKeyV2(sourceAgent), providerConnectionId: null, modelId: 'claude-test' };
+    const pin = { v: 1, activeLegIndex: 0,
+      ...(scenario === 'restricted' ? { callerInputConstraints: { permissionModes: null, models: [sourceModelRef] } } : {}),
+      ...(scenario === 'permission-denied' ? { credentialInputConstraints: { permissionModes: ['plan'], models: null } } : {}),
+      pool: { id: 'my-pool', label: 'My pool', models: [[
+      { agentTarget: sourceAgent, modelId: 'claude-test' },
+      { agentTarget: targetAgent, modelId: 'gpt-test', effort: targetEffort },
+      ...(scenario === 'team-admitted' ? [{ agentTarget: targetAgent, modelId: 'gpt-next' }] : []),
+    ]], legs: [
+      { group: { service: sourceService, groupId: 'source' } },
+      { group: { service: CODEX_SERVICE, groupId: 'target' },
+        fallback: { agentTarget: targetAgent, modelId: 'unused-fallback' } },
+      ...(scenario === 'team-admitted' ? [{ group: { service: CODEX_SERVICE, groupId: 'next' } }] : []),
+    ] } } satisfies MultiProviderPoolPinV1;
+    const sourceMetadata = applyModelIntentSessionMetadata({ ...SOURCE_BOUND, multiProviderPoolPinV1: pin, connectedServices: {
+      v: 2, bindingsByServiceId: { [sourceServiceId]: { source: 'connected', selection: 'group', groupId: 'source' } },
+    } }, { v: 1, updatedAt: 1, selection: sourceModelRef });
+    hasTeamDefault = false;
+    vi.mocked(persistence.readStoredCredentials).mockResolvedValue({ ...TEST_CREDENTIALS, token: 'daemon-local-bearer' });
+    const snapshot = await bootstrapAccountSettingsContext({ credentials: TEST_CREDENTIALS,
+      mode: 'blocking', publication: 'invocation', deps: { applySideEffects: () => undefined } });
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: TEST_CREDENTIALS,
+      snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true });
+    const personalMember = { v: 1, priority: 2, enabled: true, state: {}, createdAt: 1, updatedAt: 1, connectedAccountId: 'dest-login' };
+    const teamQuotaBlocked = scenario === 'team-quota-blocked' || scenario === 'team-quota-blocked-with-personal-sibling';
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service: CODEX_SERVICE, groupId: 'target' },
+      incarnation: 'target-group-row', displayName: 'Target group',
+      policy: { v: 2, strategy: 'priority', autoSwitch: scenario === 'team-admitted' },
+      activeConnectedAccountId: teamMember ? null : 'dest-login',
+      ...(teamMember ? { activeTeamCredentialMemberKey: 'borrowed' } : {}),
+      generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, priority: 1, enabled: true, state: scenario === 'team-model-blocked'
+        ? { modelUnavailableUntilMsByModelId: { 'gpt-test': 10_000 } }
+        : teamQuotaBlocked ? { quotaExhaustedUntilMs: 10_000 } : {}, createdAt: 1, updatedAt: 1,
+        ...(teamMember ? { memberKey: 'borrowed', teamCredential: { teamId: 'team-a', resourceId: 'resource-a' } }
+          : { connectedAccountId: 'dest-login' }) },
+      ...(scenario === 'team-quota-blocked-with-personal-sibling' ? [personalMember] : [])] });
+    const cancel = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const readGroup = vi.fn(async ({ groupId, signal }: { groupId: string; signal?: AbortSignal }) => {
+      if (scenario === 'cancelled') {
+        entered.resolve();
+        expect(signal).toBe(cancel.signal);
+        await new Promise<never>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      if (groupId === 'next') return QualifiedConnectedAccountGroupV4Schema.parse({ ...group,
+        ref: { service: CODEX_SERVICE, groupId }, activeTeamCredentialMemberKey: undefined,
+        activeConnectedAccountId: 'dest-login',
+        members: [personalMember],
+      });
+      return groupExists ? group : null;
+    });
+    const listAccounts = vi.fn(async () => ({ service: CODEX_SERVICE, accounts: [QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service: CODEX_SERVICE, accountId: 'dest-login' }, status: 'connected', authenticationModeId: 'oauth',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+      configurationReady: true, displayName: 'Target account', scopes: [],
+    })] }));
+    const { harness, captured } = createHarness({ readTeamCatalog: async () => buildTeamCatalog(teamMember ? [CURRENT_TEAM_RESOURCE] : []) });
+    if (scenario === 'cancelled-during-source-read') {
+      const readTransport = harness.deps.resolveSessionTransportContext;
+      harness.deps.resolveSessionTransportContext = async args => {
+        if (!args.signal) return readTransport(args);
+        entered.resolve();
+        const signal = args.signal;
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      };
+    }
+    const expectSourceRestored = scenario === 'cancelled-before-write' || scenario === 'cancelled-on-conflict-refresh';
+    if (scenario === 'cancelled-before-write') {
+      harness.deps.nowMs = () => {
+        if (harness.calls.includes('stop')) cancel.abort();
+        return 1_000;
+      };
+    }
+    if (scenario === 'cancelled-on-conflict-refresh') {
+      const homeCutover = vi.mocked(harness.deps.applySessionAgentTransitionCutover);
+      homeCutover.mockResolvedValueOnce({ ok: false, effect: 'none', error: 'version-mismatch' });
+      const readTransport = harness.deps.resolveSessionTransportContext;
+      harness.deps.resolveSessionTransportContext = async args => {
+        const row = await readTransport(args);
+        if (homeCutover.mock.calls.length === 1) cancel.abort();
+        return row;
+      };
+    }
+    const validateTeamBindings = vi.fn<SessionAgentTransitionDeps['validateSessionAgentTransitionTeamBindings']>().mockResolvedValue(
+      scenario === 'team-denied' ? { ok: false, reason: 'access_removed' } : { ok: true },
+    );
+    harness.deps.validateSessionAgentTransitionTeamBindings = validateTeamBindings;
+    if (scenario === 'cutover-denied') {
+      vi.mocked(harness.deps.applySessionAgentTransitionCutover).mockResolvedValue({
+        ok: false, effect: 'none', error: 'forbidden',
+        failure: new SignedHomeAuthorizationHttpError(403, {
+          ok: false, errorCode: 'action_forbidden', error: 'action_forbidden', requestId: 'home-request',
+          failureCause: { phase: 'home.authorization.signed_request', errorCode: 'action_forbidden',
+            errorClass: 'HttpStatusError', httpStatus: 403 },
+        }, undefined),
+      });
+    }
+    const currentSourceMetadata = scenario === 'stale'
+      ? { ...sourceMetadata, multiProviderPoolPinV1: { ...pin, activeLegIndex: 1 } }
+      : sourceMetadata;
+    harness.deps.decryptOwnerMetadataView = () => captured.currentView ? readSealedMetadata(captured.currentView) : currentSourceMetadata;
+    harness.deps.readAccountSettings = () => { throw new Error('Pool recovery consulted the daemon custodian’s settings'); };
+    const getActiveAccountSettingsSnapshot = vi.fn(() => null);
+    const tryAcquireAuthoritativePluginRuntimeRegistryLease = vi.fn(() => null);
+    harness.deps.resolveCurrentProviderSpawnDefinitiveRejection = (input) => resolveCurrentProviderSpawnDefinitiveRejection({
+      ...input, deps: { getActiveAccountSettingsSnapshot, tryAcquireAuthoritativePluginRuntimeRegistryLease },
+    });
+
+    if (scenario === 'manual') {
+      await expect(runSessionAgentTransition({ credentials: TEST_CREDENTIALS, operationContext, actionRequestId: TEST_LOCAL_ID,
+        deps: harness.deps, connectedServiceAdmission: { api: {} as ApiClient, qualifiedConnectedAccountApi: { readGroup, listAccounts } },
+        request: buildTransitionRequest({ input: undefined, selection: { v: 1, agentId: 'claude', multiProviderPoolLegIndex: 1 } }),
+      })).resolves.toMatchObject({ type: 'accepted' });
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID,
+        metadata: expect.objectContaining({ flavor: 'codex', multiProviderPoolPinV1: { ...pin, activeLegIndex: 1 } }),
+      }));
+      expect(harness.deps.sendSessionMessage).not.toHaveBeenCalled();
+      const content = SessionStoredMessageContentSchema.parse(captured.divider?.content);
+      if (content.t !== 'plain') throw new Error('Expected a plain divider');
+      const message = content.v as { content?: { data?: unknown } };
+      expect(readMultiProviderPoolSwitchV1({ localId: captured.divider?.localId, event: message.content?.data })).toMatchObject({
+        poolId: 'my-pool', sourceLegIndex: 0, targetServiceId: 'happier.agent.codex/openai-codex', quotaExhaustedCount: 0,
+      });
+      return;
+    }
+    const tracked: TrackedSession = {
+      trackingKey: mintSessionTrackingKey(), pid: 123, startedBy: 'daemon', happySessionId: TEST_SESSION_ID,
+      requesterWorkAttributionV1: { accountId: 'recipient-account', serverId: 'home-a', machineId: 'machine-1',
+        installationId: 'custodian-installation' },
+      spawnOptions: { directory: '/tmp/project', originKind: 'session', originSessionId: 'requesting-agent-session' },
+    };
+    const sourceAuthorization = { status: 'authorized', tracked, inactive: null } as const;
+    const resolveRequesterTransition = async (authorized: MultiProviderPoolSourceExhaustion['sourceAuthorization']) => {
+      if (authorized.tracked?.requesterWorkAttributionV1?.accountId !== 'recipient-account') return null;
+      return { credentials: TEST_CREDENTIALS, operationContext, deps: harness.deps,
+        ...(scenario.startsWith('cancelled') ? { signal: cancel.signal } : {}),
+        connectedServiceAdmission: { api: {} as ApiClient, qualifiedConnectedAccountApi: { readGroup, listAccounts }, nowMs: () => 1_000 } };
+    };
+    const pending = recoverMultiProviderPoolForSession({ sessionId: TEST_SESSION_ID, attemptId: TEST_LOCAL_ID, sourceMetadata,
+      exhaustion: {
+        sourceAuthorization,
+        selection: { serviceId: sourceServiceId, groupId: 'source' },
+        classification: { kind: 'usage_limit', serviceId: sourceServiceId, groupId: 'source', profileId: 'source-login',
+          resetsAtMs: 2000, rateLimits: null, planType: null, quotaScope: 'account', source: 'structured_provider_error' },
+        result: { status: 'no_eligible_member', generation: 1, activeProfileId: 'source-login', groupExhausted: true,
+          retryAtMs: 2000, excluded: [{ profileId: 'source-login', reason: 'quota_exhausted', retryAtMs: 2000 }] },
+      },
+      resolveRequesterTransition,
+    });
+    if (scenario === 'cancelled' || scenario === 'cancelled-during-source-read') {
+      await Promise.race([entered.promise, pending]);
+      cancel.abort();
+    }
+    const result = await pending;
+    if (expectSourceRestored) {
+      expect(result).toMatchObject({ status: 'multi_provider_pool_blocked', errorCode: 'cancelled',
+        multiProviderPoolRecoveryV1: { failure: { phase: 'source_stopped' } } });
+      expect(harness.deps.applySessionAgentTransitionCutover).toHaveBeenCalledTimes(
+        scenario === 'cancelled-on-conflict-refresh' ? 1 : 0);
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: TEST_SESSION_ID, metadata: expect.objectContaining({ flavor: 'claude' }),
+      }));
+      return;
+    }
+    if (scenario === 'cutover-denied') {
+      expect(result).toMatchObject({ status: 'multi_provider_pool_blocked', errorCode: 'action_forbidden',
+        multiProviderPoolRecoveryV1: { failure: { requestId: 'home-request', phase: 'source_stopped',
+          cause: { phase: 'home.authorization.signed_request', errorCode: 'action_forbidden', httpStatus: 403 } } } });
+      expect(harness.deps.requestSessionStop).toHaveBeenCalledOnce();
+      expect(harness.deps.applySessionAgentTransitionCutover).toHaveBeenCalledOnce();
+      expect(captured.divider).toBeUndefined();
+      return;
+    }
+    if (scenario === 'cancelled' || scenario === 'cancelled-during-source-read' || scenario === 'team-denied') {
+      expect(result).toMatchObject({ status: 'multi_provider_pool_blocked',
+        errorCode: scenario === 'team-denied' ? 'access_removed' : 'cancelled' });
+      if (scenario === 'team-denied') expect(validateTeamBindings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        token: TEST_CREDENTIALS.token, sessionId: TEST_SESSION_ID, bindings: [expect.objectContaining({ resourceId: 'resource-a' })],
+      }));
+      expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+      expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+      expect(harness.deps.requestInactiveSessionResume).not.toHaveBeenCalled();
+      expect(captured.divider).toBeUndefined();
+      return;
+    }
+    if (scenario === 'team-model-blocked' || teamQuotaBlocked) {
+      expect(result).toMatchObject(
+        scenario === 'team-quota-blocked-with-personal-sibling'
+          ? { status: 'multi_provider_pool_blocked', errorCode: 'connected_service_auth_group_authority_resolution_unavailable' }
+          : { status: scenario === 'team-model-blocked' ? 'multi_provider_pool_blocked' : 'multi_provider_pool_exhausted' },
+      );
+      expect(validateTeamBindings).not.toHaveBeenCalled();
+      expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+      expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+      return;
+    }
+    expect(getActiveAccountSettingsSnapshot).not.toHaveBeenCalled();
+    expect(tryAcquireAuthoritativePluginRuntimeRegistryLease).not.toHaveBeenCalled();
+    if (scenario === 'restricted' || scenario === 'stale' || scenario === 'permission-denied') {
+      expect(result).toMatchObject({ status: 'multi_provider_pool_blocked',
+        errorCode: scenario === 'restricted' ? 'model_not_granted' : scenario === 'permission-denied' ? 'permission_mode_not_granted' : 'stale_selection' });
+      expect(readGroup).not.toHaveBeenCalled();
+      expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+      expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+      expect(captured.divider).toBeUndefined();
+      return;
+    }
+    expect(readGroup).toHaveBeenCalledExactlyOnceWith({ service: CODEX_SERVICE, groupId: 'target' });
+    if (!groupExists) {
+      expect(result).toMatchObject({ status: 'multi_provider_pool_blocked', errorCode: 'connected_service_auth_group_authority_group_missing',
+        multiProviderPoolRecoveryV1: { targetLegIndex: 1, targetServiceId: 'happier.agent.codex/openai-codex',
+          failure: { phase: 'preflight', requestId: TEST_LOCAL_ID } } });
+      expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+      expect(harness.deps.applySessionAgentTransitionCutover).not.toHaveBeenCalled();
+      expect(harness.deps.requestInactiveSessionResume).not.toHaveBeenCalled();
+      expect(captured.divider).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject({ status: 'multi_provider_pool_switched', multiProviderPoolRecoveryV1: { targetLegIndex: 1 } });
+    expect(harness.deps.applySessionAgentTransitionCutover).toHaveBeenCalledOnce();
+    if (scenario === 'team-admitted') {
+      expect(captured.teamCredentialBindings).toEqual([expect.objectContaining({ resourceId: 'resource-a', deliveryMode: 'brokered' })]);
+      expect(readSealedMetadata(captured.currentView).connectedServices).toMatchObject({
+        bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'resource-a' } },
+      });
+      expect(listAccounts).not.toHaveBeenCalled();
+    }
+    expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID,
+      metadata: expect.objectContaining({ flavor: 'codex', multiProviderPoolPinV1: { ...pin, activeLegIndex: 1 } }),
+    }));
+    const content = SessionStoredMessageContentSchema.parse(captured.divider?.content);
+    if (content.t !== 'plain') throw new Error('Expected a plain divider');
+    const message = content.v as { content?: { data?: unknown } };
+    expect(readMultiProviderPoolSwitchV1({ localId: captured.divider?.localId, event: message.content?.data })).toMatchObject({
+      poolId: 'my-pool', sourceLegIndex: 0, targetServiceId: 'happier.agent.codex/openai-codex',
+      modelId: 'gpt-test', effort: targetEffort, quotaExhaustedCount: 1,
+    });
+    if (scenario === 'team-admitted') {
+      const enteredTeamLeg = readSealedMetadata(captured.currentView);
+      const teamRunner = { ...tracked, pid: 124,
+        spawnOptions: { ...tracked.spawnOptions!, connectedServices: ConnectedServiceBindingsV2Schema.parse(enteredTeamLeg.connectedServices) },
+        happySessionMetadataFromLocalWebhook: enteredTeamLeg as TrackedSession['happySessionMetadataFromLocalWebhook'],
+      };
+      const recoverTeamLeg = (readPinnedTeamPoolGroup: NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]['readPinnedTeamPoolGroup']>) => handleConnectedServiceRuntimeAuthFailureForSession({
+        readPinnedTeamPoolGroup, nowMs: () => 1_100,
+        sessionId: TEST_SESSION_ID, getChildren: () => [teamRunner], switchCoordinator: null,
+        classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', groupId: null, profileId: null,
+          resetsAtMs: 2_000, rateLimits: null, planType: null, quotaScope: 'account', source: 'structured_provider_error' },
+        recoverAfterPoolExhaustion: async (exhaustion) => await recoverMultiProviderPoolForSession({
+          sessionId: TEST_SESSION_ID, attemptId: 'team-leg-exhausted', sourceMetadata: enteredTeamLeg,
+          exhaustion, resolveRequesterTransition,
+        }),
+      });
+      const groupWithPersonalSibling = QualifiedConnectedAccountGroupV4Schema.parse({
+        ...group, members: [...group.members, personalMember],
+      });
+      expect(await recoverTeamLeg(async () => groupWithPersonalSibling)).toMatchObject({
+        status: 'switch_coordinator_unavailable', errorCode: 'connected_service_auth_group_authority_resolution_unavailable',
+      });
+      expect(harness.deps.applySessionAgentTransitionCutover).toHaveBeenCalledOnce();
+      const recovered = await recoverTeamLeg(readGroup);
+      expect(recovered).toMatchObject({ status: 'multi_provider_pool_switched',
+        multiProviderPoolRecoveryV1: { targetLegIndex: 2, legs: [{ legIndex: 1, quotaExhaustedCount: 1 }] } });
+      expect(readSealedMetadata(captured.currentView)).toMatchObject({
+        multiProviderPoolPinV1: { ...pin, activeLegIndex: 2 },
+        connectedServices: { bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'next' },
+        } },
+      });
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenLastCalledWith(expect.objectContaining({
+        credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID,
+        metadata: expect.objectContaining({ multiProviderPoolPinV1: { ...pin, activeLegIndex: 2 } }),
+      }));
+    }
+  });
+
   it.each([true, false])('uses requester custody rather than the daemon bearer when custody is current=%s', async current => {
     hasTeamDefault = false;
     vi.mocked(persistence.readStoredCredentials).mockResolvedValue({ ...TEST_CREDENTIALS, token: 'daemon-local-bearer' });
@@ -268,7 +572,8 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
       deps: harness.deps,
     });
 
-    expect(result).toEqual({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none' });
+    expect(result).toMatchObject({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none',
+      errorDetail: { code: 'resource_unavailable', failureCause: { code: 'resource_unavailable' } } });
     expect(readTeamCatalog).toHaveBeenCalledWith({ teamIds: ['team-a'] });
     expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
     expect(harness.deps.callSessionProviderInputAdmission).not.toHaveBeenCalled();
@@ -284,7 +589,8 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
       deps: harness.deps,
     });
 
-    expect(result).toEqual({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none' });
+    expect(result).toMatchObject({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none',
+      errorDetail: { code: 'resource_unavailable', failureCause: { code: 'resource_unavailable' } } });
     expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
     expect(captured.currentView).toBeNull();
   });

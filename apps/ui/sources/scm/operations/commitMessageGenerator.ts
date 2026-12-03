@@ -1,5 +1,4 @@
 import { runLlmTaskInWorkspace, readLlmTaskRun, stopLlmTaskRun, type LlmTaskHostV1, type LlmTaskRunResult } from '@/execution/llmTasks/runLlmTaskInWorkspace';
-import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { ExecutionRunStatus } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 export type ScmCommitMessageGeneratorResult =
@@ -19,12 +18,15 @@ function readMessage(result: LlmTaskRunResult): ScmCommitMessageGeneratorResult 
 }
 
 export async function generateScmCommitMessage(params: Readonly<{
-    host: CommitMessageHostV1; choice: LlmTaskRunnerChoiceV1 | null; instructions?: string; scopePaths?: ReadonlyArray<string>;
+    host: CommitMessageHostV1; instructions?: string; scopePaths?: ReadonlyArray<string>;
 }>): Promise<ScmCommitMessageGeneratorResult> {
-    return readMessage(await runLlmTaskInWorkspace({ host: params.host, choice: params.choice,
-        task: 'scm_commit_message', intent: 'scm_commit_message', intentInput: {
-            ...(typeof params.instructions === 'string' && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
-            scope: { kind: 'paths', include: (params.scopePaths ?? []).filter(value => typeof value === 'string' && value.length > 0) },
+    return readMessage(await runLlmTaskInWorkspace({ host: params.host,
+        task: 'scm_commit_message', intent: 'task', intentInput: {
+            taskId: 'scm_commit_message',
+            input: {
+                ...(typeof params.instructions === 'string' && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
+                scope: { kind: 'paths', include: (params.scopePaths ?? []).filter(value => typeof value === 'string' && value.length > 0) },
+            },
         } }));
 }
 

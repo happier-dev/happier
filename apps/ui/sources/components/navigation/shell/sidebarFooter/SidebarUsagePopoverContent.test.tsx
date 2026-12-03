@@ -80,7 +80,8 @@ async function renderContent(lastKnown = false) {
     const cache = buildUsageSummaryCache(state.summaries);
     const { UsageSummaryCacheV1Schema } = await import('@/sync/domains/state/usageSummaryCache');
     const saved = lastKnown && cache ? UsageSummaryCacheV1Schema.parse(JSON.parse(JSON.stringify(cache))) : null;
-    const usage = buildUsageSummary({ live: lastKnown ? null : cache, saved, accountsWithoutUsage: state.withoutUsage });
+    const usage = buildUsageSummary({ live: lastKnown ? null : cache, liveSummaries: state.summaries,
+        saved, accountsWithoutUsage: state.withoutUsage });
     function ContentFixture() {
         const router = useRouter();
         rendered.router = router as unknown as { push: (href: unknown) => unknown };
@@ -112,6 +113,28 @@ describe('the Usage popover header', () => {
 });
 
 describe('SidebarUsagePopoverContent', () => {
+    it('shows a pace tick for qualified windows and warns only about depletion before reset', async () => {
+        const now = Date.now();
+        const reading = summary('claude:a', 'Work', 20);
+        const meters = [
+            { meterId: 'fast', label: 'Fast', utilizationPct: 80, windowDurationMs: 120_000 },
+            { meterId: 'even', label: 'Even', utilizationPct: 50, windowDurationMs: 120_000 },
+            { meterId: 'reset-only', label: 'Reset only', utilizationPct: 80 },
+        ].map(meter => ConnectedServiceQuotaMeterV1Schema.parse({
+            used: null, limit: null, unit: 'requests', status: 'ok', resetsAt: now + 60_000, ...meter,
+        }));
+        const { buildSummaryMeters } = await import('@/sync/domains/connectedServices/connectedServiceQuotaBadges');
+        state.summaries = [{ ...reading, fetchedAt: now, staleAfterMs: 60_000,
+            meters: buildSummaryMeters(meters, [], 'primary', now),
+            paceReading: { recordId: 'paug_v1_abcdefgh', observedAtMs: now, staleAfterMs: 60_000,
+                state: 'loaded_data', confidence: 'confirmed', meters },
+        }];
+        const screen = await renderContent();
+        expect(screen.findHostByTestId('sidebar-usage-account-claude:a.meter-fast:bar-even-pace')).toBeTruthy();
+        expect(screen.findHostByTestId('sidebar-usage-account-claude:a.meter-even:bar-even-pace')).toBeTruthy();
+        expect(screen.findHostByTestId('sidebar-usage-account-claude:a.meter-reset-only:bar-even-pace')).toBeFalsy();
+        expect(screen.getTextContent().match(/usage\.board\.plans\.projectionRunsOut/g)).toHaveLength(1);
+    });
     it('keeps the order of retained accounts regardless of the displayed allowance', async () => {
         state.summaries = [summary('claude:a', 'Old zero', 0), summary('claude:b', 'Old positive', 40)];
         state.accounts = {
@@ -721,7 +744,8 @@ describe('SidebarUsagePopoverContent', () => {
             expect(screen.findByTestId('usage-popover-all-accounts')).toBeNull();
         });
 
-        it('shows the windows of a session that signs in on its own', async () => {
+        it('shows the windows and depletion warning of a session that signs in on its own', async () => {
+            const now = Date.now();
             const screen = await renderView({
                 session: {
                     scopeLine: 'Codex uses its own sign-in',
@@ -729,7 +753,10 @@ describe('SidebarUsagePopoverContent', () => {
                     ownSignIn: {
                         title: 'Codex',
                         legacyServiceId: null,
-                        windows: [{ meterId: '5h', label: '5-hour', remainingPct: 55, resetsAt: null, tone: 'success' }],
+                        windows: [{
+                            meterId: '5h', label: '5-hour', remainingPct: 55, resetsAt: now + 60_000, tone: 'success',
+                            pace: { evenPaceRemainingFraction: 0.75, projectedRemainingFraction: 0, depletesAtMs: now + 20_000 },
+                        }],
                         recoveryCredits: null,
                         resetAction: null,
                     },
@@ -738,6 +765,8 @@ describe('SidebarUsagePopoverContent', () => {
             });
             expect(screen.findByTestId('usage-popover-own-sign-in')).toBeTruthy();
             expect(screen.getTextContent()).toContain('connectedServices.quota.remaining(percent=55%)');
+            expect(screen.findHostByTestId('usage-popover-own-sign-in.meter-5h:bar-even-pace')).toBeTruthy();
+            expect(screen.findByTestId('usage-popover-own-sign-in.meter-5h:depletion')).toBeTruthy();
             expect(screen.findByTestId('sidebar-usage-account-claude:work')).toBeNull();
         });
     });

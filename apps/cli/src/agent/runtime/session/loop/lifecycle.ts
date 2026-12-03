@@ -1,6 +1,7 @@
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -212,6 +213,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   hookRuntime: HostSessionRuntimeHookRuntime;
   capabilitySelection?: Pick<CapabilitySelectionSynchronizerInput, 'agent' | 'skillsRunner' | 'readSkillRules' | 'initialSkillRules' | 'readMcpRules' | 'initialMcpRules' | 'subscribeAccountSettings'>;
   registerProviderAcceptedEffect: RegisterProviderAcceptedEffect;
+  prepareAcceptedTitleInput?: (input: PermissionModeQueuedPrompt) => (() => void) | undefined;
   terminalRemoteModeLoop?: HostSessionTerminalRemoteModeLoop | null;
   prepareStartupPresentation?: () => Promise<Readonly<{
     terminalRemoteModeLoop: HostSessionTerminalRemoteModeLoop | null;
@@ -951,6 +953,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         ) {
           readTurnTranscriptState(projectionTurnId).failure = error;
         }
+        const causeDiagnostic = error instanceof RuntimeTranscriptRequiredAdmissionError && error.cause !== undefined
+          ? {
+            ...readUnexpectedActionErrorDiagnosticV1(error.cause),
+            ...projectActionFailureCauseV1(error.cause, undefined, { allowUnknownErrorCode: false }),
+          }
+          : null;
+        const originalCauseDiagnostic = error instanceof RuntimeTranscriptRequiredAdmissionError && error.cause instanceof Error
+          ? readUnexpectedActionErrorDiagnosticV1(error.cause.cause)
+          : null;
         logger.debug(
           error instanceof RuntimeTranscriptRequiredAdmissionError
             ? `${params.config.uiLogPrefix} Required runtime transcript admission failed`
@@ -963,6 +974,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             ...(error instanceof RuntimeTranscriptRequiredAdmissionError
               ? { reason: error.reason }
               : {}),
+            ...(message.kind === 'transcript-message-committed' ? { role: message.role } : {}),
+            ...(causeDiagnostic ? {
+              causeErrorClass: causeDiagnostic.errorClass,
+              causeErrorCode: causeDiagnostic.errorCode,
+              causeStackFrames: [...(originalCauseDiagnostic?.stackFrames ?? []), ...causeDiagnostic.stackFrames],
+            } : {}),
           },
         );
       },
@@ -1673,6 +1690,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       setCurrentPermissionMode: params.permissionModeState.setCurrentPermissionMode,
       setCurrentPermissionModeUpdatedAt: params.permissionModeState.setCurrentPermissionModeUpdatedAt,
       registerProviderAcceptedEffect,
+      prepareAcceptedTitleInput: params.prepareAcceptedTitleInput,
       onBeforeTurnBegin: (input, snapshotScope) => {
         releaseFinishedObservation?.();
         const capture: HostReadyCapture = { turnId: null, snapshotScope };

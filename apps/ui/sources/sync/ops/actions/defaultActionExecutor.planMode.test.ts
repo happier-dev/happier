@@ -1345,18 +1345,48 @@ describe('default Action executor mode and catalog contracts', () => {
     installSession('inspect-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
-    const selection = { v: 1, agentId: 'codex' };
+    const selection = { v: 1 as const, agentId: 'codex' };
     daemonAnswer = () => ({ type: 'available', protocolVersion: 1, sameSessionTransition: true });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-    const result = await createDefaultActionExecutor().execute('session.continuation.inspect', { sessionId: 'inspect-session', selection }, context());
+    const { inspectSessionContinuationOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
+    const result = await inspectSessionContinuationOnMachine({ sessionId: 'inspect-session', selection,
+      machineId: 'machine-a', serverId });
     expect(result, JSON.stringify(result))
-      .toMatchObject({ ok: true, result: { status: 'answered', inspection: { type: 'available' } } });
+      .toMatchObject({ status: 'answered', inspection: { type: 'available' } });
     expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT}`,
       params: { v: 1, sourceSessionId: 'inspect-session', selection } }]);
+  });
+  it('reads picker continuation targets through one Action and one batch RPC without approval', async () => {
+    installSession('inspect-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
+    const selections = [{ v: 1 as const, agentId: 'codex' }, { v: 1 as const, agentId: 'gemini' }];
+    daemonAnswer = () => ({ v: 1, inspections: [
+      { type: 'available', protocolVersion: 1, sameSessionTransition: true },
+      { type: 'unavailable', reason: 'target_unavailable' },
+    ] });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const { inspectSessionContinuationsOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
+    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
+      sessionId: 'inspect-session', selections })).toEqual([
+      { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } },
+      { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
+    ]);
+    expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH}`,
+      params: { v: 1, sourceSessionId: 'inspect-session', selections } }]);
+    installActionSettings({ 'session.continuation.inspect': { disabledSurfaces: ['ui'] } });
+    outgoing.length = 0;
+    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
+      sessionId: 'inspect-session', selections })).toEqual([{ status: 'indeterminate' }, { status: 'indeterminate' }]);
+    expect(outgoing).toEqual([]);
   });
   it('switches an ordinary layout1 Session to qualified Pi before its owner control projection is resident', async () => {
     const sessionId = 'cold-pi-session';
@@ -1389,6 +1419,29 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'accepted', localId: request.input.localId } });
     expect(received).toEqual(request);
     expect(storage.getState().sessions[sessionId]).toBeUndefined();
+  });
+  it('switches back through the Account transition Action using only the pinned leg index and current Agent', async () => {
+    const sessionId = 'pool-switch-back';
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'codex' }, serverId, 1);
+    const request = { v: 1 as const, sessionId, expectedCurrentAgentId: 'codex',
+      selection: { v: 1 as const, agentId: 'codex', multiProviderPoolLegIndex: 0 } };
+    let received: unknown;
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', tokenEpoch: 0, actionId: 'session.agent.transition',
+      execute: input => {
+        received = input;
+        return { type: 'accepted', localId: 'committed-switch' };
+      },
+    });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const { runSessionAgentTransitionOnMachine } = await import('@/sync/ops/sessionAgentTransition');
+    const result = await runSessionAgentTransitionOnMachine({ request, machineId: 'machine-a', serverId });
+    expect(result, JSON.stringify(result)).toEqual({ type: 'accepted', localId: 'committed-switch' });
+    expect(received).toEqual({ sessionId, expectedCurrentAgentId: 'codex', selection: request.selection });
   });
   it.each(['accepted', 'rejected', 'agent_signed_out', 'credential_scope_denied', 'action_outcome_unknown'] as const)('switches through the same Session daemon without replacing the exact first input (%s)', async outcomeKind => {
     installSession('switch-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });

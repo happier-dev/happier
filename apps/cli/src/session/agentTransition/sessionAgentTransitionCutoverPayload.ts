@@ -1,4 +1,5 @@
-import { SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE, SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY, SessionAgentTransitionDividerV1Schema, buildSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE, SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY, SessionAgentTransitionDividerV1Schema, buildSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import type { MultiProviderPoolSwitchV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { projectUsageSessionTimingV1, projectUsageSessionMessageTimingV1,
@@ -148,6 +149,7 @@ export function buildSessionAgentTransitionDividerPayload(
      * for the same fact is a state every reader would have to collapse.
      */
     returningAgentLastSeenSeqInclusive: number | null;
+    poolSwitch?: MultiProviderPoolSwitchV1;
   }> & SessionStoredContentCryptoContext,
 ): SessionAgentTransitionDividerPayload {
   const localId = buildSessionAgentTransitionDividerLocalId(params.submittedLocalId);
@@ -169,6 +171,7 @@ export function buildSessionAgentTransitionDividerPayload(
         type: 'message',
         message: SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
         [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: sidecar,
+        ...(params.poolSwitch ? { [MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY]: params.poolSwitch } : {}),
       },
     },
   };

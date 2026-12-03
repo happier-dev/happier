@@ -26,7 +26,7 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import {
     ConnectedServiceBindingsV2IngressSchema,
     type ConnectedServiceBindingsV2,
@@ -411,6 +411,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId === '' ? '' : normalizeOptionalString(params.profileId),
         approvalProfileId: params.approvalProfileId,
+        ...(params.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.multiProviderPoolId }),
         environmentVariables: params.environmentVariables ?? null,
         // Agent-issued and opaque: presence only, bytes preserved.
         resumeSessionId: readNonBlankOpaqueIdentifier(params.resumeSessionId),
@@ -459,6 +460,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     transcriptStorage?: SessionAuthoringDraft['transcriptStorage'];
     profileId?: SessionAuthoringDraft['profileId'];
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
+    multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     environmentVariables?: SessionAuthoringDraft['environmentVariables'];
     resumeSessionId?: SessionAuthoringDraft['resumeSessionId'];
     permissionMode?: SessionAuthoringDraft['permissionMode'];
@@ -506,6 +508,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId ?? null,
         approvalProfileId: params.approvalProfileId,
+        multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: params.environmentVariables ?? null,
         resumeSessionId: params.resumeSessionId ?? null,
         permissionMode: params.permissionMode ?? null,
@@ -604,6 +607,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         transcriptStorage: source.source.transcriptStorage ?? null,
         profileId: resolveNewSessionSourceProfileId(source) ?? null,
         approvalProfileId: source.source.approvalProfileId,
+        multiProviderPoolId: source.source.multiProviderPoolId,
         environmentVariables: null,
         resumeSessionId: source.source.resumeSessionId ?? null,
         permissionMode: source.source.permissionMode ?? null,
@@ -1049,6 +1053,7 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
                 transcriptStorage: spawn.transcriptStorage ?? null,
                 profileId: spawn.profileId ?? null,
                 approvalProfileId: spawn.approvalProfileId,
+                multiProviderPoolId: spawn.multiProviderPoolId,
                 environmentVariables: null,
                 resumeSessionId: spawn.configuration.providerSessionResume?.providerSessionId ?? null,
                 permissionMode: spawn.permissionMode,
@@ -1191,6 +1196,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(params.draft.primaryTeamId ? { primaryTeamId: params.draft.primaryTeamId } : {}),
         ...(params.draft.projectContext === undefined ? {} : { projectContext: params.draft.projectContext }),
         ...buildSessionAuthoringCredentialOperands(params.draft),
+        ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         ...(fields.promptStack === undefined ? {} : { promptStack: fields.promptStack }),
         directory: fields.directory,
         organizationPlacement: normalizeOrganizationPlacement(params.draft.organizationPlacement),
@@ -1464,6 +1470,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(backendTarget ? { backendTarget } : {}),
         selectedProfileId: params.draft.profileId,
         approvalProfileId: params.draft.approvalProfileId,
+        ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         transcriptStorage: params.draft.transcriptStorage ?? undefined,
         permissionMode: isPermissionMode(params.draft.permissionMode) ? params.draft.permissionMode : undefined,
         modelSelection: params.draft.modelSelection,
@@ -1491,6 +1498,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
     backendNewSessionOptionStateByTargetKey: NewSessionDraft['backendNewSessionOptionStateByTargetKey'];
     composerAttachments?: NewSessionDraft['composerAttachments'];
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     preferredPersistedAgentId?: unknown;
     updatedAt: number;
 }>): NewSessionDraft {
@@ -1538,6 +1546,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.placementCandidates !== undefined
             ? { placementCandidates: params.placementCandidates }
             : {}),
+        ...(params.placementProjectQuery === undefined ? {} : { placementProjectQuery: params.placementProjectQuery }),
         ...(params.managedMachineSelection !== undefined
             ? { managedMachineSelection: params.managedMachineSelection }
             : {}),
@@ -1565,6 +1574,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.draft.checkoutCreationDraft ? { checkoutCreationDraft: params.draft.checkoutCreationDraft } : {}),
         selectedProfileId: params.draft.profileId ?? null,
         approvalProfileId: params.draft.approvalProfileId,
+        multiProviderPoolId: params.draft.multiProviderPoolId,
         selectedSecretId: params.selectedSecretId,
         ...(params.selectedSecretIdByProfileIdByEnvVarName ? {
             selectedSecretIdByProfileIdByEnvVarName: params.selectedSecretIdByProfileIdByEnvVarName,

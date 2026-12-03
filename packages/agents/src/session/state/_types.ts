@@ -120,6 +120,7 @@ export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
         updatedAt?: number;
         staleBehavior?: TimestampedFieldStaleBehavior;
         preserveExistingValue?: boolean;
+        source?: 'background_task';
       }>
     : SessionStateFieldValue<F>;
 

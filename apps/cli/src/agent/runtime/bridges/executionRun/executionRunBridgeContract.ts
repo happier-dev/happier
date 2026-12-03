@@ -29,6 +29,11 @@ import type { RuntimePermissionResponseOutcome } from './executionRunHostRuntime
 import type { ExecutionRunPermissionRequestStore } from './executionRunPermissionResponseTarget';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+
+export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
+  Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>;
+export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;
 
 type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
 export type ExecutionRunPermissionCompletionInput = WithoutRunId<ReturnType<typeof ExecutionRunPermissionRespondInputSchema.parse>>;
@@ -56,6 +61,7 @@ export interface ExecutionRunHostBridgeContract {
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
   getRunningCount(): number;
   getStructuredMeta(runId: string): { kind: string; payload: unknown } | null;
+  projectReviewFindings(run: ExecutionRunState): import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null;
   getLatestToolResult(runId: string): unknown | null;
   waitForTerminal(runId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
   waitForRunStateChange(runId: string, signal?: AbortSignal): Promise<void>;
@@ -79,7 +85,7 @@ export interface ExecutionRunHostBridgeContract {
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
   readAppliedBackendTarget?(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined>;
-  start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult>;
+  start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
   send(
     runId: string,
     params: Readonly<{

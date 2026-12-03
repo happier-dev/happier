@@ -237,6 +237,7 @@ export function projectProviderAccountUsageSnapshotToQuotaFieldsV1(
         staleAtMs: parsed.fetchedAtMs + parsed.staleAfterMs,
         source: mapUsageSourceToQuotaSource(parsed.source),
         confidence: mapUsageConfidenceToQuotaConfidence(parsed.confidence),
+        evidence: { observedAtMs: parsed.observedAtMs },
         ...(parsed.recoveryCredits ? { recoveryCredits: parsed.recoveryCredits satisfies ConnectedServiceQuotaRecoveryCreditsV1 } : {}),
         ...(parsed.recoveryCreditDetails ? { recoveryCreditDetails: parsed.recoveryCreditDetails } : {}),
         ...(parsed.subscription ? { subscription: parsed.subscription } : {}),

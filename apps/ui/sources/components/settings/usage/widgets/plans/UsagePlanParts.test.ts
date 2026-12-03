@@ -44,7 +44,7 @@ describe('exhausted-window presentation', () => {
     const window: UsagePlanWindow = { key: 'weekly', meterId: 'weekly', label: 'Weekly', remainingFraction: 0,
       resetAtMs: now + 3600000, windowDurationMs: 7200000, tone: 'danger', estimated: false, comparable: true,
       paceUnavailable: null, pace: { evenPaceRemainingFraction: 0.5, projectedRemainingFraction: 0,
-        projectedUsedFraction: 1.2, depletesAtMs: now, observedCurve: [], qualification: 'confirmed',
+        projectedUsedFraction: 1.2, depletesAtMs: now, freshUntilMs: now + 3600000, observedCurve: [], qualification: 'confirmed',
         sampleCount: 2, empiricalRange: null, windowStartAtMs: now - 3600000 } };
     expect(planWindowStatement(window, now)).toMatchObject({ kind: 'used_up', tone: 'warning' });
     expect(planWindowStatement({ ...window, pace: null }, now)).toMatchObject({ kind: 'used_up' });

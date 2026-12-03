@@ -395,23 +395,12 @@ describe('MemorySettingsView', () => {
 
         const screen = await renderSettledMemorySettingsView();
 
-        expect(screen.getTextContent()).toContain('newSession.selectAiBackendTitle');
+        const row = screen.findAllByType(Item).find(node => node.props.title === 'memorySearchSettings.hints.backend.title');
+        expect(row?.props.detail).toBe('settingsBackgroundTasks.off');
+        await act(async () => row?.props.onPress());
+        expect(routerState.push).toHaveBeenLastCalledWith('/settings/background-tasks?setting=memory.summarizerBackend');
         expect(screen.getTextContent()).not.toContain('memorySearchSettings.hints.permissions.triggerTitle');
         expect(machineRpcSpy).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.memory.settings.set' }));
-    });
-
-    it('writes the summarizer permission level into its runner choice via daemon.memory.settings.set', async () => {
-        installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints' }),
-            settingsSet: (params: any) => params.payload,
-        });
-
-        const screen = await renderSettledMemorySettingsView();
-        await chooseSegment(screen, 'read_only');
-
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.hints?.summarizerRunner).toEqual({ v: 1, mode: 'auto', permissionMode: 'read_only' });
-        expect(call?.[0]?.payload?.hints).not.toHaveProperty('summarizerBackendId');
     });
 
     it('writes deleteOnDisable changes via daemon.memory.settings.set', async () => {

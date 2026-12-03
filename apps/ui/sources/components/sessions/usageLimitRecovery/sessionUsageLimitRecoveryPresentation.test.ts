@@ -1,5 +1,6 @@
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { describe, expect, it } from 'vitest';
+import { t } from '@/text';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
@@ -7,6 +8,7 @@ import {
     isSessionUsageLimitRecoveryCheckNowAction,
     isSessionUsageLimitRecoveryCheckingOperationAction,
     readSessionUsageLimitRecoveryFromMetadata,
+    presentMultiProviderPoolRecovery,
     type SessionUsageLimitRecoveryTranslate,
 } from './sessionUsageLimitRecoveryPresentation';
 
@@ -70,6 +72,34 @@ const temporaryThrottleIssue = {
 } as const;
 
 describe('sessionUsageLimitRecoveryPresentation', () => {
+    it('identifies a blocked target that never reached account selection', () => {
+        const recovery = { v: 1 as const, poolId: 'work', legs: [],
+            targetLegIndex: 2, targetServiceId: 'test.provider/blocked-provider' };
+        expect(presentMultiProviderPoolRecovery(recovery, 'multi_provider_pool_mapping_missing', 1))
+            .toMatchObject({ poolId: 'work', body: expect.stringContaining('Blocked Provider') });
+        // The blocked row says what happened to it, like every other provider row, instead of a bare name.
+        expect(presentMultiProviderPoolRecovery(recovery, 'multi_provider_pool_mapping_missing', 1)?.body)
+            .toBe(`Blocked Provider · ${t('multiProviderPools.notReached')}`);
+    });
+
+    it('keeps per-provider exclusions and the settings destination for an exhausted pinned pool', () => {
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+            v: 1, status: 'exhausted', issueFingerprint: buildUsageLimitIssueFingerprint(switchAccountUsageLimitIssue),
+            armedAtMs: switchAccountUsageLimitIssue.occurredAt, resetAtMs: null, nextCheckAtMs: null,
+            attemptCount: 1, maxAttempts: 3, lastProbeError: 'multi_provider_pool_exhausted', selectedAuth: { kind: 'native' },
+            multiProviderPoolRecoveryV1: { v: 1, poolId: 'work', legs: [
+                { legIndex: 0, serviceId: 'test.provider/first', quotaExhaustedCount: 1, exclusionReasons: ['quota_exhausted'], retryAtMs: null },
+                { legIndex: 1, serviceId: 'test.provider/second', quotaExhaustedCount: 0, exclusionReasons: ['auth_invalid'], retryAtMs: null },
+            ] },
+        } });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: switchAccountUsageLimitIssue, latestTurnStatus: 'failed', recoveryState,
+            checkNowSupported: true, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
+        });
+        expect(presentation?.banner).toMatchObject({ title: 'multiProviderPools.exhausted', multiProviderPoolId: 'work' });
+        expect(presentation?.banner.body).toContain('First');
+        expect(presentation?.banner.body).toContain('Second');
+    });
     it('hides cancellation only for its exact current issue', () => {
         const issue = SessionRuntimeIssueV1Schema.parse({
             ...usageLimitIssue, agentId: 'claude', agentTurnId: 'turn-b', occurredAt: 2_000,

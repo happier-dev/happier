@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type {
     VoiceDictationFailure,
@@ -22,12 +23,12 @@ export function useVoiceDictation(
 ): Readonly<{
     cancel: () => Promise<void>;
     discard: () => Promise<void>;
-    retry: () => Promise<VoiceDictationToggleResult>;
+    retry: (invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
     getSnapshot: () => VoiceDictationSnapshot;
     dismissFailure: (failureId: number) => void;
     failure: VoiceDictationFailure | null;
     status: VoiceDictationSnapshot['status'];
-    toggle: () => Promise<VoiceDictationToggleResult>;
+    toggle: (invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
 }> {
     // The capture runtime retains its historical `sessionId` field name, but
     // Dictation only needs one exact live Composer correlation identity. It may
@@ -58,7 +59,7 @@ export function useVoiceDictation(
         };
     }, [isEditable, isPresented, normalizedSessionId, voiceEnabled]);
 
-    const toggle = React.useCallback(async () => {
+    const toggle = React.useCallback(async (invocation?: ActionExecutorContext) => {
         if (!normalizedSessionId || !voiceEnabled || !isPresented || !isEditable) {
             return { kind: 'cancelled' } as const;
         }
@@ -69,7 +70,7 @@ export function useVoiceDictation(
             transcriptionSessionId: transcriptionSessionId === undefined
                 ? normalizedSessionId
                 : transcriptionSessionId?.trim() || null,
-        });
+        }, invocation);
     }, [isEditable, isPresented, normalizedSessionId, transcriptionSessionId, voiceEnabled]);
 
     const dismissFailure = React.useCallback((failureId: number) => {
@@ -78,7 +79,7 @@ export function useVoiceDictation(
 
     const cancel = React.useCallback(() => voiceDictationController.cancel(normalizedSessionId), [normalizedSessionId]);
     const discard = React.useCallback(() => voiceDictationController.discard(normalizedSessionId), [normalizedSessionId]);
-    const retry = React.useCallback(() => voiceDictationController.retry(normalizedSessionId), [normalizedSessionId]);
+    const retry = React.useCallback((invocation?: ActionExecutorContext) => voiceDictationController.retry(normalizedSessionId, invocation), [normalizedSessionId]);
     const getSnapshot = React.useCallback(() => {
         const current = voiceDictationController.getSnapshot();
         return current.sessionId === normalizedSessionId || current.failure?.sessionId === normalizedSessionId

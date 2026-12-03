@@ -82,6 +82,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     useProfiles: boolean;
     selectedProfileId: string | null;
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
+    multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     resumeSessionId: string;
     permissionMode: PermissionMode;
     permissionModeForPersistence?: PermissionMode;
@@ -183,6 +184,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.useProfiles ? (params.selectedProfileId ?? null) : null,
         approvalProfileId: params.approvalProfileId,
+        multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: null,
         resumeSessionId: params.resumeSessionId,
         permissionMode: params.permissionMode,
@@ -239,10 +241,12 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.organizationPlacement,
         params.access,
         params.primaryTeamId,
+        params.projectContext,
         params.teamCredentialBindings,
         params.initialTriggers,
         params.selectedProfileId,
         params.approvalProfileId,
+        params.multiProviderPoolId,
         params.sessionConfigOptionOverrides,
         promptStore,
         params.settings,

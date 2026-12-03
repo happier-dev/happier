@@ -6,6 +6,7 @@ import type { ProviderCredentialTransportV1 } from '@happier-dev/protocol';
 import { renderProviderProbeCredential } from '@/providers/spawn/runtimeCredential';
 import type { ProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
 import { sanitizeProviderBrokerRequestV1 } from './requestPolicyV1';
+import { bindBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 
 /** Placement carries bytes to this admitted consumer; it never chooses another upstream. */
 export type ExposeManagedProviderConsumerEndpoint = (input: Readonly<{
@@ -17,7 +18,7 @@ export type ExposeManagedProviderConsumerEndpoint = (input: Readonly<{
 export async function startManagedProviderConsumerApplication(input: Readonly<{
     signal: AbortSignal;
     endpointUrl: string;
-    credentialTransport: ProviderCredentialTransportV1 | null;
+    credentialTransport: Pick<ProviderCredentialTransportV1, 'destination'> | null;
     exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
     request(request: ManagedServiceRequest & Readonly<{ signal: AbortSignal }>): ReturnType<ProviderBrokerRequestHandler>;
 }>) {
@@ -74,8 +75,10 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
             signal: AbortSignal.any([input.signal, lifetime.signal]) });
         input.signal.addEventListener('abort', onAbort, { once: true });
         input.signal.throwIfAborted();
+        const endpointUrl = `${exposure?.endpointUrl ?? localEndpointUrl}${new URL(input.endpointUrl).pathname}`;
         return Object.freeze({
-            endpointUrl: `${exposure?.endpointUrl ?? localEndpointUrl}${new URL(input.endpointUrl).pathname}`,
+            endpointUrl,
+            backgroundTaskRequest: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: localCredentialHeader, credentialValue: renderedCredential }),
             credential,
             renderedCredential,
             isCurrent,

@@ -3,11 +3,14 @@ import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaT
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 import type { ConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { projectUsageMeterPace } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
+import type { UsageMeterRowProps } from '@/components/settings/connectedServices/usage/UsageMeterRow';
 
 /**
  * The usage summary grouped the way people read limits: per provider (Claude, Codex…), then each
  * connected account with its own state, then each limit window with how much is used and left and
- * when it resets. Pure: it only regroups what `useUsageSummary` already holds and decides nothing.
+ * when it resets. Pace uses the observation already held by `useUsageSummary`.
  */
 
 export type UsageWindowInput = Readonly<{
@@ -36,10 +39,10 @@ export type UsageAccountInput = Readonly<{
     /** This account's reading time, never another account's or a combined timestamp. */
     fetchedAt?: number | null;
     staleAt?: number | null;
-    /** `ready`: windows read; `loading`: being read; `unavailable`: the provider reported nothing. */
     /** `no_usage_observed` is a valid observation-only state before the first Session. */
     state: 'ready' | 'loading' | 'unavailable' | 'no_usage_observed';
     meters: readonly UsageWindowInput[];
+    paceReading?: ProviderAccountUsagePaceReading;
 }>;
 
 export type UsageWindowRow = Readonly<{
@@ -50,6 +53,7 @@ export type UsageWindowRow = Readonly<{
     resetsAt: number | null;
     reportedAmount?: ConnectedServiceQuotaReportedAmount;
     status?: ConnectedServiceQuotaMeterV1['status'];
+    pace?: UsageMeterRowProps['pace'];
     /** How healthy the window is, from what is left (`resolveQuotaTone`, the one threshold owner). */
     tone: MeterTone;
 }>;
@@ -100,7 +104,9 @@ export function groupUsageByProvider(accounts: readonly UsageAccountInput[]): Us
                 legacyServiceId: group.first.legacyServiceId,
                 planLabel: sharedPlan,
                 accounts: group.accounts.map((account) => {
+                    const paceByMeter = account.paceReading && projectUsageMeterPace(account.paceReading, account.meters.map(meter => meter.meterId));
                     const windows = account.meters.map((meter): UsageWindowRow => {
+                        const pace = paceByMeter?.get(meter.meterId);
                         const remainingPct = meter.remainingPct === null || !Number.isFinite(meter.remainingPct)
                             ? null
                             : clampPct(meter.remainingPct);
@@ -112,6 +118,7 @@ export function groupUsageByProvider(accounts: readonly UsageAccountInput[]): Us
                             resetsAt: meter.resetsAt,
                             ...(meter.reportedAmount ? { reportedAmount: meter.reportedAmount } : {}),
                             ...(meter.status ? { status: meter.status } : {}),
+                            ...(pace ? { pace } : {}),
                             tone: resolveQuotaTone(remainingPct),
                         };
                     });

@@ -57,6 +57,7 @@ import {
     CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE,
     CONNECTED_SERVICES_COLLECTION_ROUTE,
     buildCredentialsSecretRoute,
+    buildMultiProviderPoolSettingsRoute,
     resolveConnectedServicesSelection,
     type ConnectedServicesSelection,
 } from './connectedServicesCollectionRoutes';
@@ -116,6 +117,7 @@ export type ConnectedServicesRailViewProps = Readonly<{
     /** "+" on Secrets: the create form in a popover under it (owner 10-31); it renders its trigger. */
     renderNewSecret?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
+    onOpenMultiProviderPools?: () => void;
     /** "+" on Pools (a menu of services when there are several); absent when no service can hold one. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
     onOpenAgentSignIn: () => void;
@@ -187,7 +189,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const filterActive = columnFilter.active;
     const {
         gateways, gatewaysLoading, gatewaysUnavailable, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
-        onOpenIndex, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, renderAccountMeta,
+        onOpenIndex, onOpenMultiProviderPools, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, renderAccountMeta,
         renderAddGateway, renderNewPool, renderNewSecret, secrets, settled,
     } = props;
     const rows = React.useMemo(() => {
@@ -375,7 +377,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         } else if (!narrowed) {
             add('empty', () => <Text style={styles.quiet}>{t('connectedServicesCollection.railEmpty')}</Text>);
         }
-        if (visiblePooled.length > 0 || poolDraftSheet || (!narrowed && renderNewPool)) {
+        const showMultiProviderPools = onOpenMultiProviderPools && !filterActive
+            && (!needle || t('multiProviderPools.title').toLowerCase().includes(needle));
+        if (visiblePooled.length > 0 || poolDraftSheet || (!narrowed && renderNewPool) || showMultiProviderPools) {
             add('group:pools', () => (
                 <CollectionListGroupLabel
                     title={t('connectedServicesCollection.poolsGroup')}
@@ -383,6 +387,12 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                         groupAdd('connected-services-rail:new-pool', t('connectedServicesCollection.newPool'), onPress)
                     )) : undefined}
                 />
+            ));
+            if (showMultiProviderPools) add('multi-provider-pools', selection => (
+                <CollectionNavigationRow testID="connected-services-rail:multi-provider-pools" surface="page"
+                    title={t('multiProviderPools.title')}
+                    icon={<Icon name="stack" size={16} color={theme.colors.text.secondary} />}
+                    selected={selection.kind === 'multiProviderPools'} onPress={onOpenMultiProviderPools} />
             ));
             if (poolDraftSheet) {
                 add(`pool-draft:${poolDraftSheet.serviceKey}`, () => (
@@ -533,7 +543,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         draftAccountServiceKey, draftPoolServiceKey, draftTitles, expandedAccountServiceKey, filterActive,
         gatewayDraft, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
         model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
-        onOpenIndex, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
+        onOpenIndex, onOpenMultiProviderPools, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
         renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, theme, toggled,
     ]);
     const renderRailRow = React.useCallback(({ item }: Readonly<{ item: RailRow }>) => item.render(selection), [selection]);
@@ -823,6 +833,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
         },
         onOpenSecret: (ref) => open(buildCredentialsSecretRoute({ ref }) as never, 'ConnectedServicesRail.secret'),
         onOpenPool: (sheet, groupId) => open(buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServicesRail.pool'),
+        onOpenMultiProviderPools: accountGroupsEnabled ? () => open(buildMultiProviderPoolSettingsRoute() as never, 'ConnectedServicesRail.multiProviderPools') : undefined,
         onOpenAgentSignIn: () => open(CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE, 'ConnectedServicesRail.agentSignIn'),
         onOpenGateway: (gateway) => open(gateway.detailRoute as never, 'ConnectedServicesRail.gateway'),
         onAddGateway: addGateway ? () => {
@@ -859,7 +870,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
         ) : null,
     } satisfies Pick<ConnectedServicesRailViewProps,
         'onOpenIndex' | 'onOpenService' | 'onOpenNpmProfiles' | 'onOpenAccount'
-        | 'onAddAccount' | 'onOpenSecret' | 'onOpenPool' | 'onOpenAgentSignIn'
+        | 'onAddAccount' | 'onOpenSecret' | 'onOpenPool' | 'onOpenMultiProviderPools' | 'onOpenAgentSignIn'
         | 'onOpenGateway' | 'onAddGateway' | 'renderNewSecret' | 'renderAddGateway'
         | 'renderNewPool'
     >), [accountGroupsEnabled, addGateway, gatewayContributionChoice.status, gatewayFacts, indexModel,

@@ -501,6 +501,12 @@ export const PluginConnectedAccountDescriptorContributionV2Schema = lazyZodSchem
    * membership. The host shows this notice where that consent is given.
    */
   accountStatusConsent: z.optional(ConnectedAccountStatusConsentSchema),
+  /**
+   * Exact HTTPS origins whose provider action links (a verification or appeal page) may keep their query in a
+   * runtime failure for this service; a query on any other origin is dropped with the link.
+   */
+  actionUrlOrigins: z.optional(z.array(z.string().check(z.refine((value) => URL.canParse(value)
+    && new URL(value).protocol === 'https:' && new URL(value).origin === value, 'Action URL origins must be exact HTTPS origins'))).check(z.minLength(1))),
   capabilities: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
 }));

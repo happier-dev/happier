@@ -49,12 +49,14 @@ import { useAccountSettingsScope, useActiveServerAccountScope, useSettingsSelect
 import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { buildMultiProviderPoolSettingsRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
+import { createMultiProviderPoolActionChip } from '@/components/sessions/new/components/createMultiProviderPoolActionChip';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
-import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
+import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
 import { useRemoteWorkspacePlacementPresentation } from '@/components/sessions/new/placement/useRemoteWorkspacePlacementPresentation';
 import {
@@ -985,6 +987,37 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const changeApprovalProfile = React.useCallback((value: string | null | undefined) => {
         setApprovalProfileEdit({ key: approvalProfileDraftKey, value });
     }, [approvalProfileDraftKey]);
+    const [poolEdit, setPoolEdit] = React.useState<Readonly<{ key: string; value: string | null | undefined }> | null>(null);
+    const multiProviderPoolId = poolEdit?.key === approvalProfileDraftKey ? poolEdit.value
+        : hydratedTempAuthoringDraft?.multiProviderPoolId !== undefined ? hydratedTempAuthoringDraft.multiProviderPoolId
+            : hydratedPersistedContentAuthoringDraft?.multiProviderPoolId;
+    const changeMultiProviderPool = React.useCallback((value: string | null | undefined) => {
+        setPoolEdit({ key: approvalProfileDraftKey, value });
+    }, [approvalProfileDraftKey]);
+    const activePoolSettings = useSettingsValues(['multiProviderPoolsV1', 'defaultMultiProviderPoolIdV1']);
+    const poolSettingsAtActiveScope = !targetServerId || Boolean(accountSettingsScope
+        && areServerProfileIdentifiersEquivalent(accountSettingsScope.serverId, targetServerId));
+    const backgroundPoolSettings = usePersistedAccountSettingsValues(
+        !poolSettingsAtActiveScope && draftScope && targetServerId
+            && areServerProfileIdentifiersEquivalent(draftScope.serverId, targetServerId) ? draftScope : null,
+        ['multiProviderPoolsV1', 'defaultMultiProviderPoolIdV1'],
+    );
+    const poolSettings = poolSettingsAtActiveScope ? activePoolSettings : backgroundPoolSettings;
+    const openMultiProviderPoolSettings = React.useCallback((id?: string | null) => {
+        router.push(buildMultiProviderPoolSettingsRoute(id) as never);
+    }, [router]);
+    const multiProviderPoolChip = React.useMemo(() => {
+        if (!poolSettings || (!poolSettings.multiProviderPoolsV1.length && typeof multiProviderPoolId !== 'string')) return null;
+        return createMultiProviderPoolActionChip({
+            pools: poolSettings.multiProviderPoolsV1,
+            defaultPoolId: poolSettings.defaultMultiProviderPoolIdV1,
+            selectedPoolId: multiProviderPoolId,
+            onChange: changeMultiProviderPool,
+            openSettings: poolSettingsAtActiveScope ? () => openMultiProviderPoolSettings(multiProviderPoolId) : undefined,
+        });
+    }, [changeMultiProviderPool, multiProviderPoolId, openMultiProviderPoolSettings, poolSettings, poolSettingsAtActiveScope]);
+    const poolChoiceMayApply = typeof multiProviderPoolId === 'string'
+        || (multiProviderPoolId === undefined && Boolean(poolSettings?.defaultMultiProviderPoolIdV1));
     const explicitApprovalProfileChoice = React.useMemo(() => approvalProfileId === undefined
         ? undefined : { approvalProfileId }, [approvalProfileId]);
     const hydratedTempBackendTarget = React.useMemo(
@@ -2039,6 +2072,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterSignInPurposes,
     } = useNewSessionConnectedServicesAgentOptions({
         managedSessionDefaults: managedSessionDefaults.read.context,
+        emitWhenAllNative: poolChoiceMayApply || undefined,
+        agentTarget: canonicalAgentTarget,
         routeSources: newSessionRouteSources,
         modelSelection: selectedTeamCredentialModel ? { ...selectedTeamCredentialModel, source: 'team_resource' } : modelSelection?.ref ?? null,
         providerSources: selectedRouteProviderSources,
@@ -2112,10 +2147,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialCatalog.resources,
         teamCredentialProviderBinding,
     ]);
+    const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string'
+        || (poolChoiceMayApply && !authoredBackendTarget && !hasExplicitBindings
+            && !teamCredentialBindings?.length && !resumeSessionId.trim()
+            && (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source === 'native')
+            && (modelSelectionForAuthoring?.v !== 1 || modelSelectionForAuthoring.ref.providerConnectionId === null));
     const {
         connectedAccountSelected,
         preflightModels,
         preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState,
         acpSessionModeOptions,
@@ -3170,6 +3211,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isolationOverride,
         sessionPlacement: projectFilesPlacement.sessionPlacement,
         approvalProfileId,
+        multiProviderPoolId,
         authoringOrigin: persistedDraft?.authoringOrigin,
         automationDraft,
         automationFeatureEnabled,
@@ -4329,6 +4371,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialModelReady: teamCredentialLaunchRequirement.ready,
         agentType: selectedUiAgentType,
         presentConnectedAccountPoolFailure,
+        poolLaunchSelection: poolChoiceMayApply ? {
+            hasExplicitBindings,
+            suppliesLaunchRoute: poolMaySupplyLaunchRoute,
+            defaultPoolId: poolSettings?.defaultMultiProviderPoolIdV1,
+            clear: () => changeMultiProviderPool(null),
+            manage: poolSettingsAtActiveScope ? openMultiProviderPoolSettings : undefined,
+        } : undefined,
         staticAgentId,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         backendTarget,
@@ -4447,9 +4496,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
                 : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
-        { ready: backendTarget.kind !== 'backend' || !backendTarget.configuredBackendId || acpCatalogReady,
+        { ready: (poolMaySupplyLaunchRoute && !authoredBackendTarget)
+            || backendTarget.kind !== 'backend' || !backendTarget.configuredBackendId || acpCatalogReady,
             reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
-        resolveNewSessionCredentialDefaultsRequirement({ status: connectedAccountDefaultsStatus,
+        resolveNewSessionCredentialDefaultsRequirement({ status: poolMaySupplyLaunchRoute ? 'ready' : connectedAccountDefaultsStatus,
             unavailableReason: `${t('settings.connectedServices')} · ${t('common.unavailable')}` }),
         { ready: managedSessionDefaults.read.status === 'ready',
             reason: managedSessionDefaults.read.status === 'ready'
@@ -4462,7 +4512,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ?? (selectedTemporaryArtifact === null ? t('newSession.temporaryComputer.unavailable.platformRetired')
                     : temporaryComputerLaunchBlock !== null ? describeTemporaryComputerLaunchBlock(temporaryComputerLaunchBlock)
                         : t('newSession.temporaryComputer.unavailable.notAvailable')) },
-        { ready: effectiveCurrentAuthoringDraft.executionTarget?.kind === 'temporary_computer'
+        { ready: poolMaySupplyLaunchRoute || effectiveCurrentAuthoringDraft.executionTarget?.kind === 'temporary_computer'
             || agentLaunchBlockedReason === null,
             reason: agentLaunchBlockedReason ?? '' },
         { ready: collaborationAvailability !== 'loading' && canCreateSessionWithInitialAccess(currentAuthoringDraft.access, collaborationAvailability),
@@ -4556,6 +4606,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentOptionState,
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
+        multiProviderPoolChip,
         showAutomationActionChipsFromAuthoringContext: newSessionAuthoringContext.showAutomationActionChips,
         showServerPickerChip,
         targetServerId,

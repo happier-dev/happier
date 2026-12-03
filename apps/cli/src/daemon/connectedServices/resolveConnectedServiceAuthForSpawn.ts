@@ -4,10 +4,14 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { ApiClient } from '@/api/api';
+import { logger } from '@/ui/logger';
+import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from './accountGroups/state/memberRuntimeState';
 import type { StoredCredentials } from '@/persistence';
 import { ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/connectedServiceCredentialResolutionErrors';
 import { createSpawnBindingAccountApi, type ConnectedServiceQualifiedAuthGroupApi } from './spawnBindingAccountApi';
@@ -43,15 +47,17 @@ import { selectConnectedServiceAuthGroupCandidate, resolveConnectedServiceAuthGr
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from './runs/materializeContract';
 import {
   buildQualifiedConnectedAccountAuthGroupSwitchState,
+  readActiveTeamCredentialGroupMember,
 } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import {
   buildConnectedServiceAuthGroupSwitchStateFromAccountUsage,
   type AccountUsageStoreForAuthGroupSwitchState,
 } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
-import type {
-  ConnectedServiceAuthGroupMemberRuntimeStateOverride,
-  ConnectedServiceAuthGroupSwitchResult,
-  ConnectedServiceAuthGroupSwitchState,
+import {
+  resolveEarliestRetryAtMs,
+  type ConnectedServiceAuthGroupMemberRuntimeStateOverride,
+  type ConnectedServiceAuthGroupSwitchResult,
+  type ConnectedServiceAuthGroupSwitchState,
 } from './accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 type ConnectedServiceAuthGroupMemberExclusions = Extract<
   ConnectedServiceAuthGroupSwitchResult, { status: 'no_eligible_member' }
@@ -361,7 +367,11 @@ export class ConnectedServiceSpawnModelUnavailableError extends Error {
 export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
   readonly code = CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
   readonly failureCause: Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit' }> | undefined;
-  constructor(readonly excluded: ConnectedServiceAuthGroupMemberExclusions, readonly serviceId: ConnectedAccountServiceKey) {
+  constructor(
+    readonly excluded: ConnectedServiceAuthGroupMemberExclusions,
+    readonly serviceId: ConnectedAccountServiceKey,
+    readonly retryAtMs: number | null = null,
+  ) {
     super(`Connected-service account group has no eligible member${excluded.length > 0
       ? ` (${excluded.map(member => `${member.profileId}:${member.reason}`).join(', ')})`
       : ''}`);
@@ -429,14 +439,22 @@ async function readQualifiedSpawnProfile(params: Readonly<{
 function resolveActiveGroupProfileIssueReason(
   state: Pick<
     ConnectedServiceAuthGroupSwitchState<unknown>,
-    'activeProfileId' | 'memberStatesByProfileId'
+    'activeProfileId' | 'memberStatesByProfileId' | 'policy'
   >,
   memberStatesByProfileId: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>,
   nowMs: number,
 ): 'usage_limit' | 'soft_threshold' | 'auth_expired' {
-  const activeState = state.activeProfileId
+  const rememberedState = state.activeProfileId
     ? memberStatesByProfileId.get(state.activeProfileId) ?? null
     : null;
+  // A fresh snapshot newer than a remembered limiter failure that shows headroom (for example after
+  // a plan upgrade) clears that cooldown through the same evidence owner candidate selection uses.
+  const activeState = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    state: rememberedState,
+    quotaSnapshot: rememberedState?.quotaSnapshot ?? null,
+    policy: state.policy,
+    nowMs,
+  });
   const activeSnapshot = activeState?.quotaSnapshot;
   const freshSnapshot = activeSnapshot && isConnectedServiceQuotaObservationFresh({
     observedAtMs: activeSnapshot.capturedAtMs,
@@ -467,9 +485,11 @@ function buildSpawnSwitchState(params: Readonly<{
       serviceId: params.serviceId,
       groupId: params.group.ref.groupId,
       activeProfileId: params.state.activeProfileId,
+      lastSwitchReason: params.state.lastSwitchReason,
+      lastSwitchAt: params.state.lastSwitchAt,
       generation: params.state.generation,
       policy: params.state.policy,
-      members: params.group.members.map((member) => ({
+      members: params.group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
         profileId: member.connectedAccountId,
         priority: member.priority,
         enabled: member.enabled,
@@ -508,6 +528,8 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   prepareCandidateForSwitch?: PrepareSpawnGroupCandidate;
+  userInitiated?: boolean;
+  observeOnly?: true;
 }>): Promise<ConnectedServiceSpawnQualifiedGroupState> {
   const state = buildSpawnSwitchState({
     ...(params.modelId ? { modelId: params.modelId } : {}),
@@ -519,20 +541,36 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   const modelBlocked = resolveConnectedServiceAuthGroupModelEligibilityBlocker({
     state: state.memberStatesByProfileId.get(state.activeProfileId ?? ''), modelId: params.modelId, nowMs: params.nowMs,
   });
-  if (modelBlocked && params.modelId) {
-    const candidates = selectConnectedServiceAuthGroupCandidate({
+  const selectCandidates = (memberStatesByProfileId = state.memberStatesByProfileId) =>
+    selectConnectedServiceAuthGroupCandidate({
       activeProfileId: state.activeProfileId, policy: state.policy, members: state.members,
       lastSwitchReason: state.lastSwitchReason, lastSwitchAt: state.lastSwitchAt,
-      memberStatesByProfileId: state.memberStatesByProfileId, nowMs: params.nowMs,
+      memberStatesByProfileId, nowMs: params.nowMs,
       allowCurrentProfileRetry: true, providerLimitId: params.modelId,
       modelId: params.modelId,
     });
+  if (modelBlocked && params.modelId) {
+    const candidates = selectCandidates();
     if (candidates.reason === 'no_eligible_members') throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
     if (!state.policy.autoSwitch || candidates.reason === 'manual_strategy') {
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
     }
   }
   if (!state.policy.autoSwitch) return state;
+  const userSelectedActiveProfile = state.userSelectedActiveProfile?.profileId === readProfileId(state.activeProfileId)
+    ? state.userSelectedActiveProfile
+    : null;
+  if (userSelectedActiveProfile?.overriddenRetryAtMs != null && userSelectedActiveProfile.overriddenRetryAtMs > params.nowMs) {
+    logger.info('[ConnectedServices] User-selected pool member overrides its remembered cooldown', {
+      serviceId: params.serviceId,
+      groupId: params.groupId,
+      profileId: userSelectedActiveProfile.profileId,
+      overriddenRetryAtMs: userSelectedActiveProfile.overriddenRetryAtMs,
+    });
+  }
+  const userChoice: 'user_request' | 'manual_selection' | null = params.userInitiated === true
+    ? 'user_request'
+    : userSelectedActiveProfile ? 'manual_selection' : null;
   const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
   const memberStateOverridesByProfileId: ConnectedServiceAuthGroupMemberRuntimeStateOverride[] = [];
   for (const member of state.members) {
@@ -553,6 +591,15 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
 
   const activeIssueReason = modelBlocked ? 'plan' : resolveActiveGroupProfileIssueReason(state, memberStatesByProfileId, params.nowMs);
   if (activeIssueReason === 'soft_threshold' && !params.accountUsageStore) return state;
+  if (params.observeOnly) {
+    // The option read can prove a route from current evidence. Only the spawn
+    // admission below may probe, refresh material or change the active member.
+    const projected = selectCandidates(memberStatesByProfileId);
+    if (projected.reason === 'no_eligible_members') {
+      throw new ConnectedServiceSpawnNoEligibleMemberError(projected.excluded, params.serviceId, resolveEarliestRetryAtMs(projected.excluded));
+    }
+    return projected.selected ? { ...state, activeProfileId: projected.selected.profileId } : state;
+  }
   const currentActiveProfileId = readProfileId(state.activeProfileId);
   if (activeIssueReason !== 'plan' && params.sessionId && params.predictiveSwitchGuard && currentActiveProfileId) {
     const guardResult = await params.predictiveSwitchGuard({
@@ -594,6 +641,17 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       ...(params.modelId ? { providerLimitId: params.modelId } : {}),
       ...(memberStateOverridesByProfileId.length > 0 ? { memberStateOverridesByProfileId } : {}),
     });
+    if (switched.status === 'quota_proof_unavailable' && userChoice) {
+      // A user-initiated launch or the user's own pool selection proceeds on the current member;
+      // automatic launches keep requiring proof below.
+      logger.info('[ConnectedServices] Launching on the current pool member without quota proof by user choice', {
+        serviceId: params.serviceId,
+        groupId: params.groupId,
+        profileId: currentActiveProfileId || null,
+        userChoice,
+      });
+      return state;
+    }
     if (switched.status === 'quota_proof_unavailable') {
       throw new ConnectedServiceAuthGroupQuotaProbeIncompleteError({ status: 'incomplete',
         requestedProfileCount: state.members.length, completedProfileCount: 0, reason: 'probe_unavailable',
@@ -612,7 +670,7 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
     }
     if (switched.status === 'no_eligible_member') {
-      throw new ConnectedServiceSpawnNoEligibleMemberError(switched.excluded ?? [], params.serviceId);
+      throw new ConnectedServiceSpawnNoEligibleMemberError(switched.excluded ?? [], params.serviceId, switched.retryAtMs);
     }
     return selectedState;
   }
@@ -628,10 +686,19 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   });
 }
 
+type TeamGroupMemberAdmission = (input: Readonly<{
+  resource: TeamCredentialResourceRefV1;
+  service: QualifiedConnectedAccountServiceRef;
+}>) => Promise<Readonly<{
+  selection: Extract<ConnectedServiceBindingSelection, { kind: 'team_resource' }>;
+  purposes: AgentSpawnQualifiedPurposeBindingSnapshot | null;
+}>>;
+
 async function resolveCredentialBindings(params: Readonly<{
+  signal?: AbortSignal;
+  admitTeamGroupMember?: TeamGroupMemberAdmission;
   agentId: CatalogAgentId;
   modelId?: string;
-  api: ApiClient;
   credentials: StoredCredentials;
   selections: ReadonlyArray<ConnectedServiceBindingSelection>;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState | null;
@@ -642,6 +709,8 @@ async function resolveCredentialBindings(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
+  userInitiated?: boolean;
+  observeOnly?: true;
 }>): Promise<Readonly<{
   credentialBindings: ReadonlyArray<{
     serviceId: ConnectedAccountServiceKey;
@@ -652,7 +721,9 @@ async function resolveCredentialBindings(params: Readonly<{
   admittedProfiles: ReadonlyMap<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>;
   preparedProfiles: ReadonlyMap<ConnectedAccountServiceKey, PreparedSpawnProfile>;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
+  teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
 }>> {
+  let teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
   const credentialBindings: Array<{
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
@@ -703,7 +774,9 @@ async function resolveCredentialBindings(params: Readonly<{
     const group = await qualifiedAccountApi.readGroup({
       service: qualifiedService,
       groupId: selection.groupId,
+      ...(params.signal ? { signal: params.signal } : {}),
     });
+    params.signal?.throwIfAborted();
     if (
       !group
       || group.ref.service.pluginId !== qualifiedService.pluginId
@@ -716,9 +789,49 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
+    const teamMember = params.admitTeamGroupMember && readActiveTeamCredentialGroupMember(group);
+    if (teamMember && 'teamCredential' in teamMember) {
+      const state = buildQualifiedConnectedAccountAuthGroupSwitchState({
+        group, profiles: [], includeBorrowedForSelectionRead: true,
+      });
+      // The Home selected this Team source. Evaluate eligibility before asking
+      // the Team to deliver it, even when the pool uses manual ordering.
+      const selected = selectConnectedServiceAuthGroupCandidate({
+        ...state,
+        policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
+        modelId: params.modelId,
+        providerLimitId: params.modelId,
+        nowMs: params.nowMs,
+        allowCurrentProfileRetry: true,
+      });
+      if (!selected.decisionTrace.orderedEligibleCandidates.some(candidate => candidate.profileId === state.activeProfileId)) {
+        const activeExclusion = selected.excluded.find(member => member.profileId === state.activeProfileId);
+        if (selected.reason === 'no_eligible_members') {
+          if (activeExclusion?.reason === 'plan_unavailable' && params.modelId
+            && resolveConnectedServiceAuthGroupModelEligibilityBlocker({
+              state: state.activeProfileId ? state.memberStatesByProfileId.get(state.activeProfileId) : null,
+              modelId: params.modelId,
+              nowMs: params.nowMs,
+            })) {
+            throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
+          }
+          throw new ConnectedServiceSpawnNoEligibleMemberError(
+            selected.excluded, selection.serviceId, resolveEarliestRetryAtMs(selected.excluded),
+          );
+        }
+        throw new ConnectedServiceSpawnAuthGroupAuthorityError({
+          kind: 'resolution_unavailable', serviceId: selection.serviceId, groupId: selection.groupId,
+        });
+      }
+      teamGroupMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService });
+      params.signal?.throwIfAborted();
+      continue;
+    }
     const listedAccounts = await qualifiedAccountApi.listAccounts({
       service: qualifiedService,
+      ...(params.signal ? { signal: params.signal } : {}),
     });
+    params.signal?.throwIfAborted();
     if (
       listedAccounts.service.pluginId !== qualifiedService.pluginId
       || listedAccounts.service.localId !== qualifiedService.localId
@@ -751,11 +864,13 @@ async function resolveCredentialBindings(params: Readonly<{
       serviceId: selection.serviceId,
       groupId: selection.groupId,
       accountUsageStore: params.accountUsageStore,
+      observeOnly: params.observeOnly,
       profileStatusByProfileId,
       nowMs: params.nowMs,
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
       predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
+      ...(params.userInitiated === true ? { userInitiated: true } : {}),
       ...(credentialRefreshService ? { prepareCandidateForSwitch: (async (candidate) => {
         candidate.signal?.throwIfAborted();
         const profile = listedAccounts.accounts.find(profile => profile.ref.accountId === candidate.profileId)
@@ -796,7 +911,7 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
-    if (selectedGroup.credentialRevision === activeProfile.credentialRevision) {
+    if (params.observeOnly || selectedGroup.credentialRevision === activeProfile.credentialRevision) {
       // The canonical active-profile predicate above proves revisioned semantics.
       if (!preparedCandidates.has(activeProfileId)) {
         assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile: activeProfile });
@@ -821,11 +936,11 @@ async function resolveCredentialBindings(params: Readonly<{
       credentialRevision:
         selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
       policy: selectedGroup.policy,
-      memberProfileIds: group.members.map((member) => member.connectedAccountId),
+      memberProfileIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
     });
   }
 
-  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi };
+  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember };
 }
 
 type ConnectedServiceResolvedGroupSelection = Readonly<{
@@ -1269,6 +1384,11 @@ type SpawnAuthInput = Readonly<{
   sessionId?: string;
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
+  /**
+   * The launch was requested by the user (a `user_request` execution authorization). When no
+   * quota proof is available it proceeds on the current pool member instead of failing.
+   */
+  userInitiated?: boolean;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv?: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
@@ -1310,30 +1430,42 @@ type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'credentials' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
   'resolveQualifiedPurposeBindingSnapshot'
->;
+> & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission; userInitiated?: boolean }>;
 
 export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
 
-export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissionInput) {
+type SpawnAuthObservationInput = Omit<SpawnAuthAdmissionInput, 'api' | 'materializationKey' | 'authGroupSwitchCoordinator' |
+  'predictiveSwitchGuard' | 'credentialRefreshService'>;
+
+/** Prove the observable part of the same binding admission without opening credentials or switching the pool. */
+export async function observeConnectedServiceAuthForSpawn(params: SpawnAuthObservationInput): Promise<boolean> {
+  return await resolveConnectedServiceSpawnBindings({ ...params, observeOnly: true }) !== null;
+}
+
+async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmissionInput, 'api' | 'materializationKey'> & Readonly<{
+  observeOnly?: true;
+}>) {
   params.signal?.throwIfAborted();
   const admittedBindings = ConnectedServicesBindingsIngressSchema.parse(params.connectedServicesBindingsRaw);
-  const selections = parseConnectedServiceBindingSelections(admittedBindings);
-  if (selections.length === 0) return null;
+  const authoredSelections = parseConnectedServiceBindingSelections(admittedBindings);
+  if (authoredSelections.length === 0) return null;
   // Declared purposes authorize selection before any Account credential lookup.
-  const qualifiedPurposeBindingSnapshot = admittedBindings
+  const authoredPurposeSnapshot = admittedBindings
     ? params.resolveQualifiedPurposeBindingSnapshot?.(admittedBindings) ?? null : null;
   assertQualifiedPurposeAuthorityForSelections({
-    selections,
-    snapshot: qualifiedPurposeBindingSnapshot,
+    selections: authoredSelections,
+    snapshot: authoredPurposeSnapshot,
   });
   const nowMs = (params.nowMs ?? (() => Date.now()))();
-  const resolvedBindings = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution', () => resolveCredentialBindings({
+  const resolvedBindings = await resolveCredentialBindings({
     agentId: params.agentId,
-    qualifiedPurposeBindingSnapshot,
+    qualifiedPurposeBindingSnapshot: authoredPurposeSnapshot,
+    signal: params.signal,
+    admitTeamGroupMember: params.admitTeamGroupMember,
     ...(params.modelId ? { modelId: params.modelId } : {}),
-    api: params.api,
+    observeOnly: params.observeOnly,
     credentials: params.credentials,
-    selections,
+    selections: authoredSelections,
     accountUsageStore: params.accountUsageStore ?? null,
     ...(params.qualifiedConnectedAccountApi
       ? { qualifiedConnectedAccountApi: params.qualifiedConnectedAccountApi }
@@ -1342,8 +1474,23 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
     predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
+    ...(params.userInitiated === true ? { userInitiated: true } : {}),
     credentialRefreshService: params.credentialRefreshService,
-  }));
+  });
+
+  const borrowed = resolvedBindings.teamGroupMember;
+  const selections = borrowed ? authoredSelections.map(selection =>
+    selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection) : authoredSelections;
+  const qualifiedPurposeBindingSnapshot = borrowed ? borrowed.purposes : authoredPurposeSnapshot;
+  assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
+  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings };
+}
+
+export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissionInput) {
+  const observed = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution',
+    () => resolveConnectedServiceSpawnBindings(params));
+  if (!observed) return null;
+  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot } = observed;
 
   const credentialRevisionsByServiceId = new Map<
     ConnectedAccountServiceKey,

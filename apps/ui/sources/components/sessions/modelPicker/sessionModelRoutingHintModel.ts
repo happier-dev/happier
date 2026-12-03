@@ -42,6 +42,16 @@ export function sessionModelRoutingHintPoolKey(
   return `${target.service.pluginId}/${target.service.localId}:${target.groupId}`;
 }
 
+export function collectSessionModelRoutingHintPools(targets: readonly SessionModelRoutingHintTarget[]) {
+  const pools = new Map<string, Extract<SessionModelRoutingHintTarget, { kind: 'group' }>>();
+  for (const target of targets) {
+    if (target.kind !== 'group') continue;
+    const key = sessionModelRoutingHintPoolKey(target);
+    if (!pools.has(key)) pools.set(key, target);
+  }
+  return pools;
+}
+
 /**
  * The picker's routing hint: for the selected Agent's own pools only, which account the selector uses
  * and the order it would move through. It never compares another Agent's headroom, never ranks across
@@ -59,10 +69,7 @@ export function buildSessionModelRoutingHint(
 ): SessionModelRoutingHint | null {
   if (!input.enabled) return null;
   const pools: SessionModelRoutingHintPool[] = [];
-  for (const target of input.targets) {
-    if (target.kind !== 'group') continue;
-    const key = sessionModelRoutingHintPoolKey(target);
-    if (pools.some((pool) => pool.key === key)) continue;
+  for (const [key, target] of collectSessionModelRoutingHintPools(input.targets)) {
     const response = input.selections.get(key) ?? 'loading';
     if (
       response === 'loading' ||

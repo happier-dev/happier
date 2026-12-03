@@ -323,13 +323,13 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/usage-limits',
                 label: 'Usage limits & pools',
-                why: 'Sessions move to a fresh account before a limit hits, so the work never stops.',
+                why: 'Sessions can move to a fresh account when quota runs low. In 0.3 development, multi-provider pools can continue the session with a mapped model on another provider.',
                 icon: 'gauge',
             },
             {
                 slug: '/features/mobile',
                 label: 'Mobile & tablet',
-                why: 'Approve permissions and steer long-running sessions from iOS or Android.',
+                why: 'Approve permissions and steer long-running sessions from iOS or Android. In 0.3 development, you can decline a request with written guidance and keep long logs as editable attachments in the composer.',
                 icon: 'phone',
             },
             {

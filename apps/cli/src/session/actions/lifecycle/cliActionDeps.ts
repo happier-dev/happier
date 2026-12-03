@@ -57,7 +57,6 @@ export function createCliSessionLifecycleActionDeps(
   }>,
 ): FamilyActionDeps {
   return {
-
     sessionDelete: async ({ input, context, deleteFromHome }) => {
       if (!params.credentials) return notSupported();
       // An admitted immutable id cannot become another Session's tag after deletion.
@@ -241,6 +240,14 @@ export function createCliSessionLifecycleActionDeps(
         callResolvedSessionRpc(sessionId, method, payload, signal)).sessionRestore(args);
     },
     sessionContinuationInspect: async ({ input }) => {
+      if ('selections' in input) {
+        if (!params.credentials) return { status: 'batch', inspections: input.selections.map(() => ({ status: 'answered',
+          inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
+        const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');
+        const batch = await inspectSessionContinuations({ credentials: params.credentials,
+          request: { v: 1, sourceSessionId: input.sessionId, selections: input.selections } });
+        return { status: 'batch', inspections: batch.inspections.map(inspection => ({ status: 'answered', inspection })) };
+      }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
         credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
@@ -301,7 +308,7 @@ export function createCliSessionLifecycleActionDeps(
       }
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionAgentTransitionCoordinator').runSessionAgentTransition>[0] = {
         credentials: params.credentials, request,
-        connectedServiceAdmission: request.selection.connectedServices
+        connectedServiceAdmission: request.selection.connectedServices || request.selection.multiProviderPoolLegIndex !== undefined
           ? await params.resolveTransitionConnectedServiceAdmission?.({ sessionId: request.sessionId, signal: context.signal })
           : undefined,
         ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),

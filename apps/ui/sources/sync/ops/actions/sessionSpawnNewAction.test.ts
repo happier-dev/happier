@@ -522,6 +522,16 @@ describe('session.spawn_new Action failure presentation', () => {
         expect(message).toContain(`${code}:${policyPath}`);
         expect(message).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC');
     });
+
+    it('keeps the typed pool refusal inside the canonical spawn settlement', () => {
+        const code = 'multi_provider_pool_unavailable';
+        const message = sessionSpawnNewAction.resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'target_unavailable', retryable: false,
+            failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: code, httpStatus: null },
+        });
+        expect(message).toContain(t('multiProviderPools.missingPool'));
+        expect(message).toContain(code);
+    });
     it('presents only the closed Account currentness cause without copying launch prose', () => {
         const failure = {
             type: 'error', code: 'spawn_failed', retryable: false,

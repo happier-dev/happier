@@ -47,6 +47,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import type { UsagePlanAccount, UsagePlanWindow } from './usagePlansModel';
 import type { UsagePlanAccountName } from './useUsagePlans';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatUsagePaceDepletion } from '@/components/settings/connectedServices/usage/UsageMeterRow';
 
 type PlanAccountReadKind = 'failed' | 'pending' | 'partial';
 
@@ -334,9 +335,7 @@ export function planWindowStatement(
     if (window.pace.depletesAtMs !== null) {
       return {
         kind: 'depletes',
-        text: t('usage.board.plans.projectionRunsOut', {
-          time: formatMoment(window.pace.depletesAtMs, nowMs),
-        }),
+        text: formatUsagePaceDepletion(window.pace.depletesAtMs, nowMs, window.resetAtMs),
         tone: 'warning',
       };
     }

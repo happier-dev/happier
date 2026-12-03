@@ -14,6 +14,8 @@ export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z
   .object({
     v: z._default(z.literal(1), 1),
     sessionTitleUpdates: z._default(CodingPromptSessionTitleUpdatesInputV1Schema, 'initial'),
+    /** Background generation is chosen when custom title instructions are present. */
+    sessionTitleInstructions: z.optional(z.string()),
     sessionCompactionNudge: z._default(z.boolean(), false),
     planStepsGuidance: z._default(z.boolean(), true),
     visualSuggestions: z._default(z.boolean(), true),
@@ -109,6 +111,14 @@ export function resolveCodingPromptBehaviorV1(settingsLike: unknown): CodingProm
 
 export function resolveCodingPromptSessionTitleUpdatesModeV1(settingsLike: unknown): CodingPromptSessionTitleUpdatesModeV1 {
   return resolveCodingPromptBehaviorV1(settingsLike).sessionTitleUpdates;
+}
+
+export function readCustomSessionTitleInstructionsV1(
+  behavior: CodingPromptBehaviorV1,
+  createdAsBot?: boolean,
+): string | null {
+  return behavior.sessionTitleUpdates === 'disabled' || createdAsBot === true
+    ? null : behavior.sessionTitleInstructions?.trim() || null;
 }
 
 export function isCodingPromptResponseOptionsEnabled(settingsLike: unknown): boolean {

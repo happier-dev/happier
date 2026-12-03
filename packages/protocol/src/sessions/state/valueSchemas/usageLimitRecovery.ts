@@ -8,6 +8,7 @@ import {
   ConnectedServiceQuotaRecoveryCreditsV1Schema,
 } from '../../../connect/connectedServiceSchemas.js';
 import { ConnectedAccountServiceKeyIngressSchema } from '../../../connect/connectedServiceBindings.js';
+import { MultiProviderPoolRecoveryV1Schema } from '../../../connect/multiProviderPoolV1.js';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_STATE_FIELD_ID = 'runtime.usageLimitRecovery' as const;
 export const SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY = 'sessionUsageLimitRecoveryV1' as const;
@@ -67,6 +68,7 @@ export const SessionUsageLimitRecoveryV1Schema = lazyZodSchema(() => z.strictObj
     lastProbeError: z.nullable(z.string().check(z.trim(), z.minLength(1))),
     selectedAuth: SessionUsageLimitRecoveryAuthSelectionV1Schema,
     recoveryCredits: z.optional(ConnectedServiceQuotaRecoveryCreditsV1Schema),
+    multiProviderPoolRecoveryV1: z.optional(MultiProviderPoolRecoveryV1Schema),
   }));
 export type SessionUsageLimitRecoveryV1 = z.infer<typeof SessionUsageLimitRecoveryV1Schema>;
 

@@ -1,3 +1,4 @@
+import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/zh-Hant';
@@ -1513,6 +1514,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         invalidNextStep: '原則檔案修復後，請重新啟動 Happier。',
         guide: '原則指南',
     },
+  settingsBackgroundTasks: backgroundTasksTranslations['zh-Hant'],
   llmTaskRunner: llmTaskRunnerTranslations['zh-Hant'],
   panes: { mainColumn: paneMainColumnTranslations['zh-Hant'], emptyEditor: paneEmptyEditorTranslations['zh-Hant'], shortcutsSheet: paneShortcutsSheetTranslations['zh-Hant'] },
   capabilities: capabilityKitTranslations.zhHant,
@@ -2943,6 +2945,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     connectedServices: {
+        accountStatusConsent: {
+          title: '帳戶狀態的來源',
+          learnMore: '了解更多',
+        },
         purposeTargets: {
           serviceUnavailable: "此服務不適用於此設定。",
           serviceLookupFailed: "暫時無法檢查此服務。請重新整理後再試。",
@@ -3050,6 +3056,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             quotaRefreshMintFailed: "供應商無法產生使用情況憑證。",
             quotaRefreshRateLimited: "使用情況重新整理頻率已受限。",
             quotaRefreshFailed: '無法重新整理使用情況。',
+            httpQuotaEndpointInvalid: "請在此帳號的設定中檢查配額端點的 URL。",
+            httpQuotaResponseInvalid: "配額端點傳回了無效回應。",
+            httpQuotaRedirectRefused: "配額端點重新導向了要求。請在此帳號的設定中輸入最終 URL。",
+            httpQuotaResponseTooLarge: "配額端點傳回的資料過多。",
+            httpQuotaTransportFailed: "無法連線到配額端點。",
+            httpQuotaUnauthorized: "配額端點拒絕存取。請檢查此帳號的持有者權杖或已儲存的密鑰。",
+            httpQuotaTemporarilyUnavailable: "配額端點暫時無法使用。",
+            httpQuotaHttpFailure: "配額端點傳回了 HTTP 錯誤。",
             quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `無法驗證 ${accounts} 的歸屬，因此暫不顯示限額和切換順序。` : '無法驗證帳號歸屬，因此暫不顯示限額和切換順序。',
             quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} 請在 ${time} 之後重試。`,
             requestFailedWithStatus: ({ status }: { status: number }) => `The connected-service request failed (${status}). Refresh and try again.`,
@@ -5812,6 +5826,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             pickerDetail: '離線 · 顯示最後已知狀態',
             bannerTitle: '此機器已離線',
             bannerDescription: '正在顯示最後已知狀態。機器重新連線前，機器操作無法使用。',
+        },
+        accountStatus: {
+            title: '讀取帳號用量',
+            subtitle: '讀取此服務帳號的用量上限和驗證狀態。池會為其成員開啟此功能。',
+            subtitleDefaultOn: '顯示此服務帳號的配額和重置時間。',
         },
         idleCompaction: {
             title: '閒置時壓縮',
@@ -16107,6 +16126,40 @@ settingsSession: {
   settingsMachines: settingsMachinesTranslations.zhHant,
   connectedServicesSettings: connectedServicesSettingsTranslations.zhHant,
   connectedServicesPool: connectedServicesPoolTranslations.zhHant,
+  multiProviderPools: {
+    quotaProbeDeferred: '配額檢查已延後',
+    quotaEvidenceUnavailable: '配額資料無法取得',
+    similarQuota: '剩餘配額相近',
+      title: "多供應商集區",
+      description: "集區內所有可用帳號均達到用量上限時切換供應商。",
+      defaultTitle: "預設多供應商集區",
+      defaultDescription: "在符合條件的新工作階段中使用此集區。",
+      create: "新增多供應商集區",
+      edit: "編輯集區",
+      choosePool: "集區",
+      name: "集區名稱",
+      legs: "供應商順序",
+      addLeg: "新增帳號集區",
+      moveUp: "上移",
+      moveDown: "下移",
+      mapping: "等效模型",
+      addMapping: "新增模型對應",
+      fallback: "備用模型",
+      none: "無",
+      automatic: "使用帳號預設值",
+      missingGroup: "帳號集區無法使用",
+      missingPool: "集區無法使用",
+      chooseModel: "選擇模型",
+      switchBack: "切換回去",
+      manage: "管理集區",
+      switched: ({ source, target, pool }: { source: string; target: string; pool: string }) => `已透過 ${pool} 從 ${source} 切換到 ${target}`,
+      exhausted: "此集區中沒有可用帳號",
+      missingMapping: "此模型在下一個供應商處沒有對應項",
+      startWithoutPool: "不使用集區啟動",
+      notReached: "未到達",
+      choosePoolDescription: "開啟已儲存的池，變更提供者順序和模型。",
+      quotaReached: "已達配額",
+  },
   connectedServicesCollection: connectedServicesCollectionTranslations.zhHant,
   externalSessions: {
     ...externalSessionOperationTranslations.zhHant,

@@ -52,7 +52,9 @@ import {
 } from './resolveRequestedSessionDirectory';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
     parseSessionConnectedServicesBindingsJson,
+    parseSessionConnectedServicesUpdatedAt,
 } from './sessionConnectedServicesBindingsEnv';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
@@ -115,6 +117,7 @@ type LaunchControlEnvKey =
     | typeof SESSION_DIRECTORY_KIND_ENV
     | typeof SESSION_MACHINE_WORKSPACE_PATH_ENV
     | typeof HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY
+    | typeof HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY
     | typeof HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY;
 
 const ONE_SHOT_LAUNCH_CONTROL_ENV_KEYS = [
@@ -126,6 +129,7 @@ const ONE_SHOT_LAUNCH_CONTROL_ENV_KEYS = [
     SESSION_MACHINE_WORKSPACE_PATH_ENV,
     SESSION_DIRECTORY_KIND_ENV,
     HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
     HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
 ] as const satisfies readonly LaunchControlEnvKey[];
 
@@ -137,6 +141,7 @@ export type SessionLaunchControlMetadata = Readonly<{
     memoryEnabled?: boolean;
     profileId?: string | null;
     connectedServices: ReturnType<typeof parseSessionConnectedServicesBindingsJson>;
+    connectedServicesUpdatedAt: number | null;
     connectedServiceMaterializationIdentity: ReturnType<typeof parseSessionConnectedServiceMaterializationIdentityJson>;
     sessionConfigOptionOverrides: SessionMetadataConfigOptionOverrides | null;
     machineWorkspacePath: string | null;
@@ -184,6 +189,9 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
         connectedServices: parseSessionConnectedServicesBindingsJson(
             readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY),
         ),
+        connectedServicesUpdatedAt: parseSessionConnectedServicesUpdatedAt(
+            readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY),
+        ),
         connectedServiceMaterializationIdentity: parseSessionConnectedServiceMaterializationIdentityJson(
             readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY),
         ),
@@ -210,9 +218,12 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     materializationIdentity?: ConnectedServiceMaterializationIdentityV1;
     accountSettings?: Readonly<Record<string, unknown>>;
 }>): SessionMetadata {
-    return buildPortableCommittedLaunchMetadata({ ...input,
-        ...(input.directory !== undefined ? { host: os.hostname() } : {}),
-    });
+    return {
+        ...buildPortableCommittedLaunchMetadata({ ...input,
+            ...(input.directory !== undefined ? { host: os.hostname() } : {}),
+        }),
+        ...(input.options.multiProviderPoolLaunchAdmission ? { multiProviderPoolPinV1: input.options.multiProviderPoolLaunchAdmission.pin } : {}),
+    };
 }
 
 function applyInitialIntentMetadata(metadata: Metadata, opts: CreateSessionMetadataOptions): Metadata {
@@ -324,6 +335,8 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
             ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }
             : {}),
         ...(launchControlMetadata.connectedServices ? { connectedServices: launchControlMetadata.connectedServices } : {}),
+        ...(launchControlMetadata.connectedServices && launchControlMetadata.connectedServicesUpdatedAt !== null
+            ? { connectedServicesUpdatedAt: launchControlMetadata.connectedServicesUpdatedAt } : {}),
         ...(launchControlMetadata.connectedServiceMaterializationIdentity
             ? { connectedServiceMaterializationIdentityV1: launchControlMetadata.connectedServiceMaterializationIdentity }
             : {}),

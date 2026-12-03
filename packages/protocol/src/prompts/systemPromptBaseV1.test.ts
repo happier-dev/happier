@@ -6,6 +6,13 @@ import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult 
 import { buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('native prompt echo display text', () => {
+  it('lets custom title generation own account-configured title events', () => {
+    const settings = { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing', sessionTitleInstructions: 'Use plain language.' } };
+    expect(buildHappierSessionTitleGuidanceV1({ settings })).toBe('');
+    expect(buildHappierSessionTitleGuidanceV1({ settings, createdAsBot: true })).toContain('change_title');
+    expect(buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleInstructions: ' ' } } }))
+      .toContain('change_title');
+  });
   it('includes question guidance only when Happier tools are enabled and removes it from prompt echoes', () => {
     const enabled = buildHappierBaseSystemPromptV1();
     expect(enabled).toContain('session_needs_you_raise');

@@ -68,8 +68,6 @@ import {
 } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { commitConnectedServiceQuotaLifecycleSessionEvents } from '../connectedServices/quotas/commitConnectedServiceQuotaLifecycleSessionEvents';
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
-import { createConnectedServiceQuotaFetchers } from '../connectedServices/quotas/createConnectedServiceQuotaFetchers';
-import type { ConnectedServiceQuotaFetcherDescriptor } from '../connectedServices/quotas/types';
 import { resolveConnectedServiceQuotasDaemonOptions } from '../connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions';
 import { resolveConnectedServicesQuotasDaemonEnabled } from '../connectedServices/quotas/resolveConnectedServicesQuotasDaemonEnabled';
 import { startConnectedServiceQuotasLoop } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
@@ -158,6 +156,7 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
   quotaStartupSignal?: AbortSignal;
   api: ApiClient;
   credentials: StoredCredentials;
+  nativeAccountSettingsReady?: Promise<boolean>;
   daemonSessionMutationCustody?: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'>;
   logger: LoggerLike;
   processEnv: NodeJS.ProcessEnv;
@@ -245,7 +244,6 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
     'recordSnapshot' | 'removeSource' | 'resolveRecordId' | 'resolveBySource' | 'retainSourcesForProfile'>
     & Partial<Pick<ProviderAccountUsageStore, 'publishAdvancedSnapshot'>>;
   connectedServiceRuntimeRegistry?: ConnectedServiceRuntimeRegistry;
-  connectedServiceQuotaFetcherDescriptors?: readonly ConnectedServiceQuotaFetcherDescriptor[];
 }>;
 
 export type StartDaemonRuntimeBootstrapResult = Readonly<{
@@ -463,7 +461,7 @@ export async function startDaemonConnectedServiceRuntime(
     'publishConnectedServiceObservation' | 'activeServerDir' | 'api' | 'credentials' | 'secretSources' | 'machineId' | 'machineIdProvider' | 'runtimeId'
     | 'happyHomeDir' | 'logger' | 'processEnv' | 'trackedSessionsByKey' | 'isDaemonQuiescing' | 'quotaStartupSignal'
     | 'connectedServiceAuthGroupPreTurnSwitchCoordinator' | 'connectedServicePredictiveSwitchGuard'
-    | 'connectedServiceQuotaFetcherDescriptors' | 'connectedServiceRuntimeQuotaSnapshots'
+    | 'connectedServiceRuntimeQuotaSnapshots'
     | 'connectedServiceRuntimeRegistry' | 'consumeCommittedAuthGroupGeneration'
     | 'daemonSessionMutationCustody' | 'providerAccountUsageStore'
     | 'listQualifiedConnectedAccountGroupQuotaTargets' | 'listScheduledQualifiedConnectedAccounts' | 'subscribeConnectedAccountInvalidations'
@@ -472,6 +470,7 @@ export async function startDaemonConnectedServiceRuntime(
     | 'resolveQualifiedConnectedAccountPeerOperationTransport' | 'resolveConnectedAccountUsageIdentity'
     | 'resolveConnectedAccountStatusConsent' | 'activatePurposeBindings'> & Readonly<{
     accountSettingsSnapshot?: () => import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot | null;
+    nativeAccountSettingsReady?: Promise<boolean>;
     requesterQuotaStartupSessionId?: string | null;
     savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     subscribeAccountSettingsSnapshot?: (listener: () => void, keys: ActiveAccountSettingsKeys) => () => void;
@@ -757,10 +756,6 @@ export async function startDaemonConnectedServiceRuntime(
       { min: 0, max: 30 * 60_000 },
     );
 
-    const quotaFetchers = createConnectedServiceQuotaFetchers(
-      params.processEnv,
-      params.connectedServiceQuotaFetcherDescriptors ?? [],
-    );
 
     const signal = params.quotaStartupSignal;
     const startQuotaLoop = (coordinator: ConnectedServiceQuotasCoordinator, readiness?: Promise<boolean>) => startConnectedServiceQuotasLoop({
@@ -796,7 +791,7 @@ export async function startDaemonConnectedServiceRuntime(
       awaitReadiness: async () => {
         const settingsReady = params.accountSettingsSnapshot
           ? readAccountSettingsSnapshot() !== null
-          : await raceWithAbort(warmActiveAccountSettingsSnapshotBestEffort({
+          : await raceWithAbort(params.nativeAccountSettingsReady ?? warmActiveAccountSettingsSnapshotBestEffort({
               credentials: params.credentials,
               logger: params.logger,
               signal,
@@ -856,7 +851,9 @@ export async function startDaemonConnectedServiceRuntime(
       readAccountSettings: () => readAccountSettingsSnapshot()?.settings ?? null,
       api: params.api,
       credentials: params.credentials,
-      quotaFetchers,
+      // No Agent contributes a legacy quota fetcher; account quota reads go through the
+      // connected-account runtime `quota()` owner.
+      quotaFetchers: [],
       fetchTimeoutMs,
       discoveryEnabled,
       discoveryIntervalMs,

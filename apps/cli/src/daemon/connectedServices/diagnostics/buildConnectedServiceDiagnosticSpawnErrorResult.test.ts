@@ -13,6 +13,7 @@ import {
   readConnectedServiceSpawnFailureLogFields,
 } from './buildConnectedServiceDiagnosticSpawnErrorResult';
 import { ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
+import { ConnectedServiceSpawnModelUnavailableError } from '../resolveConnectedServiceAuthForSpawn';
 
 describe('buildConnectedServiceCredentialRefreshSpawnErrorResult', () => {
   it('SB1 retains canonical cause fields instead of rebuilding a four-field subset', () => {
@@ -65,6 +66,14 @@ describe('buildConnectedServiceCredentialRefreshSpawnErrorResult', () => {
     expect(buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'pi', error: new PluginError({
       code: 'unclassified_plugin_error', message: 'private provider text', retryable: false,
     }) })).toBeNull();
+  });
+
+  it('retains the connected group’s model refusal without exposing the private model identifier', () => {
+    const modelId = 'private-model-route';
+    const error = new ConnectedServiceSpawnModelUnavailableError(modelId);
+    const result = buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'codex', error });
+    expect(result?.errorDetail).toMatchObject({ kind: 'launch_error', code: error.code });
+    expect(JSON.stringify(result)).not.toContain(modelId);
   });
 
   it('normalizes historical materialization failures to generic reconnect diagnostics on spawn failure', () => {

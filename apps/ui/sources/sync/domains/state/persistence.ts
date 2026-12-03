@@ -237,6 +237,7 @@ export interface NewSessionDraft {
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
     approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
+    multiProviderPoolId?: SessionAuthoringValueV1['multiProviderPoolId'];
     selectedSecretId: string | null;
     /**
      * Per-profile per-env-var secret selection (saved secret id or '' for "use machine env").
@@ -696,11 +697,12 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             (parsed as any).windowsRemoteSessionLaunchModeOverride,
         );
         const entryIntent = parseDraftEntryIntent((parsed as any).entryIntent);
-        const sessionPlacement = SessionAuthoringValueV1Schema.shape.sessionPlacement.safeParse(parsed.sessionPlacement);
         const checkoutDraft = readPersistedNewSessionCheckoutDraft(parsed);
         const selectedProfileId = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId : null;
-        const projectContext = SessionAuthoringValueV1Schema.shape.projectContext.safeParse(parsed.projectContext);
         const approvalProfile = SessionAuthoringValueV1Schema.shape.approvalProfileId.safeParse(parsed.approvalProfileId);
+        const multiProviderPoolId = SessionAuthoringValueV1Schema.shape.multiProviderPoolId.safeParse(parsed.multiProviderPoolId);
+        const projectContext = SessionAuthoringValueV1Schema.shape.projectContext.safeParse(parsed.projectContext);
+        const sessionPlacement = SessionAuthoringValueV1Schema.shape.sessionPlacement.safeParse(parsed.sessionPlacement);
         const selectedSecretId = typeof parsed.selectedSecretId === 'string' ? parsed.selectedSecretId : null;
         const selectedSecretIdByProfileIdByEnvVarName = parseDraftNestedRecord(
             parsed.selectedSecretIdByProfileIdByEnvVarName,
@@ -873,6 +875,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(checkoutDraft.checkoutCreationDraft ? { checkoutCreationDraft: checkoutDraft.checkoutCreationDraft } : {}),
             selectedProfileId,
             ...(approvalProfile.success && approvalProfile.data !== undefined ? { approvalProfileId: approvalProfile.data } : {}),
+            ...(multiProviderPoolId.success && multiProviderPoolId.data !== undefined ? { multiProviderPoolId: multiProviderPoolId.data } : {}),
             ...(projectContext.success && projectContext.data !== undefined ? { projectContext: projectContext.data } : {}),
             selectedSecretId,
             selectedSecretIdByProfileIdByEnvVarName,

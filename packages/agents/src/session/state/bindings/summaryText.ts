@@ -57,12 +57,15 @@ export const summaryTextBinding: SessionStateBinding<'display.title'> = {
 
     if (!resolved.accepted) return metadata;
 
+    const summary = readSummary(metadata);
+    const { source: _previousSource, ...summaryFields } = summary ?? {};
     return {
       ...metadata,
       summary: {
-        ...(readSummary(metadata) ?? {}),
+        ...summaryFields,
         text: resolved.value,
         updatedAt: resolved.updatedAt,
+        ...(structuredValue?.source ? { source: structuredValue.source } : {}),
       },
     };
   },

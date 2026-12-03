@@ -44,6 +44,13 @@ async function deleteRecordedAudio(uri: string): Promise<void> {
 }
 
 export const voiceDictationController = createVoiceDictationController({
+    cleanupFinalizedText: (input) => {
+        if (!input.invocation) return null;
+        const { voiceCleanupRunnerV1 } = storage.getState().settings;
+        if (voiceCleanupRunnerV1 == null) return null;
+        return import('./runVoiceDictationCleanup').then(({ runVoiceDictationCleanup }) =>
+            runVoiceDictationCleanup(input));
+    },
     captureOwner: dictationCaptureOwner,
     getSettings: () => storage.getState().settings,
     nativeAudioSessionCoordinator: getSharedVoiceAudioSessionCoordinator(),

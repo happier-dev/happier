@@ -2,7 +2,7 @@ import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@h
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type { ConnectedAccountStatusConsent, PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type {
   ConnectedAccountDescriptorProjectionConflict,
@@ -438,6 +438,22 @@ export function readConnectedServiceDeclaredCapabilities(
     buildQualifiedPluginContributionKey(service)
   ]?.descriptor;
   return descriptor ? descriptor.capabilities ?? [] : undefined;
+}
+
+/**
+ * The service's declared account-status consent (its notice and where to learn more), read the
+ * same way as its capabilities: the projected descriptor, else the bundled declaration.
+ */
+export function readConnectedAccountStatusConsent(
+  service: PluginContributionIdentityV1,
+  snapshot: Pick<ConnectedServiceRegistrySnapshot, 'entries'> = getConnectedServiceRegistrySnapshot(),
+): ConnectedAccountStatusConsent | null {
+  const entry = snapshot.entries.find(candidate => candidate.service && sameService(candidate.service, service));
+  if (entry?.projectionStatus === 'conflict' || (entry?.projectedDescriptorCandidates?.length ?? 0) > 1) return null;
+  const descriptor = entry?.projectedDescriptor ?? BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[
+    buildQualifiedPluginContributionKey(service)
+  ]?.descriptor;
+  return descriptor?.accountStatusConsent ?? null;
 }
 
 /**

@@ -1,0 +1,326 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import axios from 'axios';
+
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+  QualifiedConnectedAccountProfileV4Schema,
+  QualifiedConnectedAccountConfigurationSnapshotV4Schema,
+  QualifiedConnectedAccountCredentialSnapshotV4Schema,
+} from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { getProviderAccountUsageRefreshErrorAt } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { openSealedProviderAccountUsageSnapshot, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
+import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
+import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import { activate, manifest } from '../../../../../../packages/plugin-sdk/examples/http-quota-source/index';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota, ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoordinator';
+import { invokeQuota } from './invokeQuota';
+
+const account = { service: { pluginId: manifest.id, localId: 'http-quota' }, accountId: 'exact-account' };
+const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+const configurationRevision = 'configuration-1';
+const observedAtMs = 1_767_225_600_000;
+const endpointPath = '/quota?key=private-query';
+const token = 'private-bearer';
+const sample = { v: 1, observedAtMs, windows: [{
+  id: 'five-hour', label: 'Five hours', used: 40, limit: 100, remaining: 60, unit: 'requests',
+  resetsAtMs: observedAtMs + 3_600_000, windowDurationMs: 18_000_000,
+}] };
+
+async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void) {
+  const server = createServer(handler);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP listening address');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = token, useSavedSecret = false }: {
+  storageMode?: 'plain' | 'e2ee'; bearerToken?: string | null; useSavedSecret?: boolean;
+} = {}) {
+  const plugin = await createPluginTestkit({ manifest, module: { activate } });
+  onTestFinished(() => plugin.dispose());
+  const runtime = plugin.registration('connectedAccountDescriptors', account.service.localId);
+  if (!runtime) throw new Error('Expected a registered Connected Account runtime');
+  const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(manifest.contributes.connectedAccountDescriptors?.[0]);
+  const lease = {
+    ref: account.service, descriptor, runtime, isCurrent: () => true,
+    occurrenceId: createPluginRuntimeOccurrenceId(manifest.id),
+    sourceCustody: { kind: 'development' as const, registeredRootId: 'http-quota-test' },
+  };
+  const http = createPluginHttpService({ adapter: createGlobalFetchRuntime() });
+  const invoker = createConnectedAccountHostRuntimeInvoker({
+    resolveRuntime: async () => lease,
+    resolvePlugin: () => ({ version: manifest.version, hostAccessRequests: [] }),
+    resolveHostPolicy: () => ({ hostAccess: [], serviceBinding: createPluginInvocationServiceBinding(lease.occurrenceId, 'quota-test') }),
+    // The test uses the real HTTP service and transport. Other platform services are unused.
+    createServices: () => ({ http }) as PluginInvocationContext['services'],
+    registerRawForRedaction() {},
+  });
+  const registry = { resolveConnectedAccountRuntime: async () => lease, connectedAccountRuntimeInvoker: invoker };
+  const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) };
+  const seal = (kind: 'credential' | 'configuration', payload: unknown) =>
+    sealQualifiedConnectedAccountContentEnvelope({
+      kind, payload, randomBytes: (length) => new Uint8Array(length).fill(42),
+      ...(storageMode === 'e2ee' ? { accountMode: 'e2ee' as const, material: encryption } : { accountMode: 'plain' as const }),
+    });
+  const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+    ref: account, authenticationModeId: 'endpoint', revisionSemantics: 'revisioned', credentialRevision, configurationRevision,
+    metadata: { scopes: [], kind: 'token' }, content: seal('credential', { v: 1, values: { configured: 'true' } }),
+  });
+  const savedSecretRef = formatSharedSavedSecretRefV1('quota-account-secret');
+  let savedSecretAvailable = true;
+  const configurationContent = seal('configuration', {
+    values: { endpoint }, secretRefs: useSavedSecret ? { bearerToken: savedSecretRef } : {},
+    ...(bearerToken === null || useSavedSecret ? {} : { secretValues: { bearerToken } }),
+  });
+  const configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+    target: { kind: 'account', ref: account }, authenticationModeId: 'endpoint',
+    revisionSemantics: 'revisioned', credentialRevision, configurationRevision, configurationContent,
+  });
+  const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    reloadController: { acquireRuntimeRegistry: async () => ({ registry, release: async () => {} }), isRuntimeRegistryCurrent: () => true },
+    credentials: { token: 'home-bearer', encryption: storageMode === 'e2ee' ? encryption : null },
+    getAccountEncryptionMode: async () => storageMode,
+    readCredential: async ({ ref }) => ref.accountId === account.accountId ? credential : null,
+    readConfiguration: async ({ target }) => target.ref.accountId === account.accountId ? configuration : null,
+    configuration: { read: async () => null, secrets: {
+      admit: async references => {
+        if (!useSavedSecret || !references.includes(savedSecretRef)) return;
+        if (!savedSecretAvailable) throw new SavedSecretOperationAdmissionError({ reason: 'reference_forbidden', reference: savedSecretRef });
+        return { read: async reference => reference === savedSecretRef ? bearerToken : null };
+      },
+      has: async reference => useSavedSecret && reference === savedSecretRef,
+      read: async () => null,
+    } },
+  });
+  const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, authenticationModeId: 'endpoint',
+    revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision, scopes: [], status: 'connected', kind: 'token' });
+  const recover = vi.fn(async () => false);
+  return {
+    profile, recover, configurationContent, owner, encryption,
+    setSavedSecretAvailable: (available: boolean) => { savedSecretAvailable = available; },
+    invoke: (requested = profile) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
+      now: () => observedAtMs, beforeInvoke: () => 'basis-unchanged', assertProviderCallAllowed() {},
+      recoverUnauthorized: recover, onTimeout() {},
+    }),
+  };
+}
+
+describe('configured HTTP quota through the qualified operation', () => {
+  it.each(['plain', 'e2ee'] as const)('uses the exact qualified source and publishes normalized windows (%s)', async mode => {
+    const calls: unknown[] = [];
+    const origin = await listen((request, response) => {
+      calls.push({ method: request.method, path: request.url, authorization: request.headers.authorization });
+      response.end(JSON.stringify(sample));
+    });
+    const { profile, invoke, configurationContent } = await fixture(`${origin}${endpointPath}`, { storageMode: mode });
+    if (mode === 'e2ee') {
+      expect(configurationContent.t).toBe('encrypted');
+      expect(JSON.stringify(configurationContent)).not.toContain(token);
+    }
+    await expect(invoke({ ...profile, ref: { ...profile.ref, accountId: 'different-account' } })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    const { result } = await invoke();
+    expect(calls).toEqual([{ method: 'GET', path: endpointPath, authorization: `Bearer ${token}` }]);
+    expect(result).not.toBeNull();
+    const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({ profile, quota: result!, staleAfterMs: 60_000 });
+    expect(snapshot).toMatchObject({ observedAtMs, source: 'providerHttp', state: 'loaded_data', meters: [{
+      meterId: 'five-hour', label: 'Five hours', unit: 'requests', used: 40, limit: 100,
+      remaining: 60, utilizationPct: 40, resetAtMs: sample.windows[0]!.resetsAtMs, windowDurationMs: 18_000_000,
+    }] });
+  });
+
+  it('can read a source that does not require credentials', async () => {
+    const requestAuthorization = vi.fn();
+    const origin = await listen((request, response) => {
+      requestAuthorization(request.headers.authorization);
+      response.end(JSON.stringify({ ...sample, windows: [] }));
+    });
+    const { invoke } = await fixture(`${origin}${endpointPath}`, { bearerToken: null });
+    await expect(invoke()).resolves.toMatchObject({ result: { observedAtMs, limits: [] } });
+    expect(requestAuthorization).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it('resolves the selected Saved Secret from the exact account configuration', async () => {
+    const requestAuthorization = vi.fn();
+    const origin = await listen((request, response) => {
+      requestAuthorization(request.headers.authorization);
+      response.end(JSON.stringify(sample));
+    });
+    const { profile, invoke, configurationContent } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
+    expect(configurationContent.t).toBe('encrypted');
+    expect(JSON.stringify(configurationContent)).not.toMatch(/quota-account-secret|private-bearer/);
+    await expect(invoke({ ...profile, ref: { ...profile.ref, accountId: 'sibling' } })).rejects.toThrow();
+    await expect(invoke()).resolves.toMatchObject({ result: { observedAtMs } });
+    expect(requestAuthorization).toHaveBeenCalledExactlyOnceWith(`Bearer ${token}`);
+  });
+
+  it.each([
+    ['withdrawn consent', 'quota_refresh_consent_required'],
+    ['revoked Saved Secret', 'connected_account_configuration_secret_unavailable'],
+  ] as const)('settles an addressed E2EE refresh with %s and recovers on the next request', async (refusal, code) => {
+    let now = observedAtMs;
+    let consented = true;
+    const calls: (string | undefined)[] = [];
+    const origin = await listen((request, response) => {
+      calls.push(request.headers.authorization);
+      response.end(JSON.stringify({ ...sample, observedAtMs: now }));
+    });
+    const { profile, invoke, owner, encryption, setSavedSecretAvailable } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
+    const { result } = await invoke();
+    if (!result) throw new Error('Expected retained provider usage');
+    const initial = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({ profile, quota: result, staleAfterMs: 120_000 });
+    let snapshot = initial;
+    let status: 'ok' | 'unavailable' | 'estimated' | 'error' = 'ok';
+    let refreshRequestedAt: number | undefined;
+    const writes: unknown[] = [];
+    const storedRecord = () => ({
+      content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({ material: encryption, snapshot,
+        randomBytes: length => new Uint8Array(length).fill(42) }).ciphertext },
+      metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status,
+        ...(refreshRequestedAt === undefined ? {} : { refreshRequestedAt }) },
+    });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async requestUrl => {
+      const url = new URL(String(requestUrl));
+      if (url.pathname === '/v4/connect/qualified/provider-account-usage/day-summaries') {
+        return { status: 200, data: { summaries: [], missingDays: [] } };
+      }
+      if (url.pathname === '/v4/connect/qualified/provider-account-usage/record'
+        && url.searchParams.get('recordId') === initial.recordId) {
+        return { status: 200, data: { ...storedRecord(), sources: [{ bindingKind: 'account', ref: account }] } };
+      }
+      throw new Error('Unexpected Usage Home route');
+    });
+    onTestFinished(() => get.mockRestore());
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      credentials: { token: 'home-bearer', encryption }, quotaFetchers: [], discoveryEnabled: false,
+      now: () => now, randomBytes: length => new Uint8Array(length).fill(42),
+      readAccountSettings: () => ({ connectedServicesAccountUsageReadsByServiceIdV1: {
+        [buildQualifiedConnectedAccountLocalSubjectId(account)]: consented,
+      } }),
+      api: { getAccountEncryptionMode: async () => 'e2ee',
+        getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+      qualifiedConnectedAccountRuntime: {
+        resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
+        listScheduledAccounts: async () => [profile],
+        resolveAccountStatusConsent: async () => ({ service: account.service, accountScoped: true, agents: [],
+          consent: { notice: 'Reads usage from the configured endpoint.', learnMoreUrl: 'https://quota.example/usage' } }),
+        readQuota: async ({ ref }) => ({
+          ref,
+          sourceResolution: { source: { ref, bindingKind: 'account' }, recordId: snapshot.recordId,
+            providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs },
+          ...storedRecord(),
+        }),
+        writeProviderAccountUsage: async ({ write }) => {
+          const parsed = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
+          const next = parsed.sealedPayload && openSealedProviderAccountUsageSnapshot({ material: encryption, sealed: parsed.sealedPayload });
+          if (!next) throw new Error('Expected an encrypted usage publication');
+          snapshot = next;
+          status = parsed.status;
+          writes.push(parsed);
+          if (refreshRequestedAt !== undefined
+            && Math.max(next.fetchedAtMs, getProviderAccountUsageRefreshErrorAt(next) ?? 0) >= refreshRequestedAt) refreshRequestedAt = undefined;
+          return { success: true, source: { status: 'linked' } };
+        },
+      },
+    });
+    onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+    const tick = () => runWithServerHttpBaseUrl('https://quota-home.example', () => coordinator.tickOnce());
+    const requestRefresh = () => {
+      refreshRequestedAt = ++now;
+      coordinator.invalidateInventory({ quotaRefreshRecordIds: [initial.recordId] });
+    };
+    await tick();
+    if (refusal === 'withdrawn consent') consented = false;
+    else setSavedSecretAvailable(false);
+    requestRefresh();
+    await tick();
+
+    expect(calls).toEqual([`Bearer ${token}`]);
+    expect(refreshRequestedAt).toBeUndefined();
+    expect(writes).toMatchObject([{ recordId: initial.recordId, expectedCredentialRevision: credentialRevision,
+      expectedConfigurationRevision: configurationRevision, status: 'error' }]);
+    expect(snapshot).toMatchObject({ state: 'error_last_known_good', meters: initial.meters,
+      fetchedAtMs: initial.fetchedAtMs, observedAtMs: initial.observedAtMs,
+      diagnostics: [{ kind: 'provider_http', code, observedAtMs: now }] });
+    expect(JSON.stringify(snapshot.diagnostics)).not.toMatch(/quota-account-secret|private-(query|bearer)/);
+    await tick();
+    expect(writes).toHaveLength(1);
+
+    consented = true;
+    setSavedSecretAvailable(true);
+    requestRefresh();
+    await tick();
+    expect(calls).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
+    expect(refreshRequestedAt).toBeUndefined();
+    expect(snapshot).toMatchObject({ state: 'loaded_data', fetchedAtMs: now });
+    expect(snapshot.diagnostics).toBeUndefined();
+  });
+
+  it.each([
+    { status: 401, code: 'http_quota_unauthorized', category: 'auth_failure', recoveries: 1 },
+    { status: 403, code: 'http_quota_http_failure', category: 'network', recoveries: 0 },
+    { status: 429, code: 'http_quota_temporarily_unavailable', category: 'provider_backoff', recoveries: 0, retryAfterMs: 30_000 },
+    { status: 503, code: 'http_quota_temporarily_unavailable', category: 'provider_backoff', recoveries: 0, retryAfterMs: 30_000 },
+  ])('classifies HTTP $status without disclosing URL or body', async ({ status, code, category, recoveries, retryAfterMs }) => {
+    const origin = await listen((_request, response) => {
+      response.writeHead(status, { 'Retry-After': '30' }).end('private-response');
+    });
+    const { invoke, recover } = await fixture(`${origin}${endpointPath}`);
+    const failure = await invoke().catch(error => error);
+    expect(failure).toMatchObject({ status, providerCode: code, quotaFetchErrorCode: category, retryAfterMs: retryAfterMs ?? null });
+    expect(JSON.stringify(failure) + String(failure)).not.toMatch(/private-(query|bearer|response)/);
+    expect(recover).toHaveBeenCalledTimes(recoveries);
+  });
+
+  it.each(['invalid JSON', 'unknown field', 'duplicate window'] as const)('rejects %s without retaining response content', async problem => {
+    const origin = await listen((_request, response) => {
+      const body = problem === 'invalid JSON' ? 'private-response'
+        : JSON.stringify(problem === 'unknown field' ? { ...sample, privateField: 'private-response' }
+          : { ...sample, windows: [...sample.windows, ...sample.windows] });
+      response.end(body);
+    });
+    const { invoke, recover } = await fixture(`${origin}${endpointPath}`);
+    const failure = await invoke().catch(error => error);
+    expect(failure).toMatchObject({ providerCode: 'http_quota_invalid_response', quotaFetchErrorCode: 'malformed' });
+    expect(JSON.stringify(failure) + String(failure)).not.toMatch(/private-(query|bearer|response)/);
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it('refuses redirects and URL userinfo before forwarding any request', async () => {
+    const received = vi.fn();
+    const redirected = await listen((request, response) => { received(request.url); response.end(); });
+    const original = vi.fn();
+    const origin = await listen((request, response) => {
+      original(request.url);
+      response.writeHead(307, { location: `${redirected}/other?key=private-location` }).end('private-response');
+    });
+    const redirect = await fixture(`${origin}${endpointPath}`);
+    const failure = await redirect.invoke().catch(error => error);
+    expect(failure).toMatchObject({ providerCode: 'http_quota_redirect_refused' });
+    expect(JSON.stringify(failure) + String(failure)).not.toMatch(/private-(query|bearer|response|location)/);
+    const invalid = await fixture(origin.replace('://', '://user:private-userinfo@') + endpointPath);
+    const invalidFailure = await invalid.invoke().catch(error => error);
+    expect(invalidFailure).toMatchObject({ providerCode: 'http_quota_endpoint_invalid' });
+    expect(JSON.stringify(invalidFailure) + String(invalidFailure)).not.toContain('private-userinfo');
+    expect(original).toHaveBeenCalledExactlyOnceWith(endpointPath);
+    expect(received).not.toHaveBeenCalled();
+  });
+});

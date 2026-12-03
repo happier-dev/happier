@@ -34,6 +34,7 @@ import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 
 import {
@@ -70,6 +71,8 @@ export type ConnectedServiceQuotaSummary = Readonly<{
     planLabel: string | null;
     primaryMeter: ConnectedServiceQuotaSummaryMeter | null;
     meters: ReadonlyArray<ConnectedServiceQuotaSummaryMeter>;
+    /** The admitted observation already read for these windows. Kept only in memory. */
+    paceReading?: ProviderAccountUsagePaceReading;
     /** The summary can prove exhaustion from the full observed set, including unshown credits. */
     quotaExhausted?: boolean;
     /** When the server read this snapshot (epoch ms), for an honest "as of". */
@@ -408,6 +411,14 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 continue;
             }
 
+            const recordId = usageRecordIdsByKey[entry.key];
+            const observedAtMs = snapshot.evidence?.observedAtMs;
+            const paceReading: ProviderAccountUsagePaceReading | undefined = recordId && observedAtMs !== undefined
+                && snapshot.state === 'loaded_data' && !errorsByKey[entry.key] ? {
+                    recordId, observedAtMs, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
+                    confidence: snapshot.confidence === 'exact' ? 'confirmed' : 'estimated',
+                    meters: snapshot.meters, planLabel: snapshot.planLabel, subscription: snapshot.subscription,
+                } : undefined;
             next.push({
                 key: entry.key,
                 ...summaryService,
@@ -416,6 +427,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 primaryMeter: meters[0] ?? null,
                 quotaExhausted: readConnectedServiceQuotaExhaustion(snapshot.meters),
                 meters,
+                ...(paceReading ? { paceReading } : {}),
                 fetchedAt: snapshot.fetchedAt,
                 ...(snapshot.staleAfterMs !== undefined ? { staleAfterMs: snapshot.staleAfterMs } : {}),
                 recoveryCredits: snapshot.recoveryCredits ?? null,
@@ -449,6 +461,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey,
         quotaSettings.connectedServicesQuotaSummaryStrategyByKey,
         snapshotsByKey,
+        usageRecordIdsByKey,
     ]);
 
     const isRefreshing = React.useMemo(

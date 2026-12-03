@@ -176,7 +176,7 @@ describe("Agent transition cutover — Team binding (SQLite)", () => {
             deliveryMode: "brokered",
             authentication: PRESENT_USER_AUTHENTICATION,
         }));
-        return { member, resource, session, binding, cutoverBody, admitFirstUse, createResource };
+        return { custodian, member, resource, session, binding, cutoverBody, admitFirstUse, createResource };
     }
 
     function postCutover(app: FastifyInstance, sessionId: string, accountId: string, payload: object) {
@@ -191,6 +191,34 @@ describe("Agent transition cutover — Team binding (SQLite)", () => {
             payload,
         });
     }
+
+    it("refuses a revoked delivery for a Team-visible, running source Session", async () => {
+        const current = await fixture();
+        await db.session.update({ where: { id: current.session.id }, data: { active: true } });
+        await db.teamCredentialResource.update({ where: { id: current.resource.id }, data: { sessionUsePolicy: "team_visibility_required" } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "team", sessionId: current.session.id, teamId: current.binding.teamId,
+            accessLevel: "view", effectiveAt: new Date(),
+        } });
+        await withAuthenticatedTestApp(
+            (app) => registerSessionAgentTransitionRoute(app),
+            async (app) => {
+                const validate = (accountId: string) => app.inject({
+                    method: "POST",
+                    url: `/v2/sessions/${current.session.id}/agent-transition/team-bindings/validate`,
+                    headers: { "x-test-user-id": accountId },
+                    payload: { v: 1, bindings: [current.binding] },
+                });
+                await expect(validate(current.member.id)).resolves.toMatchObject({ statusCode: 200 });
+                await expect(validate(current.custodian.id)).resolves.toMatchObject({ statusCode: 404 });
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: current.binding.resourceId } });
+                const denied = await validate(current.member.id);
+                expect(denied.statusCode).toBe(409);
+                expect(denied.json()).toEqual({ code: "session_team_credential_binding_rejected", reason: "access_removed" });
+                await expect(db.session.findUnique({ where: { id: current.session.id } })).resolves.toMatchObject({ active: true });
+            },
+        );
+    });
 
     it("writes the target's Team binding with the cutover, so the first credential use is admitted", async () => {
         const current = await fixture();

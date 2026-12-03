@@ -61,6 +61,8 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
     teamCredentialDisplayNames?: ConnectedServicesParams['teamCredentialDisplayNames'];
     managedSessionDefaults?: ConnectedServicesParams['managedSessionDefaults'];
+    agentTarget?: ConnectedServicesParams['agentTarget'];
+    emitWhenAllNative?: ConnectedServicesParams['emitWhenAllNative'];
     modelSelection?: ConnectedServicesParams['modelSelection'];
     providerSources?: ConnectedServicesParams['providerSources'];
     routeSources?: ConnectedServicesParams['routeSources'];
@@ -84,6 +86,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     connectedServicesBindingsPayload: NewSessionConnectedServicesResult['connectedServicesBindingsPayload'];
     connectedServicesModelProbeCacheIdentity: NewSessionConnectedServicesResult['connectedServicesModelProbeCacheIdentity'];
     connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'];
+    hasExplicitBindings: boolean;
     requireConnectedAccountDefaultsReady: NewSessionConnectedServicesResult['requireConnectedAccountDefaultsReady'];
     presentConnectedAccountPoolFailure: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     agentNewSessionOptions: Record<string, unknown> | null;
@@ -110,13 +113,15 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     }, [params.selectedBackendTargetKey]);
 
     const { connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady,
-        connectedServicesBindingsPayload, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
+        connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
+        emitWhenAllNative: params.emitWhenAllNative,
         providerSources: params.providerSources,
         routeSources: params.routeSources,
         nativeAgentTargetKey: params.selectedBackendTargetKey,
         managedSessionDefaults: params.managedSessionDefaults,
+        agentTarget: params.agentTarget,
         providerSettings: params.providerSettings,
         providerProjection: params.providerProjection,
         modelRouteTeamSources: params.modelRouteTeamSources,
@@ -160,6 +165,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
+        hasExplicitBindings,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus,
         requireConnectedAccountDefaultsReady,

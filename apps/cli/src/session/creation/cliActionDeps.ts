@@ -1,5 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -73,8 +73,14 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, readSessionCreationAccountSettingsContext } from './cliManagedSessionDefaultsContext';
+import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader,
+  readSessionCreationAccountSettingsContext, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
+import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
+import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
 
 type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
   & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew'>>;
@@ -351,6 +357,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         import('./resolveSessionSpawnManagedDefaults'), import('@/api/accountServerActionDeps'),
         import('@/session/services/spawnConnectedServicesDefaults'), import('./resolveSessionCreationAgentTarget'),
       ]);
+      const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
@@ -367,6 +374,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
+              ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
+                ? { poolAuthoring: { ...poolAuthoring, executionTarget: input.executionTarget, creationKey: input.creationKey } } : {}),
               ...(params.externalActionMachineInstallationId
                 ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId } : {}),
               ...(params.externalActionMachineRequestPrivateKey
@@ -417,7 +426,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       managedTargetPlacement: authoredManagedTargetPlacement,
       isolationOverride,
       authoringOrigin,
-      agentTarget,
+      agentTarget: originalAgentTarget,
+      multiProviderPoolId,
       modelSelection: requestedModelSelection,
       profileId,
       secretReferenceOverlay,
@@ -479,7 +489,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if ((prepareSpawn || context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start') && !creationAuthorization) {
         return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false,
           ...(prepareAuthorization?.ok === false ? { details: { reason: prepareAuthorization.reason } } : {}),
-          failureCause: projectActionFailureCauseV1({ name: 'Error', code: 'permission_denied' }, 'session.creation.authorization') };
+          failureCause: readActionFailureCauseV1({ phase: 'session.creation.authorization', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: null }) };
       }
       const birthContext = params.sessionSpawnBirthContext;
       const sessionPlacement = birthContext?.sessionPlacement ?? input.sessionPlacement;
@@ -581,9 +591,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           const [{ MachineAdmissionTransportUnavailableError }, { SPAWN_SESSION_ERROR_CODES }] = await Promise.all([import("@/daemon/machineAdmissionTransport"), import("@/session/shared/spawnSessionContract")]);
           const cause = new MachineAdmissionTransportUnavailableError();
           // Refuse unadmittable protected input before a Session exists.
-          throw Object.assign(new Error(cause.message, { cause }), {
-            code: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-          });
+          throw Object.assign(createActionExecuteFailureError({
+            ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, error: cause.message,
+          }), { cause });
         }
       }
 
@@ -744,24 +754,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         };
       }
 
-      let resolvedAgentTarget: Awaited<ReturnType<typeof readSessionCreationAgentTarget>>;
-      try {
-        resolvedAgentTarget = await readSessionCreationAgentTarget({ agentTarget, executionTarget, context: context ?? {},
-          localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
-          readMachineAgentProjection,
-        });
-      } catch (error) {
-        const { projectAccountPluginCensusLaunchError } = await import('@/plugins/projection/registry/builtIn/enablement');
-        const launchError = projectAccountPluginCensusLaunchError(error);
-        if (!launchError) throw error;
-        const { projectSessionSpawnFailure } = await import('./projectSessionSpawnFailure');
-        return projectSessionSpawnFailure({ errorCode: 'spawn_failed', errorMessage: launchError.message, errorDetail: launchError });
-      }
-      if (!resolvedAgentTarget) {
-        return { type: 'error', code: 'target_unavailable', retryable: false,
-          failureCause: projectActionFailureCauseV1({ name: 'Error', code: 'agent_contribution_unavailable' }, 'session.agent_target') };
-      }
-      const { backendTarget } = resolvedAgentTarget;
       // The receiving daemon resolves unset facets once. UI preview values
       // already sent by New Session are explicit choices; file policy locks
       // still win at this canonical effect owner.
@@ -790,12 +782,56 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           : params.isCredentialCurrent ? params.isCredentialCurrent()
           : (await readStoredCredentials())?.token === defaultsCredentials.token,
       }) : null;
-      const purposeCatalog = defaultsContext && operation && agentSupportsSpawnConnectedServicesDefaults(resolvedAgentTarget.agentId)
-        ? defaultsContext.connectedPurposeCatalog?.status === 'ready' ? defaultsContext.connectedPurposeCatalog
-          : await requireSessionSpawnConnectedServicesPurposeCatalog({ credentials: defaultsCredentials,
-            operationContext: operation, ...(signal ? { signal } : {}) })
-        : undefined;
-      const defaultsSettings = operation?.readSnapshot()?.settings ?? defaultsContext?.settings ?? accountSettingsParse({});
+      const poolSettings = defaultsContext?.settings ?? accountSettingsParse({});
+      const poolRefusal = (errorCode: string): SessionSpawnNewResultV1 => ({
+        type: 'error', code: 'target_unavailable', retryable: false,
+        failureCause: readActionFailureCauseV1({ phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode, httpStatus: null }),
+      });
+      const authoredModel = readSessionSpawnModelChoice(poolAuthoring ?? {
+        modelSelection: requestedModelSelection, configuration: configurationSnapshot, teamCredentialBindings,
+      }, originalAgentTarget);
+      const authIntent = poolAuthoring?.connectedServicesAuthIntent;
+      const intentBindings = authIntent?.kind === 'connected' && authIntent.serviceId && authIntent.selection
+        ? resolveConnectedServicesLaunchAuth({ intent: authIntent, inventory: null,
+          supportedServiceIds: [readBuiltInLegacyConnectedAccountServiceKeyIngress(authIntent.serviceId) ?? authIntent.serviceId] })
+        : authIntent?.kind === 'native' ? null : undefined;
+      const poolSelection = resolveSessionSpawnMultiProviderPool({
+        settings: poolSettings,
+        poolSnapshot: context?.sessionCreationDefaults?.multiProviderPool,
+        poolId: retainedDefaults ? null : multiProviderPoolId,
+        authoredAgent: context?.sessionCreationDefaults
+          ? context.sessionCreationDefaults.authoredChoices.agentTarget : originalAgentTarget,
+        authoredModelId: poolAuthoring?.modelSelectionInput?.modelId ?? authoredModel?.ref.modelId,
+        authoredOptions: configurationSnapshot?.options,
+        authoredBindings: intentBindings !== undefined ? intentBindings
+          : birthContext?.connectedServices === null ? null : poolAuthoring ? poolAuthoring.connectedServices : requestedConnectedServices,
+        authoredProviderBinding: (authoredModel ? 'source' in authoredModel.ref
+          ? authoredModel.ref.source !== 'native' : authoredModel.ref.providerConnectionId !== null : false)
+          || poolAuthoring?.modelSelectionInput?.providerConnectionId != null
+          || authIntent?.kind === 'connected' && intentBindings === undefined
+          || teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' || binding.slot.kind === 'connected_service_purpose') === true,
+      });
+      if (poolSelection.kind === 'refused') return poolRefusal(poolSelection.errorCode);
+      if (poolSelection.kind === 'pool' && !directTargetTransport) {
+        if (!input.admittedInput || !poolAuthoring || !defaultsCustody || context?.externalActionExecutionAuthorization) {
+          return poolRefusal('multi_provider_pool_launch_admission_unavailable');
+        }
+        try {
+          const { dispatchRequesterSessionSpawnNewRpc } = await import('@/session/transport/rpc/machineRpc');
+          const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: defaultsCredentials,
+            input: input.admittedInput, context, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+            serverIdentityId: params.serverIdentityId ?? context?.serverIdentityId,
+            poolAuthoring: { ...poolAuthoring, executionTarget, creationKey: input.creationKey,
+              multiProviderPoolId: poolSelection.pool.id },
+          });
+          if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
+        } catch (error) {
+          signal?.throwIfAborted();
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+            failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+        }
+        return poolRefusal('multi_provider_pool_launch_admission_unavailable');
+      }
       const homeActions = createAccountServerActionDeps({ token: defaultsCredentials.token, credentials: defaultsCredentials,
         serverId: executionTarget.serverId, serverHttpBaseUrl: machineReferenceServerUrl,
         serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
@@ -834,38 +870,137 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       const machineIsolation = readMachineIsolationV1(openedMachineMetadata);
       const signedActionBinding = context?.externalActionExecutionAuthorization?.binding;
-      const defaults = await resolveSessionSpawnManagedDefaults({ executionTarget, agentTarget, projectContext,
-        approvalProfileId, primaryTeamId, initialAccess, teamCredentialBindings,
-        permissionMode: requestedPermissionMode, modelSelection: requestedModelSelection,
-        configuration: configurationSnapshot,
-        connectedServices: birthContext?.connectedServices === null ? null : requestedConnectedServices,
-        identity, attestedContext, isolationOverride, sourceContext,
-        ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
-        agentId: resolvedAgentTarget.agentId, accountSettings: defaultsSettings,
-        openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
-        ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
-          authoredChoices: context.sessionCreationDefaults.authoredChoices } : {}),
-        ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
-        nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
-        ...(purposeCatalog ? { purposeCatalog } : {}),
-        organizationPolicy: configuration.organizationPolicy,
-        ...contextLoader,
-        resolveTeamCredentialResourceCatalog: createSpawnConnectedServicesTeamResourceCatalogResolver({
-          homeDomainAction: request => homeActions.homeDomainAction!({ ...request, context: context ?? request.context }),
-          serverId: executionTarget.serverId,
-          accountId: readAccountIdFromToken(defaultsCredentials.token) ?? '',
-          ...(signedActionBinding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-            ? { executionMachineId: signedActionBinding.machineId } : {}),
-        }),
-        ...(signal ? { signal } : {}),
-      });
-      // The receiving daemon was admitted once; organization placement can refuse it.
-      if (defaults.placement.lock && !context?.managedContinuationSessionCreationTag && (defaults.placement.value?.kind === 'machine'
-        ? !sameStrictJsonValue(defaults.placement.value.target, executionTarget)
-        : !context?.sessionCreationDefaults?.managedPresetAcquisition)) {
-        return { type: 'error', code: 'permission_denied', retryable: false };
+      const prepareLaunchRoute = async (pool: MultiProviderPoolLaunchRoute | undefined) => {
+        const agentTarget = pool?.model.agentTarget ?? originalAgentTarget;
+        let candidateConfiguration = configurationSnapshot;
+        let resolvedAgentTarget: Awaited<ReturnType<typeof readSessionCreationAgentTarget>>;
+        try {
+          resolvedAgentTarget = await readSessionCreationAgentTarget({ agentTarget, executionTarget, context: context ?? {},
+            localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
+            readMachineAgentProjection,
+          });
+        } catch (error) {
+          const { projectAccountPluginCensusLaunchError } = await import('@/plugins/projection/registry/builtIn/enablement');
+          const launchError = projectAccountPluginCensusLaunchError(error);
+          if (!launchError) throw error;
+          const { projectSessionSpawnFailure } = await import('./projectSessionSpawnFailure');
+          return { ok: false as const, result: projectSessionSpawnFailure({ errorCode: 'spawn_failed', errorMessage: launchError.message, errorDetail: launchError }) };
+        }
+        if (!resolvedAgentTarget) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false,
+            failureCause: readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }) } };
+        }
+        if (pool && !resolvedAgentTarget.connectedAccountServiceIds.includes(pool.serviceId)) {
+          return { ok: false as const, result: poolRefusal('multi_provider_pool_selection_incompatible') };
+        }
+        const poolBindings = pool ? resolveConnectedServicesLaunchAuth({
+          intent: { kind: 'connected', serviceId: pool.serviceId, selection: 'group', id: pool.groupId },
+          supportedServiceIds: [pool.serviceId], inventory: null,
+        }) : null;
+        const poolModelSelection = pool ? {
+          v: 1 as const,
+          ref: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: pool.model.modelId },
+          updatedAt: requestedModelSelection?.updatedAt ?? candidateConfiguration?.model.updatedAtMs ?? 0,
+        } : undefined;
+        if (poolModelSelection && pool?.model.effort) {
+          const { optionId, valueId } = pool.model.effort;
+          const updatedAtMs = poolModelSelection.updatedAt;
+          candidateConfiguration = {
+            ...candidateConfiguration,
+            mode: candidateConfiguration?.mode ?? { value: null, updatedAtMs },
+            model: { value: poolModelSelection.ref.modelId, updatedAtMs, selectionSource: 'explicit' },
+            permissionIntent: candidateConfiguration?.permissionIntent ?? { value: null, updatedAtMs },
+            options: { ...candidateConfiguration?.options, [optionId]: { value: valueId, updatedAtMs } },
+          };
+        }
+        const purposeCatalog = defaultsContext && operation && agentSupportsSpawnConnectedServicesDefaults(resolvedAgentTarget.agentId)
+          ? defaultsContext.connectedPurposeCatalog?.status === 'ready' ? defaultsContext.connectedPurposeCatalog
+            : await requireSessionSpawnConnectedServicesPurposeCatalog({ credentials: defaultsCredentials,
+              operationContext: operation, ...(signal ? { signal } : {}) })
+          : undefined;
+        const defaultsSettings = pool ? poolSettings : operation?.readSnapshot()?.settings ?? poolSettings;
+        const defaults = await resolveSessionSpawnManagedDefaults({ executionTarget, agentTarget, projectContext,
+          approvalProfileId, primaryTeamId, initialAccess, teamCredentialBindings,
+          permissionMode: requestedPermissionMode, modelSelection: poolModelSelection ?? requestedModelSelection,
+          configuration: candidateConfiguration,
+          connectedServices: poolBindings ?? (birthContext?.connectedServices === null ? null : requestedConnectedServices),
+          identity, attestedContext, isolationOverride, sourceContext,
+          ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
+          agentId: resolvedAgentTarget.agentId, accountSettings: defaultsSettings,
+          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
+          ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
+            authoredChoices: context.sessionCreationDefaults.authoredChoices,
+            unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
+          ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
+          nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
+          ...(purposeCatalog ? { purposeCatalog } : {}),
+          organizationPolicy: configuration.organizationPolicy,
+          ...contextLoader,
+          resolveTeamCredentialResourceCatalog: createSpawnConnectedServicesTeamResourceCatalogResolver({
+            homeDomainAction: request => homeActions.homeDomainAction!({ ...request, context: context ?? request.context }),
+            serverId: executionTarget.serverId,
+            accountId: readAccountIdFromToken(defaultsCredentials.token) ?? '',
+            ...(signedActionBinding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+              ? { executionMachineId: signedActionBinding.machineId } : {}),
+          }),
+          ...(signal ? { signal } : {}),
+        });
+        // The receiving daemon was admitted once; organization placement can refuse it.
+        if (defaults.placement.lock && !context?.managedContinuationSessionCreationTag && (defaults.placement.value?.kind === 'machine'
+          ? !sameStrictJsonValue(defaults.placement.value.target, executionTarget)
+          : !context?.sessionCreationDefaults?.managedPresetAcquisition)) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
+        }
+        const { modelSelection, connectedServices } = defaults;
+        if (pool && poolModelSelection) {
+          const binding = connectedServices?.bindingsByServiceId[pool.serviceId];
+          if (!sameStrictJsonValue(modelSelection?.ref ?? null, poolModelSelection.ref)
+            || binding?.source !== 'connected' || binding.selection !== 'group' || binding.groupId !== pool.groupId) {
+            return { ok: false as const, result: poolRefusal('multi_provider_pool_selection_incompatible') };
+          }
+        }
+        let poolLaunchAccountAdmission: MultiProviderPoolLaunchAccountAdmission | undefined;
+        const admitPoolRoute = directTargetTransport?.admitMultiProviderPoolLaunchRoute;
+        if (pool) {
+          const requesterAccountId = readAccountIdFromToken(defaultsCredentials.token);
+          if (!requesterAccountId || !connectedServices || !admitPoolRoute) {
+            return { ok: false as const, result: poolRefusal('multi_provider_pool_launch_admission_unavailable') };
+          }
+          try {
+            const admitted = await admitPoolRoute({ requesterAccountId, agentId: resolvedAgentTarget.agentId,
+              modelId: pool.model.modelId, bindings: connectedServices, teamCredentialBindings: defaults.teamCredentialBindings,
+              creationTag: sessionCreationTag, ...(signal ? { signal } : {}) }, params.requesterSessionBootstrap);
+            if (admitted.kind === 'exhausted') return { ok: false as const, exhausted: true as const };
+            poolLaunchAccountAdmission = admitted.launchAccountAdmission;
+          } catch (error) {
+            signal?.throwIfAborted();
+            const { buildConnectedServiceCredentialSpawnErrorResult } =
+              await import('@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult');
+            const detail = buildConnectedServiceCredentialSpawnErrorResult({ agentId: resolvedAgentTarget.agentId, error });
+            if (!detail) return { ok: false as const, result: poolRefusal('multi_provider_pool_launch_admission_unavailable') };
+            const { projectSessionSpawnFailure } = await import('./projectSessionSpawnFailure');
+            return { ok: false as const, result: projectSessionSpawnFailure(detail) };
+          }
+        }
+        return { ok: true as const, pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings,
+          configuration: candidateConfiguration, poolLaunchAccountAdmission };
+      };
+
+      let launchRoute: Extract<Awaited<ReturnType<typeof prepareLaunchRoute>>, { ok: true }> | undefined;
+      for (const candidate of poolSelection.kind === 'pool' ? poolSelection.routes : [undefined]) {
+        const plannedRoute = await prepareLaunchRoute(candidate);
+        if (!plannedRoute.ok) {
+          if ('exhausted' in plannedRoute) continue;
+          return plannedRoute.result;
+        }
+        launchRoute = plannedRoute;
+        break;
       }
+      if (!launchRoute) return poolRefusal('multi_provider_pool_no_eligible_leg');
+      const { pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings, poolLaunchAccountAdmission } = launchRoute;
+      const { backendTarget } = resolvedAgentTarget;
       const { permissionMode, modelSelection, connectedServices } = defaults;
+      configurationSnapshot = launchRoute.configuration;
       const retainsConfiguration = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
@@ -1291,6 +1426,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             : {}),
           machineId: executionTarget.machineId,
           backendTarget,
+          ...(pool && poolLaunchAccountAdmission
+            ? { multiProviderPoolLaunchAdmission: { pin: {
+                ...pool.pin,
+                ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
+                ...(callerInputConstraints ? { credentialInputConstraints: callerInputConstraints } : {}),
+              }, account: poolLaunchAccountAdmission } } : {}),
           ...(input.agentArgs !== undefined ? { agentArgs: input.agentArgs } : {}),
           ...(birthContext?.runtimeDescriptorV1 ? { runtimeDescriptorV1: birthContext.runtimeDescriptorV1 } : {}),
           sessionCreationTag,

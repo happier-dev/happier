@@ -170,7 +170,7 @@ import {
     type SessionSpawnNewCommittedReceipt,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { isSessionSpawnGuestReconnectFailure, presentSessionCredentialReconnectFailure,
-    presentSessionSpawnNewAgentIsolationFailure, readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+    presentSessionSpawnNewAgentIsolationFailure, readSessionSpawnMultiProviderPoolFailure, readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import {
     captureNewSessionDraftLaunchCurrentness,
     captureNewSessionDraftWorkflowCurrentness,
@@ -468,6 +468,13 @@ export function useCreateNewSession(params: Readonly<{
     preflightModels?: PreflightModelList | null;
     preflightModelsTargetKey?: string | null;
     presentConnectedAccountPoolFailure?: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
+    poolLaunchSelection?: Readonly<{
+        hasExplicitBindings: boolean;
+        suppliesLaunchRoute: boolean;
+        defaultPoolId?: string | null;
+        clear(): void;
+        manage?(poolId?: string | null): void;
+    }>;
 
     promptStore: NewSessionPromptStore;
     /** Leaf-local title edits are captured at Send, before any asynchronous placement. */
@@ -770,10 +777,13 @@ export function useCreateNewSession(params: Readonly<{
             return admitted;
         };
         const settings = storage.getState().settings;
+        const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
+        const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
         let managedAgentUpdate: SessionAgentUpdateNoticeV1 | undefined;
         let agentInstallConsent: SessionSpawnNewInputV2['agentInstallConsent'];
         const collectAgentInstallConsent = async (machineName: string, knownAgents?: MachineAgentsSnapshot): Promise<boolean> => {
+            if (poolSuppliesAgent) return true;
             if (agentInstallConsent?.vendorRecipe) return true;
             const target = current.backendTarget ?? current.spawnBackendTarget ?? { kind: 'backend', backendId: current.agentType };
             const agent = resolveAgentCatalogProjection(resolveBackendTargetKeyV2(target), {
@@ -878,7 +888,7 @@ export function useCreateNewSession(params: Readonly<{
             return;
         }
         try {
-            if (!createsMachineOnly) current.requireConnectedAccountDefaultsReady?.();
+            if (!createsMachineOnly && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
         } catch {
             Modal.alert(t('common.error'), t('common.unavailable'));
             reportAfterCreatedSettlement({ status: 'rejected' });
@@ -1116,7 +1126,7 @@ export function useCreateNewSession(params: Readonly<{
             return;
         }
         const staticAgentId = resolveStaticAgentId(current);
-        const spawnBehaviorAgentId = resolveNewSessionBehaviorAgentId(current);
+        const spawnBehaviorAgentId = poolSuppliesAgent ? null : resolveNewSessionBehaviorAgentId(current);
         const selectedMachineId = current.selectedMachineId;
         if (current.authoringCommitPending === true) {
             reportAfterCreatedSettlement({ status: 'rejected' });
@@ -1772,17 +1782,19 @@ export function useCreateNewSession(params: Readonly<{
                 initialTriggers: current.authoringDraft?.initialTriggers,
                 prompt: normalizedSessionPrompt,
                 displayText: normalizedSessionPrompt,
-                agentTarget,
+                agentTarget: poolSuppliesLaunchRoute ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
                 profileId: profilesActive ? (current.selectedProfileId ?? '') : null,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
+                multiProviderPoolId: current.authoringDraft?.multiProviderPoolId,
                 environmentVariables: environmentVariables ?? null,
                 resumeSessionId: resumeId ?? null,
                 permissionMode: spawnPermissionMode,
                 permissionModeUpdatedAt: spawnPermissionModeUpdatedAt,
                 modelSelection: spawnModelSelection,
                 capabilitySelection: current.capabilitySelection ?? null,
-                connectedServices: connectedServices ?? null,
+                connectedServices: poolSuppliesLaunchRoute && !current.poolLaunchSelection?.hasExplicitBindings
+                    ? null : connectedServices ?? null,
                 terminal: terminal ?? null,
                 windowsRemoteSessionLaunchMode: windowsRemoteSessionLaunchMode ?? null,
                 windowsRemoteSessionConsole: null,
@@ -1912,7 +1924,7 @@ export function useCreateNewSession(params: Readonly<{
             }
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
-                if (!agentTarget) {
+                if (!agentTarget && !poolSuppliesLaunchRoute) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
                         error: new Error('The selected Agent is unavailable on this machine.'),
@@ -1924,7 +1936,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
 
-                current.requireConnectedAccountDefaultsReady?.();
+                if (!poolSuppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
@@ -2186,6 +2198,30 @@ export function useCreateNewSession(params: Readonly<{
                 const spawnFailure = actionResult.ok
                     ? actionResult.result.type === 'error' ? actionResult.result : null
                     : readSessionSpawnNewFailure(actionResult);
+                const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
+                if (spawnFailure && poolFailure) {
+                    endLaunchAttemptWithoutSession();
+                    if (manualActionCustody?.terminalResult) await completeManualSessionSpawnNewActionCustody(manualActionCustody);
+                    const selection = current.poolLaunchSelection;
+                    const canEditSubmittedDraft = () => isLaunchScopeStillActive()
+                        && mountedRef.current && submittedLaunch.isSubmittedDraftShown()
+                        && (!current.draftScope || areServerAccountScopesEqual(current.draftScope, latestParamsRef.current.draftScope))
+                        && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature;
+                    if (!launcherLeftForDestination) {
+                        launchDialogs.alert(t('multiProviderPools.missingPool'),
+                            resolveSessionSpawnNewResultFailureMessage(spawnFailure, !actionResult.ok ? actionResult.requestId : undefined), [
+                                ...(selection?.manage ? [{ text: t('multiProviderPools.manage'), onPress: () => {
+                                    if (canEditSubmittedDraft()) selection.manage?.(authoringDraft.multiProviderPoolId ?? selection.defaultPoolId);
+                                } }] : []),
+                                ...(selection ? [{ text: t('multiProviderPools.startWithoutPool'), onPress: () => {
+                                    if (canEditSubmittedDraft()) selection.clear();
+                                } }] : []),
+                                { text: t('common.cancel'), style: 'cancel' },
+                            ]);
+                    }
+                    current.setIsCreating(false);
+                    return;
+                }
                 if (spawnFailure && isSessionSpawnGuestReconnectFailure(spawnFailure)) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning', error: new Error('spawn_failed'), retryable: true,

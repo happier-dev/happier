@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderScreen as renderBaseScreen } from '@/dev/testkit';
+import { createSessionFixture, renderScreen as renderBaseScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import { AppSessionTranscriptSourceProvider } from '../source/appSessionTranscriptSource';
 import { t } from '@/text';
+import { formatProviderReasoningEffortLevelLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
@@ -162,6 +164,65 @@ describe('Agent transition divider', () => {
         );
 
         expect(screen.findByTestId('transcript-agent-transition-divider')).toBeNull();
+    });
+
+    it('shows the pool label and selected model on the committed transition only', async () => {
+        const event = {
+            ...dividerEvent({ v: 1, fromAgentId: 'claude', toAgentId: 'codex', sourceCutoffSeqInclusive: 4 }),
+            multiProviderPoolSwitchV1: {
+                v: 1, poolId: 'work', poolLabel: 'Work rotations', sourceLegIndex: 0,
+                sourceServiceId: 'test.provider/first', targetServiceId: 'test.provider/second',
+                modelId: 'target-model', effort: { optionId: 'reasoning', valueId: 'high' },
+                quotaExhaustedCount: 2, exclusionReasons: ['quota_exhausted', 'auth_invalid'],
+            },
+        };
+        const screen = await renderScreen(<>
+            <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={event} />
+            <TranscriptEventRow localId="ordinary-local-id" event={event} />
+        </>);
+        const notice = screen.findByTestId('transcript-multi-provider-pool-switch');
+        expect(notice).not.toBeNull();
+        const text = titleRun(notice).join(' ');
+        expect(text).toContain('Work rotations');
+        expect(text).toContain('target-model');
+        // Effort reads as a person names it ("High"), never the stored option value.
+        expect(text).toContain(formatProviderReasoningEffortLevelLabel('high'));
+        expect(text).toContain(t('connectedServicesPool.startUnavailableUsedUp', { count: 2 }));
+        expect(text).toContain(t('usage.board.plans.excludedSignIn'));
+        expect(screen.findAllHostsByTestId('transcript-multi-provider-pool-switch')).toHaveLength(1);
+    });
+
+    it('offers switch back to another pinned leg when both providers use the same Agent', async () => {
+        const previous = storage.getState();
+        const sessionId = 'sess-1';
+        const ownerMetadataView = {
+            path: '/repo', host: 'dev', machineId: 'owner-machine', flavor: 'codex',
+            multiProviderPoolPinV1: { v: 1, activeLegIndex: 1, pool: { id: 'work', label: 'Work rotations', models: [],
+                legs: ['first', 'second'].map(localId => ({ group: { service: { pluginId: 'test.provider', localId }, groupId: 'work' } })),
+            } },
+        };
+        storage.setState({ sessions: { ...previous.sessions, [sessionId]: createSessionFixture({
+            id: sessionId, serverId: 'server-1', accessLevel: 'admin', metadataLayoutVersion: 1,
+            ownerMetadataView,
+        }) } });
+        try {
+            const event = (sourceLegIndex: number) => ({
+                ...dividerEvent({ v: 1, fromAgentId: 'codex', toAgentId: 'codex', sourceCutoffSeqInclusive: 4 }),
+                multiProviderPoolSwitchV1: {
+                    v: 1, poolId: 'work', poolLabel: 'Work rotations', sourceLegIndex,
+                    sourceServiceId: 'test.provider/first', targetServiceId: 'test.provider/second',
+                    modelId: 'target-model', quotaExhaustedCount: 0, exclusionReasons: [],
+                },
+            });
+            const screen = await renderScreen(<>
+                <TranscriptEventRow localId="agent-transition:current" event={event(0)} sessionId={sessionId} />
+                <TranscriptEventRow localId="agent-transition:earlier" event={event(1)} sessionId={sessionId} />
+            </>);
+            expect(screen.findAllHostsByTestId('transcript-multi-provider-pool-switch')).toHaveLength(2);
+            expect(screen.findAllHostsByTestId('transcript-multi-provider-pool-switch-back')).toHaveLength(1);
+        } finally {
+            storage.setState(previous, true);
+        }
     });
 
     it('does not trust a valid divider sidecar on an ordinary localId', async () => {

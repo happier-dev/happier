@@ -15,12 +15,19 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 /** CLI-private data travels with executor context, never with the admitted Action input. */
 export const sessionCreationAccountSettingsContext = Symbol('sessionCreationAccountSettingsContext');
+export const sessionCreationPoolAuthoring = Symbol('sessionCreationPoolAuthoring');
 export type CliSessionCreationDefaults = NonNullable<ActionExecutorContext['sessionCreationDefaults']> & Readonly<{
   [sessionCreationAccountSettingsContext]?: ActiveAccountSettingsSnapshot;
+  [sessionCreationPoolAuthoring]?: SessionSpawnNewActionAuthoringInputV2;
 }>;
+
+export function readSessionCreationPoolAuthoring(defaults: ActionExecutorContext['sessionCreationDefaults']) {
+  return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationPoolAuthoring];
+}
 
 export function readSessionCreationAccountSettingsContext(defaults: ActionExecutorContext['sessionCreationDefaults']): ActiveAccountSettingsSnapshot | undefined {
   return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationAccountSettingsContext];

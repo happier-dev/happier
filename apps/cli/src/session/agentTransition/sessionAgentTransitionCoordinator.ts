@@ -2,35 +2,42 @@ import { isDeepStrictEqual } from 'node:util';
 import { runFirstTransitionLaunch, type TransitionConnectedServiceAdmission } from './failedFirstLaunch';
 import type { admitConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { isPermissionModeGrantedV1, isModelRefGrantedV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { beginSessionAgentTransitionEffects, rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
 import { buildSessionAgentTransitionDividerLocalId, matchesSessionAgentTransitionDividerAgentsV1, readSessionAgentTransitionDividerFromStoredRecordV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionRuntimeFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionAgentTransitionCurrentViewCommitted, SessionAgentTransitionRejectedCodeV1, SessionAgentTransitionRequestV1, SessionAgentTransitionResultV1, SessionAgentTransitionSelectionV1, SessionAgentTransitionSourceUntouched, AgentNativeResumeIdentityV1 } from '@happier-dev/protocol';
 import {
   parsePermissionIntentAlias,
+  normalizePermissionModeForAgent,
   projectCurrentAgentSessionView,
   resolveAgentRoutingId,
+  resolvePermissionIntentFromSessionMetadata,
   type AgentId,
+  type PermissionMode,
 } from '@happier-dev/agents';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   applyAcpConfigOptionIntentSessionMetadata,
   applyAcpSessionModeIntentSessionMetadata,
   applyModelIntentSessionMetadata,
+  applyPermissionModeIntentSessionMetadata,
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
+import type { MultiProviderPoolLegOutcomeV1, MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { sessionModelSelectionV2TeamBindingIntent, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 
-import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { buildProviderInputGenerationEpochId } from '@/agent/runtime/session/input/providerInputGenerationAdmission';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -41,6 +48,8 @@ import { DEFAULT_REPLAY_FORK_CHAIN_MAX_DEPTH } from '@/session/replay/hydrateRep
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { callSessionProviderInputAdmission } from '@/daemon/startup/providerInputAdmissionRuntime';
+import { parseConnectedServiceBindingSelections } from '@/daemon/connectedServices/parseConnectedServicesBindings';
+import { readPinnedTeamPoolRecoverySelection, type PinnedTeamPoolRecoverySelection } from '@/daemon/connectedServices/runtimeAuth/resolveConnectedServiceRuntimeAuthRecoverySelection';
 import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import {
   generateConnectedServiceMaterializationIdentityV1,
@@ -65,7 +74,7 @@ import {
   tryDecryptSessionOwnerMetadataView,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
-import { applySessionAgentTransitionCutover } from '@/session/transport/http/sessionsHttp';
+import { applySessionAgentTransitionCutover, validateSessionAgentTransitionTeamBindings } from '@/session/transport/http/sessionsHttp';
 import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import {
   resolveSessionControlStopTimeoutMs,
@@ -93,6 +102,9 @@ import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends
 import { buildAcpConfiguredBackendV1, type AcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { resolveSessionContinuationTargetAgent, resolveSessionContinuationCurrentAgentId } from './sessionContinuationInspection';
 import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { logger } from '@/ui/logger';
+import { readManualMultiProviderPoolTransitionSelection, type createMultiProviderPoolTransitionSelection } from './multiProviderPoolTransitionSelection';
+import { prepareTransitionConnectedServiceAdmission } from './sessionAgentTransitionConnectedServiceAdmission';
 
 /**
  * The invocation-local same-Session Agent transition (contract section 7).
@@ -135,6 +147,7 @@ export type SessionAgentTransitionDeps = Readonly<{
   callSessionProviderInputAdmission: typeof callSessionProviderInputAdmission;
   requestSessionStop: typeof requestSessionStop;
   applySessionAgentTransitionCutover: typeof applySessionAgentTransitionCutover;
+  validateSessionAgentTransitionTeamBindings: typeof validateSessionAgentTransitionTeamBindings;
   requestInactiveSessionResume: typeof requestInactiveSessionResume;
   sendSessionMessage: typeof sendSessionMessage;
   findTranscriptMessageByLocalId: typeof findTranscriptEncryptedMessageByLocalIdV2;
@@ -185,6 +198,21 @@ export type SessionAgentTransitionParams = Readonly<{
     'credentials' | 'sessionId' | 'resolveQualifiedPurposeBindingSnapshot' | 'signal'>;
   /** Existing Action invocation identity, used for settings-only cutover. */
   actionRequestId?: string;
+  /** Automatic recovery restarts existing work using the exact Machine launch owner. */
+  runtimeRecovery?: Readonly<{
+    resumeAfterTransition: true;
+    spawnSession?: (options: Parameters<NonNullable<Parameters<typeof requestInactiveSessionResume>[0]['spawnSession']>>[0], signal?: AbortSignal) => ReturnType<NonNullable<Parameters<typeof requestInactiveSessionResume>[0]['spawnSession']>>;
+    localOwningMachineStop?: Parameters<typeof requestSessionStop>[0]['localOwningMachineStop'];
+    sourcePool?: Readonly<{
+      pin: MultiProviderPoolPinV1;
+      /** Original owner metadata view. Parsing may normalize nested record prototypes. */
+      sourceMetadataPin: unknown;
+      pinnedTeamSelection?: PinnedTeamPoolRecoverySelection;
+      exhaustion: MultiProviderPoolLegOutcomeV1;
+      selectTarget: ReturnType<typeof createMultiProviderPoolTransitionSelection>;
+      permission: Readonly<{ mode: PermissionMode; requestedPermissionCeiling: PermissionMode }>;
+    }>;
+  }>;
   signal?: AbortSignal;
   /** Host-private authenticated input provenance and permission ceiling. */
   inputAdmission?: Parameters<typeof sendSessionMessage>[0]['inputAdmission'];
@@ -213,6 +241,7 @@ function resolveDeps(overrides: Partial<SessionAgentTransitionDeps> | undefined)
     callSessionProviderInputAdmission,
     requestSessionStop,
     applySessionAgentTransitionCutover,
+    validateSessionAgentTransitionTeamBindings,
     requestInactiveSessionResume,
     sendSessionMessage,
     findTranscriptMessageByLocalId: findTranscriptEncryptedMessageByLocalIdV2,
@@ -284,6 +313,7 @@ function buildTargetCurrentViewProjection(params: Readonly<{
     connectedServicesUpdatedAt: number;
     materializationIdentity: ConnectedServiceMaterializationIdentityV1;
   }> | null;
+  poolLeg?: Readonly<{ pin: MultiProviderPoolPinV1; permission: PermissionMode }>;
   updatedAtMs: number;
 }>): (metadata: Record<string, unknown>) => Record<string, unknown> {
   return (metadata) => {
@@ -356,6 +386,13 @@ function buildTargetCurrentViewProjection(params: Readonly<{
       };
     }
 
+    if (params.poolLeg) {
+      next = applyPermissionModeIntentSessionMetadata({ ...next, multiProviderPoolPinV1: params.poolLeg.pin }, {
+        permissionMode: params.poolLeg.permission,
+        updatedAt: params.updatedAtMs,
+      });
+    }
+
     // This projection is authoritative over the seed slot, not additive. An
     // unconsumed `replaySeedV1` left by an earlier operation is addressed to a
     // runtime that no longer exists, and leaving it in place lets the incoming
@@ -400,7 +437,7 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
      */
     teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | undefined;
   }>
-  | Readonly<{ ok: false }>
+  | Readonly<{ ok: false; cause: ConnectedServicesDefaultUnavailableError }>
 > {
   let resolved: Awaited<ReturnType<SessionAgentTransitionDeps['resolveSpawnConnectedServicesDefaults']>>;
   try {
@@ -415,7 +452,7 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
       ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}),
     });
   } catch (error) {
-    if (error instanceof ConnectedServicesDefaultUnavailableError) return { ok: false };
+    if (error instanceof ConnectedServicesDefaultUnavailableError) return { ok: false, cause: error };
     throw error;
   }
   if (!resolved) return { ok: true, connectedServices: null, teamCredentialBindings: undefined };
@@ -594,6 +631,7 @@ async function completeCommittedTransition(params: Readonly<{
   deps: SessionAgentTransitionDeps;
   credentials: StoredCredentials;
   request: SessionAgentTransitionRequestV1;
+  localId: string;
   machineAdmissionTransport: SessionAgentTransitionParams['machineAdmissionTransport'];
   inputAdmission: SessionAgentTransitionParams['inputAdmission'];
   callerInputAuthorization: SessionAgentTransitionParams['callerInputAuthorization'];
@@ -603,6 +641,9 @@ async function completeCommittedTransition(params: Readonly<{
   resolveAuthorizationHeaders?: Parameters<typeof sendSessionMessage>[0]['resolveAuthorizationHeaders'];
   admissionFence: Readonly<{ serviceId: string; groupId: string; epochId: string }> | null;
   inputAdmissionTimeoutMs: number;
+  runtimeRecovery?: SessionAgentTransitionParams['runtimeRecovery'];
+  signal?: AbortSignal;
+  activatePinnedLeg?: boolean;
   firstLaunch?: Readonly<{
     recoveryEligible: boolean;
     accountAdmission?: TransitionConnectedServiceAdmission;
@@ -634,12 +675,12 @@ async function completeCommittedTransition(params: Readonly<{
     }).catch(() => undefined);
   }
 
-  // Settings-only cutover has no input custody to acquire and no work to wake.
-  // The committed selection and divider are the complete admitted effect.
-  if (!request.input) return committed.accepted();
-  const localId = request.input.localId;
+  if (!request.input && !params.runtimeRecovery?.resumeAfterTransition && !params.activatePinnedLeg) {
+    return committed.accepted();
+  }
+  const { localId } = params;
 
-  const admitted = await admitExactInput({
+  const admitted = request.input ? await admitExactInput({
     deps,
     credentials,
     sessionId,
@@ -651,13 +692,14 @@ async function completeCommittedTransition(params: Readonly<{
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     timeoutMs: params.inputAdmissionTimeoutMs,
     committed,
-  });
-  if (admitted.result.type !== 'accepted' || admitted.terminal) return admitted.result;
+  }) : null;
+  if (admitted && (admitted.result.type !== 'accepted' || admitted.terminal)) return admitted.result;
 
   const targetSession = await deps.resolveSessionTransportContext({
     reason: 'session-control',
     credentials,
     idOrPrefix: sessionId,
+    ...(params.signal ? { signal: params.signal } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
   }).catch(() => null);
   if (!targetSession?.ok) return committed.committed('target_start_failed');
@@ -670,6 +712,7 @@ async function completeCommittedTransition(params: Readonly<{
   if (!targetMetadata) return committed.committed('target_start_failed');
 
   if (targetSession.rawSession.active !== true) {
+    const spawnSession = params.runtimeRecovery?.spawnSession;
     const launch = (transitionLaunchNonce?: string) => deps.requestInactiveSessionResume({
       ...(transitionLaunchNonce ? { transitionLaunchNonce } : {}),
       credentials,
@@ -677,6 +720,11 @@ async function completeCommittedTransition(params: Readonly<{
       localId,
       rawSession: targetSession.rawSession,
       metadata: targetMetadata,
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.activatePinnedLeg && !params.runtimeRecovery?.resumeAfterTransition ? { crossesStopHold: true } : {}),
+      ...(spawnSession ? {
+        spawnSession: (options) => spawnSession(options, params.signal),
+      } : {}),
       ...(params.externalAction ? { externalAction: params.externalAction,
         executionAuthority: params.externalAction.context.authority }
         : params.executionAuthority ? { executionAuthority: params.executionAuthority } : {}),
@@ -710,7 +758,7 @@ async function completeCommittedTransition(params: Readonly<{
   // arm, and the client reads the runtime's absence from canonical Session state
   // rather than from this result (`resolveAwaitingRuntime` in
   // `continueSessionWithArmedAgent.ts`).
-  return admitted.result;
+  return admitted?.result ?? committed.accepted();
 }
 
 /**
@@ -760,6 +808,7 @@ async function reconcileAlreadyTargetedSession(params: Readonly<{
     deps: params.deps,
     credentials: params.credentials,
     request: params.request,
+    localId: params.localId,
     machineAdmissionTransport: params.machineAdmissionTransport,
     inputAdmission: params.inputAdmission,
     callerInputAuthorization: params.callerInputAuthorization,
@@ -786,8 +835,12 @@ export async function runSessionAgentTransition(
     ? request => createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: externalAction.effectActionId,
       target: effectTarget, installationId: externalAction.installationId, privateKey: externalAction.privateKey, ...request })
     : undefined;
-  const resolveTransport = () => deps.resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: request.sessionId,
-    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}) });
+  const recoverySignal = params.runtimeRecovery ? params.signal : undefined;
+  const resolveTransport = (signal?: AbortSignal) => deps.resolveSessionTransportContext({
+    reason: 'session-control', credentials, idOrPrefix: request.sessionId,
+    ...(signal ? { signal } : {}),
+    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
+  });
   const localId = request.input?.localId ?? params.actionRequestId;
   // The Action executor owns request identity. A raw invocation without input
   // or that admitted identity cannot correlate a cutover and must stay effect-free.
@@ -805,7 +858,9 @@ export async function runSessionAgentTransition(
   // One effect ledger per invocation. The handle in scope is the proof of how
   // far the transition got, and it is the ONLY source of result arms.
   const effects = beginSessionAgentTransitionEffects({ localId });
-  const constraints = [params.callerInputConstraints, params.credentialInputConstraints]
+  const sourceRecoveryPin = params.runtimeRecovery?.sourcePool?.pin;
+  const constraints = [params.callerInputConstraints, params.credentialInputConstraints,
+    sourceRecoveryPin?.callerInputConstraints, sourceRecoveryPin?.credentialInputConstraints]
     .filter((value): value is CallerInputConstraintsV1 => value !== undefined);
 
   // Trusted input preserves the authored metadata at admission. Validate an
@@ -851,8 +906,8 @@ export async function runSessionAgentTransition(
    * 7.1 Preflight. Nothing below this block may touch the source runtime.
    * --------------------------------------------------------------------- */
 
-  const transport = await resolveTransport()
-    .catch(() => null);
+  const transport = await resolveTransport(recoverySignal).catch(() => null);
+  recoverySignal?.throwIfAborted();
   if (!transport) return effects.rejected('unsupported_operation');
   if (!transport.ok) return effects.rejected(mapTransportResolutionFailure(transport.code));
   if (transport.sessionId !== sessionId) return effects.rejected('unsupported_operation');
@@ -866,6 +921,44 @@ export async function runSessionAgentTransition(
     accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
   });
   if (!sourceMetadata) return effects.rejected('forbidden');
+
+  const targetLegIndex = request.selection.multiProviderPoolLegIndex;
+  const sourcePool = params.runtimeRecovery?.sourcePool;
+  const manual = targetLegIndex !== undefined && !sourcePool
+    ? readManualMultiProviderPoolTransitionSelection(sourceMetadata) : null;
+  const pin = sourcePool?.pin ?? manual?.pin;
+  if (targetLegIndex !== undefined && (!pin || (sourcePool && !isDeepStrictEqual(sourceMetadata.multiProviderPoolPinV1, sourcePool.sourceMetadataPin)))) {
+    return effects.rejected('stale_selection');
+  }
+  if (sourcePool) {
+    if (readSessionExplicitStopV1FromMetadata(sourceMetadata)) return effects.rejected('stale_selection');
+    const sourceGroup = sourcePool.pin.pool.legs[sourcePool.pin.activeLegIndex]?.group;
+    const sourceServiceId = sourceGroup && buildQualifiedPluginContributionKey(sourceGroup.service);
+    const matchesSource = sourceGroup && sourceServiceId && (sourcePool.pinnedTeamSelection
+      ? isDeepStrictEqual(readPinnedTeamPoolRecoverySelection(sourceMetadata, sourceServiceId), sourcePool.pinnedTeamSelection)
+      : parseConnectedServiceBindingSelections(sourceMetadata.connectedServices).some(binding =>
+        binding.kind === 'group' && binding.serviceId === sourceServiceId && binding.groupId === sourceGroup.groupId));
+    if (!matchesSource) {
+      return effects.rejected('stale_selection');
+    }
+  }
+  if (pin && pin.activeLegIndex === targetLegIndex) return effects.rejected('same_target');
+  const candidate = pin && targetLegIndex !== undefined
+    ? (sourcePool?.selectTarget ?? manual?.selectTarget)?.(targetLegIndex, deps.nowMs())
+    : null;
+  if (targetLegIndex !== undefined && !candidate) {
+    return effects.rejected('target_unavailable', { kind: 'launch_error', code: 'multi_provider_pool_mapping_missing',
+      message: 'Add a model mapping or fallback for this leg in the provider pool settings.' });
+  }
+  if (candidate) request = { ...request, selection: candidate.selection };
+  const currentSourcePermission = pin ? resolvePermissionIntentFromSessionMetadata(sourceMetadata)?.intent ?? 'default' : null;
+  const sourcePermission = sourcePool?.permission.mode ?? currentSourcePermission;
+  if (sourcePermission !== currentSourcePermission) return effects.rejected('stale_selection');
+  // Replay can use the requester's admitted settings snapshot for native return.
+  // Without that snapshot, the ordinary replay works from the Session alone.
+  const readTransitionAccountSettings = pin
+    ? () => params.operationContext?.readSnapshot()?.settings ?? null
+    : deps.readAccountSettings;
 
   // Direct/external transcript Sessions are excluded: the target cannot consume
   // their storage canonically (section 2.3). Read through the discriminated
@@ -932,7 +1025,7 @@ export async function runSessionAgentTransition(
   // back through `stale_selection` — promising an untouched source although the
   // cutover already committed. The reconcile below never needs the resolved
   // target: it matches the divider against the requested selection.
-  if (currentAgentId !== null && currentAgentId === request.selection.agentId) {
+  if (!candidate && currentAgentId !== null && currentAgentId === request.selection.agentId) {
     // Already the target. Only a request that also EXPECTED the target is a
     // genuine no-op; otherwise this repeats an operation whose cutover already
     // committed, and section 7.5 owns the answer.
@@ -963,14 +1056,34 @@ export async function runSessionAgentTransition(
     return effects.rejected('stale_selection');
   }
   if (!target) return effects.rejected('target_unavailable');
+  if (sourcePermission !== null) {
+    const targetPermission = normalizePermissionModeForAgent({ agentId: target.agentId, mode: sourcePermission });
+    const callerCeiling = sourcePool?.permission.requestedPermissionCeiling
+      ?? params.inputAdmission?.request?.permission.requestedPermissionCeiling ?? sourcePermission;
+    if (targetPermission !== sourcePermission
+      || !assertNonEscalatingPermissionMode({ requestedMode: targetPermission, callerMode: sourcePermission }).ok
+      || !assertNonEscalatingPermissionMode({ requestedMode: targetPermission, callerMode: callerCeiling }).ok
+      || constraints.some(value => !isPermissionModeGrantedV1(value, targetPermission))) {
+      return effects.rejected('forbidden', { kind: 'launch_error', code: 'permission_mode_not_granted',
+        message: 'The target permission mode is outside the admitted permission grant.' });
+    }
+  }
+  if (candidate && !params.connectedServiceAdmission) return effects.rejected('target_unavailable', {
+    kind: 'launch_error', code: 'requester_session_not_current', message: 'The Session requester must reconnect to switch provider pool accounts.',
+  });
+  params.signal?.throwIfAborted();
   const providerPreflight = await deps.resolveCurrentProviderSpawnDefinitiveRejection({
     agentTargetKey: target.backendTargetKey,
     agentId: target.agentId,
     selection: request.selection,
   });
+  params.signal?.throwIfAborted();
   if (!providerPreflight.ok) return effects.rejected('target_unavailable');
   const modelSelectionRef = providerPreflight.ref;
-  if (constraints.some(value => !isModelRefGrantedV1(value, modelSelectionRef ?? 'automatic'))) return effects.rejected('forbidden');
+  if (constraints.some(value => !isModelRefGrantedV1(value, modelSelectionRef ?? 'automatic'))) {
+    return effects.rejected('forbidden', candidate ? { kind: 'launch_error', code: 'model_not_granted',
+      message: 'The target model is outside the admitted model grant.' } : undefined);
+  }
   const sourceAgentId = currentAgentId;
   const targetConnectedServices = await resolveTargetConnectedServiceBinding({
     credentials,
@@ -980,30 +1093,34 @@ export async function runSessionAgentTransition(
     ...(params.signal ? { signal: params.signal } : {}),
     deps,
   });
-  if (!targetConnectedServices.ok) return effects.rejected('target_unavailable');
-  const targetTeamCredentialBindings = modelSelectionRef && 'source' in modelSelectionRef
+  if (!targetConnectedServices.ok) {
+    const { cause } = targetConnectedServices;
+    const detail = candidate || cause.details.source === 'team_credential' ? {
+      kind: 'launch_error' as const,
+      code: cause.code,
+      message: readSessionStartupFailurePreview(cause.code, null, cause.failureCause) ?? 'The target Connected Account is unavailable.',
+      failureCause: cause.failureCause,
+    } : undefined;
+    return effects.rejected('target_unavailable', detail);
+  }
+  let targetTeamCredentialBindings = modelSelectionRef && 'source' in modelSelectionRef
     ? mergeSessionTeamCredentialBindingIntents({
       explicit: [sessionModelSelectionV2TeamBindingIntent({ v: 2, ref: modelSelectionRef, updatedAt: 0 })],
       admitted: targetConnectedServices.teamCredentialBindings ?? null })
     : targetConnectedServices.teamCredentialBindings;
 
-  const targetBinding = targetConnectedServices.connectedServices;
+  let targetBinding = targetConnectedServices.connectedServices;
   let admittedAuth: Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>> = null;
   if (targetBinding && request.selection.connectedServices) {
-    const { admitConnectedServiceAuthForSpawn } = await import('@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn');
-    const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } =
-      await import('@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+    const { admitConnectedServiceAuthForSpawn, ConnectedServiceSpawnNoEligibleMemberError } = await import('@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn');
     try {
-      const { readCurrentCatalogHook } = await import('@/agent/catalog/runtimeEntry');
-      const purposeSnapshot = await readCurrentCatalogHook(target.agentId, catalogEntry =>
-        resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-          agentId: target.agentId,
-          bindings: targetBinding.connectedServices,
-          teamCredentialBindings: targetTeamCredentialBindings,
-          contributions: readCurrentContributionRegistry(),
-          catalogEntry,
-        }),
-      );
+      const originalBinding = targetBinding;
+      const admission = await prepareTransitionConnectedServiceAdmission({
+        agentId: target.agentId, connectedServices: originalBinding.connectedServices,
+        teamCredentialBindings: targetTeamCredentialBindings, credentials, sessionId, signal: params.signal,
+        createTeamCredentialResourceCatalogResolver: deps.createTeamCredentialResourceCatalogResolver,
+        validateTeamBindings: deps.validateSessionAgentTransitionTeamBindings, externalAction: params.externalAction,
+      });
       const ports = params.connectedServiceAdmission
         ?? { api: await (await import('@/api/api')).ApiClient.create(credentials) };
       admittedAuth = await admitConnectedServiceAuthForSpawn({
@@ -1013,19 +1130,46 @@ export async function runSessionAgentTransition(
         sessionId,
         signal: params.signal,
         modelId: modelSelectionRef?.modelId,
-        materializationKey: targetBinding.materializationIdentity.id,
-        connectedServicesBindingsRaw: targetBinding.connectedServices,
-        resolveQualifiedPurposeBindingSnapshot: () => purposeSnapshot,
+        materializationKey: originalBinding.materializationIdentity.id,
+        connectedServicesBindingsRaw: originalBinding.connectedServices,
+        resolveQualifiedPurposeBindingSnapshot: admission.resolveQualifiedPurposeBindingSnapshot,
+        ...(candidate ? { admitTeamGroupMember: async input => {
+          const admitted = await admission.admitTeamGroupMember(input);
+          targetTeamCredentialBindings = admitted.teamCredentialBindings;
+          targetBinding = { ...originalBinding, connectedServices: admitted.connectedServices };
+          return admitted;
+        } } : {}),
       });
     } catch (error) {
       params.signal?.throwIfAborted();
+      if (sourcePool && error instanceof ConnectedServiceSpawnNoEligibleMemberError) throw error;
+      if (error instanceof ConnectedServicesDefaultUnavailableError) {
+        return effects.rejected('target_unavailable', {
+          kind: 'launch_error', code: error.code, failureCause: error.failureCause,
+          message: readSessionStartupFailurePreview(error.code, null, error.failureCause) ?? 'The target Connected Account is unavailable.',
+        });
+      }
+      const teamRefusal = candidate ? parseActionExecuteFailure(error) : null;
+      if (teamRefusal) {
+        if (sourcePool) throw error;
+        return effects.rejected('target_unavailable', {
+          kind: 'launch_error', code: teamRefusal.errorCode, message: teamRefusal.error,
+        });
+      }
       const { buildConnectedServiceCredentialSpawnErrorResult } =
         await import('@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult');
       const spawnFailure = buildConnectedServiceCredentialSpawnErrorResult({ agentId: target.agentId, error });
       const failure = spawnFailure && projectSessionSpawnFailure({ ...spawnFailure, agentId: target.agentId, requestId: localId });
-      return effects.rejected('target_unavailable', failure && 'launchError' in failure ? failure.launchError : undefined);
+      if (failure && 'launchError' in failure) return effects.rejected('target_unavailable', failure.launchError);
+      const cause = candidate ? readSessionRuntimeFailureCause(error, 'client_start') : null;
+      return effects.rejected('target_unavailable', cause?.code ? {
+        kind: 'launch_error', code: cause.code, failureCause: cause,
+        message: readSessionStartupFailurePreview(cause.code, null, cause) ?? 'The target Connected Account is unavailable.',
+      } : undefined);
     }
   }
+  if (candidate && !admittedAuth) return effects.rejected('target_unavailable');
+  if (params.runtimeRecovery) params.signal?.throwIfAborted();
   const nativeBindings = admittedAuth && targetBinding ? {
     v: 2 as const,
     bindingsByServiceId: Object.fromEntries(Object.entries(targetBinding.connectedServices.bindingsByServiceId)
@@ -1043,7 +1187,7 @@ export async function runSessionAgentTransition(
     const nativeReturn = target.configuredBackend ? null : await resolveAgentNativeReturnIdentity({
       store: deps.localAgentNativeResumeRecordStore, sessionId, targetAgentId: target.agentId,
       sourceMetadata, targetBindings: nativeBindings,
-      accountSettings: deps.readAccountSettings(),
+      accountSettings: readTransitionAccountSettings(),
     });
     const lineage = await fetchForkTranscriptSegments({ credentials, startingSessionId: sessionId,
       accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
@@ -1058,8 +1202,10 @@ export async function runSessionAgentTransition(
     credentials,
     idOrPrefix: sessionId,
     timeoutMs: params.strictIdleTimeoutMs ?? resolveSessionControlStopTimeoutMs(),
+    ...(recoverySignal ? { signal: recoverySignal } : {}),
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
   }).catch(() => null);
+  recoverySignal?.throwIfAborted();
   if (!idle?.ok) return effects.rejected('source_not_idle');
 
   /* --------------------------------------------------------------------- *
@@ -1119,19 +1265,27 @@ export async function runSessionAgentTransition(
   // Recheck currentness immediately before stop: the drain above may have taken
   // arbitrary time, and a concurrent transition or metadata write invalidates
   // the expected source.
-  const preStop = await resolveTransport()
-    .catch(() => null);
-  if (!preStop?.ok) {
-    return await sourceEffects.rejected('stale_selection');
+  const preStop = await resolveTransport(recoverySignal).catch(() => null);
+  if (!preStop?.ok || recoverySignal?.aborted) {
+    const result = await sourceEffects.rejected('stale_selection');
+    recoverySignal?.throwIfAborted();
+    return result;
   }
   const preStopMetadata = deps.decryptOwnerMetadataView({
     credentials,
     rawSession: preStop.rawSession,
     accountEncryptionMode: preStop.accountEncryptionCurrentness.mode,
   });
+  const matchesPoolSource = (metadata: Record<string, unknown>) => !pin || (
+    isDeepStrictEqual(metadata.multiProviderPoolPinV1, sourceMetadata.multiProviderPoolPinV1)
+    && isDeepStrictEqual(metadata.connectedServices, sourceMetadata.connectedServices)
+    && (resolvePermissionIntentFromSessionMetadata(metadata)?.intent ?? 'default') === sourcePermission
+    && (!sourcePool || !readSessionExplicitStopV1FromMetadata(metadata))
+  );
   if (
     !preStopMetadata
     || resolveCurrentAgentId(preStopMetadata) !== sourceAgentId
+    || !matchesPoolSource(preStopMetadata)
     || ((preStop.rawSession as { archivedAt?: unknown }).archivedAt ?? null) !== null
   ) {
     return await sourceEffects.rejected('stale_selection');
@@ -1139,7 +1293,6 @@ export async function runSessionAgentTransition(
   if (!sourceFence && preStop.rawSession.active !== false) {
     return effects.rejected('source_not_idle');
   }
-
   // 7.2 step 4. The departing Agent's matched native pair is only both current
   // and committed at this instant, so this is where a later return to it becomes
   // possible. It never gates the transition and never takes an exit, so the
@@ -1165,8 +1318,14 @@ export async function runSessionAgentTransition(
     });
   }
 
+  if (params.runtimeRecovery && params.signal?.aborted) {
+    await sourceEffects.rejected('stale_selection');
+    params.signal.throwIfAborted();
+  }
   const stop = await deps.requestSessionStop({ credentials, idOrPrefix: sessionId,
     stopIntent: 'lifecycle_control',
+    ...(params.runtimeRecovery?.localOwningMachineStop ? { localOwningMachineStop: params.runtimeRecovery.localOwningMachineStop } : {}),
+    ...(params.runtimeRecovery && params.signal ? { signal: params.signal } : {}),
     ...(externalAction ? { externalAction } : {}), ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}) })
     .catch(() => null);
   if (stop === null) {
@@ -1213,12 +1372,26 @@ export async function runSessionAgentTransition(
     accountEncryptionMode: stoppedSession.accountEncryptionCurrentness.mode,
   });
   if (!stoppedMetadata) return stopped.sourceStopped('context_unavailable');
-  if (resolveCurrentAgentId(stoppedMetadata) !== sourceAgentId) {
+  if (resolveCurrentAgentId(stoppedMetadata) !== sourceAgentId || !matchesPoolSource(stoppedMetadata)) {
     return stopped.sourceStopped('cutover_conflict');
   }
   if (((stoppedSession.rawSession as { archivedAt?: unknown }).archivedAt ?? null) !== null) {
     return stopped.sourceStopped('cutover_conflict');
   }
+
+  const restoreDefiniteSource = async () => {
+    if (!params.runtimeRecovery?.resumeAfterTransition || !sourceFence) return;
+    const source = await resolveTransport().catch(() => null);
+    if (!source?.ok || source.rawSession.active !== false) return;
+    const metadata = deps.decryptOwnerMetadataView({ credentials, rawSession: source.rawSession,
+      accountEncryptionMode: source.accountEncryptionCurrentness.mode });
+    if (!metadata || resolveCurrentAgentId(metadata) !== sourceAgentId || !matchesPoolSource(metadata)) return;
+    const restored = await deps.requestInactiveSessionResume({
+      credentials, sessionId, requestId: localId, rawSession: source.rawSession, metadata,
+      ...(params.runtimeRecovery.spawnSession ? { spawnSession: params.runtimeRecovery.spawnSession } : {}),
+    }).catch(() => null);
+    if (!restored?.ok) logger.debug('[SessionAgentTransition] Could not restore the source after cutover refusal');
+  };
 
   // 7.3 step 1: native eligibility FIRST, before any context decision. Section
   // 10.1 risk spot 3 is exactly the inversion — choosing a narrower context
@@ -1230,14 +1403,14 @@ export async function runSessionAgentTransition(
     targetAgentId: target.agentId,
     sourceMetadata: stoppedMetadata,
     targetBindings: nativeBindings,
-    accountSettings: deps.readAccountSettings(),
+    accountSettings: readTransitionAccountSettings(),
   });
 
   const nativeReturn = returnPlan?.record;
   const materializationIdentity = nativeReturn?.auth?.materializationIdentity ?? targetBinding?.materializationIdentity;
   const accountAdmission: TransitionConnectedServiceAdmission | undefined = admittedAuth && targetBinding && materializationIdentity
     ? { agentId: target.agentId, bindings: targetBinding.connectedServices, materializationId: materializationIdentity.id,
-        auth: admittedAuth, retainAdmittedAccount: Boolean(nativeReturn) }
+        auth: admittedAuth, retainAdmittedAccount: Boolean(nativeReturn || candidate) }
     : undefined;
 
   // Capture U once from the post-stop row. A no-dialog result means no prompt
@@ -1248,7 +1421,7 @@ export async function runSessionAgentTransition(
   const brief = await Promise.resolve(deps.buildActivationBrief({
     credentials,
     sessionId,
-    accountSettings: deps.readAccountSettings(),
+    accountSettings: readTransitionAccountSettings(),
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
     // Head U is captured AFTER the confirmed stop. Later rows remain canonical
     // history even when they were too late for the already-built brief.
@@ -1275,7 +1448,15 @@ export async function runSessionAgentTransition(
     targetAgentId: target.agentId,
     sourceAgentId,
   })).catch((): SessionAgentTransitionActivationBriefV1 => ({ status: 'unavailable' }));
-  if (brief.status !== 'available') return stopped.sourceStopped('context_unavailable');
+  if (brief.status !== 'available') {
+    await restoreDefiniteSource();
+    return stopped.sourceStopped('context_unavailable');
+  }
+  const refuseCancelledCutover = async () => {
+    await restoreDefiniteSource();
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled',
+      details: { partialResult: stopped.sourceStopped('context_unavailable') } });
+  };
 
   const updatedAtMs = deps.nowMs();
   const projectTargetView = buildTargetCurrentViewProjection({
@@ -1288,6 +1469,8 @@ export async function runSessionAgentTransition(
     activationSeed: brief.seed,
     connectedServices: targetBinding && materializationIdentity
       ? { ...targetBinding, materializationIdentity } : null,
+    ...(pin && targetLegIndex !== undefined && sourcePermission !== null
+      ? { poolLeg: { pin: { ...pin, activeLegIndex: targetLegIndex }, permission: sourcePermission } } : {}),
     updatedAtMs,
   });
 
@@ -1308,6 +1491,18 @@ export async function runSessionAgentTransition(
     // actually sent, and the read-only rebuild silently shows the full prefix
     // instead. `null` is the fresh target, which had no lower bound at all.
     returningAgentLastSeenSeqInclusive: nativeReturn?.departureSeqInclusive ?? null,
+    ...(pin && candidate ? { poolSwitch: {
+      v: 1,
+      poolId: pin.pool.id,
+      poolLabel: pin.pool.label,
+      sourceLegIndex: pin.activeLegIndex,
+      sourceServiceId: buildQualifiedPluginContributionKey(pin.pool.legs[pin.activeLegIndex]!.group.service),
+      targetServiceId: candidate.serviceId,
+      modelId: candidate.model.modelId,
+      ...(candidate.model.effort ? { effort: candidate.model.effort } : {}),
+      quotaExhaustedCount: sourcePool?.exhaustion.quotaExhaustedCount ?? 0,
+      exclusionReasons: sourcePool?.exhaustion.exclusionReasons ?? [],
+    } } : {}),
   });
 
   const commitCutover = async (
@@ -1320,6 +1515,7 @@ export async function runSessionAgentTransition(
       rawSession: source.rawSession,
       projectTargetView,
     });
+    if (params.runtimeRecovery && params.signal?.aborted) return await refuseCancelledCutover();
     if (!sealed.ok) {
       // Sealing decrypts the source tuple; a failure here is a bounded source
       // read failure, not a currentness conflict.
@@ -1353,8 +1549,10 @@ export async function runSessionAgentTransition(
       !refreshed?.ok
       || !refreshedMetadata
       || resolveCurrentAgentId(refreshedMetadata) !== sourceAgentId
+      || !matchesPoolSource(refreshedMetadata)
       || ((refreshed.rawSession as { archivedAt?: unknown }).archivedAt ?? null) !== null
     ) {
+      if (params.runtimeRecovery && params.signal?.aborted) return await refuseCancelledCutover();
       return stopped.sourceStopped('cutover_conflict');
     }
     cutover = await commitCutover(refreshed);
@@ -1365,6 +1563,7 @@ export async function runSessionAgentTransition(
       const partialResult = cutover.error === 'internal'
         ? stopped.sourceStopped('context_unavailable')
         : stopped.sourceStopped('cutover_conflict');
+      await restoreDefiniteSource();
       if (cutover.failure) {
         throw createActionExecuteFailureError({ ...cutover.failure.failure,
           details: { refusal: cutover.failure.failure.details, partialResult } });
@@ -1385,6 +1584,7 @@ export async function runSessionAgentTransition(
     deps,
     credentials,
     request,
+    localId,
     machineAdmissionTransport: params.machineAdmissionTransport,
     inputAdmission: params.inputAdmission,
     callerInputAuthorization: params.callerInputAuthorization,
@@ -1394,6 +1594,9 @@ export async function runSessionAgentTransition(
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
     admissionFence: sourceFence,
     inputAdmissionTimeoutMs,
+    runtimeRecovery: params.runtimeRecovery,
+    signal: params.signal,
+    activatePinnedLeg: Boolean(candidate),
     committed: stopped.cutoverCommitted(),
     ...(returnPlan?.noNativeReturnRecord || accountAdmission
       ? { firstLaunch: { agentId: target.agentId, seed: brief.seed, resolveCurrentAgentId,

@@ -1,3 +1,4 @@
+import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations } from './petShareTranslations';
@@ -4970,6 +4971,10 @@ const enDiagnosis = {
 };
 
 const enConnectedServices = {
+  accountStatusConsent: {
+    title: 'Where account status comes from',
+    learnMore: 'Learn more',
+  },
   purposeTargets: {
     serviceUnavailable: "This service isn’t available for this setting.",
     serviceLookupFailed: "Couldn’t check this service right now. Refresh to try again.",
@@ -5115,6 +5120,14 @@ const enConnectedServices = {
     quotaRefreshMintFailed: "The provider could not mint a usage credential.",
     quotaRefreshRateLimited: "Usage refresh is rate limited.",
     quotaRefreshFailed: 'Couldn’t refresh usage.',
+    httpQuotaEndpointInvalid: "Check the quota endpoint URL in this account’s configuration.",
+    httpQuotaResponseInvalid: "The quota endpoint returned an invalid response.",
+    httpQuotaRedirectRefused: "The quota endpoint redirected the request. Enter the final URL in this account’s configuration.",
+    httpQuotaResponseTooLarge: "The quota endpoint returned too much data.",
+    httpQuotaTransportFailed: "Couldn’t reach the quota endpoint.",
+    httpQuotaUnauthorized: "The quota endpoint refused access. Check this account’s bearer token or Saved Secret.",
+    httpQuotaTemporarilyUnavailable: "The quota endpoint is temporarily unavailable.",
+    httpQuotaHttpFailure: "The quota endpoint returned an HTTP error.",
     quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `Couldn't confirm ownership of ${accounts}, so their limits and switching order are held back.` : 'Couldn’t confirm account ownership, so limits and the switching order are held back.',
     quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} Try again after ${time}.`,
     requestFailedWithStatus: ({ status }: { status: number }) =>
@@ -7741,6 +7754,11 @@ const enSettingsAgents = {
     bannerTitle: 'This machine is offline',
     bannerDescription:
       'Showing the last known state. Machine actions are unavailable until it reconnects.',
+  },
+  accountStatus: {
+    title: 'Read account usage',
+    subtitle: 'Reads usage limits and verification status for this service’s accounts. Pools turn this on for their members.',
+    subtitleDefaultOn: 'Show quota and reset times for this service’s accounts.',
   },
   idleCompaction: {
     title: 'Compact while idle',
@@ -21042,6 +21060,7 @@ const enUsage = {
       endedUnusedPartial: "Only the returned history page is shown; more history is available.",
       projectionAtReset: ({ percent }: { percent: string | number }) => `~${percent} left at reset`,
       projectionRunsOut: ({ time }: { time: string | number }) => `runs out ${time}`,
+      projectionRunsOutBeforeReset: ({ time, lead }: { time: string; lead: string }) => `runs out ${time} · ${lead} before reset`,
       paceNotDerived: "no pace yet",
       paceStale: "reading is old",
       paceSharedReason: ({ reason }: { reason: string | number }) => `No projection yet · ${reason}`,
@@ -25561,6 +25580,7 @@ export const en: TranslationStructure = {
     screenCapture: screenCaptureCopy.en,
     hunkReview: hunkReviewTranslations['en'],
     storeInstalled: storeInstalledTranslations['en'], newApp: newAppTranslations['en'], deploymentTelemetry: deploymentTelemetryTranslations['en'],
+  settingsBackgroundTasks: backgroundTasksTranslations['en'],
   llmTaskRunner: llmTaskRunnerTranslations['en'],
   panes: { mainColumn: paneMainColumnTranslations['en'], emptyEditor: paneEmptyEditorTranslations['en'], shortcutsSheet: paneShortcutsSheetTranslations['en'] },
     sessionCoordinator: {
@@ -26067,6 +26087,40 @@ export const en: TranslationStructure = {
   settingsMachines: enSettingsMachines,
   connectedServicesSettings: enConnectedServicesSettings,
   connectedServicesPool: enConnectedServicesPool,
+  multiProviderPools: {
+    quotaProbeDeferred: 'quota check deferred',
+    quotaEvidenceUnavailable: 'quota data unavailable',
+    similarQuota: 'similar quota remaining',
+      title: "Multi-provider pools",
+      description: "Switch providers when every eligible account in a pool reaches its limit.",
+      defaultTitle: "Default multi-provider pool",
+      defaultDescription: "Use this pool for eligible new Sessions.",
+      create: "New multi-provider pool",
+      edit: "Edit pool",
+      choosePool: "Pool",
+      name: "Pool name",
+      legs: "Provider order",
+      addLeg: "Add account pool",
+      moveUp: "Move up",
+      moveDown: "Move down",
+      mapping: "Equivalent models",
+      addMapping: "Add model mapping",
+      fallback: "Fallback model",
+      none: "None",
+      automatic: "Use Account default",
+      missingGroup: "Account pool unavailable",
+      missingPool: "Pool unavailable",
+      chooseModel: "Choose model",
+      switchBack: "Switch back",
+      manage: "Manage pool",
+      switched: ({ source, target, pool }: { source: string; target: string; pool: string }) => `${source} switched to ${target} through ${pool}`,
+      exhausted: "No account is available in this pool",
+      missingMapping: "This model has no mapping for the next provider",
+      startWithoutPool: "Start without a pool",
+      notReached: "Not reached",
+      choosePoolDescription: "Open a saved pool to change its provider order and models.",
+      quotaReached: "Quota reached",
+  },
   connectedServicesCollection: enConnectedServicesCollection,
   externalSessions: enExternalSessions,
   pluginReactNative: enPluginReactNative,
@@ -26579,6 +26633,37 @@ type EnglishNamespaces27 = TranslationOverlay<
     readonly settingsMachines: typeof enSettingsMachines;
     readonly connectedServicesSettings: typeof enConnectedServicesSettings;
     readonly connectedServicesPool: typeof enConnectedServicesPool;
+    readonly multiProviderPools: {
+        readonly title: string;
+        readonly description: string;
+        readonly defaultTitle: string;
+        readonly defaultDescription: string;
+        readonly create: string;
+        readonly edit: string;
+        readonly choosePool: string;
+        readonly name: string;
+        readonly legs: string;
+        readonly addLeg: string;
+        readonly moveUp: string;
+        readonly moveDown: string;
+        readonly mapping: string;
+        readonly addMapping: string;
+        readonly fallback: string;
+        readonly none: string;
+        readonly automatic: string;
+        readonly missingGroup: string;
+        readonly missingPool: string;
+        readonly chooseModel: string;
+        readonly switchBack: string;
+        readonly manage: string;
+        readonly switched: (params: { source: string; target: string; pool: string }) => string;
+        readonly exhausted: string;
+        readonly missingMapping: string;
+        readonly startWithoutPool: string;
+        readonly notReached: string;
+        readonly choosePoolDescription: string;
+        readonly quotaReached: string;
+    };
     readonly connectedServicesCollection: typeof enConnectedServicesCollection;
     readonly externalSessions: typeof enExternalSessions;
     readonly pluginReactNative: typeof enPluginReactNative;
@@ -26749,7 +26834,7 @@ type EnglishNamespaces32 = TranslationOverlay<
   typeof sideQuestion
 >;
 
-export type TranslationsEn = EnglishNamespaces32 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
+export type TranslationsEn = EnglishNamespaces32 & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
 // string values. Keep function parameters and widen string results for localization.

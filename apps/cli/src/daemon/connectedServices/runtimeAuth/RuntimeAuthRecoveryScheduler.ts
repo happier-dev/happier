@@ -30,6 +30,7 @@ import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailure
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { isRetryableConnectedServiceCredentialApplyFailure, readConnectedServiceAuthGenerationApplyFailure } from './connectedServiceAuthGenerationApplyFailure';
 import { ConnectedServiceAuthGroupSwitchLeaseExpiredError } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { MultiProviderPoolRecoveryV1Schema, type MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import {
   buildRuntimeAuthRecoveryKey,
   type RuntimeAuthRecoveryKeyParts,
@@ -88,6 +89,7 @@ export type RuntimeAuthRecoveryIntent = Readonly<{
   pendingTargetCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   terminalAtMs?: number | null;
   terminalReason?: string | null;
+  multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1;
   // Observation counts retained for diagnostics, never retry ceilings.
   degradedAttemptCount?: number;
   coalescedReplayCount?: number;
@@ -285,8 +287,10 @@ export function normalizeRuntimeAuthRecoveryIntent(value: unknown): RuntimeAuthR
         }];
       })
     : [];
+  const pool = MultiProviderPoolRecoveryV1Schema.safeParse(record.multiProviderPoolRecoveryV1);
   return {
     ...(record as unknown as RuntimeAuthRecoveryIntent),
+    multiProviderPoolRecoveryV1: pool.success ? pool.data : undefined,
     ...(readString(record.attemptId) ? { attemptId: readString(record.attemptId) as string } : {}),
     ...(record.lastSettledTransition === 'working' || record.lastSettledTransition === 'scheduled' || record.lastSettledTransition === 'terminal' || record.lastSettledTransition === 'recovered'
       ? { lastSettledTransition: record.lastSettledTransition }
@@ -1009,6 +1013,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       classification: ConnectedServiceRuntimeFailureClassification;
       resumePromptMode: 'standard' | 'off' | 'custom';
       recoveryInvocationSource: 'scheduler_retry';
+      signal: AbortSignal;
       interruptedOriginId?: string;
     }>) => Promise<unknown>;
     continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: { probeRequired: boolean }) => Promise<unknown>;
@@ -1110,6 +1115,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                   ? intent.resumePromptMode
                   : 'standard',
                 recoveryInvocationSource: 'scheduler_retry',
+                signal: context.signal,
                 interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
               });
           if (probeRequired && asRecord(result)?.status === 'not_ready') {
@@ -1136,6 +1142,12 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           }
           if (disposition?.kind === 'temporary_retry_handoff') {
             return { status: 'superseded' as const, reason: disposition.status };
+          }
+          if (disposition?.kind === 'retired') {
+            return { status: 'superseded' as const, reason: disposition.reason,
+              ...(disposition.multiProviderPoolRecoveryV1 ? { wakeResult: { status: disposition.reason,
+                multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } } : {}),
+            };
           }
           if (disposition?.kind === 'durable_wait') {
             return {
@@ -1205,10 +1217,16 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return {
               status: 'terminal' as const,
               lastError: disposition.reason,
+              ...(disposition.multiProviderPoolRecoveryV1 ? { wakeResult: {
+                status: disposition.reason === 'multi_provider_pool_exhausted' ? disposition.reason : 'multi_provider_pool_blocked',
+                errorCode: disposition.reason, multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1,
+              } } : {}),
               intent: {
                 ...intent,
                 lastError: disposition.reason,
                 terminalReason: disposition.reason,
+                ...(disposition.multiProviderPoolRecoveryV1
+                  ? { multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } : {}),
               },
             };
           }
@@ -1317,8 +1335,9 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       clearOnSuccess: false,
       onSuccess: async ({ intent }) => {
         if (!intent.attemptId) {
-          await this.#scheduler.clear({ sessionId: this.#keyForIntent(intent) });
-          this.#recoveryKeysBySessionId.get(intent.sessionId)?.delete(this.#keyForIntent(intent));
+          const key = this.#keyForIntent(intent);
+          await this.#scheduler.clear({ sessionId: key });
+          this.#forgetIntent(intent.sessionId, key);
         }
         const recoveredEvent = intent.pendingVisibleEvents?.find((candidate) => candidate.transition === 'recovered');
         this.#emit({
@@ -1334,7 +1353,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         });
       },
       onSuperseded: ({ intent, reason }) => {
-        this.#recoveryKeysBySessionId.get(intent.sessionId)?.delete(this.#keyForIntent(intent));
+        this.#forgetIntent(intent.sessionId, this.#keyForIntent(intent));
         this.#emit({
           event: 'runtime_auth_recovery_superseded',
           sessionId: intent.sessionId,
@@ -1524,21 +1543,34 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     this.#recoveryKeysBySessionId.set(intent.sessionId, keys);
   }
 
+  #forgetIntent(sessionId: string, key: string): void {
+    const keys = this.#recoveryKeysBySessionId.get(sessionId);
+    if (keys?.delete(key) && keys.size === 0) this.#recoveryKeysBySessionId.delete(sessionId);
+  }
+
   #readForSession(
     sessionId: string,
-    options: Readonly<{ schedule?: boolean }> = {},
+    read: (key: string) => RuntimeAuthRecoveryIntent | null = key => this.#scheduler.read(key),
   ): ReadonlyArray<RuntimeAuthRecoveryIntent> {
-    const knownKeys = this.#recoveryKeysBySessionId.get(sessionId) ?? new Set<string>();
     const intents: RuntimeAuthRecoveryIntent[] = [];
-    for (const key of knownKeys) {
-      const intent = this.#scheduler.read(key, options);
+    for (const key of this.#recoveryKeysBySessionId.get(sessionId) ?? []) {
+      const intent = read(key);
       if (!intent || intent.sessionId !== sessionId) continue;
       intents.push(intent);
     }
     if (intents.length > 0) return intents;
 
-    const legacyIntent = this.#scheduler.read(sessionId, options);
+    const legacyIntent = read(sessionId);
     return legacyIntent ? [legacyIntent] : [];
+  }
+
+  #readSessionSnapshot(sessionIds: readonly string[]): (sessionId: string) => ReadonlyArray<RuntimeAuthRecoveryIntent> {
+    const keys = new Set(sessionIds);
+    for (const sessionId of sessionIds) {
+      for (const key of this.#recoveryKeysBySessionId.get(sessionId) ?? []) keys.add(key);
+    }
+    const read = this.#scheduler.readSnapshot([...keys], { schedule: false });
+    return sessionId => this.#readForSession(sessionId, read);
   }
 
   /**
@@ -1570,8 +1602,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     sessionId?: string,
   ): Promise<number> {
     let delivered = 0;
-    const intents = (sessionId ? [sessionId] : Array.from(this.#recoveryKeysBySessionId.keys()))
-      .flatMap((sessionId) => this.#readForSession(sessionId, { schedule: false }));
+    const sessionIds = sessionId ? [sessionId] : [...this.#recoveryKeysBySessionId.keys()];
+    const intents = sessionIds.flatMap(this.#readSessionSnapshot(sessionIds));
     for (const intent of intents) {
       const recoveryKey = this.#keyForIntent(intent);
       for (const pending of intent.pendingVisibleEvents ?? []) {
@@ -1597,9 +1629,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       ? Math.min(60_000, Math.max(0, Math.trunc(input.retryDelayMs)))
       : this.#pendingVisibleEventRetryDelayMs;
     this.#pendingVisibleEventDrainError = input.onError ?? this.#pendingVisibleEventDrainError;
-    const sessionIds = input.sessionId ? [input.sessionId] : this.#recoveryKeysBySessionId.keys();
+    const sessionIds = input.sessionId ? [input.sessionId] : [...this.#recoveryKeysBySessionId.keys()];
+    const read = this.#readSessionSnapshot(sessionIds);
     for (const sessionId of sessionIds) {
-      if (this.#readForSession(sessionId, { schedule: false }).some(intent => intent.pendingVisibleEvents?.length)) {
+      if (read(sessionId).some(intent => intent.pendingVisibleEvents?.length)) {
         this.#pendingVisibleEventDrainRequested.add(sessionId);
       }
     }
@@ -1700,8 +1733,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off'
       && intent.nextRetryAtMs !== null && intent.armedAtMs <= input.fetchedAtMs && input.matches(intent);
     const wakes = [];
-    for (const sessionId of this.#recoveryKeysBySessionId.keys()) {
-      const intents = this.#readForSession(sessionId, { schedule: false }).filter(eligible);
+    const sessionIds = [...this.#recoveryKeysBySessionId.keys()];
+    const read = this.#readSessionSnapshot(sessionIds);
+    for (const sessionId of sessionIds) {
+      const intents = read(sessionId).filter(eligible);
       if (intents.length === 0) continue;
       wakes.push((async () => {
         if (!await input.owns(sessionId)) return;
@@ -1840,6 +1875,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       },
     });
     if (!cleared) return null;
+    if (!cleared.attemptId) this.#forgetIntent(cleared.sessionId, key);
     this.#emit({
       event: 'runtime_auth_recovery_success',
       sessionId: cleared.sessionId,
@@ -1922,7 +1958,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     }>,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const key = this.#buildKey(input);
-    const settled = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
+    const settled = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | 'retired' | null>({
       sessionId: key,
       transaction: (currentValue) => {
         const current = normalizeRuntimeAuthRecoveryIntent(currentValue);
@@ -1941,6 +1977,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           nowMs: this.#nowMs(),
         });
         if (!disposition) return { intent: current, result: null };
+        if (disposition.kind === 'retired') return { intent: null, result: 'retired' };
         if (disposition.kind === 'durable_wait') {
           const waiting = withRuntimeAuthWaitPresentation({
             ...current,
@@ -1961,10 +1998,16 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           terminalAtMs: this.#nowMs(),
           terminalReason: disposition.reason,
           lastError: disposition.reason,
+          ...(disposition.multiProviderPoolRecoveryV1
+            ? { multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } : {}),
         }, 'terminal', disposition.reason);
         return { intent: terminal, result: terminal };
       },
     });
+    if (settled === 'retired') {
+      this.#forgetIntent(input.sessionId, key);
+      return null;
+    }
     if (settled) {
       this.#rememberIntent(settled);
       this.#emit({
@@ -2047,6 +2090,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       },
     });
     if (!recovered) return null;
+    if (!recovered.attemptId) this.#forgetIntent(recovered.sessionId, key);
     this.#emit({
       event: 'runtime_auth_recovery_success',
       sessionId: recovered.sessionId,
@@ -2081,7 +2125,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       },
     });
     if (!cleared) return null;
-    this.#recoveryKeysBySessionId.get(cleared.sessionId)?.delete(key);
+    this.#forgetIntent(cleared.sessionId, key);
     const reason = 'dead_letter_resolved_by_provider_outcome_proof';
     const transcriptEvent = buildRuntimeAuthRecoveryTranscriptEvent({
       status: 'recovered',
@@ -2129,7 +2173,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   ): Promise<void> {
     for (const { key, intent } of superseded) {
       await this.#scheduler.clear({ sessionId: key });
-      this.#recoveryKeysBySessionId.get(intent.sessionId)?.delete(key);
+      this.#forgetIntent(intent.sessionId, key);
     }
   }
 
@@ -2294,7 +2338,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       terminalAtMs: null,
       terminalReason: null,
     };
-    this.#rememberIntent(intent);
     const settlement: Readonly<{ accepted: boolean; intent: RuntimeAuthRecoveryIntent | null }> = input.expectedAttemptId
       ? await this.#scheduler.transact<Readonly<{ accepted: boolean; intent: RuntimeAuthRecoveryIntent | null }>>({
           sessionId: recoveryKey,
@@ -2334,6 +2377,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         reason: 'runtime_auth_recovery_stale_settlement',
       };
     }
+    this.#rememberIntent(persistedIntent);
     if (persistedIntent.status === 'recovered' || persistedIntent.status === 'cancelled' || persistedIntent.status === 'exhausted') {
       return {
         status: 'terminal_non_retry',

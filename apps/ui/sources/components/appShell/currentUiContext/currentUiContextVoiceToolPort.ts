@@ -69,7 +69,7 @@ import {
  * It deliberately omits the resolved semantic command, its input, and host
  * diagnostics: those remain local to the current-context and Action owners.
  */
-export type CurrentUiContextVoiceInvocationOutcome =
+export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, 'automationNotices'> & (
     | Readonly<{ ok: true; result?: PluginUiJsonValueV1; commandTitle?: string }>
     | Readonly<{ ok: false; code: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['code'] | 'outcome_unknown'; errorCode?: string; actionHandlerInvocation?: 'notStarted';
         message?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['message'];
@@ -78,7 +78,7 @@ export type CurrentUiContextVoiceInvocationOutcome =
         details?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['details'];
         requestId?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['requestId'];
         effectAttempted?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['effectAttempted'];
-        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'] }>;
+        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'] }>);
 
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;
@@ -420,9 +420,11 @@ export function createCurrentUiContextVoiceToolPort(
                 signal: resource ? resource.signal : retainedInvocation?.signal ?? mergedSignal.signal,
                 isCurrent: () => isCurrent() && resource?.isCurrent?.() !== false && retainedInvocation?.isCurrent?.() !== false,
             });
-            if (outcome.ok) return { ok: true, result: outcome.result };
+            if (outcome.ok) return { ok: true, result: outcome.result,
+                ...(outcome.automationNotices ? { automationNotices: outcome.automationNotices } : {}) };
             const requestId = outcome.requestId ?? input.hostAction?.context?.actionRequestId;
             const author = {
+                ...(outcome.automationNotices ? { automationNotices: outcome.automationNotices } : {}),
                 ...(outcome.message === undefined ? {} : { message: outcome.message }),
                 ...(outcome.retryable === undefined ? {} : { retryable: outcome.retryable }),
                 ...(outcome.remediation === undefined ? {} : { remediation: outcome.remediation }),
@@ -599,7 +601,7 @@ export function createCurrentUiContextVoiceToolPort(
             const cancellation = mergeAbortSignals([resolved.retirementSignal, request.context.signal, accountRetirement.signal]);
             try {
                 if (cancellation.signal.aborted || !isResolvedCommandCurrent(input.reader, resolved)) return unavailable();
-                return { ok: true, result: await command.invoke({ signal: cancellation.signal }) };
+                return { ok: true, result: await command.invoke({ signal: cancellation.signal, context: request.context }) };
             } finally { retirement.dispose(); cancellation.dispose(); }
         },
         invokeAccountHomeContinuation: async (request: Readonly<{ input: AccountHomeContinuationInputV1; context: ActionExecutorContext }>): Promise<ActionExecuteResult> => {
@@ -750,8 +752,10 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
                 ...(request.requiredDangerLevel ? { requiredContributedActionDangerLevel: request.requiredDangerLevel } : {}),
                 ...(context?.signal ? { signal: context.signal } : {}),
             });
-            const response = result.ok ? { ok: true, result: result.result ?? null } : {
+            const notices = result.automationNotices ? { automationNotices: result.automationNotices } : {};
+            const response = result.ok ? { ok: true, result: result.result ?? null, ...notices } : {
                 ok: false, errorCode: result.errorCode, error: result.error,
+                ...notices,
                 ...(result.details !== null && typeof result.details === 'object' && Reflect.get(result.details, 'actionHandlerInvocation') === 'notStarted'
                     ? { actionHandlerInvocation: 'notStarted' } : {}),
             };

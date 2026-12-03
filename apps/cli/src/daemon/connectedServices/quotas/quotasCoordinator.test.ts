@@ -772,11 +772,19 @@ it('polls actual group members through shared inventory without expanding every 
   }));
   const listAccountsForServices = vi.fn(async (services: readonly typeof service[]) => ({ services, accounts: profiles }));
   const listAccounts = vi.fn(async () => ({ service, accounts: profiles }));
+  let groupsReading = 0;
+  let peakGroupReads = 0;
+  const readGroup = vi.fn(async ({ groupId }: { groupId: string }) => {
+    groupsReading++;
+    peakGroupReads = Math.max(peakGroupReads, groupsReading);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    groupsReading--;
+    return groups.find(group => group.ref.groupId === groupId) ?? null;
+  });
   const inventory = createDaemonConnectedAccountPurposeBindingRuntime({
     reloadController: fixture.reloadController, establishedRuntimeOwner: fixture.owner,
     resolveQualifiedConnectedAccountV4Support: () => 'advertised', coordinatorInventoryIsObserved: () => true,
-    qualifiedApi: { listAccountsForServices, listAccounts, listGroups: async () => ({ groups }),
-      readGroup: async input => groups.find(group => group.ref.groupId === input.groupId) ?? null },
+    qualifiedApi: { listAccountsForServices, listAccounts, listGroups: async () => ({ groups }), readGroup },
   });
   const groupDemands: Array<readonly string[] | undefined> = [];
   const accountUsageStore = createProviderAccountUsageStore();
@@ -819,6 +827,8 @@ it('polls actual group members through shared inventory without expanding every 
   releaseReads.resolve();
   await tick;
   expect(groupDemands).toEqual(groups.map(() => undefined));
+  expect(readGroup).toHaveBeenCalledTimes(groups.length);
+  expect(peakGroupReads).toBe(groups.length);
   expect(listAccountsForServices).toHaveBeenCalledTimes(1);
   // The registry also retains its incumbent declaration-only services, such as
   // MCP sign-in; none adds an account or executable demand to this fixture.

@@ -40,6 +40,10 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
+import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgroundTasksSettings';
+import { backgroundRunnerSummary } from '@/components/settings/llmTasks/backgroundRunnerSummary';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { WalkthroughSavedSettings } from '@/components/settings/sourceControl/WalkthroughSavedSettings';
 import { FileEditorAiSuggestionSettings } from '@/components/settings/sourceControl/FileEditorAiSuggestionSettings';
@@ -259,7 +263,8 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const [showLineNumbersInToolViews, setShowLineNumbersInToolViews] = useSettingMutable('showLineNumbersInToolViews');
     const [wrapLinesInDiffs, setWrapLinesInDiffs] = useSettingMutable('wrapLinesInDiffs');
     const [scmCommitMessageGeneratorEnabled, setScmCommitMessageGeneratorEnabled] = useSettingMutable('scmCommitMessageGeneratorEnabled');
-    const [scmCommitMessageGeneratorRunnerV1] = useSettingMutable('scmCommitMessageGeneratorRunnerV1');
+    const scmCommitMessageGeneratorRunnerV1 = useSetting('scmCommitMessageGeneratorRunnerV1');
+    const backgroundTasksDefaultRunnerV1 = useSetting('backgroundTasksDefaultRunnerV1');
     const [scmIncludeCoAuthoredBy, setScmIncludeCoAuthoredBy] = useSettingMutable('scmIncludeCoAuthoredBy');
     const [filesEditorAutoSave, setFilesEditorAutoSave] = useSettingMutable('filesEditorAutoSave');
     const [formatOnSave, setFormatOnSave] = useSettingMutable('filesEditorFormatOnSave');
@@ -380,17 +385,9 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     showChevron={false}
                 />
                 {effectiveCommitMessageGeneratorEnabled ? (
-                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent}>
-                        <LlmTaskRunnerPicker
-                            task="scm_commit_message"
-                            value={scmCommitMessageGeneratorRunnerV1}
-                            onChange={(next) => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent, projectNativeJsonValueForTransport(next)); }}
-                            machineId={executionTarget?.machine.id ?? null}
-                            serverId={executionTarget?.serverId ?? null}
-                            engineFieldTitle={t(SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent.titleKey)}
-                            testIDPrefix="settings.sourceControl.commitMessageAgent"
-                        />
-                    </SettingAnchor>
+                    <Item title={t(BACKGROUND_TASKS_SETTINGS.settings.commitMessageRunner.titleKey)}
+                        detail={backgroundRunnerSummary(scmCommitMessageGeneratorRunnerV1 ?? backgroundTasksDefaultRunnerV1, 'auto')}
+                        onPress={() => push(buildSettingHref(SETTINGS_ROUTES.backgroundTasks, BACKGROUND_TASKS_SETTINGS.settings.commitMessageRunner))} />
                 ) : null}
                 {effectiveCommitMessageGeneratorEnabled ? (
                     <CommitMessageInstructionsSetting />

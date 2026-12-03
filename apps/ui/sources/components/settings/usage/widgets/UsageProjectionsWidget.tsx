@@ -70,6 +70,8 @@ import { readUsagePersonalPaceTarget, selectUsageWindowsAboveTarget } from './pl
 import { UsageDailyQuotaHistory } from './plans/UsageDailyQuotaHistory';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { isQuotaReadingExpired } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
 
 /** Below this width a meter stacks its name over the bar and the projection beneath it. */
@@ -192,6 +194,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   const text = usePlanText();
   const { width, tile, list, pickedKey, setPickedKey, pickerOpen, setPickerOpen, expanded, setExpanded } = props;
   const { projection, nameOf, projectionNowMs } = props.plans;
+  const presented = useLayoutPresentationActive();
+  const viewed = useHostActivelyViewed();
 
   // Derive deadlines from the accounts this body presents. A reading that only
   // contributes to the folded used-up tally still has a visible expiry.
@@ -208,7 +212,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     }
     return next;
   }, [agingReaders]);
-  const expiryNowMs = useSessionListRuntimeDeadlineNowMs(readNextExpiry, agingReaders.length > 0);
+  const expiryNowMs = useSessionListRuntimeDeadlineNowMs(readNextExpiry, presented && viewed && agingReaders.length > 0);
   const freshnessNowMs = Math.max(projectionNowMs, expiryNowMs);
   const accounts = React.useMemo(() => {
     const expired = new Map(agingReaders
@@ -811,11 +815,10 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
   // One kind of fact per row (acceptance 11-22 #40): the column says where this pace lands and nothing else; when the
   // window resets, and why it has no projection, are its caption.
-  const projected = !expired && (statement.kind === 'at_reset' || statement.kind === 'depletes');
   // Used up already says when it comes back; its reset is not said twice.
   const caption = [statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs), statusText]
     .filter(Boolean).join(' · ');
-  const projection = projected ? statement.text : '';
+  const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
   const locale = getPreferredLanguage();
   const exact = window.remainingFraction === null ? null : formatHappierDataExactShare(window.remainingFraction, locale);
   const value = exact === null ? t('common.unavailable') : t('usage.board.plans.cellLeft', { percent: exact });
@@ -837,22 +840,14 @@ const ProjectionRow = React.memo(function ProjectionRow(
           ? null
           : window.remainingFraction * 100
       }
-      resetsAt={null}
+      resetsAt={window.resetAtMs}
       tone={expired ? 'neutral' : window.tone}
       now={nowMs}
       estimated={window.estimated}
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
       resetText={projection}
-      {...(window.pace
-        ? {
-            pace: {
-              evenPaceRemainingFraction: window.pace.evenPaceRemainingFraction,
-              projectedRemainingFraction:
-                window.pace.projectedRemainingFraction,
-            },
-          }
-        : {})}
+      pace={window.pace ?? undefined}
     />
   );
   const row = exact === null || !window.pace && formatPlanPercent(window.remainingFraction!).includes(exact) ? visual
@@ -863,7 +858,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
       <View>{visual}</View>
     </ChartDatum>;
   // The exact tooltip is pointer-only. Expose one reading for the meter and its caption in either row shape.
-  return <View accessible role="group" accessibilityLabel={[label, reported, projection, captionReading].filter(Boolean).join(' · ')}>
+  return <View accessible role="group" accessibilityLabel={[label, reported, statement.kind === 'depletes' ? statement.text : projection, captionReading].filter(Boolean).join(' · ')}>
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
       {expired ? <SurfaceFreshnessLine testID={`${props.testID}.freshness`} presentation="inline" asOf={props.observedAtMs} reason={caption} />

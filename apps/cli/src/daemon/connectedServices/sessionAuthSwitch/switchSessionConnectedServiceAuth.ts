@@ -587,6 +587,12 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
   getChildren: () => ReadonlyArray<TrackedSession>;
+  /**
+   * Waits for resume spawns of this Session that were in flight when the inactive switch persisted
+   * its binding. Such a spawn may have read the previous binding; once it has registered its runner,
+   * the switch re-runs on that tracked runner so it adopts the accepted binding.
+   */
+  settleRacingSessionSpawns?(input: Readonly<{ sessionId: string }>): Promise<void>;
   resolveInactiveSession?(input: Readonly<{ sessionId: string }>): Promise<Readonly<{
     /** Absent when the Session declares no Agent this daemon has installed. */
     agentId: CatalogAgentId | null;
@@ -1610,9 +1616,9 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   reason?: ConnectedServiceRuntimeAuthApplyReason;
 }>): Promise<void> {
   if (input.result.ok) return;
-  // A predictive soft-threshold switch is a background optimization with a fail-safe design: it only
-  // ever hot-applies (never restarts a working session) and declines BEFORE side effects when no safe
-  // apply window exists (e.g. the session is mid-turn). The session keeps working on its current
+  // A predictive soft-threshold switch is a background optimization with a fail-safe design: it
+  // hot-applies, or for a restart-only Agent restarts deferred to the turn boundary, and declines
+  // BEFORE side effects when no safe apply window exists (e.g. a hot-apply Agent mid-turn). The session keeps working on its current
   // account, the next poll/in-band tick retries, and hard-limit recovery remains the backstop — so a
   // declined hot-apply must not surface as a user-facing "Authentication could not be switched" error
   // (observed live 2026-07-10 19:10: idle siblings applied instantly, the one mid-turn session alarmed
@@ -1816,6 +1822,11 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       });
     } catch {
       return failureResult('metadata_update_failed', { failurePhase: 'metadata', diagnosticSource });
+    }
+
+    await input.settleRacingSessionSpawns?.({ sessionId: input.request.sessionId });
+    if (findTrackedSession(input.getChildren(), input.request.sessionId)) {
+      return await applyConnectedServiceAuthGenerationToTrackedSession(input);
     }
 
     const metadataEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({

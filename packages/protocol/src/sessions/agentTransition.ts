@@ -76,6 +76,8 @@ export const SessionAgentTransitionSelectionV1Schema = lazyZodSchema(() => z.str
     acpSessionModeId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128)))),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
     connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
+    /** Explicitly select a leg from the protected pool pinned to this Session. */
+    multiProviderPoolLegIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
   }).check(z.superRefine((selection, ctx) => {
     if (selection.providerConnectionId == null) return;
     if (typeof selection.modelId === 'string' && selection.modelId.length > 0) return;

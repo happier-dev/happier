@@ -123,7 +123,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const resolveRuntimeAuthAdapter = vi.fn(async () => adapter);
@@ -166,7 +165,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -214,7 +212,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
           source: 'applied_credential',
         },
       }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -276,7 +273,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
           },
         },
       }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({ runtimeRegistry: new ConnectedServiceRuntimeRegistry(), resolveRuntimeAuthAdapter: async () => adapter });
@@ -327,7 +323,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -383,7 +378,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
           source: 'applied_credential',
         },
       }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -416,7 +410,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply: async () => ({ applied: false, reason: 'not_ready' }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -460,7 +453,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
         reason: 'transport_invalidation_failed',
         recovery: 'restart_resume',
       }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -507,7 +499,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
         reason: 'auth_store_persistence_failed_after_live_apply',
         recovery: 'restart_resume',
       }),
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -548,7 +539,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -597,7 +587,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({
@@ -645,7 +634,6 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       materializeActiveProfile: async () => ({}),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({}),
       refreshActiveProfile: async () => ({}),
     } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
     const apply = createSessionConnectedServiceAuthHotApply({

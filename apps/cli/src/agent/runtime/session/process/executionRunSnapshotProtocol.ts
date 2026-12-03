@@ -21,7 +21,7 @@ import { AgentProbeModelSchema } from '@happier-dev/protocol/capabilities';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
-import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialProviderModelSelectionV1Schema, TeamCredentialRequestProtocolKindV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 const StrictBackendTargetRefV2Schema = lazyZodSchema(() => zMini.pipe(
   zMini.strictObject(BackendTargetRefV2Schema.shape),
@@ -30,6 +30,7 @@ const StrictBackendTargetRefV2Schema = lazyZodSchema(() => zMini.pipe(
 
 const ProviderLaunchRequestShape = {
   runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)),
+  backgroundTaskDirect: z.optional(z.union([z.literal(true), z.literal('voice_auto')])),
   selection: z.optional(asHostProtocolZod(PersonalSessionModelRefSchema)),
   teamCredentialModel: z.optional(asHostProtocolZod(TeamCredentialProviderModelSelectionV1Schema)),
   sessionConfigOptionOverrides: z.optional(asHostProtocolZod(AcpConfigOptionOverridesV1Schema)),
@@ -68,6 +69,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
   z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidate_v1') }),
+  z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),
   z.strictObject({ kind: z.literal('execution_run.provider.release_v1') }),
 ] as const);
 
@@ -96,12 +98,25 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
   z.strictObject({ kind: z.literal('execution_run.provider.admitted'), ...ProviderLaunchRefusalShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'),
     ok: z.literal(true),
+    backgroundTaskGeneration: z.optional(z.literal(true)),
+    voiceStreamingEndpoint: z.optional(z.strictObject({
+      endpointUrl: z.string(), credentialHeader: z.string(), credentialValue: z.string(), modelId: z.string(),
+      route: z.strictObject({ kind: asHostProtocolZod(TeamCredentialRequestProtocolKindV1Schema), path: z.string(),
+        backgroundTaskOutputTokenBudget: z.optional(z.number()) }),
+      modelSettings: z.optional(z.strictObject({ maxTokens: z.optional(z.nullable(z.number())),
+        temperature: z.optional(z.nullable(z.number())) })),
+    })),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
     providerBinding: z.optional(asHostProtocolZod(AgentSessionProviderBindingV1Schema)),
     additionalRedactionValues: z.array(z.string().check(z.minLength(1))),
   }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'), ...ProviderLaunchRefusalShape }),
+  z.strictObject({ kind: z.literal('execution_run.provider.background_task_result'), result: z.discriminatedUnion('ok', [
+    z.strictObject({ ok: z.literal(true), text: z.string() }),
+    z.strictObject({ ok: z.literal(false), code: z.string().check(z.minLength(1)),
+      providerError: z.optional(asHostProtocolZod(ProviderErrorV1Schema)) }),
+  ]) }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidated'), result: z.discriminatedUnion('ok', [
     z.strictObject({ ok: z.literal(true) }),
     z.strictObject({ ok: z.literal(false), error: asHostProtocolZod(ProviderErrorV1Schema) }),

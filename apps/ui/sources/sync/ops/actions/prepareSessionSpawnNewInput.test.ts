@@ -4,14 +4,61 @@ import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } fro
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 
 const projectAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
 const authoredAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 const executionTarget = { serverId: 'home', machineId: 'selected' };
 const projectTarget = { serverId: 'home', machineId: 'project-machine' };
+const work = { id: 'work', label: 'Work', models: [], legs: [
+    { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' } },
+    { group: { service: { pluginId: 'test.provider', localId: 'second' }, groupId: 'two' } },
+] };
 
 describe('UI Session authoring preparation', () => {
+    it('retains the selected order in the protected spawn invocation after the saved pool is deleted', async () => {
+        const pool = work;
+        let settings = { ...settingsDefaults, multiProviderPoolsV1: [pool] };
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: async () => settings,
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }) });
+        const prepared = await prepare({ executionTarget, directory: { kind: 'path', path: '/repo' },
+            multiProviderPoolId: 'work' }, { surface: 'ui' });
+        settings = { ...settings, multiProviderPoolsV1: [] };
+        const invocation = ExternalActionRequesterInvocationV1Schema.parse({
+            caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', sessionCreationDefaults: prepared.defaults,
+        });
+        expect(invocation.sessionCreationDefaults).toMatchObject({ multiProviderPool: pool });
+    });
+
+    it.each(['work', undefined, null] as const)('preserves the meaning of the draft pool choice %s', async multiProviderPoolId => {
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => ({ ...settingsDefaults, defaultMultiProviderPoolIdV1: 'work', multiProviderPoolsV1: [work] }),
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }),
+            resolveDefaultAgentTarget: async () => projectAgent,
+        });
+        const prepared = await prepare({ executionTarget, directory: { kind: 'path', path: '/repo' }, multiProviderPoolId }, { surface: 'ui' });
+        expect(prepared.input.executionTarget).toEqual(executionTarget);
+        expect(prepared.input.agentTarget).toEqual(multiProviderPoolId === null ? projectAgent : undefined);
+        expect(prepared.input.multiProviderPoolId).toBe(multiProviderPoolId);
+    });
+
+    it('preserves an omitted Agent when captured Project defaults coexist with an Account default pool', async () => {
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => { throw new Error('Captured Project defaults already include their Settings inputs'); },
+            readMultiProviderPoolSettings: () => ({ defaultMultiProviderPoolIdV1: 'work', multiProviderPoolsV1: [work] }),
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }),
+        });
+        const prepared = await prepare({ executionTarget, directory: { kind: 'path', path: '/repo' } }, {
+            surface: 'ui', sessionCreationDefaults: {
+                context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { defaultAgentTarget: projectAgent } }),
+                authoredChoices: { executionTarget },
+            },
+        });
+        expect(prepared.input.agentTarget).toBeUndefined();
+        expect(prepared.input.multiProviderPoolId).toBeUndefined();
+    });
+
     it.each(['ui', 'voice'] as const)('carries the requester’s unique Team share into the %s spawn input', async surface => {
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: async () => settingsDefaults,
             createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }) });

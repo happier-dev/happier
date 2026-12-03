@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
+import { MultiProviderPoolIdV1Schema } from '../../connect/multiProviderPoolV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { AgentSessionConfigurationSnapshotV1Schema } from '../../runtime/agentSessionV1.js';
@@ -42,6 +43,8 @@ export const SessionSpawnNewSelectionV2BaseSchema = lazyZodSchema(() => z.strict
   agentModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   configuration: z.optional(AgentSessionConfigurationSnapshotV1Schema),
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
+  /** Omission follows admission defaults; null explicitly opts this Session out. */
+  multiProviderPoolId: z.optional(z.nullable(MultiProviderPoolIdV1Schema)),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
   transcriptStorage: z.optional(z.enum(['persisted', 'direct'])),
   terminal: z.optional(SessionAuthoringTerminalV1Schema),

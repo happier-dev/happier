@@ -131,6 +131,7 @@ import { projectActionFailureCauseV1, createActionExecuteFailureError, parseActi
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
@@ -1049,19 +1050,20 @@ function deferActionPort<T>(create: () => T): () => T {
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
   const forwardSessionSpawnNew = async (
-    input: SessionSpawnNewActionInputV2,
+    input: SessionSpawnNewActionAuthoringInputV2,
     context: ActionExecutorContext,
     confirmInFlow?: boolean,
     reviewDigest?: string,
   ) => {
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
-    const { placementOrigin, ...exactInput } = admitSessionSpawnNewActionInputV2(input);
+    const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
+    if (!executionTarget) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
     const acquisition = context.sessionCreationDefaults?.managedPresetAcquisition;
     const scopedController = input.sessionPlacement?.kind === 'preset' && acquisition && isManagedPresetAcquireInputV1(acquisition) && acquisition.controller
       && context.sessionCreationDefaults?.managedPresetControllerAccess;
-    const serverId = resolveServerProfileScopeIdForIdentifier(input.executionTarget.serverId);
+    const serverId = resolveServerProfileScopeIdForIdentifier(executionTarget.serverId);
     const machine = storage.getState().machineListByServerId[serverId]
-      ?.find((candidate) => candidate.id === input.executionTarget.machineId);
+      ?.find((candidate) => candidate.id === executionTarget.machineId);
     if (!scopedController && input.authoringOrigin && !supportsMachineOperationProtocolCapabilityV1(
       machine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
     )) return { type: 'error' as const, code: 'update_required' as const, retryable: false as const,
@@ -1088,7 +1090,8 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const supportsOrigin = Boolean(scopedController) || (!machine?.revokedAt && !machine?.replacedByMachineId
       && supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionSpawnPlacementOrigin'));
-    const wireInput = projectSessionSpawnNewActionInputV2(placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput);
+    const wireInput = { ...exactInput, executionTarget, ...(agentTarget ? { agentTarget } : {}),
+      ...(placementOrigin && supportsOrigin ? { placementOrigin } : {}) };
     if (machine?.isShared && !accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
     if (accountContext) {
       accountContext.assertCurrent();
@@ -1096,9 +1099,9 @@ function deferActionPort<T>(create: () => T): () => T {
       const machineAccessAction = scopedController ? undefined : readMachineAccessAction();
       if (!scopedController && !machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
       const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
-        machineId: input.executionTarget.machineId, publishedAccess: machine?.access,
+        machineId: executionTarget.machineId, publishedAccess: machine?.access,
         readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
-          input: { serverId, machineId: input.executionTarget.machineId }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
+          input: { serverId, machineId: executionTarget.machineId }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       const managedContinuation = context?.invocationServices?.managedContinuation;
@@ -1107,7 +1110,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (accountContext.serverIdentityId || disposition?.kind === 'requester' || managedContinuation || context.surface === 'plugin' || context.surface === 'voice'
         || confirmInFlow || context.presentUserConfirmation || readHostReviewedParentV1(context)) {
         const confirmationInput = accountContext.serverIdentityId
-          ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: input.executionTarget.machineId })
+          ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: executionTarget.machineId })
           : wireInput;
         const confirmedContext = confirmInFlow
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput, context, reviewDigest)
@@ -1117,12 +1120,12 @@ function deferActionPort<T>(create: () => T): () => T {
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
           context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' } }, account: accountContext,
-          target: { kind: 'machine', machineId: input.executionTarget.machineId },
+          target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
-          machineId: input.executionTarget.machineId,
+          machineId: executionTarget.machineId,
           ...(confirmedContext.externalActionTarget?.kind === 'machine' ? { machineTarget: confirmedContext.externalActionTarget } : {}),
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
@@ -1135,23 +1138,27 @@ function deferActionPort<T>(create: () => T): () => T {
           return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
         }
         if (!execution.ok) {
-          await refreshMachineAgentsAfterLaunchRefusal({
-            accountLifetime: accountContext.accountLifetime, machineId: input.executionTarget.machineId,
-            target: input.agentTarget, failureCode: execution.errorCode, signal,
+          if (agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
+            accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+            target: agentTarget, failureCode: execution.errorCode, signal,
           });
           return execution;
         }
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
         if (approval.success) return approval.data;
         const result = readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result));
-        if (result.type === 'error') await refreshMachineAgentsAfterLaunchRefusal({
-          accountLifetime: accountContext.accountLifetime, machineId: input.executionTarget.machineId,
-          target: input.agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code, signal,
+        if (result.type === 'error' && agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
+          accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+          target: agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code, signal,
         });
         return result;
       }
     }
     accountContext?.assertCurrent();
+    if (!agentTarget || typeof input.multiProviderPoolId === 'string') return { type: 'error' as const,
+      code: 'target_unavailable' as const, retryable: false as const,
+      failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error',
+        errorCode: 'multi_provider_pool_launch_admission_unavailable', httpStatus: null } };
     const rpcInput = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput(
       'session.spawn_new', wireInput, context,
     ));
@@ -1160,8 +1167,8 @@ function deferActionPort<T>(create: () => T): () => T {
       signal,
     });
     if (accountContext) await refreshMachineAgentsAfterLaunchRefusal({
-      accountLifetime: accountContext.accountLifetime, machineId: input.executionTarget.machineId,
-      target: input.agentTarget, signal,
+      accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+      target: agentTarget, signal,
       failureCode: 'ok' in result ? result.errorCode : result.type === 'error'
         ? 'launchError' in result ? result.launchError?.code ?? result.code : result.code : undefined,
     });
@@ -1328,7 +1335,7 @@ function deferActionPort<T>(create: () => T): () => T {
     if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
       const result = completeSpawnActionResult(await forwardSessionSpawnNew(
-        projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2(spawnInput.data)),
+        spawnInput.data,
         addressedContext,
         args.confirmInFlow,
         args.reviewDigest,
@@ -3762,6 +3769,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext && homeDomainAction ? { prepareSessionSpawnNewInput: createUiPrepareSessionSpawnNewInput({
       createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
       readSettings: async () => readAccountSettingsSnapshot(),
+      readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       resolveDefaultAgentTarget: async executionTarget => {
         const inventory = await deps.agentsBackendsList!(executionTarget ? { machineId: executionTarget.machineId } : {});
         const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
@@ -5377,6 +5385,15 @@ function deferActionPort<T>(create: () => T): () => T {
         accountLifetime: accountContext.accountLifetime, signal: context.signal });
     },
 
+    daemonMemorySettingsSet: async ({ machineId, request, signal }) => {
+      if (!accountContext) throw new HappyError('not_authenticated', false, { code: 'not_authenticated' });
+      const { serverId, accountId } = accountContext;
+      return await actionMachineRpc({
+        machineId, serverId, accountId, preferScoped: true,
+        method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, payload: request, signal,
+      });
+    },
+
     daemonMemorySearch: async ({ machineId, query, serverId, signal }) => {
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!accountLifetime) {
@@ -5803,7 +5820,7 @@ function deferActionPort<T>(create: () => T): () => T {
       input = home.input;
     }
     let originalDeploymentAuthorization: string | undefined;
-    let preparedSpawnInput: SessionSpawnNewActionInputV2 | undefined;
+    let preparedSpawnInput: SessionSpawnNewActionAuthoringInputV2 | undefined;
     return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput) => {
       // The relay's boundary has admitted the caller and parsed authoring input.
       // Settle omissions once; a carried review reuses these same captured facts.

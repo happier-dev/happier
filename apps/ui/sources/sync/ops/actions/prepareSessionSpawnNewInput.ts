@@ -7,7 +7,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
+import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
     type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
@@ -18,6 +18,7 @@ type AuthoringInput = ReturnType<typeof SessionSpawnNewActionInputV2Schema.parse
 type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
+    readMultiProviderPoolSettings?: () => Pick<Settings, 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
     resolveDefaultAgentTarget?: (executionTarget: SessionSpawnNewInputV2['executionTarget'] | null, context: ActionExecutorContext) => Promise<AgentExecutionTargetV1 | null>;
     bindPreset?: (placement: Extract<NonNullable<SessionSpawnNewInputV2['sessionPlacement']>, { kind: 'preset' }>, context: ActionExecutorContext) => Promise<Readonly<{
         input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
@@ -80,13 +81,32 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             executionTarget = { serverId: selected.placement.value.homeId, machineId: managedPresetAcquisition.controller.machineId };
         }
         if (!executionTarget) return unavailable('machine_target_unavailable');
+        if (settings) defaultsContext = buildManagedSessionDefaultsContext({ context: defaultsContext,
+            creationMachineApprovalProfileId: settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId] });
+        const multiProviderPool = captured?.multiProviderPool !== undefined ? captured.multiProviderPool
+            : captureSessionSpawnMultiProviderPoolV1(input, settings ?? (!retained ? ports.readMultiProviderPoolSettings?.() : null));
+        if (multiProviderPool === undefined) return unavailable('multi_provider_pool_unavailable');
+        const defaults = { context: defaultsContext, authoredChoices, multiProviderPool,
+            ...(loaded.unavailableDefaults ? { unavailableDefaults: loaded.unavailableDefaults } : {}),
+            ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
+            ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
+        const prepared = { ...input, executionTarget,
+            ...(input.primaryTeamId == null && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
+            ...(acquiredPlacement ? { sessionPlacement: acquiredPlacement }
+                : acquiredCreation && selected.placement.source === 'explicit' && selected.placement.value ? { sessionPlacement: selected.placement.value }
+                    : selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
+                    : selected.placement.value ? { sessionPlacement: selected.placement.value } : {}),
+        };
+        // The receiving Machine admits the actual Agent, model and account from this definition.
+        if (multiProviderPool) {
+            return { input: prepared, defaults };
+        }
+
         const agentTarget = selected.agentTarget.source === 'none'
             ? await ports.resolveDefaultAgentTarget?.(selected.placement.value?.kind === 'preset' ? null : executionTarget, context)
             : selected.agentTarget.value;
         if (!agentTarget) return unavailable('agent_contribution_unavailable');
-        if (settings) defaultsContext = buildManagedSessionDefaultsContext({ context: defaultsContext,
-            creationMachineApprovalProfileId: settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId] });
-        const { modelSelectionInput, connectedServicesAuthIntent, ...authoredInput } = input;
+        const { modelSelectionInput, connectedServicesAuthIntent, ...authoredInput } = prepared;
         const modelRef = modelSelectionInput ? resolveSessionModelSelectionInputRefV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
             providerConnectionId: modelSelectionInput.providerConnectionId ?? null, modelId: modelSelectionInput.modelId }) : undefined;
         const connectedServices = connectedServicesAuthIntent
@@ -99,19 +119,11 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             options: input.configuration?.options ?? {},
             model: { value: null, updatedAtMs: modelSelectionInput.updatedAt, selectionSource: 'explicit' as const },
         } : input.configuration;
-        const exact = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget, agentTarget,
-            ...(input.primaryTeamId == null && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
-            ...(acquiredPlacement ? { sessionPlacement: acquiredPlacement }
-                : acquiredCreation && selected.placement.source === 'explicit' && selected.placement.value ? { sessionPlacement: selected.placement.value }
-                    : selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
-                    : selected.placement.value ? { sessionPlacement: selected.placement.value } : {}),
+        const exact = admitSessionSpawnNewActionInputV2({ ...authoredInput, agentTarget,
             ...(modelSelectionInput && modelRef ? { modelSelection: { v: 1, ref: modelRef, updatedAt: modelSelectionInput.updatedAt } } : {}),
             ...(configuration ? { configuration } : {}), ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
-        return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { context: defaultsContext, authoredChoices,
-            ...(loaded.unavailableDefaults ? { unavailableDefaults: loaded.unavailableDefaults } : {}),
-            ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
-            ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) } };
+        return { input: projectSessionSpawnNewActionInputV2(exact), defaults };
     };
 }

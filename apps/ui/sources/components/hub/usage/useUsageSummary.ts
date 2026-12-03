@@ -40,7 +40,7 @@ export function useUsageSummary(options: Readonly<{ load: 'visible' | 'cache' }>
     );
 
     return React.useMemo(
-        () => buildUsageSummary({ live, saved, accountsWithoutUsage }),
-        [accountsWithoutUsage, live, saved],
+        () => buildUsageSummary({ live, liveSummaries: summaries, saved, accountsWithoutUsage }),
+        [accountsWithoutUsage, live, saved, summaries],
     );
 }

@@ -12,7 +12,7 @@ export const CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD = RPC_METHODS.DAEMON_CO
 const ProfileIdSchema = asProtocolZod(QualifiedConnectedAccountIdSchema);
 const FiniteNumberSchema = lazyZodSchema(() => z.number());
 const SelectionReasonSchema = lazyZodSchema(() => z.enum(['selected', 'manual_strategy', 'no_eligible_members']));
-const ExclusionReasonSchema = lazyZodSchema(() => z.enum([
+export const ConnectedServicePoolSelectionExclusionReasonSchema = lazyZodSchema(() => z.enum([
   'current_active', 'disabled', 'cooldown', 'quota_exhausted', 'capacity_limited',
   'auth_invalid', 'credential_unavailable', 'plan_unavailable', 'validation_blocked', 'policy_wait_until_reset',
   'quota_probe_deferred', 'quota_evidence_unavailable', 'not_meaningfully_better',
@@ -28,7 +28,7 @@ const CandidateSchema = lazyZodSchema(() => z.strictObject({
 const CandidateEvidenceSchema = lazyZodSchema(() => z.strictObject({
   profileId: ProfileIdSchema,
   decision: z.enum(['selected', 'eligible', 'excluded']),
-  exclusionReason: z.optional(ExclusionReasonSchema),
+  exclusionReason: z.optional(ConnectedServicePoolSelectionExclusionReasonSchema),
   retryAtMs: z.optional(z.nullable(FiniteNumberSchema)),
   quotaEvidence: z.strictObject({
     status: z.enum(['fresh', 'stale_or_missing']),
@@ -43,7 +43,7 @@ export const ConnectedServicePoolSelectionV1Schema = lazyZodSchema(() => z.stric
   selected: z.nullable(CandidateSchema),
   reason: SelectionReasonSchema,
   excluded: z.array(z.strictObject({
-    profileId: ProfileIdSchema, reason: ExclusionReasonSchema,
+    profileId: ProfileIdSchema, reason: ConnectedServicePoolSelectionExclusionReasonSchema,
     retryAtMs: z.optional(z.nullable(FiniteNumberSchema)),
   })),
   /** Earliest known future retry for a pool whose members are all quota-exhausted. */

@@ -78,7 +78,7 @@ import {
 export type DirectSpawnedSessionTransport = Readonly<{
   spawn: (
     request: SpawnDaemonSessionRequest,
-    options?: Readonly<{ signal?: AbortSignal; localActionContext?: import('@/api/rpc/types').RpcLocalActionContext }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'requesterSessionBootstrap'>,
+    options?: Readonly<{ signal?: AbortSignal; localActionContext?: import('@/api/rpc/types').RpcLocalActionContext }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'requesterSessionBootstrap' | 'multiProviderPoolLaunchAdmission'>,
   ) => Promise<unknown>;
   resolveSpawnSessionByNonce: (
     spawnNonce: string,
@@ -273,6 +273,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'approvedNewDirectoryCreation'
   | 'connectedServices'
   | 'connectedServicesUpdatedAt'
+  | 'multiProviderPoolLaunchAdmission'
   | 'teamCredentialBindings'
   | 'capabilitySelection'
   | 'transcriptStorage'
@@ -1480,7 +1481,7 @@ export async function createSpawnedSession(
   const birthSpawnRequest = params.deferLaunch ? birthSpawnRequestInput : parseDaemonSpawnRequest(birthSpawnRequestInput);
   async function dispatchSpawnRequest(request: SpawnDaemonSessionRequest): Promise<unknown> {
     try {
-      if ((params.creationAuthorization || params.callerInputConstraints) && !params.directTransport) {
+      if ((params.creationAuthorization || params.callerInputConstraints || params.multiProviderPoolLaunchAdmission) && !params.directTransport) {
         throw new Error('Caller launch authority requires the exact host-private daemon transport');
       }
       return params.directTransport
@@ -1495,6 +1496,8 @@ export async function createSpawnedSession(
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.creationAuthorization ? { creationAuthorization: params.creationAuthorization } : {}),
             ...(params.callerInputConstraints ? { callerInputConstraints: params.callerInputConstraints } : {}),
+            ...(params.multiProviderPoolLaunchAdmission
+              ? { multiProviderPoolLaunchAdmission: params.multiProviderPoolLaunchAdmission } : {}),
           },
         )
         : params.machineActionTransport

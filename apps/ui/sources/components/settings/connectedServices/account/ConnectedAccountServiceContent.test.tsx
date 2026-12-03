@@ -7,6 +7,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ConnectedServiceAuthGroupPolicyV2Schema} from '@happier-dev/protocol/connect/connected-service-schemas';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ConnectedAccountServiceContent } from './ConnectedAccountServiceContent';
 import { QualifiedAccountDetailView } from './QualifiedAccountDetailView';
@@ -18,6 +19,11 @@ import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedS
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import {
+    advanceConnectedAccountDescriptorProjectionState,
+    createConnectedAccountDescriptorProjectionLoadingState,
+} from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 
 const boundary = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), confirm: vi.fn(async () => true) }));
 
@@ -88,6 +94,27 @@ const modes = [{
 }].map(mode => PluginConnectedAccountAuthenticationModeV2Schema.parse(mode));
 
 describe('ConnectedAccountServiceContent focused ownership', () => {
+    it('offers opt-in quota consent on a Connected Account whose service is not used by an Agent', async () => {
+        const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
+            id: service.localId, pluginId: service.pluginId, serviceId: service.localId,
+            provenance: 'external', sourceKind: 'plugin', title: 'HTTP quota source',
+            authentication: { defaultModeId: 'token', modes },
+            capabilities: ['usage'], availability: { state: 'available', reason: 'enabled' }, diagnostics: [],
+            accountStatusConsent: { notice: 'Read usage from the configured endpoint.', learnMoreUrl: 'https://quota.example.test/help' },
+        });
+        const loading = createConnectedAccountDescriptorProjectionLoadingState('quota-consent-test');
+        installConnectedAccountDescriptorProjection(advanceConnectedAccountDescriptorProjectionState(loading,
+            { kind: 'ready', descriptors: [descriptor], conflicts: [] }));
+        try {
+            const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+                title="Acme" service={service} focus={{ kind: 'account', accountId: 'work' }}
+                modes={modes} accounts={[account]} busy={false} />);
+            expect(screen.findByTestId('qualified-account-detail:usage-reads.switch')?.props.value).toBe(false);
+        } finally {
+            installConnectedAccountDescriptorProjection(loading);
+        }
+    });
+
     it('feeds held sign-in provenance and refresh time to the account detail without a credential read', async () => {
         const authenticationProvenance = { authenticatedAt: 1_000, machine: { serverId: 'home-a', machineId: 'machine-a' } };
         const held = { ...account, authenticationProvenance, lastRefreshSuccessAt: 2_000 };

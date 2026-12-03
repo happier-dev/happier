@@ -1,4 +1,4 @@
-import type { ConnectedServiceRuntimeFailureClassification } from './types';
+import type { ConnectedServiceRuntimeFailureClassification, ConnectedServiceRuntimeQuotaScope } from './types';
 
 export type ConnectedServiceRecoveryPolicyActor = 'automatic' | 'manual';
 
@@ -176,6 +176,20 @@ function isCanonicalLimitIssue<TServiceIdentity>(
     || issue.kind === 'capacity';
 }
 
+/**
+ * An account-scoped limit belongs to the selected credential. An organization- or workspace-
+ * (project-) scoped allowance belongs to the API key's billing owner, so another pool member can
+ * still serve; it counts only for a typed usage limit, because plugins declare those scopes only
+ * on typed usage-limit errors and a rate limit or bare 429 never carries them.
+ */
+export function isCredentialOwnedLimitScope(
+  issue: Readonly<{ kind: 'usage_limit' | 'rate_limit' | 'capacity'; quotaScope: ConnectedServiceRuntimeQuotaScope | null | undefined }>,
+): boolean {
+  if (issue.quotaScope === 'account') return true;
+  return issue.kind === 'usage_limit'
+    && (issue.quotaScope === 'organization' || issue.quotaScope === 'workspace');
+}
+
 function hasProviderSharedStateRecoveryAction(
   issue: ConnectedServiceRecoveryPolicyIssue<unknown>,
 ): boolean {
@@ -212,13 +226,13 @@ export function decideConnectedServiceRecovery<TServiceIdentity = string>(
   const profileId = issueProfileId(issue, input.selection);
   const groupId = issueGroupId(issue, input.selection);
 
-  // Only exact account-scoped limit evidence may rotate a group member. Provider-wide and
-  // unknown-scope limits stay on the same account and use the existing bounded retry/backoff
-  // disposition. Missing scope is deliberately treated as unknown rather than inferred from
-  // the category.
+  // Only limit evidence that exhausts the selected credential's own allowance may rotate a group
+  // member. Provider-wide and unknown-scope limits stay on the same account and use the existing
+  // bounded retry/backoff disposition. Missing scope is deliberately treated as unknown rather
+  // than inferred from the category.
   if (
     issue.kind === 'temporary_throttle'
-    || (isCanonicalLimitIssue(issue) && issue.quotaScope !== 'account')
+    || (isCanonicalLimitIssue(issue) && !isCredentialOwnedLimitScope(issue))
   ) {
     return {
       action: 'temporary_retry',

@@ -7,6 +7,7 @@ import type {
 import type {
     SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import {
     buildUsageLimitIssueFingerprint,
     isSessionUsageLimitRecoveryForIssue,
@@ -18,6 +19,8 @@ import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/compone
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { t } from '@/text';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
@@ -80,6 +83,8 @@ export type SessionUsageLimitRecoverySecondaryActionPresentation = Readonly<{
 }>;
 
 export type SessionUsageLimitRecoveryTranslationKey =
+    | 'multiProviderPools.exhausted'
+    | 'multiProviderPools.missingMapping'
     | 'session.usageLimitRecovery.overloadTitle'
     | 'session.usageLimitRecovery.overloadWaiting'
     | 'session.usageLimitRecovery.overloadDispatching'
@@ -123,6 +128,7 @@ export type SessionUsageLimitRecoveryTranslationParams = Readonly<{
 export type SessionUsageLimitRecoveryBannerPresentation = Readonly<{
     temporaryThrottle?: Readonly<{ nextCheckAtMs: number | null; attemptCount: number }>;
     quotaRetryAtMs?: number | null;
+    multiProviderPoolId?: string;
     actionsDisabled?: boolean;
     testID: string;
     actionTestID: string;
@@ -149,6 +155,28 @@ export type SessionUsageLimitRecoveryTranslate = <K extends SessionUsageLimitRec
         ? [params: SessionUsageLimitRecoveryTranslationParams[K]]
         : []
 ) => string;
+
+export function presentMultiProviderPoolRecovery(
+    recovery: MultiProviderPoolRecoveryV1 | undefined,
+    code: string | null | undefined,
+    nowMs: number,
+) {
+    if (!recovery) return null;
+    const titleKey = code === 'multi_provider_pool_mapping_missing' ? 'multiProviderPools.missingMapping'
+        : code === 'multi_provider_pool_exhausted' ? 'multiProviderPools.exhausted'
+        : recovery.targetLegIndex !== undefined && recovery.failure ? 'session.usageLimitRecovery.banner.title' : null;
+    if (!titleKey) return null;
+    const rows = recovery.legs.map(leg => {
+        const time = leg.resetAtMs ?? leg.retryAtMs;
+        return [connectedServicePoolServiceLabel(leg.serviceId), connectedServicePoolOutcomeText(leg),
+            time == null ? null : formatMoment(time, nowMs)].filter(Boolean).join(' · ');
+    });
+    if (recovery.targetServiceId && !recovery.legs.some(leg => leg.legIndex === recovery.targetLegIndex)) {
+        // The provider the pool was moving to never reached account selection: it says so, like every other row.
+        rows.push([connectedServicePoolServiceLabel(recovery.targetServiceId), t('multiProviderPools.notReached')].join(' · '));
+    }
+    return { titleKey, body: rows.join('\n'), poolId: recovery.poolId };
+}
 
 function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
     return issue?.temporaryThrottle?.v === 1 && issue.temporaryThrottle.recoverability === 'retry';
@@ -401,16 +429,18 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         waiting: isActiveRecoveryStatus(params.recoveryState?.status),
         checkNowSupported,
     });
-    const title = ready
+    const poolRecovery = !ready && !waiting ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
+        params.recoveryState?.lastProbeError, params.nowMs ?? Date.now()) : null;
+    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : ready
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
-    const body = ready
+    const body = poolRecovery?.body || (ready
         ? params.translate('session.usageLimitRecovery.banner.readyBody')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
-        : params.translate('session.usageLimitRecovery.banner.body');
+        : params.translate('session.usageLimitRecovery.banner.body'));
     const actionLabel = params.translate(actionLabelKeyForMode(mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');
@@ -449,6 +479,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             actionTestID: actionTestIdForMode(mode),
             title,
             body: bodyWithRecoveryCreditSummary,
+            ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             actionLabel,
             actionAccessibilityLabel: actionLabel,
             mode,

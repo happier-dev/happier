@@ -29,6 +29,7 @@ import {
     type SessionDraftConflict,
     type SessionDraftMaterializationIntent,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { PluginUiSessionPlacementProjectQueryV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { buildNewSessionDraftLocalState } from '@/sync/ops/sessionDrafts/newSessionDraftLocalState';
 import { sanitizeNewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -114,6 +115,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : predecessorAuthoring.modelSelection;
     const backendTarget = resolveDraftBackendTarget({ agentTarget }) ?? undefined;
     const localState = snapshot.localSupplement.newSessionLocalState;
+    const placementProjectQuery = PluginUiSessionPlacementProjectQueryV1Schema.safeParse(localState?.placementProjectQuery);
     // Retained 0.3 Bot drafts wrote these sole-copy values locally. A canonical
     // field, including an explicit clear or invalid value, always supersedes it.
     // The next authoring write migrates them and removes the local copies.
@@ -176,6 +178,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(Array.isArray(localState?.placementCandidates) && localState.placementCandidates.length > 0
             ? { placementCandidates: localState.placementCandidates }
             : {}),
+        ...(placementProjectQuery.success ? { placementProjectQuery: placementProjectQuery.data } : {}),
         agentTarget,
         agentType: resolveNewSessionCompatAgentType({
             backendTarget,
@@ -201,6 +204,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         entryIntent: localState?.entryIntent ?? (authoring.automation ? 'automation' : 'session'),
         selectedProfileId: authoring.profileId ?? null,
         ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
+        ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
         selectedSecretId: localState?.selectedSecretId ?? null,
         selectedSecretIdByProfileIdByEnvVarName: localState?.selectedSecretIdByProfileIdByEnvVarName ?? null,
         sessionOnlySecretValueEncByProfileIdByEnvVarName:
@@ -253,11 +257,13 @@ export function takeNewSessionDraftPostCreateAction(input: Readonly<{
     return parsed.success ? parsed.data : undefined;
 }
 
-/** An explicit Inherit edit removes the authored reference through the repository's existing clear owner. */
-function clearExplicitlyUnsetApprovalProfile(input: Readonly<{ scope: ServerAccountScope; draftId: string; draft: NewSessionDraft }>) {
-    if (!Object.prototype.hasOwnProperty.call(input.draft, 'approvalProfileId') || input.draft.approvalProfileId !== undefined) return;
+/** An explicit inherit edit removes the authored reference through the repository's existing clear owner. */
+function clearExplicitlyUnsetPreferences(input: Readonly<{ scope: ServerAccountScope; draftId: string; draft: NewSessionDraft }>) {
+    const fieldIds = (['approvalProfileId', 'multiProviderPoolId'] as const)
+        .filter(field => Object.prototype.hasOwnProperty.call(input.draft, field) && input.draft[field] === undefined)
+        .map(field => `target.authoring.${field}`);
+    if (fieldIds.length === 0) return;
     const address = { kind: 'newSession' as const, draftId: input.draftId };
-    const fieldIds = ['target.authoring.approvalProfileId'];
     const currentness = captureSessionDraftCurrentness({ scope: input.scope, address, fieldIds });
     clearSessionDraftCurrentnessLocal({ scope: input.scope, address, currentness, fieldIds });
 }
@@ -269,7 +275,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
     materializationIntent?: SessionDraftMaterializationIntent;
 }>): void {
     const draft = input.draft;
-    clearExplicitlyUnsetApprovalProfile(input);
+    clearExplicitlyUnsetPreferences(input);
     writeNewSessionDraft({
         scope: input.scope,
         draftId: input.draftId,
@@ -326,7 +332,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
             promptStack: live.promptStack,
         } : {}),
     };
-    clearExplicitlyUnsetApprovalProfile({ ...input, draft });
+    clearExplicitlyUnsetPreferences({ ...input, draft });
     writeNewSessionDraft({
         scope: input.scope,
         draftId: input.draftId,

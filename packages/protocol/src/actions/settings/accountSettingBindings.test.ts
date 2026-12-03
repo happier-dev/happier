@@ -19,7 +19,7 @@ describe('portable coupled Account setting mutations', () => {
         const reset = owner.parse(owner.read(accountSettingsParse({})));
         if (!reset.success) throw new Error('reset value refused');
         expect(owner.mutate(accountSettingsParse(legacy), reset.value)).toEqual({
-            scmCommitMessageGeneratorRunnerV1: { v: 1, mode: 'auto' },
+            scmCommitMessageGeneratorRunnerV1: null,
         });
         expect(accountSettingsParse(legacy)).not.toHaveProperty('scmCommitMessageGeneratorBackendId');
     });

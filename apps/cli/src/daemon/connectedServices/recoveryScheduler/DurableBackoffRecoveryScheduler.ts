@@ -8,6 +8,7 @@ type RecoveryStatus = 'waiting' | 'checking' | 'cancelled' | 'exhausted';
 export type DurableBackoffRecoveryStore<TIntent> = Readonly<{
   read: (sessionId: string) => unknown | null;
   readAuthoritative?: (sessionId: string) => unknown | null;
+  readKeysAuthoritative?: (sessionIds: readonly string[]) => ReadonlyMap<string, unknown>;
   readAll?: () => ReadonlyArray<readonly [string, unknown]>;
   write: (sessionId: string, intent: TIntent, expectedCurrent?: TIntent | null) => Promise<void> | void;
   remove?: (sessionId: string) => Promise<void> | void;
@@ -86,7 +87,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   readonly #intentsBySessionId = new Map<string, TIntent>();
   readonly #timersBySessionId = new Map<string | object, TimerHandle>();
   readonly #wakePromisesBySessionId = new Map<string, Promise<Readonly<{ status: string }>>>();
-  readonly #intentVersionsBySessionId = new Map<string, number>();
+  readonly #activeAttempts = new Map<string, { controller: AbortController; superseded: boolean }>();
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
   readonly #maxBackoffMs: number;
@@ -104,7 +105,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   readonly #markWaiting: (intent: TIntent, input: { nextRetryAtMs: number; lastError: string | null }) => TIntent;
   readonly #markCancelled: (intent: TIntent) => TIntent;
   readonly #markExhausted: (intent: TIntent, input: { lastError: string | null }) => TIntent;
-  readonly #recover: (intent: TIntent, context: { sessionId: string; reason: string }) => Promise<DurableBackoffRecoveryResult<TIntent>>;
+  readonly #recover: (intent: TIntent, context: { sessionId: string; reason: string; signal: AbortSignal }) => Promise<DurableBackoffRecoveryResult<TIntent>>;
   readonly #gate: ((input: { sessionId: string; intent: TIntent }) => DurableRecoveryGateResult) | null;
   readonly #onSuccess: ((input: { sessionId: string; intent: TIntent }) => Promise<void> | void) | null;
   readonly #clearOnSuccess: boolean;
@@ -132,7 +133,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     markWaiting: (intent: TIntent, input: { nextRetryAtMs: number; lastError: string | null }) => TIntent;
     markCancelled: (intent: TIntent) => TIntent;
     markExhausted: (intent: TIntent, input: { lastError: string | null }) => TIntent;
-    recover: (intent: TIntent, context: { sessionId: string; reason: string }) => Promise<DurableBackoffRecoveryResult<TIntent>>;
+    recover: (intent: TIntent, context: { sessionId: string; reason: string; signal: AbortSignal }) => Promise<DurableBackoffRecoveryResult<TIntent>>;
     gate?: (input: { sessionId: string; intent: TIntent }) => DurableRecoveryGateResult;
     onSuccess?: (input: { sessionId: string; intent: TIntent }) => Promise<void> | void;
     clearOnSuccess?: boolean;
@@ -182,7 +183,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   }
 
   load(input: Readonly<{ sessionId: string; intent: TIntent }>): TIntent {
-    this.#intentVersionsBySessionId.set(input.sessionId, (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1);
+    this.#supersedeActiveAttempt(input.sessionId);
     this.#intentsBySessionId.set(input.sessionId, input.intent);
     this.#schedule(input.sessionId, input.intent);
     return input.intent;
@@ -241,10 +242,10 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       };
     });
     if (!changed) return result;
+    this.#activeAttempts.get(input.sessionId)?.controller.abort();
     const durableCurrent = this.#store.readAuthoritative
       ? this.#normalizeIntent(this.#store.readAuthoritative(input.sessionId))
       : nextIntent;
-    this.#intentVersionsBySessionId.set(input.sessionId, (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1);
     if (durableCurrent === null) {
       this.#intentsBySessionId.delete(input.sessionId);
       this.#clearTimer(input.sessionId);
@@ -263,6 +264,20 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     const stored = this.#store?.readAuthoritative
       ? this.#store.readAuthoritative(sessionId)
       : cached ?? this.#store?.read(sessionId) ?? null;
+    return this.#observeRead(sessionId, stored, options);
+  }
+
+  readSnapshot(
+    sessionIds: readonly string[],
+    options: Readonly<{ schedule?: boolean }> = {},
+  ): (sessionId: string) => TIntent | null {
+    const stored = sessionIds.length > 0 ? this.#store?.readKeysAuthoritative?.(sessionIds) : undefined;
+    return stored
+      ? sessionId => this.#observeRead(sessionId, stored.get(sessionId) ?? null, options)
+      : sessionId => this.read(sessionId, options);
+  }
+
+  #observeRead(sessionId: string, stored: unknown, options: Readonly<{ schedule?: boolean }>): TIntent | null {
     const normalized = this.#normalizeIntent(stored);
     if (!normalized) {
       this.#intentsBySessionId.delete(sessionId);
@@ -306,10 +321,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         };
       });
       if (!matched) return null;
-      this.#intentVersionsBySessionId.set(
-        input.sessionId,
-        (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1,
-      );
+      this.#activeAttempts.get(input.sessionId)?.controller.abort();
       if (!cancelled) {
         this.#intentsBySessionId.delete(input.sessionId);
         this.#clearTimer(input.sessionId);
@@ -372,10 +384,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         result: next,
       };
     });
-    this.#intentVersionsBySessionId.set(
-      input.sessionId,
-      (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1,
-    );
+    this.#supersedeActiveAttempt(input.sessionId);
     if (!rearmed) {
       this.#intentsBySessionId.delete(input.sessionId);
       this.#clearTimer(input.sessionId);
@@ -415,6 +424,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
    */
   dispose(): void {
     this.#disposed = true;
+    for (const { controller } of this.#activeAttempts.values()) controller.abort();
     for (const sessionId of [...this.#timersBySessionId.keys()]) {
       this.#clearTimer(sessionId);
     }
@@ -449,12 +459,14 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
 
   async wake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
     if (this.#disposed) return { status: 'disposed' };
-    if (input.expectedCurrent) {
-      const current = this.read(input.sessionId);
-      if (!current || !input.expectedCurrent(current)) return { status: 'inactive' };
-    }
     const existingWake = this.#wakePromisesBySessionId.get(input.sessionId);
-    if (existingWake) return await existingWake;
+    if (existingWake) {
+      if (input.expectedCurrent) {
+        const current = this.read(input.sessionId);
+        if (!current || !input.expectedCurrent(current)) return { status: 'inactive' };
+      }
+      return await existingWake;
+    }
     const wakePromise = this.#performWake(input);
     this.#wakePromisesBySessionId.set(input.sessionId, wakePromise);
     try {
@@ -468,7 +480,9 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
 
   async #performWake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
     const current = this.read(input.sessionId);
-    if (!current || this.#getStatus(current) === 'cancelled') return { status: 'inactive' };
+    if (!current || (input.expectedCurrent && !input.expectedCurrent(current)) || this.#getStatus(current) === 'cancelled') {
+      return { status: 'inactive' };
+    }
     if (this.#getStatus(current) === 'exhausted') return { status: 'exhausted' };
 
     const nowMs = this.#nowMs();
@@ -566,7 +580,6 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     if (durablePreparation) {
       if (durablePreparation.status === 'inactive' || durablePreparation.status === 'cancelled') {
         if (durablePreparation.status === 'inactive' && durablePreparation.intent !== undefined) {
-          this.#intentVersionsBySessionId.set(input.sessionId, (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1);
           this.#intentsBySessionId.set(input.sessionId, durablePreparation.intent);
           this.#schedule(input.sessionId, durablePreparation.intent);
         } else {
@@ -583,10 +596,6 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         this.#clearTimer(input.sessionId);
         return { status: 'checking' };
       }
-      this.#intentVersionsBySessionId.set(
-        input.sessionId,
-        (this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) + 1,
-      );
       this.#intentsBySessionId.set(input.sessionId, durablePreparation.intent);
       if (durablePreparation.status === 'delayed') {
         this.#schedule(input.sessionId, durablePreparation.intent);
@@ -648,19 +657,27 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       checking = this.#markChecking(current, nextAttemptCount);
       if (!await this.#replaceIfCurrent(input.sessionId, current, checking)) return { status: 'inactive' };
     }
-    const recoveryStartedVersion = this.#intentVersionsBySessionId.get(input.sessionId) ?? 0;
     const nextAttemptCount = this.#getAttemptCount(checking);
     const maxAttempts = this.#getMaxAttempts(checking);
 
-    const recovery = await this.#recover(checking, {
-      sessionId: input.sessionId,
-      reason: input.reason,
-    }).catch((error: unknown): DurableBackoffRecoveryResult<TIntent> => ({
-      status: 'wait',
-      lastError: readErrorMessage(error),
-    }));
+    const attempt = { controller: new AbortController(), superseded: false };
+    this.#activeAttempts.set(input.sessionId, attempt);
+    if (this.#disposed) attempt.controller.abort();
+    let recovery: DurableBackoffRecoveryResult<TIntent>;
+    try {
+      recovery = await this.#recover(checking, {
+        sessionId: input.sessionId,
+        reason: input.reason,
+        signal: attempt.controller.signal,
+      }).catch((error: unknown): DurableBackoffRecoveryResult<TIntent> => ({
+        status: 'wait',
+        lastError: readErrorMessage(error),
+      }));
+    } finally {
+      this.#activeAttempts.delete(input.sessionId);
+    }
 
-    if ((this.#intentVersionsBySessionId.get(input.sessionId) ?? 0) !== recoveryStartedVersion) {
+    if (attempt.controller.signal.aborted || attempt.superseded) {
       if (durablePreparation?.status === 'claimed') {
         await this.#settleDurableClaim(input.sessionId, effectClaimToken, () => undefined);
       }
@@ -800,7 +817,6 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       };
     });
     if (!settled) return false;
-    this.#intentVersionsBySessionId.set(sessionId, (this.#intentVersionsBySessionId.get(sessionId) ?? 0) + 1);
     if (settled.intent === null) {
       this.#intentsBySessionId.delete(sessionId);
       this.#clearTimer(sessionId);
@@ -820,20 +836,25 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return this.#nowMs() + delayMs + jitterMs;
   }
 
+  #supersedeActiveAttempt(sessionId: string): void {
+    const attempt = this.#activeAttempts.get(sessionId);
+    if (attempt) attempt.superseded = true;
+  }
+
   async #write(
     sessionId: string,
     intent: TIntent,
     options: Readonly<{ schedule?: boolean; expectedCurrent?: TIntent | null }> = {},
   ): Promise<void> {
     await this.pruneTerminalRecords();
-    this.#intentVersionsBySessionId.set(sessionId, (this.#intentVersionsBySessionId.get(sessionId) ?? 0) + 1);
+    this.#activeAttempts.get(sessionId)?.controller.abort();
     this.#intentsBySessionId.set(sessionId, intent);
     await this.#store?.write(sessionId, intent, options.expectedCurrent);
     if (options.schedule !== false) this.#schedule(sessionId, intent);
   }
 
   async #remove(sessionId: string): Promise<void> {
-    this.#intentVersionsBySessionId.set(sessionId, (this.#intentVersionsBySessionId.get(sessionId) ?? 0) + 1);
+    this.#activeAttempts.get(sessionId)?.controller.abort();
     this.#intentsBySessionId.delete(sessionId);
     await this.#store?.remove?.(sessionId);
   }

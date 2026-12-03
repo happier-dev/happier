@@ -42,6 +42,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
      */
     selectedMachineId: string | null;
     connectedServicesAuthChip?: AgentInputExtraActionChip | null;
+    multiProviderPoolChip?: AgentInputExtraActionChip | null;
     showAutomationActionChips: boolean;
     showInitialTriggers?: boolean;
     initialTriggers?: SessionInitialTriggerV1[];
@@ -130,6 +131,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         if (params.connectedServicesAuthChip) {
             chips.push(params.connectedServicesAuthChip);
         }
+        if (params.multiProviderPoolChip) chips.push(params.multiProviderPoolChip);
         if (params.checkoutActionChip) {
             chips.push(params.checkoutActionChip);
         }
@@ -167,6 +169,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         params.agentOptionState,
         params.checkoutActionChip,
         params.connectedServicesAuthChip,
+        params.multiProviderPoolChip,
         params.capabilitiesChip,
         params.organizationPlacementActionChips,
         params.onActionShortcutPress,

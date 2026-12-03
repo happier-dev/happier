@@ -143,6 +143,8 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     /** `false` when the server or runtime cannot honor automatic fallback. */
     fallbackControlsEnabled?: boolean;
     poolSettings?: readonly AgentUiPoolSetting[];
+    /** Agents (by title) whose live Sessions take the early switch only once the current turn ends. */
+    turnEndSwitchAgents?: readonly string[];
     fallbackDisabledSubtitle?: string;
     /** Explicit server permission combined with the applied service descriptor. */
     autoQuotaResetEnabled?: boolean;
@@ -538,7 +540,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         for (const id of toRemove) {
             const member = current.members.find(candidate => memberMembershipKey(candidate) === id);
             if (!member) continue;
-            const next = await mutations.removeMember({ group: current, ...poolMemberTarget(member) });
+            const next = await mutations.removeMember({ group: current, ...poolMemberTarget(member) }, { confirmed: true });
             if (!next) return;
             current = next;
         }
@@ -990,7 +992,9 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     testID={`${TEST_ID}:soft-switch-threshold`}
                     fieldTestID={`${TEST_ID}:soft-switch-threshold:field`}
                     title={t('connectedServicesPool.switchEarlyTitle')}
-                    subtitle={t('connectedServicesPool.switchEarlyDescription')}
+                    subtitle={props.turnEndSwitchAgents?.length
+                        ? `${t('connectedServicesPool.switchEarlyDescription')} ${t('connectedServicesPool.switchEarlyTurnEndNote', { agents: props.turnEndSwitchAgents.join(', ') })}`
+                        : t('connectedServicesPool.switchEarlyDescription')}
                     disabled={!fallbackControlsEnabled}
                     kind="integer"
                     value={String(group.policy.softSwitchRemainingPercent)}

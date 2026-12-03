@@ -162,6 +162,9 @@ export async function resolveCurrentProviderSpawnDefinitiveRejection(input: Read
     modelId,
   });
   if (!parsed.success) return { ok: false };
+  // A native model entered by ID was bound to this exact Agent above. It has no
+  // Provider connection to resolve in Account settings or the plugin registry.
+  if (!authoredRef && providerConnectionId == null) return { ok: true, ref: parsed.data };
 
   const deps: CurrentProviderSpawnDefinitiveRejectionDeps = {
     getActiveAccountSettingsSnapshot,

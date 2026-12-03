@@ -1,3 +1,4 @@
+import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
@@ -1651,6 +1652,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       classification,
       resumePromptMode: 'standard',
       recoveryInvocationSource: 'scheduler_retry',
+      signal: expect.any(AbortSignal),
       interruptedOriginId: expect.stringMatching(/^runtime-auth:/),
     });
     expect(scheduler.read('sess_1')).toMatchObject({
@@ -2193,15 +2195,16 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     // (real provider activity under the same recovery identity) must remove the durable
     // exhausted record (freeing the key to re-arm fresh) and publish a terminal
     // `recovered` resolution — the dead-letter row's closing counterpart.
-    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     const diagnostics: unknown[] = [];
     const retained = new Map<string, unknown>();
+    const readRetained = vi.fn((key: string) => retained.get(key) ?? null);
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => 1_000,
       baseBackoffMs: 100,
       maxBackoffMs: 1_000,
       jitterMs: () => 0,
-      durableStore: { read: (key) => retained.get(key) ?? null, readAll: () => [...retained.entries()],
+      durableStore: { read: readRetained, readAll: () => [...retained.entries()],
         write: (key, intent) => { retained.set(key, intent); }, remove: (key) => { retained.delete(key); } },
       recover: async () => ({ status: 'recovery_action_required' }),
       recordDiagnostic: (event) => diagnostics.push(event),
@@ -2233,6 +2236,9 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       expect.objectContaining({ serviceId: 'happier.agent.codex/openai-codex', status: 'exhausted' }),
     ]);
     expect(scheduler.readForSession('sess_1')).toEqual([]);
+    readRetained.mockClear();
+    await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 1_000, matches: () => true, owns: async () => true });
+    expect(readRetained).not.toHaveBeenCalled();
     expect(diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({
         event: 'runtime_auth_recovery_success',
@@ -2245,6 +2251,16 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       }),
     ]));
 
+    await expect(scheduler.enqueueHandlerFailure({
+      sessionId: 'sess_1',
+      expectedAttemptId: 'runtime-auth-attempt:retired',
+      classification: usageLimitClassification(),
+      error: new Error('timeout of 5000ms exceeded'),
+    })).resolves.toMatchObject({ status: 'terminal_non_retry', reason: 'runtime_auth_recovery_stale_settlement' });
+    readRetained.mockClear();
+    await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 1_000, matches: () => true, owns: async () => true });
+    expect(readRetained).not.toHaveBeenCalled();
+
     // The key re-arms fresh on a genuine future failure.
     await expect(scheduler.enqueueHandlerFailure({
       sessionId: 'sess_1',
@@ -2255,6 +2271,43 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     expect(scheduler.readForSession('sess_1')).toEqual([
       expect.objectContaining({ status: 'waiting', attemptCount: 0 }),
     ]);
+  });
+
+  it('reads one durable snapshot for a quota observation across waiting Sessions', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    const physicalStore = createSerializedRecoveryStore();
+    const readSnapshot = vi.fn(physicalStore.readKeysAuthoritative);
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      baseBackoffMs: 60_000,
+      jitterMs: () => 0,
+      durableStore: createPredecessorCompatibleRuntimeAuthRecoveryStore({
+        ...physicalStore,
+        readKeysAuthoritative: readSnapshot,
+      }),
+      recover: async () => ({ status: 'recovery_action_required' }),
+    });
+
+    try {
+      const sessionIds = ['sess_1', 'sess_2', 'sess_3'];
+      for (const sessionId of sessionIds) {
+        await scheduler.enqueueHandlerFailure({
+          sessionId,
+          switchesThisTurn: 1,
+          classification: usageLimitClassification(),
+          error: new Error('timeout of 5000ms exceeded'),
+        });
+      }
+      readSnapshot.mockClear();
+      const owns = vi.fn(async (_sessionId: string) => false);
+
+      await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 1_000, matches: () => true, owns });
+
+      expect(owns.mock.calls).toEqual(sessionIds.map((sessionId) => [sessionId]));
+      expect(readSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduler.dispose();
+    }
   });
 
   it('does not clear an exhausted record through non-recovered or terminal proof kinds', async () => {

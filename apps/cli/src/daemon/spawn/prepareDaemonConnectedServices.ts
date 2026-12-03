@@ -235,10 +235,11 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     const options: SpawnSessionOptions = materializationIdentity
         ? { ...admittedOptions, connectedServiceMaterializationIdentityV1: materializationIdentity }
         : admittedOptions;
-    const accountAdmission = input.transitionAccountAdmission;
+    const accountAdmission = input.transitionAccountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
     if (accountAdmission && (!shouldResolveAuth || !input.catalogAgentId
         || !areSameAgentRoutingIdentity(accountAdmission.agentId, input.catalogAgentId)
-        || accountAdmission.materializationId !== materializationIdentity?.id
+        || input.transitionAccountAdmission
+            && input.transitionAccountAdmission.materializationId !== materializationIdentity?.id
         || !isDeepStrictEqual(accountAdmission.bindings, options.connectedServices))) {
         return { ok: false, result: projectSpawnValidationFailure('connected_service_bindings_invalid') };
     }
@@ -280,7 +281,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 modelId: options.modelSelection?.ref.modelId,
                 connectedServicesBindingsRaw: options.connectedServices,
                 ...(accountAdmission ? { admittedAuth: accountAdmission.auth,
-                    retainAdmittedAccount: accountAdmission.retainAdmittedAccount } : {}),
+                    retainAdmittedAccount: input.transitionAccountAdmission?.retainAdmittedAccount ?? true } : {}),
                 materializationKey,
                 requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution
                     ?? options.requesterWorkAttributionV1,
@@ -308,6 +309,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
                     : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
+                userInitiated: options.executionAuthorization?.provenance === 'user_request',
                 resolveQualifiedPurposeBindingSnapshot: (bindings) =>
                     resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                         agentId: input.catalogAgentId!,

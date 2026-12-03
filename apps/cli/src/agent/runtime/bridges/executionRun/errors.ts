@@ -17,6 +17,7 @@ import { isSensitiveUrlPathSegment } from '@happier-dev/protocol/browser/diagnos
 import axios from 'axios';
 import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
 /**
@@ -124,11 +125,17 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
     occurredAt: event.emittedAtMs, agentTurnId: event.turnId }) : undefined;
 }
 
-function readExecutionRunProviderRefusal(error: unknown) {
+export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1 | undefined {
   const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
   const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details
     ? details.providerError : error);
   return parsed.success ? parsed.data : undefined;
+}
+
+function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
+  return providerError?.failureCause
+    ?? ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
+      ? error.failureCause : undefined).data;
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
@@ -153,10 +160,12 @@ export function projectExecutionRunError(error: unknown, context?: Readonly<{ ru
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
   const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
+  const failureCause = readExecutionRunFailureCause(error, providerError);
   return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message: readExecutionRunErrorMessage(error),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),
     ...(providerError ? { providerError } : {}),
+    ...(failureCause ? { failureCause } : {}),
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
@@ -206,6 +215,9 @@ export function sanitizeExecutionRunError(
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
+  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const safeFailureCause = failureCause
+    ? ActionFailureCauseV1Schema.safeParse(redactPluginInvocationResultData(failureCause, sanitize)).data : undefined;
   const startupDetails = readAgentStartupFailureDetails(error);
   const contextReason = readExecutionRunContextRefusalReason(error);
   const details = safeProviderError || contextReason ? {
@@ -224,6 +236,7 @@ export function sanitizeExecutionRunError(
   return Object.assign(sanitized, code ? { code: sanitize(code) } : {}, details ? { details } : {},
     teamRefusal ? { reason: teamRefusal.reason } : {},
     safeRuntimeIssue ? { runtimeIssueV1: safeRuntimeIssue } : {},
+    safeFailureCause ? { failureCause: safeFailureCause } : {},
     safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
 }
 

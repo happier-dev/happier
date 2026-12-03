@@ -1,7 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
-import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema } from './runPrimitives.js';
@@ -182,6 +183,8 @@ export const ExecutionRunErrorSchema = lazyZodSchema(() => z.looseObject({
   details: z.optional(z.strictObject({ reason: ExecutionRunRefusalReasonSchema })),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+  providerError: z.optional(ProviderErrorV1Schema),
+  failureCause: z.optional(ActionFailureCauseV1Schema),
 }));
 export type ExecutionRunError = z.infer<typeof ExecutionRunErrorSchema>;
 

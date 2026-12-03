@@ -41,6 +41,7 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
       typeof updateSessionMetadataWithRetry
     >[0]['credentials'];
     sessionId: string;
+    signal?: AbortSignal;
   }>,
 ): Promise<Readonly<{ metadata: Record<string, unknown> | null; archivedAt: unknown }>> {
   const token = input.token.trim();
@@ -49,8 +50,9 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
     fetchSessionByIdCompat({ reason: 'session-control',
       token,
       sessionId: input.sessionId,
+      signal: input.signal,
     }),
-    fetchAccountEncryptionCurrentness({ token }),
+    fetchAccountEncryptionCurrentness({ token, signal: input.signal }),
   ]);
   if (!rawSession) return { metadata: null, archivedAt: undefined };
   const metadata = tryReadSessionMetadataRecord({

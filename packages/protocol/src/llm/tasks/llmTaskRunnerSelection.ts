@@ -17,7 +17,9 @@ import {
 } from './llmTaskRunnerConfigV1.js';
 
 /** Background tasks whose runner this owner picks. */
-export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question'] as const);
+const BACKGROUND_EXECUTION_RUN_TASK_IDS_V1 = ['session_title', 'voice_cleanup'] as const;
+export const BackgroundExecutionRunTaskIdV1Schema = lazyZodSchema(() => z.enum(BACKGROUND_EXECUTION_RUN_TASK_IDS_V1));
+export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question', ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1] as const);
 export type LlmTaskIdV1 = typeof LLM_TASK_IDS_V1[number];
 export const LlmTaskIdV1Schema = lazyZodSchema(() => z.enum(LLM_TASK_IDS_V1));
 
@@ -26,6 +28,9 @@ export const LlmTaskIdV1Schema = lazyZodSchema(() => z.enum(LLM_TASK_IDS_V1));
  * A provider's `low` cost tier is its cheap, fast tier (for example Haiku or Luna).
  */
 export type LlmTaskDeclarationV1 = Readonly<{
+  /** Existing settings anchor that owns this task's runner preference. */
+  settingKey: string;
+  backgroundDefault?: true;
   /** The task parses JSON output, so Auto skips models without supported structured output. */
   structuredOutput: 'required' | 'optional';
   /** Permission levels a person may choose. The first one is the task's default. */
@@ -35,14 +40,28 @@ export type LlmTaskDeclarationV1 = Readonly<{
 }>;
 
 export const LLM_TASK_DECLARATIONS_V1: Readonly<Record<LlmTaskIdV1, LlmTaskDeclarationV1>> = Object.freeze({
-  deploy_suggestion: { structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'standard_first' },
-  memory_hints: { structuredOutput: 'required', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
+  deploy_suggestion: { settingKey: 'deployments.suggestionAgent', structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'standard_first' },
+  memory_hints: { settingKey: 'memory.summarizerBackend', backgroundDefault: true, structuredOutput: 'required', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
   // Fast: the low tier ranks first. Its prompt asks for JSON. Commit generation is never tool-capable.
-  scm_commit_message: { structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
-  scm_diff_summary: { structuredOutput: 'required', permissionModes: ['read_only'], costTiers: 'low_only' },
-  side_question: { structuredOutput: 'optional', permissionModes: ['read_only', 'no_tools'], costTiers: 'cheapest_first' },
-  session_replay_summary: { structuredOutput: 'optional', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
+  scm_commit_message: { settingKey: 'sourceControl.commitMessageAgent', backgroundDefault: true, structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
+  scm_diff_summary: { settingKey: 'sourceControl.summaryModel', structuredOutput: 'required', permissionModes: ['read_only'], costTiers: 'low_only' },
+  side_question: { settingKey: 'session.resume.sideQuestionRunner', structuredOutput: 'optional', permissionModes: ['read_only', 'no_tools'], costTiers: 'cheapest_first' },
+  session_replay_summary: { settingKey: 'session.resume.summaryModel', structuredOutput: 'optional', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
+  session_title: { settingKey: 'backgroundTasks.sessionTitleRunner', backgroundDefault: true, structuredOutput: 'optional', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
+  voice_cleanup: { settingKey: 'backgroundTasks.voiceCleanupRunner', backgroundDefault: true, structuredOutput: 'optional', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
 });
+
+/** Absence inherits. Null and an explicit Auto remain choices for the task owner. */
+export function resolveLlmTaskRunnerChoiceV1(params: Readonly<{
+  task: LlmTaskIdV1;
+  invocationChoice?: LlmTaskRunnerChoiceV1;
+  taskChoice?: LlmTaskRunnerChoiceV1 | null;
+  backgroundDefault?: LlmTaskRunnerChoiceV1 | null;
+}>): LlmTaskRunnerChoiceV1 | null | undefined {
+  if (params.invocationChoice !== undefined) return params.invocationChoice;
+  if (params.taskChoice !== undefined) return params.taskChoice;
+  return LLM_TASK_DECLARATIONS_V1[params.task].backgroundDefault ? params.backgroundDefault ?? undefined : undefined;
+}
 
 const LLM_TASK_RUNNER_UNAVAILABLE_REASONS_V1 = ['not_enabled', 'not_installed', 'sign_in_required', 'auth_unavailable',
   'connected_default_unavailable', 'account_metadata_unavailable'] as const;
@@ -111,6 +130,7 @@ export function supportsLlmTaskRunnerPermissionV1(
 export function resolveLlmTaskRunnerV1<C extends LlmTaskRunnerCandidateV1>(params: Readonly<{
   task: LlmTaskIdV1;
   choice: LlmTaskRunnerChoiceV1 | null | undefined;
+  backgroundDefault?: LlmTaskRunnerChoiceV1 | null;
   /** Ready models of enabled Agents on the executing machine, in catalog order. */
   candidates: readonly C[];
   /** Agents present on the machine that cannot run now; their models are never picked. */
@@ -119,7 +139,7 @@ export function resolveLlmTaskRunnerV1<C extends LlmTaskRunnerCandidateV1>(param
   sessionAgentTargetKey?: string | null;
 }>): LlmTaskRunnerResolutionV1<C> {
   const task = LLM_TASK_DECLARATIONS_V1[params.task];
-  const choice = params.choice;
+  const choice = resolveLlmTaskRunnerChoiceV1({ task: params.task, taskChoice: params.choice, backgroundDefault: params.backgroundDefault });
   const permissionMode = readPermissionMode(task, choice?.permissionMode);
   const unavailableAgents = params.unavailableAgents ?? [];
   const canEnforcePermission = (candidate: C) => supportsLlmTaskRunnerPermissionV1(permissionMode, candidate.noTools);

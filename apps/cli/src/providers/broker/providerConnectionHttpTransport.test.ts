@@ -7,7 +7,8 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
 import { readProviderBrokerResponseBody } from './providerBroker.testkit';
 
-async function fixture(protocol: 'openai-responses' | 'anthropic', address = '127.0.0.1', upstreamStatus = 200) {
+async function fixture(protocol: 'openai-responses' | 'anthropic', address = '127.0.0.1', upstreamStatus = 200,
+  publicHeaders?: Readonly<Record<string, string>>) {
   const requests: { path: string; headers: Readonly<Record<string, unknown>>; body: string }[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -39,7 +40,7 @@ async function fixture(protocol: 'openai-responses' | 'anthropic', address = '12
     endpoint: {
       normalizedUrl: `http://admitted.provider.invalid:${listenAddress.port}/gateway`,
       resolvedAddresses: [address],
-      publicHeaders: { 'x-configured': 'policy' },
+      publicHeaders: { 'x-configured': 'policy', ...publicHeaders },
     },
     signal: abort.signal,
     isCurrent: async () => true,
@@ -92,7 +93,20 @@ describe('Provider Connection pinned HTTP transport', () => {
     const response = await access.request({ method: 'POST', pathAndQuery: '/v1/messages?redirect=yes' });
     expect(response.status).toBe(502);
     expect(requests.map(request => new URL(request.path, 'https://example.test').pathname)).toEqual(['/gateway/v1/messages']);
+    expect(requests[0]?.headers['anthropic-version']).toBe('2023-06-01');
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('uses the admitted Anthropic version and refuses a caller override before dispatch', async () => {
+    const { access, requests } = await fixture('anthropic', undefined, undefined, { 'anthropic-version': '2023-01-01' });
+    await expect(access.request({ method: 'POST', pathAndQuery: '/v1/messages',
+      headers: { 'anthropic-version': '2023-06-01' } })).rejects.toMatchObject({ failure: { reasonCode: 'source_unavailable' } });
+    expect(requests).toHaveLength(0);
+
+    const response = await access.request({ method: 'POST', pathAndQuery: '/v1/messages' });
+    expect(response.status).toBe(200);
+    await readProviderBrokerResponseBody(response.body);
+    expect(requests[0]?.headers['anthropic-version']).toBe('2023-01-01');
   });
 
   it.each([401, 403])('reports upstream HTTP %i to the acquired lease without replaying the request', async status => {

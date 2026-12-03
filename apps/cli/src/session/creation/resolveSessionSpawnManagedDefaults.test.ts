@@ -6,7 +6,8 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol';
+import { accountSettingsParse, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
+  SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -31,6 +32,11 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManagedDefaults';
+import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { ApiClient } from '@/api/api';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { admitMultiProviderPoolLaunchRoute } from './admitMultiProviderPoolLaunchRoute';
 
 const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const targetKey = 'agent:happier.agent.codex/codex';
@@ -38,6 +44,10 @@ const purpose = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentI
 if (!purpose?.serviceRefs[0]) throw new Error('Expected real Codex purpose');
 const service = purpose.serviceRefs[0];
 const serviceId = buildQualifiedPluginContributionKey(service);
+const requesterPool = { id: 'requester-pool', label: 'Requester private fallback', legs: [
+  { group: { service, groupId: 'requester-primary-group' }, fallback: { agentTarget: target, modelId: 'pool-model', effort: { optionId: 'effort', valueId: 'high' } } },
+  { group: { service, groupId: 'requester-secondary-group' }, fallback: { agentTarget: target, modelId: 'pool-model', effort: { optionId: 'effort', valueId: 'high' } } },
+], models: [] };
 const model = (modelId: string) => ({ v: 1 as const, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId } });
 const values = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo', modelId: string) => ({
   permissionModeByAgentTargetKey: { [targetKey]: permissionMode }, modelByAgentTargetKey: { [targetKey]: model(modelId) },
@@ -265,6 +275,9 @@ describe('Session spawn defaults at admission', () => {
   });
 
   it.each([
+    { name: 'agent Session launch pins the requester pool and admits its first route', surface: 'mcp' as const, layer: 'multi-pool', permission: 'read-only', modelId: 'pool-model' },
+    { name: 'agent Session launch passes an exhausted first group and pins the admitted second group', surface: 'mcp' as const, layer: 'multi-pool-next-leg', permission: 'read-only', modelId: 'pool-model' },
+    { name: 'agent Session launch refuses a sibling Account pool before birth', surface: 'mcp' as const, layer: 'multi-pool-forbidden', permission: 'read-only', modelId: 'pool-model' },
     { name: 'cross-Account signed spawn uses only acting Account settings and credentials', surface: 'mcp' as const, layer: 'requester', permission: 'read-only', modelId: 'member-model' },
     { name: 'admitted requester retains private For me above public defaults', surface: 'mcp' as const, layer: 'requester-project', permission: 'safe-yolo', modelId: 'personal-project-model' },
     { name: 'in-place signed spawn opens the accepted guest root', surface: 'mcp' as const, layer: 'in-place', permission: 'read-only', modelId: 'member-model' },
@@ -297,17 +310,21 @@ describe('Session spawn defaults at admission', () => {
   ])('$name', async testCase => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
     const inPlace = testCase.layer.startsWith('in-place');
-    const crossAccount = inPlace || ['requester', 'requester-project', 'unadmitted', 'retired'].includes(testCase.layer);
+    const isMultiPool = testCase.layer.startsWith('multi-pool');
+    const crossAccount = inPlace || isMultiPool || ['requester', 'requester-project', 'unadmitted', 'retired'].includes(testCase.layer);
     const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     const reads: string[] = [];
     let settingsReads = 0;
     const launched: SpawnDaemonSessionRequest[] = [];
+    const groupsRead: string[] = [];
+    let launchPool: SpawnSessionOptions['multiProviderPoolLaunchAdmission'];
     const preparedDirectories: unknown[] = [];
     const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home',
       workspaceId: 'accepted-folder', managedId: 'attached-workspace',
       controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/only-in-guest/work' };
 
     const settings = accountSettingsParse({ memoryUpkeepInNewBots: false,
+      ...(isMultiPool ? { multiProviderPoolsV1: [requesterPool] } : {}),
       ...(testCase.layer === 'approval-machine' || testCase.layer === 'approval-null'
         ? { actionsSettingsV1: { v: 1, actions: {}, machineApprovalProfiles: { machine: 'custom:machine-profile' } } } : {}),
       ...(testCase.layer === 'member' || testCase.layer === 'policy' || crossAccount ? {
@@ -423,14 +440,44 @@ describe('Session spawn defaults at admission', () => {
               ? [{ purpose: purpose.purpose, target: { kind: 'group', service, groupId: 'saved-codex-pool' } }]
               : testCase.layer === 'member' || testCase.layer === 'policy' || crossAccount
               ? [{ purpose: purpose.purpose, target: { kind: 'account', account: { service, accountId: 'member-account' } } }] : [] }) } } } }),
-      sessionSpawnDirectTargetTransport: { machineId: 'machine', readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1,
+      sessionSpawnDirectTargetTransport: { machineId: 'machine',
+        admitMultiProviderPoolLaunchRoute: async candidate => {
+          expect(candidate.requesterAccountId).toBe('requester');
+          return await admitMultiProviderPoolLaunchRoute(candidate, {
+            credentials,
+            // Only account-mode observation is reached at this API boundary.
+            api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ApiClient,
+            nowMs: () => 1_000,
+            qualifiedConnectedAccountApi: {
+              readGroup: async ({ service, groupId }) => {
+                groupsRead.push(groupId);
+                const exhausted = testCase.layer === 'multi-pool-next-leg' && groupId === requesterPool.legs[0]!.group.groupId;
+                return QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId }, incarnation: 'birth-group',
+                  displayName: 'Requester group', policy: { autoSwitch: true }, activeConnectedAccountId: 'requester-profile',
+                  generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+                  members: [{ v: 1, connectedAccountId: 'requester-profile', priority: 0, enabled: true, createdAt: 1, updatedAt: 1,
+                    state: exhausted ? { modelUnavailableUntilMsByModelId: { 'pool-model': 50_000 } } : {} }],
+                });
+              },
+              listAccounts: async ({ service }) => QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+                ref: { service, accountId: 'requester-profile' }, status: 'connected', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                configurationReady: true, configurationRevision: null, scopes: [],
+              }] }),
+            },
+          });
+        },
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1,
         metadata: testCase.layer.startsWith('isolated') ? { isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' },
           ...(testCase.layer === 'isolated-invalid-policy' ? { isolationPolicyV1: { agentNativeSandboxEnabled: 'yes' } } : {}) } : {} }),
         prepare: async request => {
           preparedDirectories.push(request.directory);
           return { ok: true, directory: '/tmp', directoryKind: 'path', directoryCreationRequired: false, checkout: null };
         },
-        spawnedSession: { spawn: async request => { launched.push(request); return { type: 'success', sessionId: 'created',
+        spawnedSession: { spawn: async (request, options) => {
+          launched.push(request);
+          launchPool = options?.multiProviderPoolLaunchAdmission;
+          return { type: 'success', sessionId: 'created',
           sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } }; },
         resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } },
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: invokeNative },
@@ -467,6 +514,7 @@ describe('Session spawn defaults at admission', () => {
       params.credentials = { token: custodianToken, encryption: null };
       params.token = custodianToken;
       params.actionsSettingsProvider = createActionSettingsProvider({ accountSettings: accountSettingsParse({
+        ...(isMultiPool ? { multiProviderPoolsV1: [{ ...requesterPool, id: 'custodian-pool', label: 'Custodian pool' }] } : {}),
         sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'yolo' },
         providerDefaultModelSelectionsByAgentTargetKeyV1: { [targetKey]: model('custodian-model') },
       }) });
@@ -482,6 +530,7 @@ describe('Session spawn defaults at admission', () => {
     const executor = createCliActionExecutor(invocationParams);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey: `defaults-${testCase.layer}`,
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/tmp' }, agentTarget: target,
+      ...(isMultiPool ? { multiProviderPoolId: testCase.layer === 'multi-pool-forbidden' ? 'custodian-pool' : requesterPool.id } : {}),
       ...(inPlace ? { sessionPlacement: { kind: 'in_place', workspace: testCase.layer === 'in-place-changed'
         ? { ...workspace, rootPath: '/only-in-guest/other-checkout' } : workspace } } : {}),
       ...(testCase.layer === 'approval-null' ? { approvalProfileId: null } : {}),
@@ -524,9 +573,11 @@ describe('Session spawn defaults at admission', () => {
       : deps.sessionSpawnNew!({ ...input, creationKey: input.creationKey,
       ...(testCase.layer === 'recovery' ? { admittedInput: input, approvalProfileId: 'custom:team-profile' } : {}),
       invokeAgentReadinessAction: (actionId, request) => executor.execute(actionId, request, { surface: 'cli',
-        authority: 'present_user', serverId: 'home', bypassApprovals: true }), actionCaller: { kind: 'host' }, callerSurface: testCase.surface,
+        authority: 'present_user', serverId: 'home', bypassApprovals: true }), actionCaller: isMultiPool
+          ? { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 } : { kind: 'host' }, callerSurface: testCase.surface,
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey! }),
-      context: { surface: testCase.surface, authority: 'present_user', actionCaller: { kind: 'host' },
+      context: { surface: testCase.surface, authority: 'present_user', actionCaller: isMultiPool
+        ? { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 } : { kind: 'host' },
         serverId: 'home', actionRequestId: `defaults-${testCase.layer}`, bypassApprovals: true,
         ...(testCase.layer === 'recovery' ? { defaultSessionId: 'parent', approvalProfileId: 'custom:team-profile',
           approvalProfileTeamOrGroupDerived: true } : {}),
@@ -546,6 +597,29 @@ describe('Session spawn defaults at admission', () => {
       return;
     }
     const result = await spawn;
+    if (testCase.layer === 'multi-pool-forbidden') {
+      expect(result).toMatchObject({ type: 'error', code: 'target_unavailable',
+        failureCause: { errorCode: 'multi_provider_pool_unavailable' } });
+      expect(launched).toHaveLength(0);
+      expect(groupsRead).toEqual([]);
+      return;
+    }
+    if (isMultiPool) {
+      expect(launched, JSON.stringify(result)).toHaveLength(1);
+      const request = launched[0]!;
+      const activeLegIndex = testCase.layer === 'multi-pool-next-leg' ? 1 : 0;
+      const groupId = requesterPool.legs[activeLegIndex]!.group.groupId;
+      expect(groupsRead).toEqual(requesterPool.legs.slice(0, activeLegIndex + 1).map(leg => leg.group.groupId));
+      expect(request).toMatchObject({ modelSelection: { ref: { modelId: 'pool-model' } },
+        connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId } } },
+        sessionConfigOptionOverrides: { overrides: { effort: { value: 'high' } } } });
+      expect(request).not.toHaveProperty('multiProviderPoolLaunchAdmission');
+      const metadata = buildCommittedLaunchMetadata({ options: { ...request, multiProviderPoolLaunchAdmission: launchPool } });
+      expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({ ok: true,
+        ownerMetadata: { connectedServices: { multiProviderPoolPinV1: { v: 1, pool: requesterPool, activeLegIndex } } } });
+      expect(JSON.stringify(projectSessionSharedMetadataV1({ metadata }))).not.toContain(requesterPool.label);
+      return;
+    }
     if (testCase.layer === 'in-place-changed') {
       expect(result).toMatchObject({ type: 'error', code: 'target_unavailable' });
       expect(launched).toEqual([]);

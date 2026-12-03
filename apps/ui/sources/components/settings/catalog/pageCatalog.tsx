@@ -214,6 +214,14 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="sparkle" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
+                        id: 'backgroundTasks',
+                        titleKey: 'settingsBackgroundTasks.title',
+                        subtitleKey: 'settingsBackgroundTasks.description',
+                        route: SETTINGS_ROUTES.backgroundTasks,
+                        keywordsKey: 'settingsBackgroundTasks.searchKeywords',
+                        icon: ({ theme }) => <Icon name="sparkle" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
                         id: 'subAgent',
                         titleKey: 'subAgentGuidance.settings.groupTitle',
                         subtitleKey: 'settingsSession.subAgentGuidanceEntry.openSubtitle',
@@ -278,6 +286,15 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         keywordsKey: 'settingsSearchKeywords.connectedServices',
                         icon: ({ theme }) => <Icon name="key" size={16} color={theme.colors.text.secondary} />,
                         children: [
+                            {
+                                id: 'connectedServicesPools',
+                                titleKey: 'multiProviderPools.title',
+                                subtitleKey: 'multiProviderPools.description',
+                                route: SETTINGS_ROUTES.connectedServicesPools,
+                                gate: { featureId: 'connectedServices.accountGroups' },
+                                // The Credentials column draws pools with this mark; the Settings rail matches it.
+                                icon: ({ theme }) => <Icon name="stack" size={16} color={theme.colors.text.secondary} />,
+                            },
                             {
                                 // How agents sign in (the collection rail's foot): per-agent defaults, state sharing.
                                 id: 'connectedServicesAgentSignIn',

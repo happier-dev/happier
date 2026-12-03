@@ -16,8 +16,9 @@ import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { loadScmCommitMessageContext } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import { captureScmComparisonCommitTarget } from '@/scm/comparisons/captureScmComparison';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { type ProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import type { BackgroundTaskStreamingEndpoint } from '@/providers/broker/backgroundTaskRequest';
 import type { ExecutionRunProviderLaunchRequest, PreparedExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createRunnerExecutionRunProviderLaunchServices, projectRunnerExecutionRunProviderLaunch,
   type RunnerExecutionRunProviderPreparation } from './runnerExecutionRunProviderLaunch';
@@ -25,6 +26,7 @@ import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/exec
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
+import { readExecutionRunErrorCode, readExecutionRunProviderRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 
 type Context = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1];
 type Request = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[0];
@@ -36,7 +38,8 @@ type Held = Readonly<{ context: Context;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
-    request?: ExecutionRunProviderLaunchRequest; preparation?: Promise<PreparedExecutionRunProviderLaunch> };
+    request?: ExecutionRunProviderLaunchRequest;
+    preparation?: Promise<PreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
 }>;
 
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */
@@ -151,6 +154,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         return { ok: true as const, result: { kind: 'execution_run.native_offered_model' as const, model: model ?? null } };
       }
       if (operation.kind === 'execution_run.provider.admit_v1' || operation.kind === 'execution_run.provider.prepare_v1'
+        || operation.kind === 'execution_run.provider.generate_background_task_v1'
         || operation.kind === 'execution_run.provider.revalidate_v1' || operation.kind === 'execution_run.provider.release_v1') {
         const snapshotId = request.context.executionRunSnapshotId;
         const retained = snapshotId ? read(snapshotId, context) : null;
@@ -176,6 +180,22 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
           return { ok: true as const, result: { kind: 'execution_run.provider.revalidated' as const, result } };
         }
+        if (operation.kind === 'execution_run.provider.generate_background_task_v1') {
+          if (!provider.request?.backgroundTaskDirect || !provider.preparation) return unavailable();
+          const prepared = await provider.preparation;
+          let result: { ok: true; text: string } | { ok: false; code: string; providerError?: ProviderErrorV1 };
+          try {
+            result = prepared.generateBackgroundTaskText
+              ? { ok: true, text: await prepared.generateBackgroundTaskText(operation.prompt, context.signal ?? new AbortController().signal) }
+              : { ok: false, code: 'provider_endpoint_unavailable' };
+          } catch (error) {
+            context.signal?.throwIfAborted();
+            const providerError = readExecutionRunProviderRefusal(error);
+            result = { ok: false, code: readExecutionRunErrorCode(error) ?? 'provider_endpoint_unavailable',
+              ...(providerError ? { providerError } : {}) };
+          }
+          return { ok: true as const, result: { kind: 'execution_run.provider.background_task_result' as const, result } };
+        }
         if (!input.resolveProviderPreparation || !retained.backendTarget) return unavailable();
         const { kind: _kind, ...providerRequest } = operation;
         const services = createRunnerExecutionRunProviderLaunchServices({ agent: retained.projection.agent,
@@ -194,7 +214,13 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         try {
           if (provider.request && !isDeepStrictEqual(provider.request, providerRequest)) return unavailable();
           provider.request ??= providerRequest;
-          provider.preparation ??= services.prepareLaunch(providerRequest);
+          provider.preparation ??= services.prepareLaunch(providerRequest).then(async ready => {
+            const open = ready.generateBackgroundTaskText?.openStreamingEndpoint;
+            if (providerRequest.backgroundTaskDirect !== 'voice_auto' || !open) return ready;
+            const { endpoint, cleanup } = await open(context.signal ?? new AbortController().signal);
+            provider.resources.register(cleanup);
+            return { ...ready, voiceStreamingEndpoint: endpoint };
+          });
           const prepared = await provider.preparation;
           context.signal?.throwIfAborted();
           if (provider.retired || read(snapshotId!, context) !== retained || !await context.isCurrent()) {
@@ -202,7 +228,11 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
             return unavailable();
           }
           return { ok: true as const, result: { kind: 'execution_run.provider.prepared' as const,
-            ...projectRunnerExecutionRunProviderLaunch(prepared) } };
+            ...(prepared.voiceStreamingEndpoint
+              ? { ok: true as const, voiceStreamingEndpoint: prepared.voiceStreamingEndpoint, environmentOverlay: [], additionalRedactionValues: [] }
+              : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
+              ? { ok: true as const, backgroundTaskGeneration: true as const, environmentOverlay: [], additionalRedactionValues: [] }
+              : projectRunnerExecutionRunProviderLaunch(prepared)) } };
         } catch (error) {
           const details = error && typeof error === 'object' && 'details' in error ? error.details : null;
           const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details ? details.providerError : error);

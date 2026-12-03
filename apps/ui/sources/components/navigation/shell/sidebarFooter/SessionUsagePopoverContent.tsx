@@ -10,6 +10,7 @@ import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/con
 import { isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
+import { projectUsageMeterPace } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
 import { resolveSessionUsageAccount } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { useProfile } from '@/sync/store/hooks';
 import { presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -111,6 +112,7 @@ export function buildUsagePopoverSession(params: Readonly<{
         };
     }
     const viewModel = params.viewModel;
+    const pace = viewModel?.paceReading && projectUsageMeterPace(viewModel.paceReading, viewModel.allMeterRows.map(row => row.meterId));
     return {
         scopeLine: agent === null ? null : t('sidebarFooter.usageSessionOwnSignIn', { agent }),
         accountKey: null,
@@ -130,6 +132,7 @@ export function buildUsagePopoverSession(params: Readonly<{
                 remainingPct: row.remainingPct,
                 resetsAt: row.resetsAt,
                 tone: resolveQuotaTone(row.remainingPct),
+                pace: pace?.get(row.meterId),
                 ...(row.reportedAmount ? { reportedAmount: row.reportedAmount } : {}),
                 ...(row.status ? { status: row.status } : {}),
             })),

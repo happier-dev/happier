@@ -138,7 +138,9 @@ type RequestRoute = Readonly<{
     kind: TeamCredentialRequestProtocolKindV1;
     generation: boolean;
     brokerPath?: string;
-    native?: Readonly<{ protocol: string; path: string; method: 'GET' | 'POST' }>;
+    wireProtocol: string;
+    backgroundTaskOutputTokenBudget?: number;
+    native?: Readonly<{ path: string; method: 'GET' | 'POST' }>;
 }>;
 
 // Native paths are Agent base-URL append contracts, not origin-relative probe
@@ -147,16 +149,27 @@ type RequestRoute = Readonly<{
 // our ordinary Codex adapter disables WebSockets. Claude Code 2.1.310's bundled
 // SDK appends /v1/messages and /v1/messages/count_tokens to ANTHROPIC_BASE_URL.
 const REQUEST_ROUTES: readonly RequestRoute[] = [
-    { kind: 'openai_responses', generation: true, brokerPath: '/v1/responses',
-        native: { protocol: 'openai-responses', path: '/responses', method: 'POST' } },
-    { kind: 'openai_chat_completions', generation: true, brokerPath: '/v1/chat/completions' },
-    { kind: 'anthropic_messages', generation: true, brokerPath: '/v1/messages',
-        native: { protocol: 'anthropic', path: '/v1/messages', method: 'POST' } },
-    { kind: 'anthropic_messages', generation: false, brokerPath: '/v1/messages/count_tokens',
-        native: { protocol: 'anthropic', path: '/v1/messages/count_tokens', method: 'POST' } },
-    { kind: 'openai_responses', generation: false,
-        native: { protocol: 'openai-responses', path: '/models', method: 'GET' } },
+    { kind: 'openai_responses', generation: true, brokerPath: '/v1/responses', wireProtocol: 'openai-responses',
+        native: { path: '/responses', method: 'POST' } },
+    { kind: 'openai_chat_completions', generation: true, brokerPath: '/v1/chat/completions', wireProtocol: 'openai-chat' },
+    { kind: 'anthropic_messages', generation: true, brokerPath: '/v1/messages', wireProtocol: 'anthropic',
+        backgroundTaskOutputTokenBudget: 4096,
+        native: { path: '/v1/messages', method: 'POST' } },
+    { kind: 'anthropic_messages', generation: false, brokerPath: '/v1/messages/count_tokens', wireProtocol: 'anthropic',
+        native: { path: '/v1/messages/count_tokens', method: 'POST' } },
+    { kind: 'openai_responses', generation: false, wireProtocol: 'openai-responses',
+        native: { path: '/models', method: 'GET' } },
 ];
+
+export function readProviderBrokerGenerationRouteV1(protocol: string): Readonly<{
+    kind: TeamCredentialRequestProtocolKindV1;
+    path: string;
+    backgroundTaskOutputTokenBudget?: number;
+}> | null {
+    const route = REQUEST_ROUTES.find(route => route.generation && route.wireProtocol === protocol);
+    if (!route?.brokerPath) return null;
+    return { kind: route.kind, path: route.brokerPath, backgroundTaskOutputTokenBudget: route.backgroundTaskOutputTokenBudget };
+}
 
 /** Exact native rules from an already source-admitted endpoint. Syntax checks
  * do not grant endpoint/DNS authority; the Provider source owner still does. */
@@ -168,7 +181,7 @@ export function projectTeamCredentialNativeRequestMatchesV1(input: Readonly<{
         const endpoint = normalizeProviderEndpointUrlSyntax(input.normalizedUrl, { allowQuery: false });
         if (endpoint.protocol !== 'https:' || endpoint.normalizedUrl !== input.normalizedUrl) return null;
         const basePath = new URL(endpoint.normalizedUrl).pathname.replace(/\/$/u, '');
-        const requests = REQUEST_ROUTES.flatMap(route => route.native?.protocol === input.protocol
+        const requests = REQUEST_ROUTES.flatMap(route => route.native && route.wireProtocol === input.protocol
             ? [{ path: normalizeProviderOriginRelativePathSyntax(`${basePath}${route.native.path}`), methods: [route.native.method] }]
             : []);
         return requests.length ? requests : null;
@@ -186,6 +199,16 @@ export function classifyTeamCredentialRequestRouteV1(pathAndQuery: string): Read
     return route ? { kind: route.kind, generation: route.generation } : null;
 }
 
+/** The selected endpoint's headers take precedence over protocol defaults. */
+export function withProviderBrokerGenerationHeaderDefaultsV1(request: Pick<ManagedServiceRequest, 'method' | 'pathAndQuery'>,
+    headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+    if (request.method !== 'POST' || headers['anthropic-version']) return headers;
+    const route = classifyTeamCredentialRequestRouteV1(request.pathAndQuery);
+    return route?.generation && route.kind === 'anthropic_messages'
+        ? { ...headers, 'anthropic-version': '2023-06-01' }
+        : headers;
+}
+
 function configuredEffort(
     policy: TeamCredentialRequestPolicyV1,
     value: unknown,
@@ -197,6 +220,16 @@ function configuredEffort(
         return { ok: false, reasonCode: REASONING_EFFORT_NOT_ALLOWED };
     }
     return { ok: true, value: effort };
+}
+
+export function applyProviderBrokerGenerationEffortV1(body: JsonObject, route: TeamCredentialRequestProtocolKindV1, effort: string): void {
+    if (route === 'openai_responses') {
+        body.reasoning = { ...(isObject(body.reasoning) ? body.reasoning : {}), effort };
+    } else if (route === 'openai_chat_completions') {
+        body.reasoning_effort = effort;
+    } else {
+        body.output_config = { ...(isObject(body.output_config) ? body.output_config : {}), effort };
+    }
 }
 
 /** The policy owns no token bound, so the caller's own output field passes
@@ -258,7 +291,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         const reasoning = body.reasoning as JsonObject | undefined;
         effort = configuredEffort(parsedPolicy.data, reasoning?.effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.reasoning = { ...(reasoning ?? {}), effort: effort.value };
         if (!hasUsableOutputTokens(body, 'max_output_tokens', false)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
@@ -268,7 +300,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         }
         effort = configuredEffort(parsedPolicy.data, body.reasoning_effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.reasoning_effort = effort.value;
         const outputField = body.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens';
         if (!hasUsableOutputTokens(body, outputField, false)) {
             return { ok: false, reasonCode: 'request_malformed' };
@@ -278,7 +309,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         const outputConfig = body.output_config as JsonObject | undefined;
         effort = configuredEffort(parsedPolicy.data, outputConfig?.effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.output_config = { ...(outputConfig ?? {}), effort: effort.value };
         if (!hasUsableOutputTokens(body, 'max_tokens', route.generation)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
@@ -303,6 +333,7 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         }
     }
 
+    if (effort.value !== null) applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
     return {
         ok: true,
         request: {

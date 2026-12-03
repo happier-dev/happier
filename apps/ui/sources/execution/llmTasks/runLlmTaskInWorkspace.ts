@@ -1,4 +1,4 @@
-import { executionRunKindForIntent } from '@happier-dev/protocol/execution/runs/startRequest';
+import { executionRunKindForIntent, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -29,12 +29,14 @@ export type LlmTaskRunResult =
         /** The typed refusal before Start or the settled Run's own typed error. */
         runError?: ExecutionRunError; stopRefused?: true };
 
-export type LlmTaskHostV1 =
+export type LlmTaskHostV1 = Readonly<{
+    requester?: Pick<ActionExecutorContext, 'expectedAccountId' | 'surface' | 'authority' | 'actionCaller' | 'callerPermissionMode' | 'causalPermissionAuthority'>;
+}> & (
     /** `machineId`: the Session's machine, where Auto resolves the runner; `agentTargetKey`: the Session's own Agent, which wins Auto's cost ties. */
     | Readonly<{ kind: 'session'; sessionId: string; serverId?: string; machineId?: string | null; agentTargetKey?: string | null }>
     | Readonly<{ kind: 'workspace'; projectContext?: ProjectSessionDefaultsContextSelectionV1;
         workspace: Pick<WorkspaceAddressV1, 'serverId' | 'machineId' | 'rootPath'>
-        & Partial<Pick<WorkspaceAddressV1, 'workspaceId'>> }>;
+        & Partial<Pick<WorkspaceAddressV1, 'workspaceId'>> }>);
 
 function readObject(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -43,19 +45,22 @@ function readObject(value: unknown): Record<string, unknown> | null {
 function readActionError(
     value: ActionExecuteFailure,
 ): Extract<LlmTaskRunResult, { ok: false }> {
-    const refusal = readExecutionRunTeamCredentialRejection(value.errorCode, readObject(value.details)?.reason);
+    const details = readObject(value.details);
+    const runner = LlmTaskRunnerResolutionWireV1Schema.safeParse(details?.llmTaskRunner).data;
+    const refusal = readExecutionRunTeamCredentialRejection(value.errorCode, details?.reason);
     return {
         ok: false,
         error: refusal ? presentRunTeamCredentialRejection(refusal.reason) : value.error,
         ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode } : {}),
         ...(refusal ? { runError: { code: refusal.code, details: { reason: refusal.reason } } } : {}),
         ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }),
+        ...(runner?.ok === false ? { reason: runner.reason, unavailableAgents: runner.unavailableAgents } : {}),
     };
 }
 
 function llmTaskActionContext(host: LlmTaskHostV1): ActionExecutorContext {
     return {
-        actionCaller: { kind: 'host' },
+        actionCaller: host.requester?.actionCaller ?? { kind: 'host' },
         ...(host.kind === 'workspace' ? {
             defaultSessionId: null,
             serverId: host.workspace.serverId,
@@ -64,7 +69,13 @@ function llmTaskActionContext(host: LlmTaskHostV1): ActionExecutorContext {
             defaultSessionId: host.sessionId,
             ...(host.serverId === undefined ? {} : { serverId: host.serverId }),
         }),
-        surface: 'ui',
+        surface: host.requester?.surface ?? 'ui',
+        ...(host.requester ? {
+            expectedAccountId: host.requester.expectedAccountId,
+            authority: host.requester.authority,
+            callerPermissionMode: host.requester.callerPermissionMode,
+            causalPermissionAuthority: host.requester.causalPermissionAuthority,
+        } : {}),
     };
 }
 
@@ -110,12 +121,11 @@ export async function resolveWorkspaceLlmTaskRunner(host: LlmTaskHostV1, choice:
         if (explicit.ok) return { ok: true, runner: explicit.runner };
     }
     const machineId = host.kind === 'workspace' ? host.workspace.machineId : host.machineId;
-    const serverId = host.kind === 'workspace' ? host.workspace.serverId : host.serverId;
     if (!machineId) return { ok: false, error: 'The machine for this task is unknown', errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE' };
     const result = await executeAction('agents.models.list', {
         purpose: 'llm_task_runner', task, machineId, ...(choice ? { choice } : {}),
         ...(host.kind === 'session' && host.agentTargetKey ? { sessionAgentTargetKey: host.agentTargetKey } : {}),
-    }, { actionCaller: { kind: 'host' }, surface: 'ui', ...(serverId === undefined ? {} : { serverId }) });
+    }, llmTaskActionContext(host));
     if (!result.ok) return readActionError(result);
     const resolution = LlmTaskRunnerResolutionWireV1Schema.safeParse(readObject(result.result)?.llmTaskRunner);
     if (!resolution.success) return { ok: false, error: 'Task failed' };
@@ -131,8 +141,8 @@ export async function resolveWorkspaceLlmTaskRunner(host: LlmTaskHostV1, choice:
 
 export async function runLlmTaskInWorkspace(params: Readonly<{
     host: LlmTaskHostV1;
-    /** The stored runner choice; null or `{ mode: 'auto' }` is Auto. */
-    choice: LlmTaskRunnerChoiceV1 | null;
+    /** Generic tasks may supply a runner choice. Named tasks use daemon admission. */
+    choice?: LlmTaskRunnerChoiceV1 | null;
     task: LlmTaskIdV1;
     instructions?: string;
     resolvedRunner?: LlmTaskRunnerConfigV1;
@@ -147,12 +157,14 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
     intentInput: Record<string, unknown>;
 }>): Promise<LlmTaskRunResult> {
     if (params.signal?.aborted) return { ok: false, error: 'Task cancelled', errorCode: 'cancelled' };
-    const resolved = params.resolvedRunner
+    const task = readExecutionRunBackgroundTaskIdV1(params);
+    const daemonSelectsRunner = task !== undefined && task !== 'memory_hints';
+    const resolved = daemonSelectsRunner ? null : params.resolvedRunner
         ? { ok: true as const, runner: params.resolvedRunner }
-        : await resolveWorkspaceLlmTaskRunner(params.host, params.choice, params.task);
-    if (!resolved.ok) return resolved;
+        : await resolveWorkspaceLlmTaskRunner(params.host, params.choice ?? null, params.task);
+    if (resolved && !resolved.ok) return resolved;
     if (params.signal?.aborted) return { ok: false, error: 'Task cancelled', errorCode: 'cancelled' };
-    const { runner } = resolved;
+    const runner = resolved?.runner;
 
     const serverId = params.host.kind === 'workspace' ? params.host.workspace.serverId : params.host.serverId;
     const registerOperationTitle = (runId: string | undefined) => {
@@ -210,12 +222,13 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
                 kind: executionRunKindForIntent(params.intent),
                 intent: params.intent,
                 ...(params.instructions === undefined ? {} : { instructions: params.instructions }),
-                backendTarget: readBackendTargetRefV2(parseBackendTargetKeyV2(runner.modelSelection.agentTargetKey)),
-                ...projectSessionModelRefToExecutionModelSelection(runner.modelSelection),
-                ...(runner.connectedServices !== undefined ? { connectedServices: runner.connectedServices } : {}),
-                ...(runner.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides } : {}),
-                // Hard-safety: the task declares only `no_tools`, and the owner clamps every runner to it.
-                permissionMode: runner.permissionMode ?? LLM_TASK_DECLARATIONS_V1[params.task].permissionModes[0],
+                ...(runner ? {
+                    backendTarget: readBackendTargetRefV2(parseBackendTargetKeyV2(runner.modelSelection.agentTargetKey)),
+                    ...projectSessionModelRefToExecutionModelSelection(runner.modelSelection),
+                    ...(runner.connectedServices !== undefined ? { connectedServices: runner.connectedServices } : {}),
+                    ...(runner.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides } : {}),
+                } : {}),
+                permissionMode: runner?.permissionMode ?? LLM_TASK_DECLARATIONS_V1[params.task].permissionModes[0],
                 retentionPolicy: 'ephemeral',
                 runClass: 'bounded',
                 ioMode: 'request_response',
@@ -350,10 +363,12 @@ function readLlmTaskRunResult(terminal: ExecutionRunGetResponse, runId: string):
     if (terminal.run.status === 'running') return waitObservationFailure('timeout', runId);
     if (terminal.run.status !== 'succeeded') {
         const runError = terminal.run.error;
+        const failureCause = runError?.failureCause ?? runError?.providerError?.failureCause;
         return {
             ok: false,
             error: (runError && presentExecutionRunTeamCredentialFailure(runError)) ?? runError?.message ?? 'Task failed',
             ...(runError?.code ? { errorCode: runError.code, runError } : {}),
+            ...(failureCause ? { failureCause } : {}),
             runId,
         };
     }

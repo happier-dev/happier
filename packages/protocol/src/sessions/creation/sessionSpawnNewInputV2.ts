@@ -196,6 +196,31 @@ export const SessionSpawnNewActionInputV2Schema = lazyZodSchema(() => SessionSpa
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
+
+/** Whether this authoring can use a pool before the destination Account's preference is opened. */
+export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNewActionAuthoringInputV2): boolean {
+  if (input.sourceContext || input.configuration?.providerSessionResume || input.multiProviderPoolId === null) return false;
+  if (input.multiProviderPoolId !== undefined) return true;
+  const model = input.modelSelection?.ref;
+  if (model && ('source' in model ? model.source !== 'native' : model.providerConnectionId !== null)) return false;
+  return input.agentTarget === undefined && input.connectedServices !== null
+    && Object.keys(input.connectedServices?.bindingsByServiceId ?? {}).length === 0
+    && (!input.connectedServicesAuthIntent || input.connectedServicesAuthIntent.kind === 'default')
+    && input.modelSelectionInput?.providerConnectionId == null
+    && !input.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' || binding.slot.kind === 'connected_service_purpose');
+}
+
+/** Undefined means a requested pool is absent; null records ordinary launch. */
+export function captureSessionSpawnMultiProviderPoolV1(
+  input: SessionSpawnNewActionAuthoringInputV2,
+  settings?: Pick<import('../../account/settings/accountSettings.js').AccountSettings,
+    'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'> | null,
+) {
+  if (!couldUseMultiProviderPoolOnSessionSpawnV2(input)) return null;
+  const poolId = input.multiProviderPoolId ?? settings?.defaultMultiProviderPoolIdV1;
+  return poolId == null ? null : settings?.multiProviderPoolsV1.find(pool => pool.id === poolId);
+}
+
 export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organizationPlacement'> & {
   organizationPlacement?: z.infer<typeof SessionSectionPlacementV1Schema>;
 };

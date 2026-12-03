@@ -669,6 +669,7 @@ export async function runPermissionModePromptLoop(opts: {
    * provider-input outcome normalizer. Transport send completion is never provider acceptance.
    */
   registerProviderAcceptedEffect: RegisterProviderAcceptedEffect;
+  prepareAcceptedTitleInput?: (input: PermissionModeQueuedPrompt) => (() => void) | undefined;
   /** Host lifecycle freezes protected cause facts immediately before runtime begin. */
   onBeforeTurnBegin?: (
     input: PermissionModeQueuedPrompt,
@@ -879,6 +880,25 @@ export async function runPermissionModePromptLoop(opts: {
     opts.setCurrentPermissionModeUpdatedAt(updatedAt);
     overrideSync.syncFromMetadata(modeIntent);
     modeIntent = null;
+  };
+
+  /**
+   * Metadata is otherwise read only between turns. A permission mode chosen in the composer while a turn runs
+   * reaches the handler and the running provider at once instead of after the turn.
+   */
+  let stopObservingPermissionMode = () => {};
+  const observePermissionModeWhileTurnRuns = (): void => {
+    stopObservingPermissionMode();
+    const controller = new AbortController();
+    stopObservingPermissionMode = () => controller.abort('permission-mode-turn-observer-stop');
+    void (async () => {
+      while (!controller.signal.aborted && await opts.session.waitForMetadataUpdate(controller.signal)) {
+        if (controller.signal.aborted) return;
+        syncOverridesFromMetadata();
+      }
+    })().catch((error: unknown) => {
+      logger.debug('[permissionMode] Stopped observing permission changes during the turn', error);
+    });
   };
 
   const refreshSessionSnapshotBeforeTurnBestEffort = async (): Promise<void> => {
@@ -1283,6 +1303,7 @@ export async function runPermissionModePromptLoop(opts: {
       await settlement;
     };
     let promptFailurePhase = 'runtime_start';
+    observePermissionModeWhileTurnRuns();
     try {
       if (runtimeNeedsTeamBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true) {
         // A failed replacement can leave the previous native lifetime closed.
@@ -1867,16 +1888,20 @@ export async function runPermissionModePromptLoop(opts: {
             : { kind: 'admitted_input', localInputId: localId, userMessageSeq }, pendingSettlement);
         };
         if (localId) {
+          const titleInput = userMessageSeq !== null && !hostContextOnly && !providerNativeCommand
+            && !providerPromptAlreadyResolved && message.message.text.trim()
+            ? opts.prepareAcceptedTitleInput?.(message.message) : undefined;
           const sessionSystemPromptDelivery = shouldApplyFreshSessionSystemPrompt || preparedNativePlan
             ? { text: effectiveAppendSystemPrompt, ...(marker ? { marker } : {}),
                 ...(preparedNativePlan ? { native: true } : {}) } : null;
           if (sessionSystemPromptDelivery) pendingSessionSystemPromptDelivery = sessionSystemPromptDelivery;
           opts.registerProviderAcceptedEffect(
             localId,
-            pendingReplaySeedSettlement || preparedHostContext || hostContextOnly || sessionSystemPromptDelivery
+            pendingReplaySeedSettlement || preparedHostContext || hostContextOnly || sessionSystemPromptDelivery || titleInput
               ? (pendingSettlement) => {
                   if (pendingReplaySeedSettlement) confirmProviderAccepted();
                   acknowledgeHostContextAccepted(pendingSettlement);
+                  titleInput?.();
                   if (sessionSystemPromptDelivery && pendingSessionSystemPromptDelivery === sessionSystemPromptDelivery) {
                     lastDeliveredSessionSystemPrompt = sessionSystemPromptDelivery;
                     pendingSessionSystemPromptDelivery = null;
@@ -2111,6 +2136,7 @@ export async function runPermissionModePromptLoop(opts: {
         // then clear it before the loop can admit the next prompt.
         opts.setActiveAgentCompositionToolSelection?.(null);
         stopActiveTurnPendingPump();
+        stopObservingPermissionMode();
         turnInFlight = false;
       }
       // Exact provider acceptance can arrive while waitForTurnCompletion is pending. Drain only
@@ -2167,12 +2193,13 @@ export async function runPermissionModePromptLoop(opts: {
         activeCheckpointFinalSequence = undefined;
         opts.setThinking(false);
         opts.keepAlive();
-        if (handledPreTurnFailure && shouldSendReady) {
+        if (handledPreTurnFailure && shouldSendReady && !opts.onBeforeTurnBegin) {
           await opts.sendReady();
         }
       }
     }
       } finally {
+        stopObservingPermissionMode();
         turnInFlight = false;
         inputConsumer.releaseInputBatch();
       }

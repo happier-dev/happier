@@ -1,7 +1,10 @@
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { resolveLlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 import type { StoredCredentials } from '@/persistence';
 import type { runLlmTaskTextPrompt } from '@/agent/executionRuns/tasks/textPromptWithRunnerConfig';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 /**
  * The memory worker owns prompt construction and result consumption. Execution
@@ -18,7 +21,8 @@ export type MemoryHintsExecutionRunTextPromptRunner = typeof runLlmTaskTextPromp
 
 export async function runMemoryHintsExecutionRun(params: Readonly<{
   sessionId: string;
-  choice: LlmTaskRunnerChoiceV1;
+  machineId?: string;
+  choice?: LlmTaskRunnerChoiceV1;
   /** The hinted Session's own Agent, which wins Auto's cost ties; null when unknown. */
   sessionAgentTargetKey: string | null;
   prompt: string;
@@ -30,15 +34,21 @@ export async function runMemoryHintsExecutionRun(params: Readonly<{
   const runTextPrompt = params.runTextPrompt ?? (await import(
     '@/agent/executionRuns/tasks/textPromptWithRunnerConfig'
   )).runLlmTaskTextPrompt;
+  const task = 'memory_hints';
+  const account = params.choice === undefined && params.credentials ? getActiveAccountSettingsSnapshot() : null;
+  const backgroundDefault = account && params.credentials && account.scopeKey === resolveAccountSettingsScopeKeyForToken(params.credentials.token)
+    ? account.settings.backgroundTasksDefaultRunnerV1 : undefined;
+  const choice = resolveLlmTaskRunnerChoiceV1({ task, taskChoice: params.choice, backgroundDefault });
 
   return await runTextPrompt({
-    task: 'memory_hints',
-    choice: params.choice,
+    task,
+    choice,
     // Auto prefers the Session's own Agent on a cost tie.
     sessionAgentTargetKey: params.sessionAgentTargetKey,
     sessionId: null,
     intent: 'memory_hints',
     prompt: params.prompt,
+    ...(params.machineId ? { requester: { machineId: params.machineId } } : {}),
     ...(params.credentials !== undefined ? { credentials: params.credentials } : {}),
     timeoutMs: params.timeoutMs,
     ...(params.signal ? { signal: params.signal } : {}),

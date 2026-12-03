@@ -83,7 +83,7 @@ export type MemoryHintRun = Readonly<{
   sessionId: string;
   prompt: string;
   /** The person's summarizer choice; the daemon's task-runner owner resolves Auto. */
-  choice: LlmTaskRunnerChoiceV1;
+  choice?: LlmTaskRunnerChoiceV1;
   /** The hinted Session's own Agent, read with its transcript; null when unknown. */
   sessionAgentTargetKey: string | null;
 }>;

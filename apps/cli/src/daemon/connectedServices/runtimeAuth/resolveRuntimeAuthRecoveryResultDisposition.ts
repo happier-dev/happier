@@ -1,4 +1,5 @@
 import { isTerminalProviderOutcomeProof } from '../recovery/providerOutcomeProof';
+import { MultiProviderPoolRecoveryV1Schema, type MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import {
     readRuntimeAuthRecoverySwitchResult,
     resolveRuntimeAuthRecoveryProof,
@@ -35,13 +36,14 @@ const WAITABLE_FAILURE_REASONS: ReadonlySet<string> = new Set([
 export type RuntimeAuthRecoveryResultDisposition =
     | Readonly<{ kind: 'provider_outcome_proven' }>
     | Readonly<{ kind: 'local_completion'; targetChanged: boolean }>
+    | Readonly<{ kind: 'retired'; reason: 'multi_provider_pool_switched'; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>
     | Readonly<{ kind: 'temporary_retry_handoff'; status: 'temporary_retry_armed' | 'temporary_retry_unavailable'; ready: boolean }>
     | Readonly<{
         kind: 'durable_wait';
         nextRetryAtMs: number;
         reason: 'no_eligible_member' | 'quota_proof_unavailable' | 'awaiting_limit_reset';
     }>
-    | Readonly<{ kind: 'terminal'; reason: string }>;
+    | Readonly<{ kind: 'terminal'; reason: string; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
 
 function resolveEarliestFutureWaitCandidateMs(
     candidates: ReadonlyArray<number | null>,
@@ -96,6 +98,15 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
     );
     if (isProvenRuntimeAuthRecoverySuccess(input.result)) return { kind: 'provider_outcome_proven' };
     const outer = isRecord(input.result) ? input.result : null;
+    if (outer?.status === 'multi_provider_pool_switched') {
+        const pool = MultiProviderPoolRecoveryV1Schema.safeParse(outer.multiProviderPoolRecoveryV1);
+        return { kind: 'retired', reason: outer.status, ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}) };
+    }
+    if (outer?.status === 'multi_provider_pool_exhausted' || outer?.status === 'multi_provider_pool_blocked') {
+        const pool = MultiProviderPoolRecoveryV1Schema.safeParse(outer.multiProviderPoolRecoveryV1);
+        return { kind: 'terminal', reason: readString(outer.errorCode) ?? outer.status,
+            ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}) };
+    }
     if (outer?.status === 'temporary_retry_armed' || outer?.status === 'temporary_retry_unavailable') {
         return { kind: 'temporary_retry_handoff', status: outer.status, ready: isLocallyCompleteWithoutProof(input.result) };
     }

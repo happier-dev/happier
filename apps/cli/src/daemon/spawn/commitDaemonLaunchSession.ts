@@ -49,6 +49,8 @@ export function daemonLaunchRequiresCommittedSession(
   // Managed endpoint custody belongs to the real Session, never a spawn nonce.
   if (context.requiresSessionConsumer) return true;
   if (options.preparedFinalSessionId) return true;
+  // Session birth excludes another active Session before opening a shared guest.
+  if (options.managedTargetPlacement) return true;
   if (!options.existingSessionId && (options.discussionParticipant !== undefined
     || options.sessionCreationCorrespondence?.recipe.discussionParticipant !== undefined)) {
     // Typed native callers share the raw owner's fresh-origin correspondence
@@ -60,6 +62,7 @@ export function daemonLaunchRequiresCommittedSession(
   if (options.approvalProfileId !== undefined || options.approvalProfileTeamOrGroupDerived !== undefined) return true;
   if (options.capabilitySelection !== undefined) return true;
   if (options.requesterSessionBootstrap) return true;
+  if (options.multiProviderPoolLaunchAdmission) return true;
   if ((options.promptStack?.length ?? 0) > 0) return true;
   if (options.creationAuthorization || options.initialSessionRolesV1 || (options.initialTriggers?.length ?? 0) > 0) return true;
   if (options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null)) return true;
@@ -246,6 +249,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     promptStack: _initialPromptStack,
     manager: _manager,
     initialSessionRolesV1: _initialSessionRolesV1,
+    multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
     originKind: _originKind,
     originSessionId: _originSessionId,
     originRunId: _originRunId,

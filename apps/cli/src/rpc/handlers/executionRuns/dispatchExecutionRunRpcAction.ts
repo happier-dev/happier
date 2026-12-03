@@ -1,14 +1,14 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canUseLocalRuntimeReviewAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -25,7 +25,7 @@ import { isRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
@@ -373,7 +373,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     const run = params.manager.projectPublicState(runState);
     const hasLatestToolResult = Object.prototype.hasOwnProperty.call(runState, 'latestToolResult');
     const structuredMeta = includeStructured ? runState.structuredMeta ?? null : null;
-    const reviewFindings = includeStructured ? readRetainedReviewFindings(runState) : null;
+    const reviewFindings = includeStructured ? params.manager.projectReviewFindings(runState) : null;
     return {
       run,
       ...(hasLatestToolResult && includeLatestToolResult ? { latestToolResult: runState.latestToolResult ?? null } : {}),
@@ -408,7 +408,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       });
       input = { ...raw, backendTarget };
     }
-    const parsed = ExecutionRunStartRequestSchema.safeParse(input);
+    const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(input);
     if (!parsed.success) return beforeStart(invalidParams());
     if (
       parsed.data.initialInput?.kind === 'deferred_session_pending'
@@ -416,12 +416,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     ) {
       return beforeStart(invalidParams());
     }
-    const backendTarget = resolveExecutionRunRuntimeBackendTarget(parsed.data.backendTarget);
-    if (!backendTarget) return beforeStart(invalidParams());
-    const backendId = resolveExecutionRunRuntimeBackendId(backendTarget);
+    const backendTarget = parsed.data.backendTarget ? resolveExecutionRunRuntimeBackendTarget(parsed.data.backendTarget) : null;
+    const task = readExecutionRunBackgroundTaskIdV1(parsed.data);
+    const usesBackgroundTaskRunner = task !== undefined && task !== 'memory_hints';
+    if (!backendTarget && !usesBackgroundTaskRunner) return beforeStart(invalidParams());
+    const backendId = backendTarget ? resolveExecutionRunRuntimeBackendId(backendTarget) : undefined;
     let normalizedReviewIntentInput: unknown;
     let hasNormalizedReviewIntentInput = false;
     if (parsed.data.intent === 'review') {
+      if (!backendId) return beforeStart(invalidParams());
       const reviewInput = resolveReviewExecutionRunIntentInput(parsed.data.intentInput, {
         engineId: backendId,
         instructions: parsed.data.instructions ?? '',
@@ -470,6 +473,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       return beforeStart(policyValidation);
     }
     if (intentPolicy.startPreflight) {
+      if (!backendId) return beforeStart(invalidParams());
       const preflight = await intentPolicy.startPreflight({
         backendId,
         intentInput: parsed.data.intentInput,
@@ -561,7 +565,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...runStartRequest
       } = parsed.data;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
-        ?? (parsed.data.intent === 'side_question' ? actionOptions?.externalActionExecutionAuthorization : undefined);
+        ?? (parsed.data.intent === 'side_question' || usesBackgroundTaskRunner ? actionOptions?.externalActionExecutionAuthorization : undefined);
       const requesterWorkAttributionV1 = attachedRequesterAuthorization
         ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: attachedRequesterAuthorization }, params.context.serverId)
         : parsed.data.intent === 'side_question'
@@ -604,7 +608,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         approvalProfileId: runStartRequest.approvalProfileId === undefined && sessionId !== null
           ? actionOptions?.approvalProfileId : runStartRequest.approvalProfileId,
         approvalProfileTeamOrGroupDerived: actionOptions?.approvalProfileTeamOrGroupDerived === true,
-        signal: parsed.data.intent === 'voice_agent' || params.context.attachedRequesterAuthorization
+        signal: parsed.data.intent === 'voice_agent' || usesBackgroundTaskRunner || params.context.attachedRequesterAuthorization
           ? actionOptions?.signal : undefined,
         ...(params.context.projectLaunchContext ? { projectLaunchContext: params.context.projectLaunchContext } : {}),
         ...(params.context.projectSetupOperation ? { projectSetupOperation: params.context.projectSetupOperation } : {}),
@@ -625,7 +629,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // The outer Action/RPC scope is authoritative; a passthrough field in
         // the nested start request must not select a second scope.
         sessionId,
-        backendTarget,
+        backendTarget: backendTarget ?? undefined,
         ...(hasNormalizedReviewIntentInput ? { intentInput: normalizedReviewIntentInput } : {}),
         ...(actionOptions?.causalPermissionAuthority
           ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
@@ -650,9 +654,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      });
+      }, usesBackgroundTaskRunner ? actionOptions : undefined);
       return { ok: true, ...started };
     } catch (error) {
+      const taskRefusal = usesBackgroundTaskRunner ? parseActionExecuteFailure(error) : null;
+      if (taskRefusal) return beforeStart(taskRefusal, error);
       const errorDetails = error && typeof error === 'object'
         ? (error as { details?: unknown }).details
         : undefined;
@@ -1306,7 +1312,14 @@ export function createExecutionRunRpcActionExecutor(
           ...(context.operationReview ? { operationReview: context.operationReview } : {}),
         } : undefined;
       if ((createsRun || resumesRun) && (params.context.resolveProjectLaunchContext || projectSetupOperation)) {
-        const projectLaunchContext = await params.context.resolveProjectLaunchContext?.(callerContext ? context : { surface: 'rpc' });
+        const launchContext = await params.context.resolveProjectLaunchContext?.(callerContext ? context : { surface: 'rpc' });
+        const projectLaunchContext = launchContext && context ? { ...launchContext, setupAutostart: {
+          parent: { actionId, input: projectNativeJsonValueForTransport(input) as Record<string, JsonValue> },
+          // This exact executor admits the containing Run before native setup
+          // consumes the retained child port. It is never serialized with a Run.
+          context: { ...context, executeHostReviewedChildAction: context.executeHostReviewedChildAction
+            ?? ((childId, childInput, childContext) => executor.execute(childId, childInput, childContext)) },
+        } } satisfies ExecutionRunProjectLaunchContext : launchContext;
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
           error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         const { resolveProjectLaunchContext: _resolve, ...captured } = params.context;

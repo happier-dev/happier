@@ -168,6 +168,7 @@ export function createDaemonMachineBootstrapRuntime(
     homeApplicationUrl?: ApiMachineClientLifecycleDependencies['homeApplicationUrl'];
     resolveRequesterSessionRuntimeContext?: BootstrapRuntime['resolveRequesterSessionRuntimeContext'];
     readRequesterNativeOfferedModel?: ApiMachineClientLifecycleDependencies['readRequesterNativeOfferedModel'];
+    multiProviderPoolLaunch?: ApiMachineClientLifecycleDependencies['multiProviderPoolLaunch'];
     readRequesterSessionCredentialBindings?: BootstrapRuntime['readRequesterSessionCredentialBindings'];
     releaseRequesterSessionRuntimeContext?: BootstrapRuntime['releaseRequesterSessionRuntimeContext'];
     dispatchSessionFollowOccurrence?: BootstrapRuntime['dispatchSessionFollowOccurrence'];
@@ -516,6 +517,9 @@ export function createDaemonMachineBootstrapRuntime(
             readMachineSecurityPrivateRoutes: params.readMachineSecurityPrivateRoutes,
             ...(params.readRequesterNativeOfferedModel
               ? { readRequesterNativeOfferedModel: params.readRequesterNativeOfferedModel }
+              : {}),
+            ...(params.multiProviderPoolLaunch
+              ? { multiProviderPoolLaunch: params.multiProviderPoolLaunch }
               : {}),
             agentIsolation: params.agentIsolation,
             ownerRemainder: params.ownerRemainder,

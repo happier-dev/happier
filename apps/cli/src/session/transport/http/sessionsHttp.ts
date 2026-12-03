@@ -1150,11 +1150,39 @@ const SessionAgentTransitionCutoverConflictSchema = lazyZodSchema(() => z.discri
   }),
 ]));
 
+/** Check the target's Team delivery while the source Session is still running. */
+export async function validateSessionAgentTransitionTeamBindings(params: Readonly<{
+  token: string;
+  sessionId: string;
+  bindings: SessionTeamCredentialBindingIntentListV1;
+  signal?: AbortSignal;
+  externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
+}>): Promise<{ ok: true } | { ok: false; reason: SessionTeamCredentialBindingRejectionV1 | 'resource_unavailable' }> {
+  const path = `/v2/sessions/${encodeSessionIdPathSegment(params.sessionId)}/agent-transition/team-bindings/validate`;
+  const body = { v: 1, bindings: params.bindings };
+  const externalAction = params.externalAction;
+  const authorization = externalAction?.context.externalActionExecutionAuthorization;
+  const target = externalAction?.context.externalActionTarget;
+  if (externalAction && (!authorization || !target)) return { ok: false, reason: 'authentication_required' };
+  const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
+    headers: externalAction && authorization && target
+      ? createExternalActionAuthorizedRequestHeaders({ ...externalAction, authorization, target, method: 'POST', path, body })
+      : { Authorization: `Bearer ${params.token}` },
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    signal: params.signal,
+    validateStatus: () => true,
+  });
+  const result = response.data;
+  if (response.status === 200 && result && typeof result === 'object' && 'ok' in result && result.ok === true) {
+    return { ok: true };
+  }
+  const rejected = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(result);
+  return { ok: false, reason: rejected.success ? rejected.data.reason : 'resource_unavailable' };
+}
+
 /**
- * The single daemon-facing transport for the ordered current-view-then-divider
- * cutover. It never retries: an ambiguous transport outcome is reported as
- * `effect: 'unknown'` so the coordinator returns `outcome_unknown` instead of
- * fabricating a definite state it cannot establish.
+ * The daemon-facing transport for ordered current-view-then-divider cutover.
+ * Ambiguous transport outcomes return `effect: 'unknown'` for reconciliation.
  */
 export async function applySessionAgentTransitionCutover(params: Readonly<{
   token: string;

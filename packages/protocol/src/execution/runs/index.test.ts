@@ -27,6 +27,7 @@ import {
   projectExecutionRunResolvedSelection,
 } from './index.js';
 import { ExecutionRunStartInputSchema } from '../../actions/specs/executionRuns.js';
+import { executionRunKindForIntent } from './startRequest.js';
 import { ReviewFindingSchema } from '../../reviews/ReviewFinding.js';
 import { ReviewFollowUpInputSchema } from '../../reviews/reviewFollowUp.js';
 import { ReviewFindingsV1Schema } from '../../messages/structured/reviewFindingsV1.js';
@@ -41,6 +42,34 @@ import type { ExecutionRunAgentIntentInputV1 } from '../../index.js';
 import { buildScmComparisonIdentity } from '../../scm/comparison.js';
 
 describe('executionRuns protocol', () => {
+  it('accepts named Voice task input without a caller prompt or Agent choice', () => {
+    const request = {
+      sessionId: 'session', intent: 'task', permissionMode: 'no_tools',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request,
+      intentInput: { taskId: 'voice_cleanup', input: { transcript: 'check build' } },
+    }).success).toBe(true);
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request,
+      intentInput: { taskId: 'voice_cleanup', input: { transcript: 'check build', unfinalizedAudio: 'irrelevant' } },
+    }).success).toBe(false);
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request, intentInput: { input: { transcript: 'check build' } } }).success).toBe(false);
+  });
+
+  it('routes a generic SCM task to the released scoped commit-message input', () => {
+    const request = {
+      sessionId: null, cwd: '/repo', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+    const input = { instructions: 'Keep the title concise', scope: { kind: 'paths', include: ['changed.txt'] } };
+    const generic = ExecutionRunStartInputSchema.parse({ ...request, intent: 'task', kind: executionRunKindForIntent('task'),
+      intentInput: { taskId: 'scm_commit_message', input } });
+    const released = ExecutionRunStartInputSchema.parse({ ...request, intent: 'scm_commit_message',
+      kind: executionRunKindForIntent('scm_commit_message'), intentInput: input });
+    expect(generic).toEqual(released);
+    expect(generic.intentInput).toEqual(input);
+  });
+
   it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
     'rejects a discarded start prompt and requires meaningful delegate and plan instructions',
     schema => {

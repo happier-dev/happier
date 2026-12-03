@@ -59,15 +59,15 @@ export async function prepareDaemonBootstrapContext(
     const metadataForRegistration: MachineMetadata = { ...params.initialMachineMetadata, host: preferredHost };
     let preflightMachineRegistration: Awaited<ReturnType<typeof ensureMachineRegistered>> | null = null;
 
-    const runningDaemonVersionMatches = await isDaemonRunningCurrentlyInstalledHappyVersion({
-        expectedMachineId: machineId,
-    });
-    if (runningDaemonVersionMatches && params.startupSource === 'self-restart') {
-        logger.debug('[DAEMON RUN] Self-restart replacement detected matching daemon; skipping synchronous machine preflight and continuing takeover');
-    } else if (!runningDaemonVersionMatches) {
-        if (params.daemonLockHandle) {
-            logger.debug('[DAEMON RUN] Daemon startup already owns the lock; continuing without asking the control client to stop its own pre-state process');
-        } else {
+    // The startup owner has already resolved any incumbent before acquiring this lock.
+    // Inspecting the published state here would only probe this process's own startup record.
+    if (!params.daemonLockHandle) {
+        const runningDaemonVersionMatches = await isDaemonRunningCurrentlyInstalledHappyVersion({
+            expectedMachineId: machineId,
+        });
+        if (runningDaemonVersionMatches && params.startupSource === 'self-restart') {
+            logger.debug('[DAEMON RUN] Self-restart replacement detected matching daemon; skipping synchronous machine preflight and continuing takeover');
+        } else if (!runningDaemonVersionMatches) {
             const incumbent = await inspectDaemonRunningStateAndCleanupStaleState();
             if (incumbent.status === 'not-running') {
                 logger.debug('[DAEMON RUN] Persisted daemon state has no live process; acquiring startup ownership without a stop attempt');
@@ -75,23 +75,23 @@ export async function prepareDaemonBootstrapContext(
                 logger.debug('[DAEMON RUN] Daemon version or machine identity mismatch detected, restarting daemon with current CLI version');
                 await stopDaemon();
             }
-        }
-    } else {
-        preflightMachineRegistration = await ensureMachineRegistered({
-            api,
-            machineId,
-            metadata: metadataForRegistration,
-            caller: 'startDaemon preflight',
-        });
-        machineId = preflightMachineRegistration.machineId;
-        if (preflightMachineRegistration.didRotateMachineId) {
-            logger.debug('[DAEMON RUN] Same-version daemon matched a stale machine id, restarting daemon with recovered machine identity');
-            await stopDaemon();
-            preflightMachineRegistration = null;
         } else {
-            logger.debug('[DAEMON RUN] Daemon version and machine identity match, keeping existing daemon');
-            console.log('Daemon already running with matching version');
-            process.exit(0);
+            preflightMachineRegistration = await ensureMachineRegistered({
+                api,
+                machineId,
+                metadata: metadataForRegistration,
+                caller: 'startDaemon preflight',
+            });
+            machineId = preflightMachineRegistration.machineId;
+            if (preflightMachineRegistration.didRotateMachineId) {
+                logger.debug('[DAEMON RUN] Same-version daemon matched a stale machine id, restarting daemon with recovered machine identity');
+                await stopDaemon();
+                preflightMachineRegistration = null;
+            } else {
+                logger.debug('[DAEMON RUN] Daemon version and machine identity match, keeping existing daemon');
+                console.log('Daemon already running with matching version');
+                process.exit(0);
+            }
         }
     }
 

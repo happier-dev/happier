@@ -45,7 +45,7 @@ import { redactObservationInputPaths } from '../observationRedaction.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
 /** Raw launch environment and private account selections never enter shared Action history. */
-export const projectSessionSpawnNewObservationInput = redactObservationInputPaths('environmentVariables', 'connectedServices');
+export const projectSessionSpawnNewObservationInput = redactObservationInputPaths('environmentVariables', 'connectedServices', 'multiProviderPoolId');
 
 
 export const SessionOpenInputSchema = lazyZodSchema(() => z.strictObject({
@@ -185,6 +185,7 @@ export const SessionSpawnNewInputHints = {
     { path: 'configuration', title: 'Configuration', description: 'Optional full snapshot: {mode:{value:null,updatedAtMs:0},model:{value:null,updatedAtMs:0},permissionIntent:{value:null,updatedAtMs:0},options:{}}. Set model.value to a model-id string or null, permissionIntent.value to a canonical intent or null, and options[option.value] to {value:<scalar>,updatedAtMs:<milliseconds>}. For model-scoped choices, first supply draftInput.modelSelection or draftInput.configuration.model; without a selected model the inventory contains only session-wide options. Config-option choices name option ids, not snapshots or selected values; read agents.config_options.list with modelId for their value choices. Omit configuration when no override is needed.', widget: 'json', optionsSourceId: 'agents.config_options.available' },
     { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
+    { path: 'multiProviderPoolId', title: 'Multi-provider pool', description: 'Pass a saved pool ID from settings.get with anchor connectedServices.multiProviderPools. Use null to skip the Account default for this Session.', widget: 'json' },
     { path: 'capabilitySelection', title: 'Capability selection', widget: 'json', optionsSourceId: 'sessions.spawn.capabilities.preview' },
     { path: 'transcriptStorage', title: 'Transcript storage', widget: 'text' },
     { path: 'terminal', title: 'Terminal', widget: 'json' },
@@ -784,7 +785,10 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     // Placing the Session inside one of the person's managed targets delivers their Agent
     // credentials there, so an Agent (or MCP) asks first by default (owner 2026-11-12, W7).
-    approvalPolicy: { uiConfirmation: 'direct', agentDefaultForInput: input => readRecord(input).managedTargetPlacement !== undefined },
+    approvalPolicy: { uiConfirmation: 'direct', agentDefaultForInput: input => {
+      const request = readRecord(input);
+      return typeof request.multiProviderPoolId === 'string' ? 'authority' : request.managedTargetPlacement !== undefined;
+    } },
     operation: {
       version: 1,
       visibility: 'activity',

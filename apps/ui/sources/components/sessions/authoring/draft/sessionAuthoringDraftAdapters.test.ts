@@ -360,6 +360,20 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params).modelSelection).toEqual(modelSelection);
         expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params).modelSelection).toEqual(modelSelection);
     });
+    it.each(['work-pool', null])('preserves pool choice %j through draft reopen and start', (multiProviderPoolId) => {
+        const selection = { multiProviderPoolId };
+        const draft = buildNewSessionAuthoringDraftFromTempData({
+            ...selection, prompt: 'Start here', directory: '/workspace/project', agentType: 'codex',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+        });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        const spawn = buildSessionServerStartSpawnDraftV1FromAuthoringDraft({ draft: reopened,
+            creationKey: 'pool-choice-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 });
+        expect(spawn).toMatchObject(selection);
+    });
     it('keeps an inherited Agent omitted at Action admission and through draft hydration', () => {
         const projectContext = { projectRef: { serverId: 'server-1', projectKey: 'project-key' } };
         const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',

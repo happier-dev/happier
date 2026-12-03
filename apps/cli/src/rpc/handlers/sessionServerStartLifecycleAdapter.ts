@@ -3,17 +3,28 @@ import type { SessionSpawnDirectTargetTransport } from '@/session/actions/create
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { SpawnSessionNonceResolver } from '@/session/services/awaitSpawnedSessionId';
 import type { DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import type { MultiProviderPoolLaunchPort } from '@/session/creation/admitMultiProviderPoolLaunchRoute';
+import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
+import { logger } from '@/ui/logger';
 
 export type MachineSessionServerStartSpawnLifecycleTransportOptions = Readonly<{
     spawnLifecycleHandler: SessionLifecycleActionHandler;
     resolveSpawnSessionByNonce?: SpawnSessionNonceResolver;
+    preparePoolRequester?: MultiProviderPoolLaunchPort['prepareRequester'];
 }>;
 
 export type MachineSessionDirectTargetTransportOptions = Readonly<{
     machineId: string;
     readMachineMetadataSnapshot?: SessionSpawnDirectTargetTransport['readMachineMetadataSnapshot'];
+    multiProviderPoolLaunch?: MultiProviderPoolLaunchPort;
     spawnLifecycleHandler: SessionLifecycleActionHandler;
     resolveSpawnSessionByNonce?: SpawnSessionNonceResolver;
+    /** Receiving Action custody; never reconstructed from the preparation request. */
+    requesterContext?: RpcHandlerContext;
+    readRequesterWorkspaceScope?: MachineWorkspaceSyncRpcService['readRequesterWorkspaceScope'];
 }>;
 
 function hasCommittedSessionIdentity(result: unknown): boolean {
@@ -34,16 +45,27 @@ export function createMachineSessionServerStartSpawnLifecycleTransport(
     return {
         spawn: async (request, spawnOptions) => {
             spawnOptions?.signal?.throwIfAborted();
-            const result = await options.spawnLifecycleHandler(request, spawnOptions);
-            // A nonblank identity from the canonical lifecycle owner is
-            // already a committed Session fact. Let the existing Session
-            // settlement preserve it and report a cancelled initial input
-            // nested beneath that success; cancellation before commitment
-            // remains authoritative.
-            if (!hasCommittedSessionIdentity(result)) {
-                spawnOptions?.signal?.throwIfAborted();
+            const pool = spawnOptions?.multiProviderPoolLaunchAdmission;
+            const custody = pool && !spawnOptions?.requesterSessionBootstrap
+                ? await options.preparePoolRequester?.(pool.account.requesterAccountId, spawnOptions?.signal)
+                : undefined;
+            if (pool && !(spawnOptions?.requesterSessionBootstrap || custody)) {
+                return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credentials unavailable');
             }
-            return result;
+            let transferred = false;
+            try {
+                const result = await options.spawnLifecycleHandler(request, custody
+                    ? { ...spawnOptions, requesterSessionBootstrap: custody.admitted } : spawnOptions);
+                const committed = hasCommittedSessionIdentity(result);
+                transferred = committed || Boolean(result && typeof result === 'object' && Reflect.get(result, 'type') === 'pending');
+                // Cancellation before commitment remains authoritative. A
+                // committed Session keeps its identity and settles input below it.
+                if (!committed) spawnOptions?.signal?.throwIfAborted();
+                return result;
+            } finally {
+                if (!transferred) await custody?.cleanupOnFailure().catch(() =>
+                    logger.debug('[DAEMON] Failed to release uncommitted pool launch requester custody'));
+            }
         },
         resolveSpawnSessionByNonce: async (spawnNonce, resolveOptions) => {
             resolveOptions?.signal?.throwIfAborted();
@@ -67,17 +89,36 @@ export function createMachineSessionDirectTargetTransport(
 ): SessionSpawnDirectTargetTransport {
     return {
         machineId: options.machineId,
+        ...(options.multiProviderPoolLaunch ? { admitMultiProviderPoolLaunchRoute: options.multiProviderPoolLaunch.admitRoute } : {}),
         ...(options.readMachineMetadataSnapshot ? { readMachineMetadataSnapshot: options.readMachineMetadataSnapshot } : {}),
-        prepare: async (request, prepareOptions) =>
-            await prepareSessionCreationTarget({
-                request,
-                ...(prepareOptions?.signal ? { signal: prepareOptions.signal } : {}),
-            }),
+        prepare: createMachineSessionTargetPreparation(options),
         spawnedSession: createMachineSessionServerStartSpawnLifecycleTransport({
             spawnLifecycleHandler: options.spawnLifecycleHandler,
+            ...(options.multiProviderPoolLaunch ? { preparePoolRequester: options.multiProviderPoolLaunch.prepareRequester } : {}),
             ...(options.resolveSpawnSessionByNonce
                 ? { resolveSpawnSessionByNonce: options.resolveSpawnSessionByNonce }
                 : {}),
         }),
+    };
+}
+
+/** The admitted receiving Action supplies native placement before predicting its cwd. */
+export function createMachineSessionTargetPreparation(options: Pick<MachineSessionDirectTargetTransportOptions,
+    'requesterContext' | 'readRequesterWorkspaceScope'>): SessionSpawnDirectTargetTransport['prepare'] {
+    return async (request, prepareOptions) => {
+        let managedWorkspaceRoot: string | undefined;
+        if (request.directory.kind === 'managed' && options.requesterContext) {
+            const scope = await options.readRequesterWorkspaceScope?.(options.requesterContext);
+            if (!scope || scope.kind === 'unavailable') {
+                const code = scope?.kind === 'unavailable' ? scope.reason : 'agent_isolation_unavailable';
+                throw createRpcCallError({ error: code, errorCode: code });
+            }
+            managedWorkspaceRoot = scope.workspaceRoot ?? undefined;
+        }
+        return await prepareSessionCreationTarget({
+            request,
+            ...(managedWorkspaceRoot ? { managedWorkspaceRoot } : {}),
+            ...(prepareOptions?.signal ? { signal: prepareOptions.signal } : {}),
+        });
     };
 }

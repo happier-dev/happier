@@ -77,6 +77,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     agentOptionState?: Record<string, unknown> | null;
     setAgentOptionStateForCurrentAgent: (key: string, next: unknown) => void;
     connectedServicesAuthChip?: AgentInputExtraActionChip | null;
+    multiProviderPoolChip?: AgentInputExtraActionChip | null;
     organizationPlacementActionChips?: readonly AgentInputExtraActionChip[];
     sessionAccess?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['sessionAccess'];
     showAutomationActionChips: boolean;
@@ -262,6 +263,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         setAgentOptionState: params.setAgentOptionStateForCurrentAgent,
         selectedMachineId: params.selectedMachineId,
         connectedServicesAuthChip: params.connectedServicesAuthChip,
+        multiProviderPoolChip: params.multiProviderPoolChip,
         showAutomationActionChips: params.showAutomationActionChips,
         showInitialTriggers: params.showInitialTriggers,
         initialTriggers: params.initialTriggers,

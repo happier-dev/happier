@@ -1486,6 +1486,7 @@ export async function startDaemonSessionControlRuntime(
   Readonly<{
     executeGuardLeftBehindAction: ReturnType<typeof createGuardLeftBehindActionExecutor>;
     readRequesterNativeOfferedModel: NonNullable<MachineRpcHandlerDeps['readRequesterNativeOfferedModel']>;
+    multiProviderPoolLaunch: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchPort;
     withSessionConfigOptionEnvironment: NonNullable<MachineRpcHandlerDeps['withSessionConfigOptionEnvironment']>;
     readSessionConnectedServiceAuthOptions: NonNullable<MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions']>;
     /** Machine core's requester custody, for Machine-level reads of a Session's own workspace. */
@@ -1730,6 +1731,8 @@ export async function startDaemonSessionControlRuntime(
     credentials: params.credentials,
     findTrackedSession: sessionId => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
     withSessionAccountContext,
+    readInstalledAccountUsageStore: () => providerAccountUsageStore,
+    readInstalledQualifiedConnectedAccountApi: () => qualifiedConnectedAccountApi,
     isRetired: () => controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing(),
   });
   const prepareSessionAgentIsolationMember = createSessionAgentIsolationMemberPreparation({
@@ -6652,6 +6655,16 @@ export async function startDaemonSessionControlRuntime(
               serviceId: input.serviceId,
             });
       },
+      // The same capability the predictive guard read decides whether a restart is accepted.
+      resolvePredictiveSoftSwitchMode: async (generation) => generation.sessionId && generation.activeProfileId
+        ? await resolvePredictiveSoftSwitchModeForInput({
+            sessionId: generation.sessionId,
+            serviceId: input.serviceId,
+            groupId: generation.groupId,
+            activeProfileId: generation.activeProfileId,
+            reason: 'soft_threshold',
+          })
+        : 'unsupported',
     });
   };
 
@@ -8577,6 +8590,16 @@ export async function startDaemonSessionControlRuntime(
       return null;
     return readConnectedServiceRuntimeAuthFailureSourceBinding(target, serviceId);
   };
+  const resolvePinnedTeamPoolSourceMetadata = async (
+    accountContext: RequesterSessionRuntimeContext | null,
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => {
+    if (!accountContext) return { metadata: null, archivedAt: undefined };
+    const credentials = accountContext.bootstrap.credentials;
+    return await resolvePersistedConnectedServiceSwitchSessionState({ token: credentials.token, credentials, sessionId, signal });
+  };
+
   const runConnectedServiceRuntimeAuthFailureRecovery = async (
     input: Readonly<{
       sessionId: string;
@@ -8587,10 +8610,12 @@ export async function startDaemonSessionControlRuntime(
       // failing profile is no longer the session's spawned active profile; in-band reports
       // (default `daemon_report`) are fresh evidence and always run the pipeline.
       recoveryInvocationSource?: 'daemon_report' | 'scheduler_retry';
+      signal?: AbortSignal;
       classification: ConnectedServiceRuntimeFailureClassification;
       sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     }>,
   ): Promise<unknown> => {
+    const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
@@ -8606,23 +8631,15 @@ export async function startDaemonSessionControlRuntime(
           )?.activeTurnId,
           reportId: input.interruptedOriginId,
         });
-        const authorizedTracked =
-          input.sourceAuthorization?.status === 'authorized'
-            ? input.sourceAuthorization.tracked
-            : null;
         const trackedRecoverySession =
-          authorizedTracked ??
+          admittedSource?.tracked ??
           findTrackedSessionByHappySessionId(
             params.trackedSessionsByKey.values(),
             input.sessionId,
           );
-        const authorizedInactive =
-          input.sourceAuthorization?.status === 'authorized'
-            ? input.sourceAuthorization.inactive
-            : null;
         const inactiveRecoverySession = trackedRecoverySession
           ? null
-          : (authorizedInactive ??
+          : (admittedSource?.inactive ??
             (await resolveInactiveConnectedServiceSessionContext({
               token: sessionCredentials.token,
               credentials: sessionCredentials,
@@ -8804,6 +8821,14 @@ export async function startDaemonSessionControlRuntime(
             resolveCurrentRuntimeAuthFailureSourceForSession,
           resolveProviderQualifiedRuntimeAuthFailureSource:
             resolveProviderQualifiedRuntimeAuthFailureSourceForSession,
+          resolvePinnedTeamPoolSourceMetadata: sessionId => resolvePinnedTeamPoolSourceMetadata(accountContext, sessionId, input.signal),
+          readPinnedTeamPoolGroup: async ({ serviceId, groupId }) => {
+            if (!accountContext || runtimeAuthV4Support !== 'advertised') return null;
+            const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceId);
+            return service ? await accountContext.qualifiedConnectedAccountApi.readGroup({
+              service, groupId, ...(input.signal ? { signal: input.signal } : {}),
+            }) : null;
+          },
           switchCoordinator,
           switchCore: connectedServiceSessionAuthSwitchCore,
           temporaryThrottleRecovery: scopedTemporaryThrottleRecovery,
@@ -8824,6 +8849,83 @@ export async function startDaemonSessionControlRuntime(
           ...(input.sourceAuthorization
             ? { sourceAuthorization: input.sourceAuthorization }
             : {}),
+          recoverAfterPoolExhaustion: async (exhaustion) => {
+            if (!interruptedOriginId || !accountContext) return null;
+            const credentials = accountContext.bootstrap.credentials;
+            const shutdownSignal = shutdownCancellationDomains.daemonWorkSignal;
+            const signal = input.signal ? AbortSignal.any([input.signal, shutdownSignal]) : shutdownSignal;
+            // The pin is a fact of the committed Session view. A runner's initial
+            // webhook can precede birth metadata, including a newly admitted pin.
+            const pinnedTeamPool = exhaustion.sourceAuthorization.pinnedTeamPool;
+            const source = pinnedTeamPool
+              ? { metadata: pinnedTeamPool.sourceMetadata, archivedAt: pinnedTeamPool.archivedAt }
+              : await resolvePersistedConnectedServiceSwitchSessionState({
+                token: credentials.token, credentials, sessionId: input.sessionId, signal,
+              });
+            if (!source.metadata?.multiProviderPoolPinV1) return null;
+            const { recoverMultiProviderPoolForSession } = await import('../connectedServices/runtimeAuth/recoverMultiProviderPoolForSession');
+            const result = await recoverMultiProviderPoolForSession({
+              sessionId: input.sessionId,
+              attemptId: interruptedOriginId,
+              sourceMetadata: source.metadata,
+              archivedAt: source.archivedAt,
+              signal,
+              exhaustion,
+              resolveRequesterTransition: async (sourceAuthorization) => {
+                signal.throwIfAborted();
+                const tracked = sourceAuthorization.tracked;
+                const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+                if (attribution && (attribution.accountId !== accountContext.bootstrap.attribution.accountId
+                  || attribution.serverId !== accountContext.bootstrap.attribution.serverId)) return null;
+                return {
+                  credentials,
+                  executionAuthority: 'account_automation',
+                  signal,
+                  operationContext: accountContext.bootstrap.savedSecretOperationContext,
+                  connectedServiceAdmission: await resolveTransitionConnectedServiceAdmission(credentials, accountContext, {
+                    sessionId: input.sessionId, signal,
+                  }),
+                  runtimeRecovery: {
+                    resumeAfterTransition: true,
+                    localOwningMachineStop: {
+                      machineId: params.machineId,
+                      // The physical owner records the exact runner's exit. A person Stop here
+                      // would also cancel the recovery that is awaiting this lifecycle Stop.
+                      stop: async (sessionId) => {
+                        if (!tracked) return { status: 'not_found' };
+                        await assertSessionAccountCurrent(sessionId, accountContext, accountContext.bootstrap.attribution, signal);
+                        signal.throwIfAborted();
+                        return await disconnectedTerminalHostResumeLifecycle.runStop(sessionId, async () => {
+                          const stopResult = await stopSessionCore(sessionId, {
+                            expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+                              processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
+                            beforeSignalExactTrackedRunner: () => { signal.throwIfAborted(); },
+                            metadataContext: { credentials },
+                          });
+                          const attachmentId = physicallyRetiredTerminalAttachmentIdBySessionId.get(sessionId);
+                          physicallyRetiredTerminalAttachmentIdBySessionId.delete(sessionId);
+                          return { stopResult, ...(attachmentId ? { retireCandidate: { sessionId, attachmentId } } : {}) };
+                        });
+                      },
+                    },
+                    spawnSession: (options, launchSignal) => spawnSessionForInternalResume({
+                      ...options,
+                      requesterSessionBootstrap: accountContext.bootstrap,
+                      requesterSessionRuntimeContext: accountContext,
+                      requesterWorkAttributionV1: accountContext.bootstrap.attribution,
+                    }, undefined, launchSignal),
+                  },
+                };
+              },
+            });
+            if (result?.status === 'multi_provider_pool_switched' && !signal.aborted) {
+              await continueAfterRuntimeAuthSwitch({
+                sessionId: input.sessionId, attemptId: interruptedOriginId,
+                action: 'restart_requested', switchReason: 'automatic_runtime_failure',
+              }).catch(() => logger.debug('[DAEMON RUN] Multi-provider transition continuation could not be queued'));
+            }
+            return result;
+          },
           refreshConnectedServiceCredentialForRuntimeAuthFailure: async (
             refreshInput,
           ) => {
@@ -8947,7 +9049,7 @@ export async function startDaemonSessionControlRuntime(
         );
         return result;
       });
-    });
+    }, admittedSource?.tracked?.requesterWorkAttributionV1 ?? admittedSource?.tracked?.spawnOptions?.requesterWorkAttributionV1);
   };
   const deliverRuntimeAuthRecoveryVisibleEvent = async (
     delivery: RuntimeAuthRecoveryVisibleEventDelivery,
@@ -12098,30 +12200,82 @@ export async function startDaemonSessionControlRuntime(
             : {}),
         }
       : undefined;
+  const resolveTransitionConnectedServiceAdmission: NonNullable<
+    Parameters<typeof createDaemonExternalActionExecution>[0]['resolveTransitionConnectedServiceAdmission']
+  > = async (credentials, requester, request) => {
+    const requesterId = readPreviewAccountIdFromToken(credentials.token);
+    const installedAccount = credentials.token === params.credentials.token || (
+      requesterId !== null && requesterId === params.externalActionAccountId
+    );
+    if (requester ? requester.bootstrap.attribution.accountId !== requesterId : !installedAccount) return undefined;
+    const { createConnectedServiceLaunchAuthGroupSwitch } = await import('../connectedServices/resolveConnectedServiceAuthForLaunch');
+    return {
+      api: requester ? requester.api : params.api,
+      qualifiedConnectedAccountApi: requester ? requester.qualifiedConnectedAccountApi : qualifiedConnectedAccountApi,
+      accountUsageStore: requester ? requester.providerAccountUsageStore : providerAccountUsageStore,
+      predictiveSwitchGuard: requester ? requester.predictiveSwitchGuard : connectedServicePredictiveSwitchGuard,
+      credentialRefreshService: requester
+        ? requester.connectedServiceRefreshCoordinator : params.getConnectedServiceRefreshCoordinator(),
+      authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(selection =>
+        createSessionQualifiedAuthGroupSwitchCoordinator({
+          ...selection, sessionId: request.sessionId ?? null, accountContext: requester,
+          ...(!request.sessionId && requester ? {
+            assertCurrent: async signal => {
+              if (!await requester.isCurrent(signal)) throw new Error('requester_session_not_current');
+            },
+          } : {}),
+        }), request.signal),
+    };
+  };
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
     openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
-    resolveTransitionConnectedServiceAdmission: async (credentials, requester, request) => {
-      const requesterId = readPreviewAccountIdFromToken(credentials.token);
-      const installedAccount = credentials.token === params.credentials.token || (
-        requesterId !== null && requesterId === params.externalActionAccountId
-      );
-      if (requester ? requester.bootstrap.attribution.accountId !== requesterId : !installedAccount) return undefined;
-      const { createConnectedServiceLaunchAuthGroupSwitch } = await import('../connectedServices/resolveConnectedServiceAuthForLaunch');
-      return {
-        api: requester ? requester.api : params.api,
-        qualifiedConnectedAccountApi: requester ? requester.qualifiedConnectedAccountApi : qualifiedConnectedAccountApi,
-        accountUsageStore: requester ? requester.providerAccountUsageStore : providerAccountUsageStore,
-        predictiveSwitchGuard: requester ? requester.predictiveSwitchGuard : connectedServicePredictiveSwitchGuard,
-        credentialRefreshService: requester
-          ? requester.connectedServiceRefreshCoordinator : params.getConnectedServiceRefreshCoordinator(),
-        authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(selection =>
-          createSessionQualifiedAuthGroupSwitchCoordinator({
-            ...selection, sessionId: request.sessionId, accountContext: requester,
-          }), request.signal),
-      };
-    },
+    resolveTransitionConnectedServiceAdmission,
     readGuestHomeHostIdentity,
     params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry,
+  };
+  const multiProviderPoolLaunch: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchPort = {
+    admitRoute: async (candidate, bootstrap) => {
+      const { signal } = candidate;
+      if (candidate.requesterAccountId !== (bootstrap?.attribution.accountId ?? externalActionAccountId)) {
+        throw new Error('requester_session_custody_runtime_unavailable');
+      }
+      const requester = bootstrap
+        ? await params.createRequesterSessionRuntimeContext?.(bootstrap, { bootstrapOwnership: 'borrowed' }) ?? null
+        : null;
+      if (bootstrap && !requester) throw new Error('requester_session_custody_runtime_unavailable');
+      try {
+        const credentials = bootstrap?.credentials ?? params.credentials;
+        const ports = await resolveTransitionConnectedServiceAdmission(credentials, requester, { signal });
+        if (!ports) throw new Error('requester_session_custody_runtime_unavailable');
+        const { admitMultiProviderPoolLaunchRoute: admitRoute } =
+          await import('@/session/creation/admitMultiProviderPoolLaunchRoute');
+        return await withSessionAccountHome(requester, () => admitRoute(candidate, { ...ports, credentials }));
+      } finally {
+        await requester?.dispose().catch(() => logger.debug('[DAEMON] Failed to release pool launch requester context'));
+      }
+    },
+    prepareRequester: async (accountId, signal) => {
+      if (accountId !== externalActionAccountId || isRuntimePublicationQuiescing()) return null;
+      const readSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
+      const source = await captureFreshAgentIsolationAccountSource(readSignal);
+      if (!source || source.hostAccountAgent.accountId !== accountId) return null;
+      const machine = params.getApiMachineForSessions();
+      const runtime = await machine?.resolveInstalledAccountObservationRuntime(readSignal);
+      if (!runtime || runtime.accountId !== accountId || runtime.serverId !== params.serverId
+        || runtime.machineId !== params.machineId || !sameStoredCredentials(runtime.credentials, params.credentials)) return null;
+      const serverId = params.requesterSessionCustodyServerId ?? params.serverId;
+      const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
+      return await prepareRequesterSessionBootstrap({
+        credentials: runtime.credentials,
+        attribution: { accountId, serverId, machineId: params.machineId, installationId: source.hostAccountAgent.installationId },
+        homeServerIdentityId: source.origin.serverIdentityId,
+        boundary: { serverId, serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir },
+        verifyMachineAdmissionCurrent: async currentSignal => !currentSignal?.aborted
+          && !isRuntimePublicationQuiescing() && params.getApiMachineForSessions() === machine
+          && Boolean(await runtime.isCurrent?.()),
+        ...(signal ? { signal } : {}),
+      });
+    },
   };
   let actionExecutorFactory: DaemonExternalActionExecutorFactory | undefined;
   const createExternalActionExecutor: DaemonExternalActionExecutorFactory = (...args) => {
@@ -15146,6 +15300,7 @@ export async function startDaemonSessionControlRuntime(
                 resolveCurrentRuntimeAuthFailureSourceForSession,
               resolveProviderQualifiedRuntimeAuthFailureSource:
                 resolveProviderQualifiedRuntimeAuthFailureSourceForSession,
+              resolvePinnedTeamPoolSourceMetadata: id => resolvePinnedTeamPoolSourceMetadata(accountContext, id),
               sessionId,
               classification,
             }),
@@ -16174,6 +16329,7 @@ export async function startDaemonSessionControlRuntime(
   return {
     executeGuardLeftBehindAction,
     readRequesterNativeOfferedModel,
+    multiProviderPoolLaunch,
     withSessionConfigOptionEnvironment,
     readSessionConnectedServiceAuthOptions,
     withSessionAccountContext,

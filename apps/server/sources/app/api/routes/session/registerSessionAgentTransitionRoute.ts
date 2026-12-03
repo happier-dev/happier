@@ -3,6 +3,9 @@ import { z } from "zod/mini";
 import { minLength } from "zod/mini";
 import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { validateSessionTeamCredentialBindingIntentsInTx } from "@/app/teams/credentials/sessionBinding";
+import { inReadSnapshot } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
@@ -53,6 +56,36 @@ export function registerSessionAgentTransitionRoute(
             ownerPatch: SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
         }),
     ]);
+
+    // Check delivery for the still-running source through the same Home policy
+    // that owns Team slot binding. A refusal here precedes the daemon's Stop.
+    app.post("/v2/sessions/:sessionId/agent-transition/team-bindings/validate", {
+        preHandler: [createServerFeatureGatePreHandler("sessions.agentSwitching", env), app.authenticate],
+        schema: {
+            params: z.object({ sessionId: z.string() }),
+            body: z.strictObject({
+                v: z.literal(1),
+                bindings: lazyZodSchema(() => SessionTeamCredentialBindingIntentsV1Schema.check(minLength(1))),
+            }),
+            response: {
+                200: z.strictObject({ ok: z.literal(true) }),
+                404: z.strictObject({ error: z.literal("not_found") }),
+                409: SessionTeamCredentialBindingMutationRejectionV1Schema,
+            },
+        },
+    }, async (request, reply) => {
+        const admitted = await inReadSnapshot(tx => validateSessionTeamCredentialBindingIntentsInTx(tx, {
+            sessionId: request.params.sessionId,
+            accountId: request.userId,
+            intents: request.body.bindings,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        }));
+        if (admitted.ok) return reply.code(200).send(admitted);
+        if (admitted.reason === "session_missing" || admitted.reason === "session_owner_mismatch") {
+            return reply.code(404).send({ error: "not_found" });
+        }
+        return reply.code(409).send({ code: "session_team_credential_binding_rejected", reason: admitted.reason });
+    });
 
     app.post("/v2/sessions/:sessionId/agent-transition/cutover", {
         preHandler: [

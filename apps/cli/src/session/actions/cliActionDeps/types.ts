@@ -81,6 +81,7 @@ export type RetryTemporaryThrottleNow = (input: Readonly<{
  */
 export type SessionSpawnDirectTargetTransport = Readonly<{
   machineId: string;
+  admitMultiProviderPoolLaunchRoute?: import('@/session/creation/admitMultiProviderPoolLaunchRoute').AdmitMultiProviderPoolLaunchRoute;
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
   prepare: (
     request: SessionCreationTargetPreparationRequestV1,
@@ -350,9 +351,9 @@ export type CliActionDepsParams = Readonly<{
       /** Portable Workflow null explicitly selects native authentication. */
       connectedServices?: null;
       /** Placement retained by the original accepted Workflow run. */
+      sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** Effective private preset choice frozen by the accepted Workflow. */
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
-      sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** The original startup owner retains exact launch-retirement evidence. */
       projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
     }>;
@@ -362,6 +363,8 @@ export type CliActionDepsParams = Readonly<{
   /** The receiving daemon's native setup plan for its own Machine. The combined setup owner
    * routes that Machine's targets here and every other target through the Machine transport. */
   receivingMachineSetupPlan?: CliReceivingMachineSetupPlan;
+  /** Machine owning an installed runtime override; remote children retain Machine transport. */
+  runtimeActionMachineId?: string;
   /** The CLI's explicit `--machine-id`; the one Machine an Account-owned read goes through when the host has no Session or daemon of its own. */
   explicitMachineId?: string;
   sessionActionRpcTransport?: SessionActionRpcTransport;

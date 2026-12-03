@@ -160,14 +160,14 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
                     <View style={styles.right}>
                         {inlineUsage ? <View style={styles.usage}>{usage}</View> : null}
                         <View style={styles.controls}>
-                            <Switch
+                            {/* A host that only reads the pool (the multi-provider editor) offers no switch to show off. */}
+                            {props.onEnabledChange === null ? null : <Switch
                                 testID={`${props.testID}:enabled`}
                                 value={props.enabled}
-                                onValueChange={props.onEnabledChange ?? undefined}
-                                disabled={props.onEnabledChange === null}
+                                onValueChange={props.onEnabledChange}
                                 accessibilityLabel={t('connectedServicesPool.memberOnA11y', { name: title })}
                                 compact
-                            />
+                            />}
                             {actions.length > 0 ? (
                                 <ItemRowActions
                                     title={title}

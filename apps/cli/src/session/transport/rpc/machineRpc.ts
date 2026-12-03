@@ -26,7 +26,8 @@ import { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootst
   SessionRequesterHandoffBootstrapRpcRequestV1Schema, sealSessionRequesterHandoffBootstrapRpcRequestV1,
   SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, sealSessionRequesterHandoffPreflightBootstrapRpcRequestV1,
   SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema, sealSessionRequesterHandoffWorkspaceCaptureRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
+  type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -166,6 +167,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
   externalActionMachineInstallationId?: string;
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+  /** Pool launches require the real daemon Account-group owner, even on a Machine the Account owns. */
+  poolAuthoring?: SessionSpawnNewActionAuthoringInputV2;
 }>): Promise<ActionExecuteResult | null> {
   const parsed = SessionSpawnNewInputV2Schema.safeParse(params.input);
   if (!parsed.success || parsed.data.executionTarget.serverId !== params.serverId) return null;
@@ -206,7 +209,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
   if (!target.access) return null;
   const profile = await profilePromise;
-  if (target.access.custodian.accountId === profile.id) return null;
+  const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
+  if (target.access.custodian.accountId === profile.id && !pool && !params.poolAuthoring) return null;
   // Raw public V2 input carries no authenticated source Session/permission witness.
   // A nonhuman caller must retain its original authority through the existing
   // signed Action carrier rather than upgrading to a full Account bootstrap.
@@ -216,7 +220,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
   }
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
-    input: projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
+    input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId: params.context?.actionRequestId ?? randomUUID(),
     ...(params.context ? { invocation: readExternalActionRequesterInvocation(params.context) } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),

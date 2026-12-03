@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -12,6 +13,8 @@ import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServ
 import type { ConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { openConnectedAccountProviderTransport } from '@/providers/broker/connectedAccountTransport';
 import type { ProviderConnectionHttpTransport } from '@/providers/broker/providerConnectionHttpTransport';
+import { bindBackgroundTaskGeneration, bindManagedBackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
+import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 import type { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { readLeasedAgentProviderBindingAdapter, prepareLeasedAgentProviderBinding, materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
@@ -26,7 +29,7 @@ import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/auth
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
-import { createProviderLaunchResourceScope } from './resourceScope';
+import { createProviderLaunchResourceScope, type ProviderLaunchCleanup, type ProviderLaunchResourceScope } from './resourceScope';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createConnectedAccountModelObserver, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
 import { logger } from '@/ui/logger';
@@ -57,6 +60,14 @@ export type MaterializedManagedPurposeLaunch = Readonly<{
   cleanup(): Promise<void>;
 }>;
 
+type BackgroundManagedPurposeLaunch = Readonly<{
+  ok: true;
+  generateBackgroundTaskText: GenerateBackgroundTaskText;
+  cleanup: ProviderLaunchCleanup | null;
+}>;
+type ManagedPurposeScope = Extract<PluginExecutionScopeV1, { kind: 'session' | 'execution_run' }>;
+type ManagedPurposeRefusal = Readonly<{ ok: false; error: ProviderErrorV1 }>;
+
 export type PreparedManagedPurposeLaunch = Readonly<{
   ok: true;
   kind: 'managedPurpose';
@@ -66,7 +77,9 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   connectedServices: ConnectedServiceBindingsV2;
   /** Agent-side selection after the Provider takes custody of its source binding. */
   agentConnectedServices: ConnectedServiceBindingsV2 | null;
-  materialize(scope: Extract<PluginExecutionScopeV1, { kind: 'session' | 'execution_run' }>, exposeEndpoint?: ExposeManagedProviderConsumerEndpoint): Promise<MaterializedManagedPurposeLaunch | Readonly<{ ok: false; error: ProviderErrorV1 }>>;
+  materialize(scope: ManagedPurposeScope, exposeEndpoint?: ExposeManagedProviderConsumerEndpoint): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
+  backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
+  prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
 
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
@@ -149,102 +162,117 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     suppressConnectedServiceIds: [buildQualifiedPluginContributionKey(group.source.family.service)],
   }).bindings;
   const selectedModelRef = { ...connectedRef, agentTargetKey, modelId: row.descriptor.id };
-  return { ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef,
-    model: row.descriptor, connectedServices, agentConnectedServices,
-    materialize: async (scope, exposeEndpoint) => {
-  const exactTarget = { kind: 'account' as const, account: selection.resolved.account };
-  const purpose = candidate.binding.purpose;
-  const resources = createProviderLaunchResourceScope();
-  try {
-    const managedRuntime = provider.definition.managedRuntime;
-    let source: NonNullable<Awaited<ReturnType<ProviderConnectionHttpTransport['open']>>>;
-    const carrierEndpointTemplateId = group.application.endpointTemplateId;
-    if (managedRuntime) {
-      const custody = createManagedProviderExplicitStartCustody({ machineId, happyHomeDir: input.happyHomeDir,
-        runtimeRegistryLease: input.lease, accountAuthority: input.accountAuthority });
-      const runtime = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: provider.identity,
-        definition: { ...provider.definition, managedRuntime }, connectedAccountDeclarations: provider.connectedAccountDeclarations });
-      const purposeBindings = await resolveManagedProviderPurposeBindingSnapshot({ implementationIdentity: provider.identity,
-        connectedAccounts: [group.source.family], purposeBindingIntents: { v: 1, bindings: [{ purpose, target: exactTarget }] },
-        resolveBindingIntent: async () => ({ purpose, target: exactTarget }), signal });
-      const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
-        contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
-        operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
-        sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
-        isSourceCurrent: async currentSignal => !currentSignal.aborted && await catalog.isCurrent(),
-        callerSignal: signal });
-      if (!acquired) return refuse('provider_endpoint_unavailable');
-      if ('unavailable' in acquired) return refuse('provider_endpoint_unavailable', acquired.failureCause ? acquired : undefined);
-      source = { ...acquired.projection, retire: acquired.retire };
-    } else {
-      const { connectedAccountRequestAuth, purposeBindings } = input;
-      const { endpoint, requestAuthUses, family } = group.source;
-      if (!connectedAccountRequestAuth || !purposeBindings || !endpoint.baseUrl) return refuse('provider_endpoint_unavailable');
-      const use = requestAuthUses.find(use => use.purpose === family.purpose);
-      if (!use) return refuse('provider_authorization_changed');
-      const lease = purposeBindings.activatePurposeBindings({
-        subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
-          consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
-          isCurrent: () => !signal.aborted },
-        purposes: [purpose], bindings: [{ purpose, target: exactTarget }],
-      });
-      resources.register(() => lease.dispose());
-      const opened = await openConnectedAccountProviderTransport({
-        endpoint, purpose, materialization: use.materialization, bindingLease: lease,
-        ...(scope.kind === 'session' ? { parentSessionId: scope.sessionId } : {}),
-        requestAuth: connectedAccountRequestAuth, signal,
-        isCurrent: async currentSignal => !currentSignal?.aborted && await catalog.isCurrent(),
-        resolveAddresses: input.resolveProviderAddresses, transport: input.providerConnectionHttpTransport,
-      });
-      if (!opened) return refuse('provider_endpoint_unavailable');
-      source = opened;
-    }
-    resources.register(source.retire);
-    resources.register(source.cleanup);
-    const endpointUrl = source.access.endpointUrl(carrierEndpointTemplateId);
-    if (!endpointUrl) return refuse('provider_endpoint_unavailable');
-    const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: transport, exposeEndpoint,
-      request: async request => ({ ok: true, response: await source.access.request(request) }) });
-    resources.register(consumer.cleanup);
-    const bindingKey = 'connected_account:' + JSON.stringify(candidate.binding.purpose);
-    const prepared = prepareLeasedAgentProviderBinding({ ...input,
-      input: { v: 1, agentTargetKey: agentTargetKey, bindingKey } });
-    const materialization = await materializeLeasedAgentProviderBinding({ ...input, prepared,
-      binding: { v: 1, agentTargetKey: agentTargetKey,
-        selection: { bindingKey, model: row.descriptor }, contributionKey: buildQualifiedPluginContributionKey(provider.identity),
-        endpoint: { endpointTemplateId: group.application.endpointTemplateId, normalizedUrl: consumer.endpointUrl,
-          protocol: group.application.protocol, publicHeaders: {} }, runtimeCredentialTransport: transport,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint },
-      credential: { kind: 'apiKey', transport, value: consumer.credential } });
-    const composed = await composeProviderBindingMaterialization({ materialization,
-      materializationBaseDir: join(input.happyHomeDir, 'providers', 'materialized'),
-      nativeHome: readLeasedAgentProviderNativeHome(input),
-      sessionId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId });
-    resources.register(composed.takeCleanupOwnership() ?? (() => {}));
-    const cleanup = resources.transfer() ?? (async () => {});
-    return { ok: true, kind: 'managedPurpose', agentTargetKey: agentTargetKey,
-      providerBinding: { source: { kind: 'connected_account', purpose: candidate.binding.purpose, account: selection.resolved.account },
-        model: row.descriptor, upstream: { protocol: group.application.protocol, normalizedUrl: consumer.endpointUrl, credential: 'apiKey' },
-        materialization: composed.launchMaterialization }, environmentOverlay: composed.providerEnvironmentOverlay,
-      additionalRedactionValues: [consumer.credential, consumer.renderedCredential, ...composed.additionalRedactionValues],
-      cleanup: async () => { await cleanup(); },
-      revalidateBeforeCommit: async currentSignal => !currentSignal?.aborted && consumer.isCurrent()
-        && source.isCurrent()
-        ? { ok: true } : refuse('provider_authorization_changed') };
-  } catch (error) {
-    const typed = ProviderErrorV1Schema.safeParse(error);
-    return typed.success ? { ok: false, error: typed.data } : refuse('provider_materialization_failed', error);
-  } finally {
+  type Source = NonNullable<Awaited<ReturnType<ProviderConnectionHttpTransport['open']>>>;
+  const withSource = async <T>(scope: ManagedPurposeScope,
+    prepare: (source: Source, endpointUrl: string, resources: ProviderLaunchResourceScope) => T | Promise<T>,
+  ): Promise<T | ManagedPurposeRefusal> => {
+    const exactTarget = { kind: 'account' as const, account: selection.resolved.account };
+    const purpose = candidate.binding.purpose;
+    const resources = createProviderLaunchResourceScope();
     try {
-      await resources.release();
+      const managedRuntime = provider.definition.managedRuntime;
+      let source: Source;
+      const carrierEndpointTemplateId = group.application.endpointTemplateId;
+      if (managedRuntime) {
+        const custody = createManagedProviderExplicitStartCustody({ machineId, happyHomeDir: input.happyHomeDir,
+          runtimeRegistryLease: input.lease, accountAuthority: input.accountAuthority });
+        const runtime = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: provider.identity,
+          definition: { ...provider.definition, managedRuntime }, connectedAccountDeclarations: provider.connectedAccountDeclarations });
+        const purposeBindings = await resolveManagedProviderPurposeBindingSnapshot({ implementationIdentity: provider.identity,
+          connectedAccounts: [group.source.family], purposeBindingIntents: { v: 1, bindings: [{ purpose, target: exactTarget }] },
+          resolveBindingIntent: async () => ({ purpose, target: exactTarget }), signal });
+        const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
+          contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
+          operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
+          sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
+          isSourceCurrent: async currentSignal => !currentSignal.aborted && await catalog.isCurrent(),
+          callerSignal: signal });
+        if (!acquired) return refuse('provider_endpoint_unavailable');
+        if ('unavailable' in acquired) return refuse('provider_endpoint_unavailable', acquired.failureCause ? acquired : undefined);
+        source = { ...acquired.projection, retire: acquired.retire };
+      } else {
+        const { connectedAccountRequestAuth, purposeBindings } = input;
+        const { endpoint, requestAuthUses, family } = group.source;
+        if (!connectedAccountRequestAuth || !purposeBindings || !endpoint.baseUrl) return refuse('provider_endpoint_unavailable');
+        const use = requestAuthUses.find(use => use.purpose === family.purpose);
+        if (!use) return refuse('provider_authorization_changed');
+        const lease = purposeBindings.activatePurposeBindings({
+          subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
+            consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
+            isCurrent: () => !signal.aborted },
+          purposes: [purpose], bindings: [{ purpose, target: exactTarget }],
+        });
+        resources.register(() => lease.dispose());
+        const opened = await openConnectedAccountProviderTransport({
+          endpoint, purpose, materialization: use.materialization, bindingLease: lease,
+          ...(scope.kind === 'session' ? { parentSessionId: scope.sessionId } : {}),
+          requestAuth: connectedAccountRequestAuth, signal,
+          isCurrent: async currentSignal => !currentSignal?.aborted && await catalog.isCurrent(),
+          resolveAddresses: input.resolveProviderAddresses, transport: input.providerConnectionHttpTransport,
+        });
+        if (!opened) return refuse('provider_endpoint_unavailable');
+        source = opened;
+      }
+      resources.register(source.retire);
+      resources.register(source.cleanup);
+      const endpointUrl = source.access.endpointUrl(carrierEndpointTemplateId);
+      if (!endpointUrl) return refuse('provider_endpoint_unavailable');
+      return await prepare(source, endpointUrl, resources);
     } catch (error) {
-      const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+      const typed = ProviderErrorV1Schema.safeParse(error);
+      return typed.success ? { ok: false, error: typed.data } : refuse('provider_materialization_failed', error);
+    } finally {
       try {
-        logger.warnLocalFile('[Provider] Managed purpose launch rollback failed', { errorClass, errorCode });
-      } catch {
-        // The materialization result survives a failure to write its diagnostics.
+        await resources.release();
+      } catch (error) {
+        const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+        try {
+          logger.warnLocalFile('[Provider] Managed purpose launch rollback failed', { errorClass, errorCode });
+        } catch {
+          // The materialization result survives a failure to write its diagnostics.
+        }
       }
     }
-  }
-    } };
+  };
+  const route = readProviderBrokerGenerationRouteV1(group.application.protocol);
+  return { ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef, backgroundTaskRoute: route,
+    model: row.descriptor, connectedServices, agentConnectedServices,
+    async prepareBackgroundTask(scope, configOptions) {
+      if (!route) return refuse('provider_incompatible_with_agent');
+      return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {
+        const request = bindManagedBackgroundTaskBrokerRequest({ endpointUrl, signal, request: source.access.request });
+        const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: row.descriptor.id, configOptions });
+        return { ok: true, generateBackgroundTaskText, cleanup: resources.transfer() };
+      });
+    },
+    materialize: (scope, exposeEndpoint) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
+      const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: transport, exposeEndpoint,
+        request: async request => ({ ok: true, response: await source.access.request(request) }) });
+      resources.register(consumer.cleanup);
+      const bindingKey = 'connected_account:' + JSON.stringify(candidate.binding.purpose);
+      const prepared = prepareLeasedAgentProviderBinding({ ...input,
+        input: { v: 1, agentTargetKey: agentTargetKey, bindingKey } });
+      const materialization = await materializeLeasedAgentProviderBinding({ ...input, prepared,
+        binding: { v: 1, agentTargetKey: agentTargetKey,
+          selection: { bindingKey, model: row.descriptor }, contributionKey: buildQualifiedPluginContributionKey(provider.identity),
+          endpoint: { endpointTemplateId: group.application.endpointTemplateId, normalizedUrl: consumer.endpointUrl,
+            protocol: group.application.protocol, publicHeaders: {} }, runtimeCredentialTransport: transport,
+          compatibilityFingerprint: compatibility.compatibilityFingerprint },
+        credential: { kind: 'apiKey', transport, value: consumer.credential } });
+      const composed = await composeProviderBindingMaterialization({ materialization,
+        materializationBaseDir: join(input.happyHomeDir, 'providers', 'materialized'),
+        nativeHome: readLeasedAgentProviderNativeHome(input),
+        sessionId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId });
+      resources.register(composed.takeCleanupOwnership() ?? (() => {}));
+      const cleanup = resources.transfer() ?? (async () => {});
+      return { ok: true, kind: 'managedPurpose', agentTargetKey: agentTargetKey,
+        providerBinding: { source: { kind: 'connected_account', purpose: candidate.binding.purpose, account: selection.resolved.account },
+          model: row.descriptor, upstream: { protocol: group.application.protocol, normalizedUrl: consumer.endpointUrl, credential: 'apiKey' },
+          materialization: composed.launchMaterialization }, environmentOverlay: composed.providerEnvironmentOverlay,
+        additionalRedactionValues: [consumer.credential, consumer.renderedCredential, ...composed.additionalRedactionValues],
+        cleanup: async () => { await cleanup(); },
+        revalidateBeforeCommit: async currentSignal => !currentSignal?.aborted && consumer.isCurrent()
+          && source.isCurrent()
+          ? { ok: true } : refuse('provider_authorization_changed') };
+    }) };
 }

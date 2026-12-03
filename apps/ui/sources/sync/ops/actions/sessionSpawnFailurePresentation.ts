@@ -165,6 +165,15 @@ export function resolveSessionSpawnNewResultFailureMessage(
     return requestId ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
 }
 
+/** The requester-settings admission owner publishes a typed cause through the spawn settlement. */
+export function readSessionSpawnMultiProviderPoolFailure(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+): string | null {
+    if (result.type !== 'error') return null;
+    const cause = result.failureCause;
+    return cause && !('kind' in cause) && cause.phase === 'session.multi_provider_pool' ? cause.errorCode ?? null : null;
+}
+
 /** Retained inputs consume the same typed-cause copy as failed Session starts. */
 export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFailureV1): string {
     const label = t('session.pendingMessages.errors.sendFailed');
@@ -220,6 +229,13 @@ export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessio
 function resolveSessionSpawnNewResultFailureBody(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
 ): string {
+    const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
+    if (multiProviderPoolFailure) {
+        const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
+            : multiProviderPoolFailure === 'multi_provider_pool_no_eligible_leg' ? 'multiProviderPools.exhausted'
+            : 'multiProviderPools.missingPool';
+        return t('errors.errorWithCode', { message: t(key), code: multiProviderPoolFailure });
+    }
     if (isSessionSpawnGuestReconnectFailure(result)) return t('newSession.guestReconnectedBeforeSessionConfirmed');
     const accessRefusal = result.type === 'error' ? presentSessionCreationAccessRefusal(result.code) : null;
     if (accessRefusal) return accessRefusal;

@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
+import { MultiProviderPoolSwitchV1Schema, type MultiProviderPoolSwitchV1 } from '../connect/multiProviderPoolV1.js';
 
 /**
  * Transition divider contract — the ONLY transition history artifact.
@@ -17,13 +18,13 @@ import { AgentIdV1Schema } from '../agents/agentIdV1.js';
  * prose; the sidecar survives its `.passthrough()` untouched. A new reader
  * recognizes the sidecar through {@link readSessionAgentTransitionDividerV1}.
  *
- * This module intentionally imports nothing but `zod` so the transcript record
- * schema, the attention resolvers, and the transition coordinator can all depend
- * on one owner without an import cycle.
+ * Transcript readers and the transition coordinator depend on this shared owner
+ * for reserved divider identity.
  */
 
 /** Sidecar key carried on the passthrough `type:'message'` agent-event arm. */
 export const SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY = 'sessionAgentTransitionV1';
+export const MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY = 'multiProviderPoolSwitchV1';
 
 /**
  * Prose stored on the divider row. It exists only so a reader that does not
@@ -169,6 +170,16 @@ export function readSessionAgentTransitionDividerV1(
   const sidecar = record[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY];
   if (sidecar === undefined) return null;
   const parsed = SessionAgentTransitionDividerV1Schema.safeParse(sidecar);
+  return parsed.success ? parsed.data : null;
+}
+
+export function readMultiProviderPoolSwitchV1(
+  row: Readonly<{ localId: unknown; event: unknown }>,
+): MultiProviderPoolSwitchV1 | null {
+  if (!readSessionAgentTransitionDividerV1(row)) return null;
+  const parsed = MultiProviderPoolSwitchV1Schema.safeParse(
+    (row.event as Record<string, unknown>)[MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY],
+  );
   return parsed.success ? parsed.data : null;
 }
 

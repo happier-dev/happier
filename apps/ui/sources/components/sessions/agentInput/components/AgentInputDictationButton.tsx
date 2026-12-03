@@ -27,13 +27,15 @@ export function AgentInputDictationButton(props: Readonly<{
     disabled?: boolean;
     status: VoiceDictationSnapshot['status'];
     onPress: () => void;
+    onCancel?: () => void;
     onFocus?: () => void;
 }>) {
     const listening = props.status === 'listening';
     const starting = props.status === 'starting';
     const transcribing = props.status === 'transcribing';
+    const cancelable = transcribing && props.onCancel !== undefined;
     const label = transcribing
-        ? t('voiceAssistant.transcribing')
+        ? t(cancelable ? 'common.cancel' : 'voiceAssistant.transcribing')
         : starting
             ? t('common.loading')
         : listening
@@ -45,7 +47,7 @@ export function AgentInputDictationButton(props: Readonly<{
             <IconButton
                 testID={props.testID ?? 'agent-input-dictation'}
                 // Chrome ink at rest (owner 11-10); full ink while listening, as the selected control.
-                icon={<ChromeGlyph name={listening ? 'microphone-slash' : 'microphone'} size={16} active={listening} />}
+                icon={<ChromeGlyph name={listening || cancelable ? 'microphone-slash' : 'microphone'} size={16} active={listening} />}
                 accessibilityLabel={label}
                 tooltip={props.status === 'idle' ? t('voicePresence.dictate') : label}
                 tooltipPlacement="bottom"
@@ -55,8 +57,8 @@ export function AgentInputDictationButton(props: Readonly<{
                 busy={starting}
                 size={DICTATION_VISUAL_SIZE}
                 interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                disabled={props.disabled === true || transcribing}
-                onPress={props.onPress}
+                disabled={props.disabled === true || (transcribing && !cancelable)}
+                onPress={cancelable ? props.onCancel : props.onPress}
                 onFocusChange={(focused) => { if (focused) props.onFocus?.(); }}
             />
         </View>

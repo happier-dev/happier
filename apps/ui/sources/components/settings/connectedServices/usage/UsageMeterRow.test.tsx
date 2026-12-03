@@ -14,6 +14,30 @@ function texts(screen: Awaited<ReturnType<typeof renderScreen>>): string {
 }
 
 describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
+    it('schedules one visible pace expiry even without a reset countdown', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(NOW);
+        try {
+            const pace = { evenPaceRemainingFraction: 0.5, projectedRemainingFraction: 0,
+                depletesAtMs: NOW + 15 * MIN, freshUntilMs: NOW + 30 * MIN };
+            const screen = await renderScreen(<UsageMeterStack>
+                <UsageMeterRow testID="monthly" label="Monthly" remainingPct={20} resetsAt={null}
+                    resetText="Monthly" tone="neutral" pace={pace} />
+                <UsageMeterRow testID="weekly" label="Weekly" remainingPct={20} resetsAt={NOW + 60 * MIN}
+                    resetText="Weekly" tone="neutral" pace={pace} />
+            </UsageMeterStack>);
+            expect(screen.findHostByTestId('monthly:bar-even-pace')).toBeTruthy();
+            expect(screen.findHostByTestId('weekly:bar-even-pace')).toBeTruthy();
+            expect(vi.getTimerCount()).toBe(1);
+            await act(async () => { vi.advanceTimersByTime(30 * MIN); });
+            expect(screen.findHostByTestId('monthly:bar-even-pace')).toBeFalsy();
+            expect(screen.findHostByTestId('weekly:bar-even-pace')).toBeFalsy();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('shares one wake for visible live deadlines and stops after they pass', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(NOW);
@@ -150,6 +174,27 @@ describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
         // Without pace facts the bar draws no tick and no projection of its own.
         const plain = await renderScreen(<UsageMeterRow testID="plain" label="Weekly" remainingPct={36} resetsAt={null} tone="neutral" now={NOW} />);
         expect(plain.findHostByTestId('plain:bar-even-pace')).toBeFalsy();
+    });
+    it('shows the depletion forecast only while its witnessed window is current', async () => {
+        const resetsAt = NOW + 60 * MIN;
+        const pace = { evenPaceRemainingFraction: 0.5, projectedRemainingFraction: 0,
+            depletesAtMs: NOW + 15 * MIN, freshUntilMs: NOW + 30 * MIN };
+        const row = (testID: string, now: number, depletesAtMs: number | null) => (
+            <UsageMeterRow key={testID} testID={testID} label={testID} remainingPct={20} resetsAt={resetsAt}
+                tone="neutral" now={now} pace={{ ...pace, depletesAtMs }} />
+        );
+        const screen = await renderScreen(<UsageMeterStack>
+            {row('over-pace', NOW, pace.depletesAtMs)}
+            {row('on-pace', NOW, null)}
+            {row('stale-pace', NOW + 31 * MIN, pace.depletesAtMs)}
+        </UsageMeterStack>);
+        expect(screen.findHostByTestId('over-pace:bar-even-pace')).toBeTruthy();
+        expect(screen.findHostByTestId('on-pace:bar-even-pace')).toBeTruthy();
+        expect(screen.findHostByTestId('stale-pace:bar-even-pace')).toBeFalsy();
+        expect(screen.findByTestId('over-pace:depletion')).toBeTruthy();
+        expect(texts(screen)).toContain('45m before reset');
+        expect(screen.findByTestId('on-pace:depletion')).toBeFalsy();
+        expect(screen.findByTestId('stale-pace:depletion')).toBeFalsy();
     });
     it('shows a reported amount in place of a percentage, and draws no bar for an amount without a cap', async () => {
         const spent = await renderScreen(<UsageMeterRow testID="spent" label="Today" remainingPct={null} amount="$1.25" resetsAt={null} tone="neutral" now={NOW} />);

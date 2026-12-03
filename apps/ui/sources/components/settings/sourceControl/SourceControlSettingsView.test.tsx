@@ -686,14 +686,11 @@ describe('SourceControlSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings['scmCommitMessageGeneratorEnabled']).toEqual(false));
     });
 
-    it('saves Auto choices from both background-task pickers through their setting Actions', async () => {
+    it('opens Background tasks for the commit runner and still edits the walkthrough runner locally', async () => {
         const screen = await renderView(<SourceControlSettingsView />);
-        const pickers = screen.findAll((node) => node.props?.task === 'scm_commit_message' && typeof node.props?.onChange === 'function');
-        expect(pickers[0]?.props.value).toEqual(COMMIT_MESSAGE_RUNNER);
-        const commitPicker = pickers[0]!.findAll(node => node.type === AgentInputChipPickerPopover)[0]!;
-        await act(async () => { commitPicker.props.onSelect(LLM_TASK_RUNNER_AUTO_OPTION_ID); });
-        await vi.waitFor(() => expect(storage.getState().settings.scmCommitMessageGeneratorRunnerV1)
-            .toEqual({ v: 1, mode: 'auto', permissionMode: 'no_tools' }));
+        screen.pressRowByTitle('settingsBackgroundTasks.commitMessageRunner');
+        expect(routerPush).toHaveBeenLastCalledWith('/settings/background-tasks?setting=sourceControl.commitMessageAgent');
+        expect(storage.getState().settings.scmCommitMessageGeneratorRunnerV1).toEqual(COMMIT_MESSAGE_RUNNER);
         const summaryPicker = screen.findAll(node => node.props?.task === 'scm_diff_summary' && typeof node.props?.onChange === 'function')[0]!
             .findAll(node => node.type === AgentInputChipPickerPopover)[0]!;
         await act(async () => { summaryPicker.props.onSelect(LLM_TASK_RUNNER_AUTO_OPTION_ID); });
@@ -701,5 +698,16 @@ describe('SourceControlSettingsView', () => {
             .toEqual({ v: 1, mode: 'auto', permissionMode: 'read_only' }));
         // No Agent-only dropdown or free-text field remains for the commit-message runner.
         expect(screen.findAll((node) => node.props?.itemTrigger?.itemProps?.testID === 'settings.sourceControl.commitMessageAgent')).toHaveLength(0);
+    });
+
+    it('opts dictation into the Background Tasks default without enabling it by default', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull();
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.voiceCleanupRunner'); });
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.useDefault'); });
+        await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBe('inherit'));
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.turnOff'); });
+        await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull());
     });
 });

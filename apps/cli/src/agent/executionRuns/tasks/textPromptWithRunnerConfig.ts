@@ -1,11 +1,12 @@
-import type { ExecutionRunIntent } from '@happier-dev/protocol';
-import { convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
-import type { LlmTaskIdV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import type { ExecutionRunIntent, ExecutionRunTaskIntentInputV1 } from '@happier-dev/protocol';
+import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { LlmTaskPermissionMode, LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { readLlmTaskPermissionModeV1, type LlmTaskIdV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 import {
   runEphemeralExecutionRunTextPrompt,
+  type EphemeralExecutionRunTextPromptRequester,
   type EphemeralExecutionRunTextPromptStartAction,
 } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
 import type { StoredCredentials } from '@/persistence';
@@ -16,29 +17,34 @@ type TextPromptRunParams = Readonly<{
   /** The hosting Session, or `null` for the daemon-owned detached scope. */
   sessionId: string | null;
   intent: ExecutionRunIntent;
+  intentInput?: ExecutionRunTaskIntentInputV1;
   prompt: string;
   credentials?: StoredCredentials | null;
+  requester?: EphemeralExecutionRunTextPromptRequester;
   signal?: AbortSignal;
   timeoutMs?: number | null;
   executeStart?: EphemeralExecutionRunTextPromptStartAction;
 }>;
 
-/** Runs one bounded text prompt with an already resolved runner. */
+/** Runs one bounded text prompt with an already resolved runner and its task's permission. */
 export async function runEphemeralExecutionRunTextPromptWithRunnerConfig(params: TextPromptRunParams & Readonly<{
   runner: LlmTaskRunnerConfigV1;
+  permissionMode: LlmTaskPermissionMode;
 }>): Promise<string> {
   const { runner } = params;
-  const backendTarget = convertBackendTargetRefV2ToV1(readBackendTargetRefV2(parseBackendTargetKeyV2(runner.modelSelection.agentTargetKey)));
+  const backendTarget = parseBackendTargetKeyV2(runner.modelSelection.agentTargetKey);
   return await runEphemeralExecutionRunTextPrompt({
     sessionId: params.sessionId,
     backendTarget,
     ...projectSessionModelRefToExecutionModelSelection(runner.modelSelection),
     ...(runner.connectedServices !== undefined ? { connectedServices: runner.connectedServices } : {}),
     ...(runner.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides } : {}),
-    permissionMode: runner.permissionMode ?? 'no_tools',
+    permissionMode: params.permissionMode,
     intent: params.intent,
+    ...(params.intentInput ? { intentInput: params.intentInput } : {}),
     prompt: params.prompt,
     ...(params.credentials !== undefined ? { credentials: params.credentials } : {}),
+    requester: params.requester,
     ...(params.signal ? { signal: params.signal } : {}),
     timeoutMs: params.timeoutMs,
     ...(params.executeStart ? { executeStart: params.executeStart } : {}),
@@ -64,5 +70,6 @@ export async function runLlmTaskTextPrompt(params: TextPromptRunParams & Readonl
     ...(params.readCandidates ? { readCandidates: params.readCandidates } : {}),
   });
   if (!resolved.ok) throw new LlmTaskRunnerUnavailableError(params.task, resolved.reason, resolved.unavailableAgents);
-  return await runEphemeralExecutionRunTextPromptWithRunnerConfig({ ...params, runner: resolved.runner });
+  return await runEphemeralExecutionRunTextPromptWithRunnerConfig({ ...params, runner: resolved.runner,
+    permissionMode: readLlmTaskPermissionModeV1(params.task, resolved.runner.permissionMode) });
 }

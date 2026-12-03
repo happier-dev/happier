@@ -71,7 +71,7 @@ export type CurrentUiContextVoiceDictationCommand = Readonly<{
     kind: 'voiceDictation';
     operation: VoiceDictationOperation;
     account: ServerAccountScopeLifetime;
-    invoke(input: Readonly<{ signal: AbortSignal }>): Promise<VoiceDictationActionResult>;
+    invoke(input: Readonly<{ signal: AbortSignal; context: ActionExecutorContext }>): Promise<VoiceDictationActionResult>;
 }>;
 
 /** Parameterized contextual choices retain the mounted Administration owner. */

@@ -13,14 +13,14 @@ import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServ
 import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { t } from '@/text';
 import {
   buildSessionModelRoutingHint,
-  sessionModelRoutingHintPoolKey,
+  collectSessionModelRoutingHintPools,
   type SessionModelRoutingHintCandidate,
   type SessionModelRoutingHintPool,
   type SessionModelRoutingHintTarget,
@@ -30,10 +30,10 @@ type SelectionState =
   | ConnectedServicePoolSelectionGetResponseV1
   | 'loading'
   | 'failed';
+const EMPTY_SELECTIONS: ReadonlyMap<string, SelectionState> = new Map();
 
 /**
- * The picker's disableable routing hint (lab `d2route` R1, without its cross-Agent "most room"
- * ranking): for the selected Agent's own pools, the account the daemon selector uses and its order.
+ * Shows the account selected by the daemon and the preference order for the selected Agent's pools.
  * Mounted only while the picker is open; off means no read at all.
  */
 export function SessionModelRoutingHint(
@@ -74,55 +74,50 @@ function RoutingHintBody(
       entry.identity,
     ],
   );
-  const pools = React.useMemo(
-    () =>
-      targets.flatMap((target) => (target.kind === 'group' ? [target] : [])),
-    [targets],
-  );
-  const poolsKey = pools.map(sessionModelRoutingHintPoolKey).join('\u0000');
-  const [selections, setSelections] = React.useState<
-    ReadonlyMap<string, SelectionState>
-  >(new Map());
+  const pools = React.useMemo(() => collectSessionModelRoutingHintPools(targets), [targets]);
+  const poolsKey = React.useMemo(() => JSON.stringify([...pools.keys()].sort()), [pools]);
+  const lifetime = useActiveServerAccountScopeLifetime(pools.size > 0);
+  const machineId = props.machineId;
+  const readScope = React.useMemo(() => ({ lifetime, machineId, poolsKey }), [lifetime, machineId, poolsKey]);
+  const [loaded, setLoaded] = React.useState<Readonly<{
+    scope: typeof readScope;
+    selections: ReadonlyMap<string, SelectionState>;
+  }>>();
   React.useEffect(() => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!props.machineId || !lifetime || pools.length === 0) {
-      setSelections(
-        new Map(
-          pools.map((pool) => [
-            sessionModelRoutingHintPoolKey(pool),
-            'failed' as const,
-          ]),
-        ),
-      );
+    if (pools.size === 0) return;
+    const { lifetime, machineId } = readScope;
+    if (!machineId || !lifetime) {
+      setLoaded({
+        scope: readScope,
+        selections: new Map([...pools.keys()].map((key) => [key, 'failed' as const])),
+      });
       return;
     }
     const abort = new AbortController();
-    setSelections(new Map());
-    for (const pool of pools) {
+    for (const [key, group] of pools) {
       void readUsageWidgetSelection({
         lifetime,
         signal: abort.signal,
         request: {
-          machineId: props.machineId,
-          group: { service: pool.service, groupId: pool.groupId },
+          machineId,
+          group: { service: group.service, groupId: group.groupId },
         },
       }).then((result) => {
-        if (!abort.signal.aborted)
-          setSelections((current) =>
-            new Map(current).set(
-              sessionModelRoutingHintPoolKey(pool),
-              result.ok ? result.result : 'failed',
-            ),
-          );
+        if (!abort.signal.aborted && lifetime.isCurrent()) {
+          setLoaded((current) => ({
+            scope: readScope,
+            selections: new Map(current?.scope === readScope ? current.selections : undefined).set(key, result.ok ? result.result : 'failed'),
+          }));
+        }
       });
     }
     return () => abort.abort();
     // Pool identities, not the array instance, decide what to read.
-  }, [poolsKey, props.machineId]);
+  }, [readScope]);
   const hint = buildSessionModelRoutingHint({
     enabled: true,
     targets,
-    selections,
+    selections: loaded?.scope === readScope && lifetime?.isCurrent() !== false ? loaded.selections : EMPTY_SELECTIONS,
   });
   // Catalog identity can name a candidate before usage is read. Plan labels come from the cached quota only.
   const summaries = useConnectedServiceQuotaSummaries({

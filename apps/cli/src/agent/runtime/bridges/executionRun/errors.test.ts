@@ -132,6 +132,21 @@ describe('Run startup failure redaction', () => {
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_');
     });
 
+    it.each(['direct', 'attached'] as const)('preserves a %s Broker transport refusal cause on the Run read through redaction', route => {
+        const failureCause = { phase: 'provider.broker', errorClass: 'TypeError', errorCode: null, httpStatus: 503 } as const;
+        const failure = Object.assign(new Error('broker_unavailable'), {
+            code: 'broker_unavailable',
+            ...(route === 'direct' ? { failureCause } : {}),
+            details: {
+                body: 'PRIVATE_PROVIDER_RESPONSE',
+                ...(route === 'attached' ? { providerError: createProviderErrorV1('provider_endpoint_unavailable', { failureCause }) } : {}),
+            },
+        });
+        const published = ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value)));
+        expect(published).toMatchObject({ code: 'broker_unavailable', failureCause });
+        expect(JSON.stringify(published)).not.toContain('PRIVATE_PROVIDER_RESPONSE');
+    });
+
     it('publishes the Account snapshot refusal subphase through native Run redaction', () => {
         const failureCause = {
             phase: 'account_snapshot.requester_not_current', errorClass: 'Error',

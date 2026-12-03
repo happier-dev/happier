@@ -1113,6 +1113,66 @@ describe('switchSessionConnectedServiceAuth', () => {
     }));
   });
 
+  it('restarts a resume runner that raced an inactive switch onto the accepted binding', async () => {
+    // A resume spawn read the old binding before the inactive switch persisted the new one and
+    // registered its runner afterwards; that runner must not keep the old account.
+    const children: TrackedSession[] = [];
+    const racingRunner = trackedSession({ happySessionId: 'sess_raced' });
+    const restartSession = vi.fn(async () => {});
+    const persistSessionBindings = vi.fn(async () => {});
+    const settleRacingSessionSpawns = vi.fn(async () => { children.push(racingRunner); });
+
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(),
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => children,
+      resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
+      settleRacingSessionSpawns,
+      api: {
+        listConnectedServiceProfiles: async () => ({
+          serviceId: 'happier.agent.claude/anthropic',
+          profiles: [{ profileId: 'new-profile', status: 'connected' }],
+        }),
+      },
+      resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+      restartSession,
+      persistSessionBindings,
+      hotApply: async () => ({ ok: true }),
+      registerHotApplyTargets: () => {},
+      emitSessionEvent: () => {},
+      request: { sessionId: 'sess_raced', agentId: 'claude', bindings: bindings('new-profile') },
+    });
+
+    expect(settleRacingSessionSpawns).toHaveBeenCalledWith({ sessionId: 'sess_raced' });
+    expect(restartSession).toHaveBeenCalledWith(racingRunner);
+    expect(result).toMatchObject({ ok: true, action: 'restart_requested' });
+  });
+
+  it('keeps the inactive result when no resume spawn raced the switch', async () => {
+    const settleRacingSessionSpawns = vi.fn(async () => {});
+    await expect(switchSessionConnectedServiceAuth({
+      core: createCore(),
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => [],
+      resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
+      settleRacingSessionSpawns,
+      api: {
+        listConnectedServiceProfiles: async () => ({
+          serviceId: 'happier.agent.claude/anthropic',
+          profiles: [{ profileId: 'new-profile', status: 'connected' }],
+        }),
+      },
+      resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+      restartSession: vi.fn(async () => {}),
+      persistSessionBindings: vi.fn(async () => {}),
+      hotApply: async () => ({ ok: true }),
+      registerHotApplyTargets: () => {},
+      emitSessionEvent: () => {},
+      request: { sessionId: 'sess_idle', agentId: 'claude', bindings: bindings('new-profile') },
+    })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
+    expect(settleRacingSessionSpawns).toHaveBeenCalledWith({ sessionId: 'sess_idle' });
+  });
+
   it('preserves a qualified Connected Account service through inactive Session switching', async () => {
     const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' } as const;
     const serviceKey = 'happier.agent.claude/anthropic';

@@ -8,12 +8,13 @@ import type {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress, readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 
 import { getAgentCore, resolveAgentIdFromFlavor } from '@happier-dev/agents';
-import { clampQuotaPct, deriveQuotaMeterValues, selectLeastRemainingQuotaMeter } from './deriveQuotaUtilizationPct';
+import { clampQuotaPct, deriveQuotaMeterValues, selectLeastRemainingQuotaMeter as selectLeastRemainingQuota } from './deriveQuotaUtilizationPct';
 import { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters, readConnectedServiceQuotaMeterLimitCategory } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import {
     resolveQuotaTone,
@@ -91,16 +92,22 @@ export type ConnectedServiceQuotaGaugeViewModel = Readonly<{
     valueLabel: string;
     ringValueLabel: string;
     badgeLabel: string;
+    /** The independently selected headline window ("Number" setting), even when its ring is not drawn. */
+    ringValueWindowLabel: string;
+    /** That window's remaining value as written beside the ring ("60% left"). */
+    ringValueText: string;
     scopePrefix: string | null;
     detailRightLabel: string;
     usedLimitLabel: string | null;
     resetLabel: string | null;
+    /** Tone of the center number's window. */
     tone: ConnectedServiceQuotaGaugeTone;
     isStale: boolean;
     /** When the shown observation was read, once its provider lifetime expires. */
     expiredAsOf?: number;
     effectiveMeter: ConnectedServiceQuotaMeterV1;
     allMeterRows: readonly ConnectedServiceQuotaGaugeMeterRow[];
+    paceReading?: ProviderAccountUsagePaceReading;
     /** Global windows followed by reliable favorites of the active account. */
     usageRings: readonly ConnectedServiceQuotaGaugeRing[];
     recoveryCreditSummary: ConnectedServiceQuotaRecoveryCreditSummary | null;
@@ -147,6 +154,23 @@ export function resolveConnectedServiceQuotaMeterScopePrefix(
     if (window === 'daily') return 'd.';
     if (window === 'weekly') return 'w.';
     return null;
+}
+
+/**
+ * Window length used to nest concentric rings, longer periods outside. A reported
+ * duration wins; a named family stands in for its upper bound; unknown periods stay outermost.
+ */
+function quotaWindowNestingDurationMs(meter: ConnectedServiceQuotaMeterV1): number {
+    if (typeof meter.windowDurationMs === 'number' && meter.windowDurationMs > 0) return meter.windowDurationMs;
+    const window = resolveConnectedServiceQuotaMeterWindow(meter);
+    return window === 'session' ? DAY_MS : window === 'daily' ? 2 * DAY_MS : window === 'weekly' ? 8 * DAY_MS : Number.MAX_SAFE_INTEGER;
+}
+
+/** The candidate with the least remaining included quota; meters without a measurable percentage are skipped. */
+function selectLeastRemainingQuotaMeter(
+    candidates: readonly ConnectedServiceQuotaMeterV1[],
+): { meter: ConnectedServiceQuotaMeterV1; remainingPct: number } | null {
+    return selectLeastRemainingQuota(candidates, meter => deriveQuotaMeterValues(meter).remainingPct);
 }
 
 function meterMatchesWindowMode(
@@ -259,6 +283,8 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     activeModelId?: string | null;
     windowMode: ConnectedServiceQuotaGaugeWindowMode;
     windowModes?: readonly ConnectedServiceQuotaGaugeWindowMode[] | null;
+    /** Independent preference for the remaining percentage printed in the rings. */
+    numberWindowMode?: ConnectedServiceQuotaGaugeWindowMode;
     /** Extra favorites from the account currently used by the session. */
     additionalMeterIds?: readonly string[];
     /** Null means the bound Pool policy has not loaded yet. */
@@ -291,8 +317,7 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     const selectedMeters = windowModes.flatMap((mode) => {
         const matching = rankableMeters.filter((meter) => meterMatchesWindowMode(meter, mode));
         // Preserve the predecessor single-window fallback; explicit multi-selections omit missing windows.
-        const candidates = matching.length || params.windowModes?.length ? matching : rankableMeters;
-        const selected = selectLeastRemainingQuotaMeter(candidates, meter => deriveQuotaMeterValues(meter).remainingPct);
+        const selected = selectLeastRemainingQuotaMeter(matching.length || params.windowModes?.length ? matching : rankableMeters);
         return selected ? [selected] : [];
     });
     // Favorites append to global windows after Pool filtering; dedupe shared meters.
@@ -318,8 +343,8 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         const meter = snapshotMeters.find((candidate) => candidate.meterId === meterId
             && isConnectedServiceQuotaMeterPercentRankable(candidate));
         const row = meter ? buildMeterRow(meter, params.nowMs, params.formatter) : null;
-        return row && row.usedPct !== null && row.remainingPct !== null
-            ? [{ ...row, usedPct: row.usedPct, remainingPct: row.remainingPct }] : [];
+        return meter && row && row.usedPct !== null && row.remainingPct !== null
+            ? [{ meter, row: { ...row, usedPct: row.usedPct, remainingPct: row.remainingPct } }] : [];
     });
     // Details retain useful usage/rate windows in the Pool-selected snapshot.
     // The comparable numeric family alone selects the main composer ring.
@@ -335,6 +360,18 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         ? null
         : resolveConnectedServiceQuotaMeterScopePrefix(effectiveMeter);
     const roundedRemaining = Math.round(effectiveRemainingPct);
+    // The center number follows its own window; "most constrained" and an unreported
+    // window use the lowest drawn ring, so the default never names an undrawn limit.
+    // Drawn favorites join the explicit candidates because they may sit outside the comparable unit group.
+    const numberWindowMode = params.numberWindowMode;
+    const drawnMeters = selectedMeters.map(({ meter }) => meter);
+    const center = !numberWindowMode
+        ? selectedMeters[0]
+        : (numberWindowMode === 'most_constrained' ? null : selectLeastRemainingQuotaMeter(
+            [...rankableMeters, ...drawnMeters].filter((meter) => meterMatchesWindowMode(meter, numberWindowMode)),
+        )) ?? selectLeastRemainingQuotaMeter(drawnMeters) ?? selectedMeters[0];
+    const centerRow = (center.meter === effectiveMeter ? selectedRow : buildMeterRow(center.meter, params.nowMs, params.formatter)) ?? selectedRow;
+    const centerRemaining = Math.round(center.remainingPct);
     const remainingValueLabel = params.formatter.remaining({ percent: `${roundedRemaining}%` });
     const { observedAtMs } = readConnectedServiceQuotaObservation(params.snapshot);
     const isStale = params.isStale ?? (observedAtMs !== null && !isConnectedServiceQuotaObservationFresh({
@@ -350,20 +387,22 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         usedPct: selectedRow.usedPct,
         primaryValueSemantics: 'remaining',
         valueLabel: remainingValueLabel,
-        ringValueLabel: String(roundedRemaining),
+        ringValueLabel: String(centerRemaining),
+        ringValueWindowLabel: centerRow.label,
+        ringValueText: params.formatter.remaining({ percent: `${centerRemaining}%` }),
         badgeLabel: selectedWindowPrefix ? `${selectedWindowPrefix} ${remainingValueLabel}` : remainingValueLabel,
         scopePrefix: selectedWindowPrefix,
         detailRightLabel: selectedRow.detailRightLabel,
         usedLimitLabel: selectedRow.usedLimitLabel,
         resetLabel: selectedRow.resetLabel,
-        tone: selectedRow.tone,
+        tone: centerRow.tone,
         isStale,
         ...(isStale ? { expiredAsOf: params.snapshot.fetchedAt } : {}),
         effectiveMeter: effectiveMeter.label === selectedRow.label
             ? effectiveMeter
             : { ...effectiveMeter, label: selectedRow.label },
         allMeterRows,
-        usageRings: displayedMeterRows.map((row) => {
+        usageRings: displayedMeterRows.sort((a, b) => quotaWindowNestingDurationMs(b.meter) - quotaWindowNestingDurationMs(a.meter)).map(({ row }) => {
             const ringRemaining = Math.round(row.remainingPct);
             return {
                 meterId: row.meterId,

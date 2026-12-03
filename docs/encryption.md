@@ -2377,6 +2377,13 @@ integrated; this section does not claim released availability or certification.
 
 ### Private Agent, Provider and Connected Account catalogs (0.3 development)
 
+The HTTP quota source keeps its optional bearer token in the existing Connected
+Account configuration owner's account-scoped secret field. The owner seals the
+field for E2EE Accounts and uses explicit plain configuration for plain
+Accounts. The configuration view exposes the configured secret field ID. The
+quota operation opens the value through the admitted qualified Account context.
+Provider URLs and response bodies are omitted from quota failure diagnostics.
+
 Development MCP OAuth grants use the existing qualified Connected Account
 credential and account-configuration envelopes, under the reserved host service
 `happier/mcp-sign-in`; the service-local account id is the MCP server id.

@@ -183,17 +183,18 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
   it.each([
     ['the native default model', 'qwen', { modelId: 'default' }],
     ['a dynamic native model that cannot be known locally', 'codex', { modelId: 'future-model' }],
-  ] as const)('keeps %s eligible for the ordinary launch owner', async (_label, agentId, selection) => {
+  ] as const)('keeps %s eligible without requiring Provider catalog or settings work', async (_label, agentId, selection) => {
+    const getActiveAccountSettingsSnapshot = vi.fn(() => null);
+    const tryAcquireAuthoritativePluginRuntimeRegistryLease = vi.fn(() => null);
     const result = await resolveCurrentProviderSpawnDefinitiveRejection({
       agentTargetKey: `backend:${agentId}`,
       agentId,
       selection,
-      deps: {
-        getActiveAccountSettingsSnapshot: (() => null) as never,
-        tryAcquireAuthoritativePluginRuntimeRegistryLease: (() => null) as never,
-      },
+      deps: { getActiveAccountSettingsSnapshot, tryAcquireAuthoritativePluginRuntimeRegistryLease },
     });
 
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ ok: true, ref: { modelId: selection.modelId } });
+    expect(getActiveAccountSettingsSnapshot).not.toHaveBeenCalled();
+    expect(tryAcquireAuthoritativePluginRuntimeRegistryLease).not.toHaveBeenCalled();
   });
 });

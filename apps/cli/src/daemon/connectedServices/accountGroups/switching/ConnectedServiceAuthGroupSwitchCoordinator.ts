@@ -15,6 +15,7 @@ import {
     hasConnectedServiceAuthGroupCandidateEvidenceForSwitchReason,
     isConnectedServiceAuthGroupProviderLimitSelected,
     selectConnectedServiceAuthGroupCandidate,
+    hasConnectedServiceAuthGroupIncludedQuotaSelection,
     resolveConnectedServiceAuthGroupQuotaResetCandidates,
     type ConnectedServiceAuthGroupCandidateDecisionTrace,
     type ConnectedServiceAuthGroupCandidateSelection,
@@ -46,6 +47,7 @@ import { observeCurrentConnectedServiceMaterializationPhase } from '../../materi
 import type { AutomaticQuotaResetContext, ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../../quotas/ConnectedServiceQuotasCoordinator';
 import type { ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { switchAfterCredentialHealth, type CredentialHealthSwitchInput } from './credentialHealthSwitch';
+import { confirmMemberQuotaExhaustion, type ConfirmMemberQuotaExhaustionInput, type ConnectedServiceMemberQuotaExhaustionConfirmation } from './confirmMemberQuotaExhaustion';
 
 const WAITABLE_CLASSIFIED_FAILURE_REASONS: ReadonlySet<string> = new Set([
     'usage_limit',
@@ -476,7 +478,7 @@ function isReasonEnabled(policy: ConnectedServiceAuthGroupPolicyV2, reason: stri
     }
 }
 
-function resolveEarliestRetryAtMs(excluded: ReadonlyArray<Readonly<{ retryAtMs?: number | null }>>): number | null {
+export function resolveEarliestRetryAtMs(excluded: ReadonlyArray<Readonly<{ retryAtMs?: number | null }>>): number | null {
     let earliest: number | null = null;
     for (const item of excluded) {
         if (typeof item.retryAtMs !== 'number' || !Number.isFinite(item.retryAtMs)) continue;
@@ -571,6 +573,29 @@ function buildPolicyWaitUntilResetResult(input: Readonly<{
             },
         }),
     };
+}
+
+export function resolveAuthGroupSwitchPolicyResult<TServiceIdentity>(input: Readonly<{
+    trigger: 'classified_failure' | 'pre_turn';
+    request: Readonly<{
+        reason: string;
+        retryAtMs?: number | null;
+        resetsAtMs?: number | null;
+    }>;
+    loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
+}>): ConnectedServiceAuthGroupSwitchResult | null {
+    const { loaded, request } = input;
+    const wait = input.trigger === 'classified_failure' && shouldWaitForClassifiedFailure({
+        reason: request.reason, recoveryMode: loaded.policy.recoveryMode,
+    });
+    const waitResult = () => buildPolicyWaitUntilResetResult({
+        loaded, retryAtMs: input.trigger === 'classified_failure' ? resolvePolicyRecoveryWaitRetryAtMs(request) : null,
+    });
+    if (loaded.policy.recoveryMode === 'off') return { status: 'auto_switch_disabled', generation: loaded.generation };
+    if (!loaded.policy.autoSwitch) return wait ? waitResult() : { status: 'auto_switch_disabled', generation: loaded.generation };
+    if (!isReasonEnabled(loaded.policy, request.reason)) return wait ? waitResult() : { status: 'switch_reason_disabled', generation: loaded.generation };
+    if (loaded.policy.recoveryMode === 'wait_until_reset') return waitResult();
+    return null;
 }
 
 function isProfileEligibleForObservedGeneration(input: Readonly<{
@@ -846,34 +871,14 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         }
     }
 
-    private resolvePolicyResult(input: Readonly<{
+    private async selectWithQuotaRecovery(input: Readonly<{
         trigger: 'classified_failure' | 'pre_turn';
         request: Readonly<{
             modelId?: string | null;
             signal?: AbortSignal;
             serviceId: TServiceIdentity; groupId: string; sessionId?: string; reason: string;
             retryAtMs?: number | null; retryAfterMs?: number | null; resetsAtMs?: number | null;
-            rejectedStart?: boolean; limitCategory?: string | null; quotaScope?: string | null; providerLimitId?: string | null;
-        }>;
-        loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
-    }>): ConnectedServiceAuthGroupSwitchResult | null {
-        const { loaded, request } = input;
-        const wait = input.trigger === 'classified_failure' && shouldWaitForClassifiedFailure({
-            reason: request.reason, recoveryMode: loaded.policy.recoveryMode,
-        });
-        const waitResult = () => buildPolicyWaitUntilResetResult({
-            loaded, retryAtMs: input.trigger === 'classified_failure' ? resolvePolicyRecoveryWaitRetryAtMs(request) : null,
-        });
-        if (loaded.policy.recoveryMode === 'off') return { status: 'auto_switch_disabled', generation: loaded.generation };
-        if (!loaded.policy.autoSwitch) return wait ? waitResult() : { status: 'auto_switch_disabled', generation: loaded.generation };
-        if (!isReasonEnabled(loaded.policy, request.reason)) return wait ? waitResult() : { status: 'switch_reason_disabled', generation: loaded.generation };
-        if (loaded.policy.recoveryMode === 'wait_until_reset') return waitResult();
-        return null;
-    }
-
-    private async selectWithQuotaRecovery(input: Readonly<{
-        trigger: 'classified_failure' | 'pre_turn';
-        request: Parameters<ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>['resolvePolicyResult']>[0]['request'] & Readonly<{
+            rejectedStart?: boolean; limitCategory?: string | null; quotaScope?: string | null;
             expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
             providerLimitId?: string | null;
         }>;
@@ -922,7 +927,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             loaded = applyMemberStateOverrides({ loaded: { ...await this.deps.loadState(input.request), quotaProbeDeferredUntilMsByProfileId: loaded.quotaProbeDeferredUntilMsByProfileId }, overrides: input.overrides });
             policyResult = !this.isExpectedFailureSourceCurrent(input.request, loaded)
                 ? { status: 'stale_context', generation: loaded.generation }
-                : this.resolvePolicyResult({ ...input, loaded });
+                : resolveAuthGroupSwitchPolicyResult({ ...input, loaded });
             if (policyResult) return;
             selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
@@ -944,7 +949,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     providerLimitId: input.request.providerLimitId });
             }
         };
-        if (!selected.selected && loaded.policy.autoUseQuotaResetsWhenExhausted === true
+        // Banked free resets outrank paid credits, so a credits-only pick still tries them first.
+        if (!hasConnectedServiceAuthGroupIncludedQuotaSelection(selected, selectionInput()) && loaded.policy.autoUseQuotaResetsWhenExhausted === true
             && (input.request.reason === 'usage_limit' || input.request.reason === 'same_provider_account_exhausted')
             && this.deps.consumeAvailableRecoveryCreditForProfile) {
             for (const candidate of resolveConnectedServiceAuthGroupQuotaResetCandidates(selectionInput())) {
@@ -955,7 +961,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     break;
                 }
                 await reconsider();
-                if (policyResult || selected.selected || loaded.policy.autoUseQuotaResetsWhenExhausted !== true) break;
+                if (policyResult || hasConnectedServiceAuthGroupIncludedQuotaSelection(selected, selectionInput()) || loaded.policy.autoUseQuotaResetsWhenExhausted !== true) break;
                 const currentResetCandidate = resolveConnectedServiceAuthGroupQuotaResetCandidates(selectionInput())
                     .find((member) => member.profileId === candidate.profileId);
                 if (!currentResetCandidate) break;
@@ -973,7 +979,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 await reconsider(reset.receipt);
                 if (policyResult) break;
                 // Only a definitive refusal can advance to another reset candidate.
-                if (!selected.selected
+                if (!hasConnectedServiceAuthGroupIncludedQuotaSelection(selected, selectionInput())
                     && !reset.ok && reset.errorCode === 'connected_service_quota_recovery_credit_not_available') continue;
                 break;
             }
@@ -1568,6 +1574,13 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         }
     }
 
+    /** A fresh quota read of one member, for failure evidence that is not account-attributed on its own. */
+    async confirmMemberQuotaExhausted(
+        input: ConfirmMemberQuotaExhaustionInput<TServiceIdentity>,
+    ): Promise<ConnectedServiceMemberQuotaExhaustionConfirmation> {
+        return await confirmMemberQuotaExhaustion(input, this.deps);
+    }
+
     /** Observe current membership while retaining evidence on the profile that actually failed. */
     async observeCurrentGenerationForRecovery(input: Readonly<{
         serviceId: TServiceIdentity;
@@ -1640,7 +1653,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 overrides: input.memberStateOverridesByProfileId,
             });
             input.signal?.throwIfAborted();
-            const policyResult = this.resolvePolicyResult({ trigger, request: input, loaded: preloaded });
+            const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded: preloaded });
             if (policyResult) {
                 return policyResult;
             }
@@ -1870,7 +1883,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 reason: input.reason,
                 recoveryMode: loaded.policy.recoveryMode,
             });
-            const policyResult = this.resolvePolicyResult({ trigger, request: input, loaded });
+            const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
             if (policyResult) {
                 this.emitSwitchResult({ request: input, loaded, resultStatus: policyResult.status,
                     toProfileId: policyResult.status === 'auto_switch_disabled' || policyResult.status === 'switch_reason_disabled' ? loaded.activeProfileId : null,
@@ -1893,7 +1906,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
             }
             loaded = applyMemberStateOverrides({ loaded, overrides: input.memberStateOverridesByProfileId });
-            const policyAfterProbe = this.resolvePolicyResult({ trigger, request: input, loaded });
+            const policyAfterProbe = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
             if (policyAfterProbe) {
                 lease.completeResult(policyAfterProbe, loaded);
                 return policyAfterProbe;

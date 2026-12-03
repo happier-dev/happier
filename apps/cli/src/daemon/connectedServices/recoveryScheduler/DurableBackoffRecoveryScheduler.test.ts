@@ -230,9 +230,11 @@ describe('DurableBackoffRecoveryScheduler', () => {
     const fileStore = createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json'));
     const replacement = intent({ lastError: 'replacement-attempt', nextRetryAtMs: 60_000 });
     const recover = vi.fn(async () => ({ status: 'success' as const }));
+    const readAuthoritative = vi.fn(fileStore.readAuthoritative!);
     // An external store writer replaces the attempt between the cached read and durable claim.
     const store: DurableBackoffRecoveryStore<TestIntent> = {
       ...fileStore,
+      readAuthoritative,
       transact: async (sessionId, transaction) => {
         await fileStore.write(sessionId, replacement);
         return await fileStore.transact!(sessionId, transaction);
@@ -245,6 +247,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
         expectedCurrent: current => current.lastError === 'original-attempt',
       })).resolves.toEqual({ status: 'inactive' });
       expect(recover).not.toHaveBeenCalled();
+      expect(readAuthoritative).toHaveBeenCalledTimes(1);
       expect(fileStore.read('exact-wake')).toMatchObject(replacement);
       expect(scheduler.read('exact-wake')).toMatchObject(replacement);
     } finally {
@@ -280,6 +283,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
       expect(recover).toHaveBeenCalledWith(expect.objectContaining({ status: 'checking' }), {
         sessionId: 'sess_1',
         reason: 'timer',
+        signal: expect.any(AbortSignal),
       });
       expect(onSuccess).toHaveBeenCalledOnce();
       expect(stored.get('sess_1')).toMatchObject({ status: 'cancelled', nextRetryAtMs: null });
@@ -627,13 +631,16 @@ describe('DurableBackoffRecoveryScheduler', () => {
     }
   });
 
-  it('does not overwrite a cancellation when in-flight recovery later succeeds', async () => {
+  it('cancels the admitted in-flight attempt before its blocked preflight proceeds', async () => {
     const { DurableBackoffRecoveryScheduler } = await loadModule();
     let releaseRecovery!: () => void;
-    const recover = vi.fn(async () => {
+    const stop = vi.fn();
+    const recover = vi.fn(async (_intent: TestIntent, context: { signal?: AbortSignal }) => {
       await new Promise<void>((resolve) => {
         releaseRecovery = resolve;
       });
+      context.signal?.throwIfAborted();
+      stop();
       return { status: 'success' as const };
     });
     const stored = new Map<string, unknown>();
@@ -656,6 +663,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
 
     await expect(wake).resolves.toEqual({ status: 'inactive' });
     expect(stored.get('sess_1')).toMatchObject({ status: 'cancelled' });
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it('does not fence an in-flight recovery for a transaction that returns the exact current intent', async () => {

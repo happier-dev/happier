@@ -27,7 +27,7 @@ export type UsageSummary = Readonly<{
 
 const NOTHING: UsageSummary = Object.freeze({ entries: [], accounts: [], asOf: null, shownReadAt: null, staleAt: null, source: 'none' });
 
-function toAccount(entry: UsageSummaryEntry): UsageAccountInput {
+function toAccount(entry: UsageSummaryEntry, paceReading: UsageAccountInput['paceReading']): UsageAccountInput {
     return {
         key: entry.key,
         // A value saved before providers were grouped carries only its service's name.
@@ -43,6 +43,7 @@ function toAccount(entry: UsageSummaryEntry): UsageAccountInput {
         staleAt: readUsageSummaryEntryStaleAt(entry),
         state: 'ready',
         meters: entry.meters,
+        ...(paceReading ? { paceReading } : {}),
     };
 }
 
@@ -78,6 +79,7 @@ export function buildUsageSummaryCache(summaries: readonly ConnectedServiceQuota
 /** What to show: this launch's read, else the device's saved value, plus the accounts without usage. */
 export function buildUsageSummary(input: Readonly<{
     live: UsageSummaryCacheV1 | null;
+    liveSummaries?: readonly ConnectedServiceQuotaSummary[];
     saved: UsageSummaryCacheV1 | null;
     accountsWithoutUsage: readonly ConnectedServiceAccountWithoutUsage[];
 }>): UsageSummary {
@@ -97,12 +99,14 @@ export function buildUsageSummary(input: Readonly<{
     }));
     const shown = input.live ?? input.saved;
     if (!shown && pending.length === 0) return NOTHING;
+    const pace = input.live && input.liveSummaries
+        ? new Map(input.liveSummaries.map(summary => [summary.key, summary.paceReading])) : null;
     // Only a reading a surface shows dates it: an account that reports no usage is folded into a count, so its
     // last read (days old, perhaps) never dates the minute-old rows beside it (acceptance r227 #68).
     const readings = (shown?.entries ?? []).filter((entry) => entry.meters.length > 0);
     return {
         entries: shown?.entries ?? [],
-        accounts: [...(shown?.entries ?? []).map(toAccount), ...pending],
+        accounts: [...(shown?.entries ?? []).map(entry => toAccount(entry, pace?.get(entry.key))), ...pending],
         asOf: readings.length > 0 && readings.every((entry) => entry.fetchedAt != null)
             ? Math.min(...readings.map((entry) => entry.fetchedAt!))
             : null,

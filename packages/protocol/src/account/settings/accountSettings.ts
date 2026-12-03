@@ -93,7 +93,8 @@ import {
 } from '../../prompts/codingPromptBehaviorV1.js';
 import { ContextSelectionsV1Schema } from '../../prompts/library/contextSelectionsV1.js';
 import { RolesV1Schema } from './rolesV1.js';
-import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1 } from '../../connect/connectedAccountConfigurationRowsV1.js';
+import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1 } from '../../connect/connectedAccountCatalogSchemasV1.js';
+import { MultiProviderPoolIdV1Schema, MultiProviderPoolsV1Schema } from '../../connect/multiProviderPoolV1.js';
 import { PromptExternalLinksV1Schema } from '../../prompts/library/promptExternalLinksV1.js';
 import { PromptFoldersV1Schema } from '../../prompts/library/promptFoldersV1.js';
 import { PromptInvocationsV1Schema } from '../../prompts/library/promptInvocationsV1.js';
@@ -1387,6 +1388,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     sessionProviderUsageGaugeMode: withAccountSettingAnalytics(accountPreference(z.enum(['auto', 'hidden']), 'auto', 'usage presentation'), trackAccountEnum),
     sessionProviderUsageGaugeWindowModes: withAccountSettingAnalytics(accountPreference(z.nullable(z.array(z.enum(SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES)).check(z.minLength(1))), null, 'usage presentation'), { trackCurrentState: false, trackChanges: false, valueKind: 'count', privacy: 'safe', identityScope: 'person' }),
     sessionUsageGaugeLabels: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'usage presentation'), trackAccountBoolean),
+    sessionProviderUsageGaugeNumberWindowMode: accountPreference(z.enum(SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES), 'most_constrained', 'usage presentation'),
     sessionProviderUsageGaugeWindowMode: withAccountSettingAnalytics(accountPreference(z.enum(SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES), 'most_constrained', 'usage presentation'), trackAccountEnum),
 } as const;
 const ACCOUNT_DISPLAY_CATALOG_DEFINITIONS = {
@@ -2203,6 +2205,9 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     permissionPromptSurface: withAccountSettingAnalytics(accountPreference(z.enum(['composer', 'transcript', 'both']), 'composer', 'permission mediation'), trackAccountEnum),
 } as const;
 const ACCOUNT_RUNTIME_AND_WORKFLOW_CATALOG_DEFINITIONS = {
+    backgroundTasksDefaultRunnerV1: accountPreference(z.nullable(LlmTaskRunnerChoiceV1Schema), null, 'background tasks', 64 * 1024),
+    sessionTitleRunnerV1: accountPreference(z.nullable(LlmTaskRunnerChoiceV1Schema), null, 'background tasks', 64 * 1024),
+    voiceCleanupRunnerV1: accountPreference(z.union([z.nullable(LlmTaskRunnerChoiceV1Schema), z.literal('inherit')]), null, 'background tasks', 64 * 1024),
     // PROGRAM D21: deliberate visible Activity cadence; zero disables automatic refresh.
     sessionReminderAutoClearOnOpen: accountPreference(z.boolean(), true, 'session reminders'),
     sessionReminderPresetsV1: accountPreference(SessionReminderPresetsV1Schema, [], 'session reminders', 16 * 1024),
@@ -2440,6 +2445,8 @@ const ACCOUNT_SETTING_CANDIDATES = {
     coordinationCoordinatorSuggestHomeRule: accountPreference(z.boolean(), true, 'new coordinator Home rule suggestion'),
     coordinationCoordinatorAnswersWorkerQuestions: accountPreference(z.boolean(), true, 'new coordinator worker questions'),
     workDepthLimit: accountCatalogDefinition(z.catch(z._default(z.number().check(z.int(), z.nonnegative()), 4), 4), 4, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
+    multiProviderPoolsV1: accountPreference(MultiProviderPoolsV1Schema, [], 'multi-provider pool definitions', 64 * 1024),
+    defaultMultiProviderPoolIdV1: accountPreference(z.nullable(MultiProviderPoolIdV1Schema), null, 'default multi-provider pool'),
     connectedServicesProviderStateSharingSettingsV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(ConnectedServicesProviderStateSharingSettingsV1Schema, DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1), DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1, { semanticDomain: 'connected service state sharing', classification: 'policy', maximumSerializedValueBytes: 16 * 1024 }), {
         trackCurrentState: true,
         trackChanges: true,

@@ -1134,6 +1134,15 @@ describe('QualifiedPoolDetailView', () => {
         expect(patch.mock.calls[2]?.[0]).toMatchObject({ policy: { softSwitchRemainingPercent: 25 } });
     });
 
+    it('names the Agents that take an early switch only once their turn ends', async () => {
+        const plain = await renderPoolDetail();
+        expect(String(itemProps(plain.screen, 'connected-services-pool-detail:soft-switch-threshold').subtitle)).not.toContain('Antigravity');
+        const { screen } = await renderPoolDetail({}, { turnEndSwitchAgents: ['Antigravity', 'Gemini'] });
+        const subtitle = String(itemProps(screen, 'connected-services-pool-detail:soft-switch-threshold').subtitle);
+        expect(subtitle).toContain('Antigravity, Gemini');
+        expect(subtitle.length).toBeGreaterThan('Antigravity, Gemini'.length);
+    });
+
     it('keeps an out-of-range switch-early value out of the policy and restores the saved one', async () => {
         const { screen } = await renderPoolDetail();
         let shown: string | void = undefined;

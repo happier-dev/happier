@@ -377,6 +377,7 @@ import { selectSessionViewShellSessionForRouteState } from "@/components/session
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type SessionUsageLimitRecoveryState, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
+import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
 import { resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
 import { buildSessionNearLimitPresentation, dismissSessionNearLimit, readDismissedSessionNearLimitKeys } from "@/components/sessions/usageLimitRecovery/sessionNearLimitPresentation";
 import { formatResetAtTime } from "@/utils/time/formatResetAtTime";
@@ -2539,6 +2540,11 @@ export function useSessionComposerController({
                 result,
                 fallbackMessage: formatUsageLimitRecoveryOperationError(result),
                 translate: t,
+                onManagePool: sessionAccountScope && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope()) ? poolId => {
+                    if (sessionAccountLifetime?.isCurrent() && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) {
+                        router.push(buildMultiProviderPoolSettingsRoute(poolId) as never);
+                    }
+                } : undefined,
                 actions: {
                     retry: () => {
                         void handleUsageLimitRecoveryAction(kind);
@@ -2689,7 +2695,9 @@ export function useSessionComposerController({
                             });
             if (!result.ok) {
                 setUsageLimitRecoveryOperationStatus(null);
-                if (!applyUsageLimitRecoveryOperationStatus(result)) await showUsageLimitRecoveryOperationFailure(result);
+                if (!applyUsageLimitRecoveryOperationStatus(result) || result.multiProviderPoolRecoveryV1) {
+                    await showUsageLimitRecoveryOperationFailure(result);
+                }
                 return;
             }
             if (usageLimitRecoveryPresentation.banner.temporaryThrottle) {
@@ -2717,6 +2725,8 @@ export function useSessionComposerController({
         executeRecoveryAction,
         executeUsageLimitRecoveryAction,
         router,
+        sessionAccountLifetime,
+        sessionAccountScope,
         sessionViewCaller,
         usageLimitRecoveryCredits,
         canCheckUsageLimitNow,
@@ -5608,7 +5618,9 @@ export function useSessionComposerController({
                 })),
         }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
             providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
+        const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.multiProviderPoolPinV1;
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
+            pinnedPool: activePoolPin && sessionAccountLifetime ? { pin: activePoolPin, lifetime: sessionAccountLifetime } : undefined,
             sessionConfiguration: session,
             routeSources: sessionRouteSources,
             nativeAgentTargetKey: providerAgentTargetKey,
@@ -6637,6 +6649,13 @@ export function useSessionComposerController({
                         serverId={sessionRouteServerId}
                         runtimeIssue={session.lastRuntimeIssue}
                         deliveryRecovery={sessionDeliveryFailure?.recovery ?? null}
+                        hasPinnedPool={Boolean(activePoolPin)}
+                        onManagePool={visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId && sessionAccountScope
+                            && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope()) ? () => {
+                                if (sessionAccountLifetime?.isCurrent() && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) {
+                                    router.push(buildMultiProviderPoolSettingsRoute(visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId) as never);
+                                }
+                            } : undefined}
                         onUseAnotherAccount={connectedServicesAuthRecoveryChip
                             ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); }
                             : undefined}

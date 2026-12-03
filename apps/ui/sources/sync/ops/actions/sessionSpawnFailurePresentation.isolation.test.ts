@@ -23,6 +23,18 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     ];
     for (const message of messages) expect(message).toContain(failureCause.nativeErrorReason);
   });
+  it('asks for an accepted Workspace when native managed placement is ambiguous', async () => {
+    await preloadTranslations('en');
+    const result = {
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'agent_isolation_unavailable',
+        message: 'Choose an accepted Workspace or path for this Session',
+        agentIsolationRefusal: { reason: 'workspace_not_ready', phase: 'native_execution_preparation' } },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewResultFailureMessage(result);
+    expect(message).toContain(t('errors.agentIsolationWorkspaceUnavailable'));
+    expect(message).not.toContain(t('errors.agentIsolationUnavailable'));
+  });
   it('presents a typed Machine admission refusal through the existing launch failure', async () => {
     await preloadTranslations('en');
     const result = {
