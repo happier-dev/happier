@@ -1,7 +1,5 @@
-import {
-  ScmHostingProviderKindSchema,
-  type ScmHostingProviderRef,
-} from './pullRequests.js';
+import { ScmHostingProviderKindSchema } from './hostingProviderKind.js';
+import type { ScmHostingProviderRef } from './pullRequests.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';

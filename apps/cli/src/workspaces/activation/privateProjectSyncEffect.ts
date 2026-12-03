@@ -5,24 +5,18 @@ import { logger } from '@/ui/logger';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createWorkspaceSyncTargetAuthority, isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget, type WorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthorityDependencies, type WorkspaceSyncConflictRecoveryContext } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createWorkspaceRootOwnershipManager, type WorkspaceRootOwnershipHandle, type WorkspaceRootOwnershipRequest, type WorkspaceRootOwnershipResult } from '@/workspaces/sync/workspaceSyncRootOwnership';
-import { prepareWorkspaceSyncGitTarget } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
-import { createWorkspaceSyncSeedExport, materializeLocalWorkspaceSyncSeed, materializeWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
-import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
-import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
-import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
-import { realizeWorkspaceCheckoutWithScmWorkspace } from '@/scm/workspace/workspaceCheckoutOperations';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
-import { launchWorkspaceSyncLocalAgent } from '@/daemon/startup/workspaceSyncNativeProcessLaunchers';
-import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
+import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
 import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
-import { privateSyncEffectError } from './privateSyncEffectError';
 import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
 import type { WorkspaceSyncSourceRootLoan } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncNativeCopyOwner } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
 import type { ScmWorkspaceIntegrationWorkspaceTransferMetadata } from '@/scm/workspace/workspaceTransfer';
+
+import type { createWorkspaceSyncSeedExport, materializeWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import type { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 
 export type PrivateProjectNativeSync = Pick<WorkspaceSyncTargetAuthority,
   'preflightHandoffTargetReplacementHere' | 'prepareBootstrapHere' | 'prepareBootstrapAtTarget' | 'getPreparedBootstrapOwnership' | 'releaseBootstrapHere' | 'borrowSourceRootForCopy'
@@ -203,6 +197,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       return {
         requestPayload: async ({ transferId, destinationPath }) => {
           const source = await remote.resolvePayloadSource({ transferId });
+          const { writeTransferPayloadSourceToFile } = await import('@/machines/transfer/transferPayloadFileSink');
           await writeTransferPayloadSourceToFile({ source: { kind: 'native', sizeBytes: source.sizeBytes,
             manifestHash: source.manifestHash, readChunk: async input => Buffer.from(await source.readChunk(input)) }, destinationPath });
         },
@@ -241,27 +236,36 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     },
     bootstrap: {
       materializationDirectory: join(stateDirectory, 'materialization'), rootOwnershipManager,
-      prepareGitTarget: input => {
+      prepareGitTarget: async input => {
         if (input.sourceRootPath) assertLocalRoot(input.sourceRootPath);
+        const { prepareWorkspaceSyncGitTarget } = await import('@/workspaces/sync/workspaceSyncTargetBootstrap');
         return prepareWorkspaceSyncGitTarget(input, {
           inspectWorkspaceLocation: async input => {
-            if (!configuration.localManagedTarget) return inspectWorkspaceLocationWithScmWorkspace({ ...input, registry: await readScmRegistry() });
+            if (!configuration.localManagedTarget) {
+              const { inspectWorkspaceLocationWithScmWorkspace } = await import('@/scm/workspace/workspaceLocationInspection');
+              return inspectWorkspaceLocationWithScmWorkspace({ ...input, registry: await readScmRegistry() });
+            }
             if (!network.inspectNativeWorkspaceLocation) throw Object.assign(new Error('Native SCM target transport is unavailable'), { code: 'workspace_sync_unavailable' });
             return network.inspectNativeWorkspaceLocation({ signal: context.signal });
           },
-          realizeWorkspaceCheckout: async input => realizeWorkspaceCheckoutWithScmWorkspace({ ...input, registry: await readScmRegistry() }),
+          realizeWorkspaceCheckout: async input => {
+            const { realizeWorkspaceCheckoutWithScmWorkspace } = await import('@/scm/workspace/workspaceCheckoutOperations');
+            return realizeWorkspaceCheckoutWithScmWorkspace({ ...input, registry: await readScmRegistry() });
+          },
         });
       },
       materializeLocalSeed: async input => {
         assertLocalRoot(input.sourcePath);
         // Same-machine source must be readable by the already selected member;
         // it never borrows daemon traversal or a different OS identity.
+        const { materializeLocalWorkspaceSyncSeed, resolveWorkspaceSyncSeedTransfer } = await import('@/workspaces/sync/workspaceSyncSeedTransfer');
         return materializeLocalWorkspaceSyncSeed({ ...input, activeServerDir: stateDirectory,
           targetPath: input.canonicalRoot, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(input.contentPolicy, input.exclusionCandidates), registry: await readScmRegistry() });
       },
       materializeRemoteSeed: async input => {
         let prepared: Awaited<ReturnType<PrivateProjectSyncNetwork['prepareSourceSeed']>> | undefined;
         try {
+          const { materializeWorkspaceSyncSeedExport } = await import('@/workspaces/sync/workspaceSyncSeedTransfer');
           return await materializeWorkspaceSyncSeedExport({ operationId: input.operationId, targetPath: input.canonicalRoot,
             materializationReceiptPath: input.materializationReceiptPath, originalTargetExists: input.originalTargetExists,
             targetFence: input.targetFence, signal: input.signal,
@@ -276,6 +280,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
                 : request;
               if (seed.resolvePayloadSource) {
                 const source = await seed.resolvePayloadSource({ transferId: request.transferId });
+                const { writeTransferPayloadSourceToFile } = await import('@/machines/transfer/transferPayloadFileSink');
                 return await writeTransferPayloadSourceToFile({ ...payloadRequest,
                   source: { kind: 'native', sizeBytes: source.sizeBytes, manifestHash: source.manifestHash,
                     readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) },
@@ -292,12 +297,15 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
                 await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
               }
             },
-            materializeWorkspaceExportArtifacts: async request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry: await readScmRegistry(),
-              ...(configuration.localManagedTarget && network.reconcileNativeWorkspaceIntegration ? {
-                reconcilePostMaterialization: async ({ workspaceIntegrationMetadata }) =>
-                  network.reconcileNativeWorkspaceIntegration!({ workspaceIntegrationMetadata, signal: input.signal }),
-              } : {}),
-            }),
+            materializeWorkspaceExportArtifacts: async request => {
+              const { materializeWorkspaceExportArtifactsWithScmWorkspace } = await import('@/scm/workspace/workspaceExportMaterialization');
+              return materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry: await readScmRegistry(),
+                ...(configuration.localManagedTarget && network.reconcileNativeWorkspaceIntegration ? {
+                  reconcilePostMaterialization: async ({ workspaceIntegrationMetadata }) =>
+                    network.reconcileNativeWorkspaceIntegration!({ workspaceIntegrationMetadata, signal: input.signal }),
+                } : {}),
+              });
+            },
           });
         } finally {
           await prepared?.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed export cleanup failed'));
@@ -306,6 +314,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     },
     openRootedAgent: async input => {
       context.signal.throwIfAborted();
+      const { launchWorkspaceSyncLocalAgent } = await import('@/daemon/startup/workspaceSyncNativeProcessLaunchers');
       return launchWorkspaceSyncLocalAgent({ executablePath: agentExecutablePath,
         args: ['synchronizer', '--external', '--root', input.canonicalRoot], dataDirectory: join(stateDirectory, 'mutagen'), signal: input.signal });
     },
@@ -313,7 +322,12 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   // All exported callbacks run behind the same private bridge. Preserve Error
   // codes once at that boundary; no duplicate target admission is introduced.
   const call = async <T>(operation: () => Promise<T>): Promise<T> => {
-    try { return await operation(); } catch (error) { throw privateSyncEffectError(error); }
+    try {
+      return await operation();
+    } catch (error) {
+      const { privateSyncEffectError } = await import('./privateSyncEffectError');
+      throw privateSyncEffectError(error);
+    }
   };
   let disposal: Promise<void> | undefined;
   let capturedSeed: Awaited<ReturnType<typeof materializeWorkspaceSyncSeedExport>> | undefined;
@@ -394,6 +408,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     }),
     prepareSourceSeedExport: request => call(async () => {
       assertLocalRoot(request.sourcePath);
+      const { createWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } = await import('@/workspaces/sync/workspaceSyncSeedTransfer');
       const built = await createWorkspaceSyncSeedExport({ operationId: request.operationId, activeServerDir: stateDirectory,
         sourcePath: request.sourcePath, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(request.contentPolicy, request.exclusionCandidates), registry: await readScmRegistry() });
       sourceSeeds.set(request.operationId, { scope: built.onDemandScope, ...(built.payloadSource.dispose ? { dispose: built.payloadSource.dispose } : {}) });
@@ -402,18 +417,23 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     materializeCapturedSeed: request => call(async () => {
       context.signal.throwIfAborted();
       context.onEffectsIssued();
+      const { materializeWorkspaceSyncSeedExport } = await import('@/workspaces/sync/workspaceSyncSeedTransfer');
       capturedSeed = await materializeWorkspaceSyncSeedExport({ operationId: request.operationId,
         targetPath: targetRoot, signal: context.signal,
         requestPayload: async payload => {
           const source = await request.resolvePayloadSource({ transferId: payload.transferId });
           try {
+            const { writeTransferPayloadSourceToFile } = await import('@/machines/transfer/transferPayloadFileSink');
             return await writeTransferPayloadSourceToFile({ ...payload, source: { kind: 'native', sizeBytes: source.sizeBytes,
               manifestHash: source.manifestHash, readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) } });
           } finally {
             await source.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Captured seed payload cleanup failed'));
           }
         },
-        materializeWorkspaceExportArtifacts: async payload => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...payload, registry: await readScmRegistry() }),
+        materializeWorkspaceExportArtifacts: async payload => {
+          const { materializeWorkspaceExportArtifactsWithScmWorkspace } = await import('@/scm/workspace/workspaceExportMaterialization');
+          return materializeWorkspaceExportArtifactsWithScmWorkspace({ ...payload, registry: await readScmRegistry() });
+        },
       });
       const custody = capturedSeed;
       return { dispose: async () => { await custody.abort(); if (capturedSeed === custody) capturedSeed = undefined; } };
@@ -422,6 +442,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       assertBoundId(request.sourceWorkspaceRefId);
       const built = await authority.prepareConflictResolutionExport(request);
       sourceSeeds.set(request.operationId, { scope: built.onDemandScope, actionReceiptId: request.actionReceiptId, ...(built.payloadSource.dispose ? { dispose: built.payloadSource.dispose } : {}) });
+      const { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } = await import('@/machines/transfer/transferPayloadSource');
       return { payload: new Uint8Array(await readTransferPayloadChunk({ source: built.payloadSource, offset: 0,
         length: await resolveTransferPayloadSizeBytes(built.payloadSource) })), blobs: built.blobs };
     }),
@@ -429,6 +450,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       const seed = sourceSeeds.get(request.operationId)?.scope;
       if (!seed?.allowTransferId(request.transferId)) throw privateProjectCheckoutRefusal();
       const source = await seed.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: undefined });
+      const { readTransferPayloadChunk } = await import('@/machines/transfer/transferPayloadSource');
       return new Uint8Array(await readTransferPayloadChunk({ source, offset: request.offset, length: request.length }));
     }),
     releaseSourceSeedExport: request => call(async () => {
@@ -470,6 +492,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     inspectCheckout: subdir => call(async () => {
       if (configuration.localManagedTarget) {
         if (await realpath(targetRoot) !== targetRoot) throw privateProjectCheckoutRefusal();
+        const { materializeProjectCheckout } = await import('./materializeProjectCheckout');
         return materializeProjectCheckout({ materialization: { kind: 'attach' }, sourceDirectory: targetRoot,
           sourceRootPath: targetRoot, subdir, signal: context.signal });
       }

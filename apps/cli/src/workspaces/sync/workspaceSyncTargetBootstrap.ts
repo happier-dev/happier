@@ -4,11 +4,9 @@ import { dirname, join, normalize, resolve } from 'node:path';
 
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
-import { realizeWorkspaceCheckoutWithScmWorkspace } from '@/scm/workspace/workspaceCheckoutOperations';
 import type { ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult } from '@/scm/workspace/workspaceCheckoutRealization';
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
-import { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from './workspaceSyncSeedTransfer';
+import { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from './workspaceSyncSeedBaseline';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
@@ -219,6 +217,11 @@ function bootstrapError(code: string, message: string): Error {
  * authorized target WorkspaceRef root. Materialization owners use this same
  * verifier after they have populated a missing or empty target.
  */
+async function inspectGitWorkspaceLocation(input: Parameters<typeof import('@/scm/workspace/workspaceLocationInspection').inspectWorkspaceLocationWithScmWorkspace>[0]) {
+  const { inspectWorkspaceLocationWithScmWorkspace } = await import('@/scm/workspace/workspaceLocationInspection');
+  return inspectWorkspaceLocationWithScmWorkspace(input);
+}
+
 export async function prepareExistingGitWorkspaceSyncTarget(input: Readonly<{
   canonicalRoot: string;
   targetState: 'missing' | 'empty' | 'nonempty';
@@ -228,7 +231,7 @@ export async function prepareExistingGitWorkspaceSyncTarget(input: Readonly<{
     checkoutDiscovery: readonly Readonly<{ kind: string }>[];
   }> | null>;
 }> = {
-  inspectWorkspaceLocation: inspectWorkspaceLocationWithScmWorkspace,
+  inspectWorkspaceLocation: inspectGitWorkspaceLocation,
 }): Promise<void> {
   if (input.targetState !== 'nonempty') {
     throw bootstrapError('target_bootstrap_required', 'Git workspace sync target requires an explicit SCM bootstrap source');
@@ -276,8 +279,11 @@ export async function prepareWorkspaceSyncGitTarget(input: Readonly<{
   }>): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult | null>;
   inspectWorkspaceLocation: NonNullable<Parameters<typeof prepareExistingGitWorkspaceSyncTarget>[1]>['inspectWorkspaceLocation'];
 }> = {
-  realizeWorkspaceCheckout: realizeWorkspaceCheckoutWithScmWorkspace,
-  inspectWorkspaceLocation: inspectWorkspaceLocationWithScmWorkspace,
+  realizeWorkspaceCheckout: async input => {
+    const { realizeWorkspaceCheckoutWithScmWorkspace } = await import('@/scm/workspace/workspaceCheckoutOperations');
+    return realizeWorkspaceCheckoutWithScmWorkspace(input);
+  },
+  inspectWorkspaceLocation: inspectGitWorkspaceLocation,
 }): Promise<WorkspaceExportMaterializationCustody | void> {
   if (input.targetBootstrap === 'use_existing') {
     return await prepareExistingGitWorkspaceSyncTarget(input, {
@@ -343,7 +349,7 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
   contentOnly?: true;
   workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
   requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody
-    | ((stored: WorkspaceSyncRequesterCopyCustody) => WorkspaceSyncRequesterCopyCustody | undefined);
+    | ((stored: WorkspaceSyncRequesterCopyCustody) => WorkspaceSyncRequesterCopyCustody | undefined | Promise<WorkspaceSyncRequesterCopyCustody | undefined>);
   nativeCopyOwner?: WorkspaceSyncNativeCopyOwner;
   materializationDirectory: string;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
@@ -431,7 +437,7 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
         } as const;
     const persistedReady = await readWorkspaceSyncFinalReadyFactAtPath(readyPath);
     const custody = typeof input.requesterCopyCustody === 'function'
-      ? persistedReady?.v === 2 ? input.requesterCopyCustody(persistedReady.requesterCopyCustody) : undefined
+      ? persistedReady?.v === 2 ? await input.requesterCopyCustody(persistedReady.requesterCopyCustody) : undefined
       : input.requesterCopyCustody;
     exactReady = readyFact !== null && persistedReady !== null && (input.nativeCopyOwner && persistedReady.v === 3
       ? matchesWorkspaceSyncNativeCopyReadyFact(persistedReady, input.nativeCopyOwner, readyFact)

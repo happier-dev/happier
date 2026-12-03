@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { join } from 'node:path';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceActivationRequestV1, OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';

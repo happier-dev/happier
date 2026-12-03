@@ -1,5 +1,6 @@
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { WorkspaceSyncTargetRoutingV1Schema, type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import type { WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
 import type { WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnelOpen } from './workspaceSyncMachineCarrierStream';
 
@@ -10,24 +11,15 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
-import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { encodeContentValue, decodeContentValue } from '@happier-dev/protocol/crypto/contentByteCodec';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
-import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import { WorkspaceManifestSchema, WorkspaceManifestRelativePathSchema, type WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration } from '@/scm/workspace/workspaceTransferResolution';
 import type { ScmWorkspaceIntegrationWorkspaceExportArtifacts } from '@/scm/workspace/workspaceExportArtifacts';
 import type { ScmWorkspaceIntegrationWorkspaceTransferRequestInput } from '@/scm/workspace/workspaceTransfer';
 import type { WorkspaceExportBlobProvider } from '@/scm/workspace/workspaceExportStaging/stageWorkspaceEntries';
-import type {
-  WorkspaceExportMaterializationCustody,
-  WorkspaceTargetMaterializationFence,
-} from '@/scm/workspace/workspaceExportMaterialization';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import type { WorkspaceMaterializedEntryAccess } from '@/scm/workspace/workspaceExportStaging/promoteStagedWorkspace';
 import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/directPeerTransport';
@@ -57,19 +49,7 @@ export const WORKSPACE_SYNC_SEED_COPY_PROGRESS = Object.freeze({
   phase: 'project_files_copy', label: 'Copying project files',
 } satisfies ActionOperationProgressUpdate);
 
-/** Retain exact copied identities in the existing owning record without expanding every metadata update. */
-export function encodeWorkspaceSyncSeedBaseline(manifest: WorkspaceManifest): string {
-  return encodeBase64(encodeContentValue(manifest, gzipSync));
-}
-
-export function decodeWorkspaceSyncSeedBaseline(encoded: string): WorkspaceManifest {
-  const decoded = decodeContentValue(decodeBase64(encoded), gunzipSync);
-  if (decoded.status === 'authenticated') {
-    const manifest = WorkspaceManifestSchema.safeParse(decoded.value);
-    if (manifest.success) return manifest.data;
-  }
-  throw Object.assign(new Error('The original copied project baseline is unavailable'), { code: 'baseline_unavailable' });
-}
+export { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from './workspaceSyncSeedBaseline';
 
 const WORKSPACE_SYNC_SEED_MATERIALIZATION_NAMING = {
   siblingCopySuffixBase: 'happier-sync-seed',
@@ -184,8 +164,8 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
   blobTransferIds: readonly string[];
   excludedPaths?: readonly string[];
 }>> {
-  const source = currentWorkspaceSource();
-  const built = await buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
+  const source = (await import('@/workspaces/source/workspaceSource')).currentWorkspaceSource();
+  const built = await (await import('@/scm/workspace/workspaceTransferResolution')).buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
   const sizeByDigest = new Map(built.workspaceExportArtifacts.manifest.entries.flatMap(entry =>
     entry.kind === 'file' ? [[entry.digest, entry.sizeBytes] as const] : []));
   const digests = [...new Set(built.workspaceExportArtifacts.manifest.entries.flatMap((entry) => (
@@ -281,9 +261,9 @@ export async function materializeLocalWorkspaceSyncSeed(input: Readonly<{
   targetFence?: WorkspaceTargetMaterializationFence;
   registry?: ScmBackendRegistry;
 }>): Promise<WorkspaceExportMaterializationCustody & Readonly<{ manifest: WorkspaceManifest; excludedPaths?: readonly string[] }>> {
-  const built = await buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
+  const built = await (await import('@/scm/workspace/workspaceTransferResolution')).buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
   try {
-    const materialized = await materializeWorkspaceExportArtifactsWithScmWorkspace({
+    const materialized = await (await import('@/scm/workspace/workspaceExportMaterialization')).materializeWorkspaceExportArtifactsWithScmWorkspace({
       workspaceExportArtifacts: built.workspaceExportArtifacts,
       targetPath: input.targetPath,
       prepareEntryAccess: input.prepareEntryAccess,

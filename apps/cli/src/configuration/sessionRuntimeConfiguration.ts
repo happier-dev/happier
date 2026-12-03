@@ -1,6 +1,6 @@
 import type { ClientEncryptionRequirement } from '@happier-dev/protocol';
 import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/sessions/replay-seed-budget';
-import { readFiniteTransferConfig } from '@happier-dev/transfers/node';
+import { readFiniteTransferConfig } from '@happier-dev/transfers/node/transferConfig';
 
 import { resolveIntEnvWithBounds } from './resolveIntEnvWithBounds';
 import { resolveFileLogLevel, type FileLogLevel } from '../ui/logFileLevel';

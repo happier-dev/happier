@@ -48,6 +48,14 @@ import { createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } 
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import {
+  activeProjectAccountRowsSnapshot as active,
+  publishActiveProjectAccountRowsSnapshot,
+  withdrawActiveProjectAccountRowsSnapshot,
+} from './activeProjectAccountRowsSnapshot';
+export { getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot,
+  type ProjectAccountRowsSnapshotListener } from './activeProjectAccountRowsSnapshot';
+
 export type OpenedProjectAccountRow = Readonly<{ key: ProjectAccountRowKeyV1; revision: number; payload: ProjectAccountRowPayloadV1 | null }>;
 function payloadHasKind<K extends ProjectAccountRowKeyV1['kind']>(payload: ProjectAccountRowPayloadV1, kind: K):
   payload is Extract<ProjectAccountRowPayloadV1, { key: { kind: K } }> {
@@ -66,14 +74,6 @@ export type ActiveProjectAccountRowsSnapshot = ProjectAccountSnapshotV1 & Readon
   loadedAtMs: number;
   scopeKey: string;
 }>;
-export type ProjectAccountRowsSnapshotListener = (previous: ActiveProjectAccountRowsSnapshot | null, next: ActiveProjectAccountRowsSnapshot | null) => void;
-let active: ActiveProjectAccountRowsSnapshot | null = null;
-const listeners = new Set<ProjectAccountRowsSnapshotListener>();
-export function getActiveProjectAccountRowsSnapshot(): ActiveProjectAccountRowsSnapshot | null { return active; }
-export function subscribeActiveProjectAccountRowsSnapshot(listener: ProjectAccountRowsSnapshotListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
 function replaceProjectFacts<T>(previous: readonly T[], incoming: readonly T[], changed: ReadonlySet<string>, order: Iterable<string>, identity: (value: T) => string): readonly T[] {
   if (changed.size === 0) return previous;
   const facts = new Map(previous.map(value => [identity(value), value]));
@@ -126,16 +126,10 @@ function publish(snapshot: ActiveProjectAccountRowsSnapshot | null): ActiveProje
   if (snapshot === previous) return previous;
   if (snapshot && previous?.scopeKey === snapshot.scopeKey) {
     snapshot = mergeProjectSnapshots(previous, snapshot);
-    if (snapshot === previous) return previous;
   }
-  active = snapshot;
-  for (const listener of listeners) {
-    try { listener(previous, snapshot); }
-    catch { /* Publication is already accepted; a consumer wake cannot roll it back. */ }
-  }
+  publishActiveProjectAccountRowsSnapshot(snapshot);
   return snapshot;
 }
-export function withdrawActiveProjectAccountRowsSnapshot(): void { publish(null); }
 function rowError(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 /** Private admitted Session custody, separate from a finite Action's signed HTTP port. */
 export type ProjectAccountSessionCustody = Readonly<{ serverId: string; accountId: string; serverHttpBaseUrl: string; isCurrent(): Promise<boolean> }>;

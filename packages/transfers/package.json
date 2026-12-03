@@ -6,6 +6,12 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./node/transferConfig": {
+      "happier-source": "./src/node/transferConfig.ts",
+      "types": "./dist/node/transferConfig.d.ts",
+      "import": "./dist/node/transferConfig.js",
+      "default": "./dist/node/transferConfig.js"
+    },
     "./node": {
       "happier-source": "./src/node.ts",
       "types": "./dist/node.d.ts",

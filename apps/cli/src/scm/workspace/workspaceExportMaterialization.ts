@@ -8,30 +8,17 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 
 import type { ScmBackendRegistry } from '../registry';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
-import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import { cleanupWorkspaceStaging } from './workspaceExportStaging/cleanupWorkspaceStaging';
 import {
     createWorkspaceStagingRoot,
     WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX,
     type WorkspaceStagingRoot,
 } from './workspaceExportStaging/createWorkspaceStagingRoot';
-import { promoteStagedWorkspace, type WorkspaceMaterializedEntryAccess } from './workspaceExportStaging/promoteStagedWorkspace';
-import {
-    stageWorkspaceEntries,
-    type WorkspaceExportBlobProvider,
-} from './workspaceExportStaging/stageWorkspaceEntries';
-import {
-    assertWorkspaceMaterializationSymlinkTarget,
-    resolveContainedWorkspaceMaterializationPath,
-} from './workspaceMaterializationSafety';
+import type { WorkspaceMaterializedEntryAccess } from './workspaceExportStaging/promoteStagedWorkspace';
+import type { WorkspaceExportBlobProvider } from './workspaceExportStaging/stageWorkspaceEntries';
 import { resolveWorkspaceMaterializationTargetPath } from './workspaceMaterializationTargetPath';
-import { measureWorkspaceSyncRegularFileBytesAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
-import { prepareFilesystemPathAuthorizer } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 
-import {
-    assertPortableWorkspaceEntriesWithScmWorkspace,
-    reconcilePostMaterializationWithScmWorkspace,
-} from '../workspace';
+import type { reconcilePostMaterializationWithScmWorkspace } from '../workspace';
 import type { ScmWorkspaceIntegrationWorkspaceExportArtifacts } from './workspaceExportArtifacts';
 import type { ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy } from './workspaceTransfer';
 import {
@@ -567,7 +554,7 @@ export async function inspectCommittedWorkspaceTargetMaterialization(input: Read
     });
     let sizeBytes: number | undefined;
     try {
-        sizeBytes = await measureWorkspaceSyncRegularFileBytesAtRoot({
+        sizeBytes = await (await import('@/workspaces/sync/workspaceSyncFileRead')).measureWorkspaceSyncRegularFileBytesAtRoot({
             rootPath: dirname(canonicalRoot), relativePath: basename(canonicalRoot),
             assertCurrentAuthority: async () => { await inspectCurrent(); },
         });
@@ -820,6 +807,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
     assertCanContinue?: () => Promise<void>;
 }>): Promise<WorkspaceExportMaterializationResult> {
     if (!params.registry) {
+        const { runWithScmBackendRegistryLease } = await import('../scmBackendCatalog');
         return await runWithScmBackendRegistryLease(undefined, async (registry) =>
             await materializeWorkspaceExportArtifactsWithScmWorkspace({
                 ...params,
@@ -832,7 +820,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
         conflictPolicy: params.conflictPolicy,
         naming: params.naming,
     });
-    const authorizeTarget = params.admittedTargetRoot ? await prepareFilesystemPathAuthorizer({
+    const authorizeTarget = params.admittedTargetRoot ? await (await import('@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization')).prepareFilesystemPathAuthorizer({
         defaultDirectory: params.admittedTargetRoot,
         accessPolicy: { kind: 'restrictedRoots', roots: [params.admittedTargetRoot] },
     }) : undefined;
@@ -844,6 +832,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
         }
     } : params.assertCanContinue;
     if (authorizeTarget) await assertCanContinue?.();
+    const { assertPortableWorkspaceEntriesWithScmWorkspace, reconcilePostMaterializationWithScmWorkspace } = await import('../workspace');
     await assertPortableWorkspaceEntriesWithScmWorkspace({
         entries: params.workspaceExportArtifacts.manifest.entries,
         registry: params.registry,
@@ -851,6 +840,15 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
 
     const stagingId = `${params.naming.stagingIdPrefix}-${randomUUID()}`;
     const materialize = async (pinnedRoot?: PinnedUnixDirectoryAccess): Promise<WorkspaceExportMaterializationResult> => {
+    const [
+        { stageWorkspaceEntries },
+        { promoteStagedWorkspace },
+        { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath },
+    ] = await Promise.all([
+        import('./workspaceExportStaging/stageWorkspaceEntries'),
+        import('./workspaceExportStaging/promoteStagedWorkspace'),
+        import('./workspaceMaterializationSafety'),
+    ]);
     const stagingRoot = await createWorkspaceStagingRoot({
         parentDirectory: dirname(targetPath), stagingId, pinnedRoot,
     });

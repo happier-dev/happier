@@ -5,7 +5,6 @@ import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { probeProcessLiveness } from '@happier-dev/cli-common/process';
 
-import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
 import { reclaimJsonOwnerFileLockSnapshot, withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
@@ -118,7 +117,7 @@ async function inspectProcessOwner(pid: number): Promise<ProcessOwnerObservation
   const liveness = probeProcessLiveness(pid);
   if (liveness === 'absent') return { kind: 'dead' };
   if (liveness === 'access_denied') return { kind: 'alive', processStartedAtMs: null };
-  const identity = await readProcessIdentityByPid(pid);
+  const identity = await (await import('@/daemon/processIdentity')).readProcessIdentityByPid(pid);
   return {
     kind: 'alive',
     processStartedAtMs: Number.isSafeInteger(identity?.processStartTimeMs) ? identity?.processStartTimeMs ?? null : null,
@@ -196,7 +195,7 @@ export function createWorkspaceRootOwnershipManager(options: Readonly<{
       staleAfterMs: 30_000,
       errorCode: 'workspace_root_ownership_busy',
       readProcessStartedAtMs: async (pid) => {
-        const identity = await readProcessIdentityByPid(pid);
+        const identity = await (await import('@/daemon/processIdentity')).readProcessIdentityByPid(pid);
         return Number.isSafeInteger(identity?.processStartTimeMs) ? identity?.processStartTimeMs ?? null : null;
       },
     }, action);

@@ -1,6 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { DevcontainerChildProjectionV1Schema } from '../machines/managed/devcontainerV1.js';
 import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
@@ -16,10 +15,7 @@ import type { HandoffWorkspaceActionV1 } from '../sessions/control/handoff/works
 import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from './workspaceRefV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from './workspaceSyncTopology.js';
 
-/** The incumbent relationship identity, shared by its issuer and both endpoints. */
-export function deriveWorkspaceSyncRelationshipId(operationId: string): string {
-  return `relationship_${computeSha256HexDigest(operationId)}`;
-}
+export { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
 
 const id = () => z.string().check(z.minLength(1));
 /** Home-readable identifiers only; checkout paths and Action content remain sealed. */

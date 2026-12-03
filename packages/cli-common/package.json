@@ -589,6 +589,12 @@
       "import": "./dist/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.js",
       "default": "./dist/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.js"
     },
+    "./firstPartyRuntime/resolveInstalledComponentPaths": {
+      "happier-source": "./src/firstPartyRuntime/resolveInstalledComponentPaths.ts",
+      "types": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.d.ts",
+      "import": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.js",
+      "default": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.js"
+    },
     "./firstPartyRuntime/runtimePaths": {
       "happier-source": "./src/firstPartyRuntime/runtimePaths.ts",
       "types": "./dist/firstPartyRuntime/runtimePaths.d.ts",

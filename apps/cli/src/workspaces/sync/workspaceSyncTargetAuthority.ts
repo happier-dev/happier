@@ -8,63 +8,39 @@ import { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } f
 export { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
-import { readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import type { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import type { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { createWorkspaceSyncEntryExport } from './workspaceSyncEntryTransfer';
+import type { discoverNativeConfinedWorkspaceSyncRecovery } from './workspaceSyncNativeConfinedFileSystem';
+import type { recoverWorkspaceSyncEntryReplacementAtRoot } from './workspaceSyncConflicts';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
-import { resolveWorkspaceWriteActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
-import { projectWorkspaceSyncWriterTargetContext, resolveWorkspaceSyncSeedTransfer } from './workspaceSyncSeedTransfer';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
-import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { openManagedMachineRead, readManagedMachineFull, readManagedMachineReads } from '@/machines/managed/readManagedMachine';
-import { unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedDevcontainerChildProjectionCurrentV1, deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 import { isDeepStrictEqual } from 'node:util';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { randomUUID } from 'node:crypto';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { HandoffTargetReplacementApprovalV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
-import { WorkspaceSyncCommittedCopyTargetV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema,
-  doesWorkspaceSyncCopyRetirementRequestMatchV1,
-  WorkspaceSyncCommittedCopyPreviewV1Schema, WorkspaceSyncCommittedCopyPreviewResultV1Schema,
-  type WorkspaceSyncCommittedCopyPreviewV1, type WorkspaceSyncCommittedCopyPreviewResultV1,
-  type WorkspaceSyncCommittedCopyTargetV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
+import type { WorkspaceSyncCommittedCopyPreviewV1, WorkspaceSyncCommittedCopyPreviewResultV1, WorkspaceSyncCommittedCopyTargetV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import type { ProjectWorkerCopyRetireInputV1 } from '@happier-dev/protocol';
 import type { ProjectWorkerDependencyV1, ProjectWorkerDependencyQueryV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import type { ReadWorkspaceSyncFileResultV1, WorkspaceSyncEntryExpectationV1, WorkspaceSyncTargetEntryObserveV1, WorkspaceSyncConflictResolveActionInputV1, HandoffTargetReplacementPreflightResultV1, HandoffTargetReplacementPreflightV1, WorkspaceContentPolicyV1, WorkspaceRefV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncRelationshipV1, WorkspaceSyncTargetBootstrapPrepareResultV1, WorkspaceSyncTargetBootstrapPrepareV1, WorkspaceSyncTargetBootstrapReleaseResultV1, WorkspaceSyncTargetBootstrapReleaseV1, WorkspaceSyncTargetConflictStageV1, WorkspaceSyncConflictCaptureReleaseV1, WorkspaceSyncTargetConflictApplyV1, WorkspaceSyncTargetConflictApplyResultV1, WorkspaceSyncTargetConflictRecoverV1, WorkspaceSyncTargetConflictRecoverResultV1, WorkspaceSyncTargetFileReadV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema,
-  isSignedWorkspaceSyncHandoffReleaseV1,
-  type WorkspaceSyncTargetRoutingV1, type WorkspaceSyncSourceWriterTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import type { WorkspaceSyncTargetRoutingV1, WorkspaceSyncSourceWriterTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { prepareProjectCheckoutRemoval, requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
-import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { lstat, readdir, realpath, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, normalize, resolve } from 'node:path';
 
-import {
-  getActiveProjectAccountRowsSnapshot,
-  type ActiveProjectAccountRowsSnapshot,
-} from '@/workspaces/projectAccountRows';
+import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/activeProjectAccountRowsSnapshot';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
-import { applyCapturedWorkspaceSyncEntryAtRoot, captureWorkspaceSyncEntryAtRoot, recoverWorkspaceSyncEntryReplacementAtRoot } from './workspaceSyncConflicts';
-import { discoverNativeConfinedWorkspaceSyncRecovery } from './workspaceSyncNativeConfinedFileSystem';
-import { createWorkspaceSyncEntryExport, stageWorkspaceSyncEntryExport } from './workspaceSyncEntryTransfer';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
-import { observeWorkspaceSyncEntryAtRoot, readWorkspaceSyncFileAtRoot } from './workspaceSyncFileRead';
 import type { WorkspaceSyncOwnedLocalAgent, WorkspaceSyncTargetEntryObserve, WorkspaceSyncLocalAgentStreamOpen } from './workspaceSyncController';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity';
 import { computeWorkspaceSyncAbsentRootFingerprint } from './workspaceSyncRootIdentity';
@@ -79,7 +55,6 @@ import {
   type WorkspaceSyncTargetBootstrapInput,
 } from './workspaceSyncTargetBootstrap';
 import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
-import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import type { WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -404,6 +379,23 @@ export async function readWorkspaceSyncChildMachineFacts(input: Readonly<{
   controllerOwnedChild?: Readonly<{ controllerMachineId: string; admission: SocketRpcMachineAdmissionContextV1;
     verifyCurrent(): Promise<boolean> }>;
 }>): Promise<readonly WorkspaceSyncChildMachineFacts[]> {
+  const [
+    { runWithServerHttpBaseUrl },
+    { ActionIdSchema },
+    { getActionSpec },
+    { readWorkspaceSyncSourceAdmissionV1 },
+    { openManagedMachineRead, readManagedMachineFull, readManagedMachineReads },
+    { unwrapManagedMachineReadV1 },
+    { readAccountIdFromToken },
+  ] = await Promise.all([
+    import('@/api/client/serverHttpBaseUrl'),
+    import('@happier-dev/protocol/actions/actionIds'),
+    import('@happier-dev/protocol/actions/actionSpecs'),
+    import('@happier-dev/protocol/actions/externalActionApi'),
+    import('@/machines/managed/readManagedMachine'),
+    import('@happier-dev/protocol/machines/managed/actionsV1'),
+    import('@/cloud/decodeJwtPayload'),
+  ]);
   return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
     const { ApiClient } = await import('@/api/api');
     if (!input.authorization && !input.credentials) throw endpointMachineUnavailable('Requester content custody is unavailable');
@@ -1007,6 +999,7 @@ export function createWorkspaceSyncTargetAuthority(
   };
   const bootstrap = dependencies.bootstrap ?? null;
   const callMachineRpc: WorkspaceSyncTargetAuthorityDependencies['callMachineRpc'] = async request => {
+    const { readMachineActionRpcResult } = await import('@happier-dev/protocol/actions/executor/actionFailureEnvelope');
     return readMachineActionRpcResult(await dependencies.callMachineRpc(request));
   };
 
@@ -1120,7 +1113,7 @@ export function createWorkspaceSyncTargetAuthority(
     phase: 'preflight' | 'prepare' | 'release',
   ): Promise<Omit<WorkspaceSyncTargetRoutingV1, 'phase'> | undefined> => {
     if (!context?.workspaceSyncTargetRouting) return undefined;
-    const { phase: admittedPhase, ...routing } = WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting);
+    const { phase: admittedPhase, ...routing } = (await import('@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1')).WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting);
     // RPC admission owns the request binding, including derived relationship ids and, for a
     // Project Open, the prepare definition matching the signed Open's workspace action.
     if (admittedPhase !== phase || routing.accountServerId !== localServerId
@@ -1144,6 +1137,7 @@ export function createWorkspaceSyncTargetAuthority(
     const raw = context && 'workspaceSyncSourceWriterTargetRouting' in context
       ? context.workspaceSyncSourceWriterTargetRouting : undefined;
     if (!raw) return undefined;
+    const { WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncHandoffReleaseV1 } = await import('@happier-dev/protocol/socketRpc');
     const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(raw);
     const { phase: admittedPhase, ...target } = routing.target;
     if (admittedPhase !== phase || target.accountServerId !== localServerId) {
@@ -1177,11 +1171,11 @@ export function createWorkspaceSyncTargetAuthority(
     }
     return { ...routing, target };
   };
-  const assertPrepareWrites = (
+  const assertPrepareWrites = async (
     request: WorkspaceSyncTargetBootstrapPrepareV1,
     targetContext: WorkspaceSyncTargetRoutingV1['targetContext'],
     relationship: WorkspaceSyncRelationshipV1 | null = null,
-  ): void => {
+  ): Promise<void> => {
     const contentPolicy = relationship?.contentPolicy
       ?? (request.owner.kind === 'copy_once' ? request.owner.operation.contentPolicy : null);
     if (!contentPolicy) throw authorityError('relationship_not_ready', 'The workspace relationship is unavailable');
@@ -1190,6 +1184,10 @@ export function createWorkspaceSyncTargetAuthority(
       : relationship
         ? { kind: 'relationship', relationshipId: relationship.relationshipId, flushBeforeCommit: false }
         : { kind: 'copy_once', contentPolicy };
+    const [{ getActionSpec }, { resolveWorkspaceWriteActionAdmissionV1 }] = await Promise.all([
+      import('@happier-dev/protocol/actions/actionSpecs'),
+      import('@happier-dev/protocol/actions/decisionAuthority'),
+    ]);
     const admission = resolveWorkspaceWriteActionAdmissionV1({ spec: getActionSpec('session.handoff'),
       actionInput: { workspaceAction }, workspaceWrites: targetContext.workspaceWrites,
       currentWorkspaceWrites: targetContext.sessionActionOrigin?.workspaceWrites,
@@ -1235,11 +1233,11 @@ export function createWorkspaceSyncTargetAuthority(
     await entry.materializationCustody?.commit();
   };
 
-  const parseCommittedCopy = (request: WorkspaceSyncCommittedCopyRequest) => {
+  const parseCommittedCopy = async (request: WorkspaceSyncCommittedCopyRequest) => {
     request.signal?.throwIfAborted();
     // Signal is owner-local cancellation, not part of the closed wire authority envelope.
     const { signal: _signal, ...wire } = request;
-    const parsed = WorkspaceSyncCommittedCopyTargetV1Schema.parse(wire);
+    const parsed = (await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).WorkspaceSyncCommittedCopyTargetV1Schema.parse(wire);
     const relationship = parsed.actionInput.expectedRelationship;
     const removal = parsed.actionInput.removeTargetCopy!;
     const workerCopy = getWorkspaceSyncWorkerCopyV1(relationship);
@@ -1256,9 +1254,9 @@ export function createWorkspaceSyncTargetAuthority(
     return { parsed, relationship, removal, workerCopy };
   };
 
-  const resolveCommittedCopy = (request: WorkspaceSyncCommittedCopyRequest,
+  const resolveCommittedCopy = async (request: WorkspaceSyncCommittedCopyRequest,
     snapshot: Pick<ActiveProjectAccountRowsSnapshot, 'workspaceRefs' | 'relationships'> | null = getSnapshot()) => {
-    const { parsed, relationship, removal, workerCopy } = parseCommittedCopy(request);
+    const { parsed, relationship, removal, workerCopy } = await parseCommittedCopy(request);
     if (!bootstrap) throw authorityError('target_bootstrap_required', 'Workspace copy custody is unavailable');
     if (!snapshot) throw authorityError('peer_unavailable', 'Workspace sync endpoint is unavailable', 'endpoint_unavailable');
     const endpointRole = relationship.alphaWorkspaceRefId === removal.workspaceRefId ? 'alpha'
@@ -1290,7 +1288,7 @@ export function createWorkspaceSyncTargetAuthority(
   };
 
   const assertCommittedCopyApproved = async (request: WorkspaceSyncCommittedCopyRequest) => {
-    const { parsed } = parseCommittedCopy(request);
+    const { parsed } = await parseCommittedCopy(request);
     if (!dependencies.assertCommittedCopyRemovalAuthorized) {
       throw authorityError('approval_required', 'Workspace copy removal Action receipt authority is unavailable');
     }
@@ -1315,10 +1313,10 @@ export function createWorkspaceSyncTargetAuthority(
     }
   };
 
-  const resolveCommittedCopyPreview = (request: WorkspaceSyncCommittedCopyPreviewRequest, snapshot: ActiveProjectAccountRowsSnapshot) => {
+  const resolveCommittedCopyPreview = async (request: WorkspaceSyncCommittedCopyPreviewRequest, snapshot: ActiveProjectAccountRowsSnapshot) => {
     request.signal?.throwIfAborted();
     const { signal: _signal, ...wire } = request;
-    const parsed = WorkspaceSyncCommittedCopyPreviewV1Schema.parse(wire);
+    const parsed = (await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).WorkspaceSyncCommittedCopyPreviewV1Schema.parse(wire);
     const relationship = parsed.expectedRelationship;
     const endpoints = [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId];
     if (parsed.workspace.serverId !== localServerId || parsed.machineId !== relationship.controllerMachineId
@@ -1341,12 +1339,12 @@ export function createWorkspaceSyncTargetAuthority(
     if (!dependencies.refreshProjectSnapshot) {
       throw authorityError('workspace_copy_preview_unavailable', 'Current Home rows for workspace copy preview are unavailable');
     }
-    return resolveCommittedCopyPreview(request, await dependencies.refreshProjectSnapshot(request.signal, context));
+    return await resolveCommittedCopyPreview(request, await dependencies.refreshProjectSnapshot(request.signal, context));
   };
 
   const inspectCommittedCopyPreviewHere = async (
     request: WorkspaceSyncCommittedCopyPreviewRequest,
-    resolved: ReturnType<typeof resolveCommittedCopyPreview>,
+    resolved: Awaited<ReturnType<typeof resolveCommittedCopyPreview>>,
   ): Promise<WorkspaceSyncCommittedCopyPreviewResultV1> => {
     if (!isLocalWorkspace(resolved.workspace)) {
       throw authorityError('root_mismatch', 'Workspace copy preview must run at its physical target');
@@ -1372,7 +1370,7 @@ export function createWorkspaceSyncTargetAuthority(
   };
 
   const committedCopyAtTarget = async (request: WorkspaceSyncCommittedCopyRequest, phase: 'inspect' | 'remove', context?: RpcHandlerContext) => {
-    const { parsed, removal } = parseCommittedCopy(request);
+    const { parsed, removal } = await parseCommittedCopy(request);
     const workspace = resolveWorkspaceRef(getSnapshot(), removal.workspaceRefId, localServerId);
     if (isLocalWorkspace(workspace)) {
       await (phase === 'inspect' ? authority.inspectCommittedCopyHere : authority.removeCommittedCopyHere)(request, context);
@@ -1383,7 +1381,7 @@ export function createWorkspaceSyncTargetAuthority(
       request: parsed, ...(request.signal ? { signal: request.signal } : {}),
       ...(phase === 'remove' && context?.localActionContext ? { operationContext: context.localActionContext } : {}),
     });
-    const parsedResult = WorkspaceSyncCommittedCopyTargetResultV1Schema.safeParse(result);
+    const parsedResult = (await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).WorkspaceSyncCommittedCopyTargetResultV1Schema.safeParse(result);
     if (!parsedResult.success) {
       assertOkResult(result);
       throw parsedResult.error;
@@ -1550,12 +1548,13 @@ export function createWorkspaceSyncTargetAuthority(
     && binding.sourceWorkspace.machineId === resolveWorkspaceSyncExecutionMachineIdV1(source)
     && binding.target.machineId === localMachineId && binding.target.installationId === installationId;
 
-  const resolveInstalledWorkerCopyCustody = (
+  const resolveInstalledWorkerCopyCustody = async (
     binding: WorkspaceSyncRequesterCopyCustody,
     relationship: WorkspaceSyncRelationshipV1,
     source: WorkspaceRefV1,
     target: WorkspaceRefV1,
-  ): WorkspaceSyncRequesterCopyCustody | undefined => {
+  ): Promise<WorkspaceSyncRequesterCopyCustody | undefined> => {
+    const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
     if (!matchesInstalledWorkerCopyBinding(binding, relationship, source,
       readInstallationIdentityIfExistsSync()?.installationId)) return undefined;
     const installed = readSnapshot();
@@ -1642,7 +1641,7 @@ export function createWorkspaceSyncTargetAuthority(
       input.relationship, input.sourceWorkspace.id, input.targetWorkspace.id, localServerId,
     );
     // An installed Account can resume its committed copy from the binding written during signed creation.
-    const recoverInstalledCustody = (stored: WorkspaceSyncRequesterCopyCustody) =>
+    const recoverInstalledCustody = async (stored: WorkspaceSyncRequesterCopyCustody) =>
       resolveInstalledWorkerCopyCustody(stored, input.relationship, input.sourceWorkspace, input.targetWorkspace);
     return await rehydrateLocalEndpoint({
       relationshipId: input.relationship.relationshipId, operationId: input.relationship.relationshipId,
@@ -2063,7 +2062,9 @@ export function createWorkspaceSyncTargetAuthority(
     const { relationship, workspace, transientAccess } = await resolveRecoveryWorkspace(request, context);
     assertLocalWorkspacePlacement(workspace, localServerId, localMachineId, dependencies.localManagedTarget);
     const recoveryDirectory = await requireResolutionDirectory();
-    const records = await (dependencies.discoverConflictRecovery ?? discoverNativeConfinedWorkspaceSyncRecovery)({ recoveryDirectory });
+    const discoverConflictRecovery = dependencies.discoverConflictRecovery
+      ?? (await import('./workspaceSyncNativeConfinedFileSystem')).discoverNativeConfinedWorkspaceSyncRecovery;
+    const records = await discoverConflictRecovery({ recoveryDirectory });
     if (records.length === 0) {
       // resolveRecoveryWorkspace already verified full requester custody,
       // canonicalRoot, and current authority before touching disk; skip the
@@ -2117,7 +2118,9 @@ export function createWorkspaceSyncTargetAuthority(
       await access.assertCurrentAuthority();
       for (const record of matching) {
         signal?.throwIfAborted();
-        const outcome = await (dependencies.recoverConflictEntry ?? recoverWorkspaceSyncEntryReplacementAtRoot)({
+        const recoverConflictEntry = dependencies.recoverConflictEntry
+          ?? (await import('./workspaceSyncConflicts')).recoverWorkspaceSyncEntryReplacementAtRoot;
+        const outcome = await recoverConflictEntry({
           rootPath: access.canonicalRoot,
           recoveryDirectory,
           operationId: record.operationId,
@@ -2146,7 +2149,7 @@ export function createWorkspaceSyncTargetAuthority(
         || JSON.stringify(retained.expectation) !== JSON.stringify(request.sourceExpected)) {
         throw authorityError('approval_stale', 'Reviewed workspace conflict capture owner changed');
       }
-      const exported = await createWorkspaceSyncEntryExport({
+      const exported = await (await import('./workspaceSyncEntryTransfer')).createWorkspaceSyncEntryExport({
         operationId: request.operationId,
         expectation: retained.expectation,
         materialPath: retained.materialPath,
@@ -2156,7 +2159,7 @@ export function createWorkspaceSyncTargetAuthority(
     const directory = await requireResolutionDirectory();
     const captureDirectory = await mkdtemp(join(directory, 'capture-'));
     try {
-      const captured = await captureWorkspaceSyncEntryAtRoot({
+      const captured = await (await import('./workspaceSyncConflicts')).captureWorkspaceSyncEntryAtRoot({
         rootPath: source.canonicalRoot,
         relativePath: effect.sourcePath,
         expected: request.sourceExpected,
@@ -2169,7 +2172,7 @@ export function createWorkspaceSyncTargetAuthority(
         }),
         assertCurrentAuthority: source.assertCurrentAuthority,
       });
-      const exported = await createWorkspaceSyncEntryExport({
+      const exported = await (await import('./workspaceSyncEntryTransfer')).createWorkspaceSyncEntryExport({
         operationId: request.operationId,
         expectation: captured.expectation,
         materialPath: captured.materialPath,
@@ -2232,7 +2235,7 @@ export function createWorkspaceSyncTargetAuthority(
     let remote: Awaited<ReturnType<NonNullable<typeof dependencies.requestResolutionExport>>> | null = null;
     try {
       remote = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}) });
-      const materialPath = await stageWorkspaceSyncEntryExport({
+      const materialPath = await (await import('./workspaceSyncEntryTransfer')).stageWorkspaceSyncEntryExport({
         operationId: request.operationId,
         stagingDirectory,
         expectation: request.sourceExpected,
@@ -2275,7 +2278,7 @@ export function createWorkspaceSyncTargetAuthority(
       throw authorityError('conflict_changed', 'Reviewed workspace conflict staging is no longer available');
     }
     const recoveryDirectory = await requireResolutionDirectory();
-    const outcome = await applyCapturedWorkspaceSyncEntryAtRoot({
+    const outcome = await (await import('./workspaceSyncConflicts')).applyCapturedWorkspaceSyncEntryAtRoot({
         rootPath: target.canonicalRoot,
         relativePath: request.path,
         expectedDestination: staged.targetExpected,
@@ -2324,6 +2327,8 @@ export function createWorkspaceSyncTargetAuthority(
   // A writer-routed read serves only what the relationship's content policy syncs,
   // decided by the same selection owner as the seed export.
   const assertWriterReadSelection = async (root: string, path: string, policy: WorkspaceContentPolicyV1) => {
+    const { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } = await import('@/scm/workspace/workspaceTransferResolution');
+    const { resolveWorkspaceSyncSeedTransfer } = await import('./workspaceSyncSeedTransfer');
     const selected = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({ sourcePath: root,
       workspaceTransfer: resolveWorkspaceSyncSeedTransfer(policy), registry: await dependencies.readScmRegistry?.() });
     if (!selected.entries.some(entry => entry.relativePath === path)) {
@@ -2367,7 +2372,7 @@ export function createWorkspaceSyncTargetAuthority(
     const access = await resolveTargetRead(request, context, admittedWriterRead);
     if ('native' in access) return await access.native.readFileHere(request, signal, undefined, access.admittedWriterRead);
     signal?.throwIfAborted();
-    return ReadWorkspaceSyncFileResultV1Schema.parse(await readWorkspaceSyncFileAtRoot({
+    return ReadWorkspaceSyncFileResultV1Schema.parse(await (await import('./workspaceSyncFileRead')).readWorkspaceSyncFileAtRoot({
       rootPath: access.canonicalRoot,
       relativePath: request.path,
       maxBytes: request.maxBytes,
@@ -2387,7 +2392,7 @@ export function createWorkspaceSyncTargetAuthority(
     const access = await resolveTargetRead(request, context, admittedWriterRead);
     if ('native' in access) return await access.native.observeEntryHere(request, signal, undefined, access.admittedWriterRead);
     signal?.throwIfAborted();
-    return WorkspaceSyncEntryExpectationV1Schema.parse(await observeWorkspaceSyncEntryAtRoot({
+    return WorkspaceSyncEntryExpectationV1Schema.parse(await (await import('./workspaceSyncFileRead')).observeWorkspaceSyncEntryAtRoot({
       rootPath: access.canonicalRoot,
       relativePath: request.path,
       assertCurrentAuthority: access.assertCurrentAuthority,
@@ -2548,8 +2553,8 @@ export function createWorkspaceSyncTargetAuthority(
 
   // Another person's Machine holds no requester Account custody. A signed writer's
   // Replace then finds the person's own link through the loan its signed admission made.
-  const resolveAdmittedReplacementLoan = (rawRouting: unknown, request: HandoffTargetReplacementPreflightV1) => {
-    const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(rawRouting);
+  const resolveAdmittedReplacementLoan = async (rawRouting: unknown, request: HandoffTargetReplacementPreflightV1) => {
+    const routing = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(rawRouting);
     for (const relationshipId of [deriveWorkspaceSyncRelationshipId(request.operationId), request.replaceRelationshipId]) {
       const matches = [...physicalRetained.values()].filter(entry => entry.relationshipId === relationshipId
         && entry.endpointRole === 'beta' && entry.relationshipDefinition && isAdmittedBySourceWriter(entry, routing));
@@ -2572,6 +2577,7 @@ export function createWorkspaceSyncTargetAuthority(
   }>, context: RpcHandlerContext, phase: 'inspect' | 'dependencies' | 'remove') => {
     const routing = await readSourceWriterTargetRouting(context, phase);
     if (!routing) throw authorityError('forbidden', 'Workspace copy requires its original source writer');
+    const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
     const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
     const matchesBinding = (binding: WorkspaceSyncRequesterCopyCustody, targetWorkspaceRefId: string,
       targetRootPath: string, endpointRole: 'alpha' | 'beta') => {
@@ -2648,10 +2654,10 @@ export function createWorkspaceSyncTargetAuthority(
     return { authorityKey, entry, relationship, workspace, sourceWorkspace, assertCurrent };
   };
 
-  const assertRetainedCopyRetirement = (request: WorkspaceSyncCommittedCopyRequest, context?: RpcHandlerContext) => {
+  const assertRetainedCopyRetirement = async (request: WorkspaceSyncCommittedCopyRequest, context?: RpcHandlerContext) => {
     const routing = context?.workspaceSyncSourceWriterTargetRouting;
-    if (routing && (!context?.callerInputAuthorization || !doesWorkspaceSyncCopyRetirementRequestMatchV1(
-      context.callerInputAuthorization, routing, parseCommittedCopy(request).parsed))) {
+    if (routing && (!context?.callerInputAuthorization || !(await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).doesWorkspaceSyncCopyRetirementRequestMatchV1(
+      context.callerInputAuthorization, routing, (await parseCommittedCopy(request)).parsed))) {
       throw authorityError('forbidden', 'Workspace copy removal requires the current reviewed retirement');
     }
   };
@@ -2661,7 +2667,7 @@ export function createWorkspaceSyncTargetAuthority(
     context: RpcHandlerContext | undefined,
     phase: 'inspect' | 'remove',
   ) => {
-    assertRetainedCopyRetirement(request, context);
+    await assertRetainedCopyRetirement(request, context);
     await assertCommittedCopyApproved(request);
     return context?.workspaceSyncSourceWriterTargetRouting
       ? await resolveRetainedCopyCustody({
@@ -2674,12 +2680,13 @@ export function createWorkspaceSyncTargetAuthority(
       : null;
   };
   const assertInstalledCopyCleanupCustody = async (
-    resolved: ReturnType<typeof resolveCommittedCopy>,
+    resolved: Awaited<ReturnType<typeof resolveCommittedCopy>>,
     context: RpcHandlerContext,
     actionContext: ReturnType<typeof buildActionExecutorContextForRpc>,
     inspected: Awaited<ReturnType<typeof inspectWorkspaceSyncCommittedCopy>>,
   ) => {
     const { copy, relationship, workspace, snapshot } = resolved;
+    const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
     const installationId = readInstallationIdentityIfExistsSync()?.installationId;
     const accountId = dependencies.localAccountId;
     const refused = () => authorityError('forbidden', 'Workspace cleanup requires the retained copy custodian');
@@ -2687,6 +2694,7 @@ export function createWorkspaceSyncTargetAuthority(
     const admission = context.machineAdmission;
     if (admission && (admission.machineId !== localMachineId || admission.installationId !== installationId
       || admission.custodianAccountId !== accountId)) throw refused();
+    const { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
     const identity = selectHostRequesterExecutionIdentity({ actionContext, hostHomeServerIdentityId: localServerId,
       hostCustodianAccountId: accountId, hostExecutionTarget: { machineId: localMachineId, installationId } });
     if (identity.kind === 'unknown' || identity.requester.accountId !== accountId
@@ -2764,18 +2772,21 @@ export function createWorkspaceSyncTargetAuthority(
     if (!context || !admission || !installedAccountId || !send || admission.actorAccountId !== installedAccountId
       || admission.machineId !== localMachineId || resolveWorkspaceSyncExecutionMachineIdV1(sourceWorkspace) !== localMachineId) return undefined;
     const targetMachineId = resolveWorkspaceSyncExecutionMachineIdV1(targetWorkspace);
-    const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
-      sourceWriter: { machineId: localMachineId, installationId: admission.installationId },
-      source: { v: 1, phase: 'prepare', operationId: relationshipId, accountServerId: localServerId,
-        sourceMachineId: localMachineId, sourceRootPath: sourceWorkspace.rootPath,
-        sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(context)) },
-      target: { v: 1, phase, operationId: relationshipId, accountServerId: localServerId,
-        targetMachineId, targetRootPath: targetWorkspace.rootPath } });
-    return async (method: string, request: unknown, signal?: AbortSignal) => await send({ machineId: targetMachineId,
-      method, request, routing: routing.target, ...(signal ? { signal } : {}) }, {
-      signal: signal ?? context.signal, callerAuthority: 'present_user',
-      machineAdmission: admission,
-      workspaceSyncSourceWriterTargetRouting: routing });
+    return async (method: string, request: unknown, signal?: AbortSignal) => {
+      const { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } = await import('@/rpc/handlers/_actionDispatchAdapter');
+      const routing = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
+        sourceWriter: { machineId: localMachineId, installationId: admission.installationId },
+        source: { v: 1, phase: 'prepare', operationId: relationshipId, accountServerId: localServerId,
+          sourceMachineId: localMachineId, sourceRootPath: sourceWorkspace.rootPath,
+          sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(context)) },
+        target: { v: 1, phase, operationId: relationshipId, accountServerId: localServerId,
+          targetMachineId, targetRootPath: targetWorkspace.rootPath } });
+      return await send({ machineId: targetMachineId,
+        method, request, routing: routing.target, ...(signal ? { signal } : {}) }, {
+        signal: signal ?? context.signal, callerAuthority: 'present_user',
+        machineAdmission: admission,
+        workspaceSyncSourceWriterTargetRouting: routing });
+    };
   };
   /** The relationship's other endpoint, read from the same rows that named the TARGET. */
   const findRelationshipSourceWorkspace = (relationshipId: string, targetWorkspace: WorkspaceRefV1) => {
@@ -2817,11 +2828,11 @@ export function createWorkspaceSyncTargetAuthority(
       }, context, 'inspect');
       if (request.targetMachineId !== resolveWorkspaceSyncExecutionMachineIdV1(workspace)) throw authorityError('forbidden', 'Workspace copy target changed');
       const { signal: _signal, ...wire } = request;
-      return inspectCommittedCopyPreviewHere(request, { parsed: WorkspaceSyncCommittedCopyPreviewV1Schema.parse(wire),
+      return inspectCommittedCopyPreviewHere(request, { parsed: (await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).WorkspaceSyncCommittedCopyPreviewV1Schema.parse(wire),
         relationship, workspace, sourceWorkspace, endpointRole: entry.endpointRole });
     },
     previewCommittedCopyAtTarget: async (request, context, snapshot) => {
-      const resolved = snapshot ? resolveCommittedCopyPreview(request, snapshot) : await refreshCommittedCopyPreview(request, context);
+      const resolved = snapshot ? await resolveCommittedCopyPreview(request, snapshot) : await refreshCommittedCopyPreview(request, context);
       const { parsed, workspace } = resolved;
       if (isLocalWorkspace(workspace)) return await inspectCommittedCopyPreviewHere(request, resolved);
       const send = resolveInstalledWriterTargetSender(context, 'inspect', parsed.expectedRelationship.relationshipId,
@@ -2831,7 +2842,7 @@ export function createWorkspaceSyncTargetAuthority(
         : await callMachineRpc({ machineId: resolveWorkspaceSyncExecutionMachineIdV1(workspace),
           method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, request: parsed,
           ...(request.signal ? { signal: request.signal } : {}) });
-      const result = WorkspaceSyncCommittedCopyPreviewResultV1Schema.safeParse(raw);
+      const result = (await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1')).WorkspaceSyncCommittedCopyPreviewResultV1Schema.safeParse(raw);
       if (!result.success) {
         assertOkResult(raw);
         throw result.error;
@@ -2861,7 +2872,7 @@ export function createWorkspaceSyncTargetAuthority(
     },
     inspectCommittedCopyHere: async (request, context) => {
       const native = await prepareCommittedCopyHere(request, context, 'inspect');
-      const resolved = resolveCommittedCopy(request, native ? { workspaceRefs: [native.sourceWorkspace, native.workspace],
+      const resolved = await resolveCommittedCopy(request, native ? { workspaceRefs: [native.sourceWorkspace, native.workspace],
         relationships: [request.actionInput.expectedRelationship] } : getSnapshot());
       assertCommittedCopyRelationshipCurrent(resolved.snapshot, resolved.relationship);
       await inspectWorkspaceSyncCommittedCopy(resolved.copy);
@@ -2871,7 +2882,7 @@ export function createWorkspaceSyncTargetAuthority(
       const retirePreparedCopy = context?.localActionContext?.retirePreparedWorkspaceCopy;
       // The retained loan supplies the exact physical ref without opening the
       // custodian's unrelated Account graph.
-      const resolved = resolveCommittedCopy(request, native ? { workspaceRefs: [native.sourceWorkspace, native.workspace],
+      const resolved = await resolveCommittedCopy(request, native ? { workspaceRefs: [native.sourceWorkspace, native.workspace],
         relationships: retirePreparedCopy ? [request.actionInput.expectedRelationship] : [] } : getSnapshot());
       if (resolved.snapshot.relationships.some(relationship =>
         relationship.relationshipId !== (retirePreparedCopy ? resolved.relationship.relationshipId : undefined)
@@ -2884,7 +2895,9 @@ export function createWorkspaceSyncTargetAuthority(
       const resolveProjectRuntime = dependencies.resolveProjectRuntime;
       const preparation = resolveProjectRuntime ? await (async () => {
         if (!context) throw authorityError('project_setup_operation_unavailable', 'The original retirement operation is unavailable');
+        const { buildActionExecutorContextForRpc } = await import('@/rpc/handlers/_actionDispatchAdapter');
         const actionContext = buildActionExecutorContextForRpc(context);
+        const { prepareProjectCheckoutRemoval, requireProjectCheckoutRemovalOperation } = await import('@/workspaces/projectSetup/projectCheckoutRemoval');
         const operation = requireProjectCheckoutRemovalOperation({
           ...actionContext, actionRequestId: actionContext.actionRequestId ?? undefined,
           resumeActionRequest: actionContext.resumeActionRequest === true ? true : undefined,
@@ -2970,7 +2983,9 @@ export function createWorkspaceSyncTargetAuthority(
       if (request.serverId !== localServerId) {
         throw authorityError('target_unavailable', 'Handoff target placement does not match this daemon');
       }
-      const admittedContext = projectWorkspaceSyncWriterTargetContext(context, localMachineId);
+      const admittedContext = context?.workspaceSyncSourceWriterTargetRouting && !context.workspaceSyncTargetRouting
+        ? (await import('./workspaceSyncSeedTransfer')).projectWorkspaceSyncWriterTargetContext(context, localMachineId)
+        : context;
       const nativeRouting = admittedContext?.workspaceSyncTargetRouting?.targetManaged
         ? await readTargetRouting(admittedContext, 'preflight') : undefined;
       if (nativeRouting?.targetManaged) {
@@ -2990,7 +3005,7 @@ export function createWorkspaceSyncTargetAuthority(
       }
       const writer = context?.workspaceSyncSourceWriterTargetRouting;
       const normalWriter = writer && context?.callerInputAuthorization
-        && isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
+        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
         && !context.workspaceSyncTargetRouting;
       // Home and the signed source packet already bind the requester to this
       // physical destination. Its custodian's Account catalog is irrelevant.
@@ -2998,7 +3013,7 @@ export function createWorkspaceSyncTargetAuthority(
         ? localAdmittedTarget(null, request.targetPath, signal)
         : await bindReplacementTarget(request.machineId, request.targetPath, signal, context);
       if (context?.workspaceSyncTargetRouting) {
-        const routing = WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting);
+        const routing = (await import('@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1')).WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting);
         if (routing.phase !== 'preflight' || routing.operationId !== request.operationId
           || routing.accountServerId !== localServerId || routing.targetMachineId !== request.machineId
           || routing.targetRootPath !== request.targetPath
@@ -3046,9 +3061,9 @@ export function createWorkspaceSyncTargetAuthority(
       let targetWorkspace: WorkspaceRefV1 | undefined;
       if (context?.callerInputAuthorization?.binding.actionId === 'projects.open'
         && context.workspaceSyncSourceExecution && context.workspaceSyncSourceWriterTargetRouting) {
-        const writerTarget = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting);
+        const writerTarget = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting);
         const jointRouting = context.workspaceSyncTargetRouting
-          ? WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting) : undefined;
+          ? (await import('@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1')).WorkspaceSyncTargetRoutingV1Schema.parse(context.workspaceSyncTargetRouting) : undefined;
         if (jointRouting) {
           const { targetContext: _targetContext, ...targetRouting } = jointRouting;
           if (!isDeepStrictEqual(writerTarget.target, targetRouting)) {
@@ -3106,10 +3121,10 @@ export function createWorkspaceSyncTargetAuthority(
       // this custodian's catalog: through the requester's rows when their Account
       // custody is open here, else through the link's own signed admission.
       const admittedLoan = normalWriter && request.replaceRelationshipId
-        && !readRequesterAccountActionContext(context?.callerInputAuthorization);
+        && !(await import('@/daemon/sessionEncryption/requesterAccountActionContext')).readRequesterAccountActionContext(context?.callerInputAuthorization);
       const snapshot = !normalWriter ? getSnapshot(request.operationId)
         : request.replaceRelationshipId && !admittedLoan ? await readInvocationSnapshot(signal, context, request.operationId) : null;
-      const preflightTarget = admittedLoan ? resolveAdmittedReplacementLoan(writer, request) : await resolveEnabledRelationshipPreflightTarget({
+      const preflightTarget = admittedLoan ? await resolveAdmittedReplacementLoan(writer, request) : await resolveEnabledRelationshipPreflightTarget({
         snapshot,
         operationId: request.operationId,
         replaceRelationshipId: request.replaceRelationshipId,
@@ -3367,12 +3382,12 @@ export function createWorkspaceSyncTargetAuthority(
         throw authorityError('workspace_sync_unavailable', 'Workspace sync target bootstrap is unavailable');
       }
       const writerTarget = context?.workspaceSyncSourceWriterTargetRouting
-        ? WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting) : undefined;
+        ? (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting) : undefined;
       // The installed SOURCE has admitted the requester's Account and stages
       // this exact relationship before signing the physical TARGET call. These
       // are invocation projections of that SOURCE custody, never TARGET rows.
       const normalRelationship = writerTarget && context?.callerInputAuthorization
-        && isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
+        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
         && !context.workspaceSyncTargetRouting && request.owner.kind === 'relationship'
         ? request.transientRelationship : undefined;
       let sourceInvocation: ActiveProjectAccountRowsSnapshot | undefined;
@@ -3392,7 +3407,9 @@ export function createWorkspaceSyncTargetAuthority(
         ], relationships: [normalRelationship], organizations: [], rows: [], graphRevision: 'absent',
           loadedAtMs: 0, scopeKey: context!.callerInputAuthorization!.binding.accountId };
       }
-      const admittedContext = projectWorkspaceSyncWriterTargetContext(context, localMachineId);
+      const admittedContext = context?.workspaceSyncSourceWriterTargetRouting && !context.workspaceSyncTargetRouting
+        ? (await import('./workspaceSyncSeedTransfer')).projectWorkspaceSyncWriterTargetContext(context, localMachineId)
+        : context;
       const targetRouting = admitted?.targetRouting ?? await readTargetRouting(admittedContext, 'prepare');
       const sourceWriterTargetRouting = admitted?.sourceWriterTargetRouting ?? await readSourceWriterTargetRouting(context, 'prepare', targetRouting);
       let admittedTarget: Awaited<ReturnType<typeof bindReplacementTarget>> | undefined;
@@ -3506,6 +3523,7 @@ export function createWorkspaceSyncTargetAuthority(
       }
       let requesterCopyCustody: WorkspaceSyncRequesterCopyCustody | undefined;
       if (sourceWriterTargetRouting && owner.relationship && getWorkspaceSyncWorkerCopyV1(owner.relationship)) {
+        const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || !owner.sourceRootPath) {
           throw authorityError('forbidden', 'Workspace copy creation identity is unavailable');
@@ -3553,6 +3571,7 @@ export function createWorkspaceSyncTargetAuthority(
                 && pred.relationship.relationshipId === request.replaceRelationshipId
                 && predWorkerCopy?.sourceWorkspaceRefId === workerCopyCreation.sourceWorkspaceRefId
                 && predWorkerCopy?.targetWorkspaceRefId === workerCopyCreation.targetWorkspaceRefId;
+              const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
               const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
               const matchesCustodianLegacyPredecessor = predecessorReadyFact !== null
                 && predecessorReadyFact.v === 1
@@ -3577,6 +3596,7 @@ export function createWorkspaceSyncTargetAuthority(
               throw authorityError('forbidden', 'The link selected for replacement does not match caller custody');
             }
           } else if (predecessorReadyFact?.v === 2) {
+            const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
             const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
             const pred = predecessorReadyFact.requesterCopyCustody;
             const matchesInstalledOwner = dependencies.localAccountId !== undefined
@@ -3613,7 +3633,7 @@ export function createWorkspaceSyncTargetAuthority(
         throw authorityError('bootstrap_definition_conflict', 'The source writer copy operation changed');
       }
       if (targetRouting) {
-        if (!admitted) assertPrepareWrites(request, targetRouting.targetContext, owner.relationship);
+        if (!admitted) await assertPrepareWrites(request, targetRouting.targetContext, owner.relationship);
         admittedTarget ??= await bindReplacementTarget(targetRouting.targetMachineId, targetRouting.targetRootPath, signal, context);
         const child = admittedTarget.facts.find(fact => fact.machineId === targetRouting.targetMachineId);
         if ((!child && !independentTarget) || child && child.installationId !== targetRouting.targetContext.machineAdmission.installationId
@@ -3767,7 +3787,7 @@ export function createWorkspaceSyncTargetAuthority(
             && retainedEntry.requesterCopyCustody && owner.relationship && owner.sourceWorkspace
             && !targetRouting && !sourceWriterTargetRouting && !context?.callerInputAuthorization
             && (!context?.machineAdmission || context.machineAdmission.actorAccountId === dependencies.localAccountId)
-            && resolveInstalledWorkerCopyCustody(retainedEntry.requesterCopyCustody, owner.relationship, owner.sourceWorkspace, owner.targetWorkspace);
+            && await resolveInstalledWorkerCopyCustody(retainedEntry.requesterCopyCustody, owner.relationship, owner.sourceWorkspace, owner.targetWorkspace);
           if (retainedEntry.bootstrapOperationId === request.bootstrapOperationId
             && !installedWorkerCopyReentry
             && (!isDeepStrictEqual(retainedEntry.targetRouting, targetRouting)
@@ -4031,7 +4051,7 @@ export function createWorkspaceSyncTargetAuthority(
           || !dependencies.callWorkspaceTargetPhase) {
           throw authorityError('workspace_sync_update_required', 'The admitted original target transport is unavailable');
         }
-        assertPrepareWrites(wireRequest, source.sourceContext, relationship);
+        await assertPrepareWrites(wireRequest, source.sourceContext, relationship);
         return WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(await dependencies.callWorkspaceTargetPhase({
           machineId: request.admittedTarget.machineId,
           method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, request: wireRequest,
@@ -4081,7 +4101,7 @@ export function createWorkspaceSyncTargetAuthority(
         reason: request.reason,
       });
       if (request.physicalEndpoint && context?.workspaceSyncSourceWriterTargetRouting) {
-        const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting);
+        const routing = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting);
         if (routing.target.phase !== 'release' || routing.target.operationId !== wireRequest.bootstrapOperationId
           || routing.target.accountServerId !== localServerId || routing.sourceWriter.machineId !== localMachineId
           || request.physicalEndpoint.machineId !== request.targetMachineId || context.callerInputAuthorization

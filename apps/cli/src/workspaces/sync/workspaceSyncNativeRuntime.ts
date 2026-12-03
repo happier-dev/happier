@@ -1,10 +1,12 @@
 import { join } from 'node:path';
 
 import {
-  assertMutagenEngineArtifactPayload, ensureInstalledFirstPartyComponent, FIRST_PARTY_INSTALL_HOME_ENV_KEY, MUTAGEN_ENGINE_VERSION,
-  resolveInstalledFirstPartyComponentPaths, resolveMutagenEngineArtifactPaths, resolveMutagenEngineArtifactTarget,
-  type MutagenEngineArtifactTarget,
-} from '@happier-dev/cli-common/firstPartyRuntime';
+  assertMutagenEngineArtifactPayload, MUTAGEN_ENGINE_VERSION, resolveMutagenEngineArtifactPaths,
+  resolveMutagenEngineArtifactTarget, type MutagenEngineArtifactTarget,
+} from '@happier-dev/cli-common/firstPartyRuntime/mutagenEngineArtifact';
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
+import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime/resolveInstalledComponentPaths';
+import type { ensureInstalledFirstPartyComponent } from '@happier-dev/cli-common/firstPartyRuntime';
 import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
@@ -41,7 +43,8 @@ export async function resolveWorkspaceSyncNativeRuntime(input: Readonly<{
         [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: undefined,
         HAPPIER_HOME_DIR: join(input.managedGuestHome, '.happier'),
       };
-      installed = await (input.ensureInstalled ?? ensureInstalledFirstPartyComponent)({ componentId: 'mutagen-engine',
+      const ensureInstalled = input.ensureInstalled ?? (await import('@happier-dev/cli-common/firstPartyRuntime')).ensureInstalledFirstPartyComponent;
+      installed = await ensureInstalled({ componentId: 'mutagen-engine',
         channel: input.releaseChannel, versionId: MUTAGEN_ENGINE_VERSION, validatePayload, processEnv });
       fallbackInstalled = true;
       manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
