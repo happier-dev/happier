@@ -527,7 +527,7 @@ describe('deployment React demand', () => {
         } });
         const visibleCount = createRenderCommitCounter();
         const hiddenCount = createRenderCommitCounter();
-        const hiddenValues = new Map<number, typeof detail | null>();
+        const hiddenValues = new Map<number, ReturnType<typeof useDeploymentEnvironment>['snapshot']['value']>();
         const hiddenRefresh = new Map<number, () => Promise<void>>();
         let borrowerDemand = shown;
         function Borrower({ id }: Readonly<{ id: number }>) {
@@ -561,7 +561,7 @@ describe('deployment React demand', () => {
                 controller.invalidate({ environmentId: boundary.row.id });
                 await flushHookEffects();
             });
-            expect(hook.getCurrent().snapshot.value?.content.name).toBe('Changed');
+            expect(hook.getCurrent().snapshot.value?.content?.name).toBe('Changed');
             expect(reads).toBe(1);
             expect(visibleCount.read()).toEqual({ renders: 1, commits: 1 });
             expect(hiddenCount.read()).toEqual({ renders: 0, commits: 0 });

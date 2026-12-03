@@ -502,7 +502,7 @@ function tabFixtures(tabs: string, environmentId: string, runtimeTargetLinkId: s
  * `enrollment` (the save lands but new pull requests are not picked up yet). Saves update this fixture in place; the
  * branch list answers as the Neon plugin's `branches-list-read` does.
  */
-type SpecimenPreview = { kind: 'unset' | 'linked' | 'enrollment'; template: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['previewTemplate']>; revision: number };
+type SpecimenPreview = { kind: 'unset' | 'linked' | 'enrollment'; template: NonNullable<NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']>['previewTemplate']>; revision: number };
 const NEON_LINK = 'target-neon';
 const NEON_PARENT = { providerProjectId: 'polished-sun-41255823', branchId: 'br-main-a1b2c3d4' };
 function createSpecimenPreview(kind: string | undefined): SpecimenPreview | null {

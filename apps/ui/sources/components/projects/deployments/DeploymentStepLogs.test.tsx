@@ -720,6 +720,7 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     };
     const receipt = createDeploymentReceiptDetailV1();
     const reference = {
+      kind: 'build' as const,
       environmentId: receipt.deployment.environmentId,
       deploymentId: receipt.deployment.id,
       targetLinkId: receipt.deployment.targetLinkId,
