@@ -1,12 +1,11 @@
 import * as React from 'react';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { createActionApprovalContinuationObserver, type ActionApprovalRegistration } from './actionApprovalContinuation';
 import { useApprovalArtifact, type ApprovalArtifactRead } from './useApprovalArtifact';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { useInPlaceApprovalReview } from './ApprovalReviewInPlace';
 import { isApprovalRequestV2InFlightStatus, isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { buildApprovalHref } from './approvalNavigation';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -17,7 +16,6 @@ export function useActionApprovalContinuation(input: Readonly<{
     onExecuted: () => void;
 }>) {
     const presentation = useLayoutPresentationSignal();
-    const router = useRouter();
     const onExecutedRef = React.useRef(input.onExecuted);
     onExecutedRef.current = input.onExecuted;
     const observer = React.useMemo(() => createActionApprovalContinuationObserver({
@@ -73,10 +71,16 @@ export function useActionApprovalContinuation(input: Readonly<{
         return matched?.family === 'built_in' ? readApprovalPreviewSummary(matched.request.preview, matched.request) : null;
     }, [approvalId, artifactBinding.artifact, language]);
     const approvalServerId = artifactScope?.serverId ?? input.serverId;
-    /** Opens the waiting approval's Inbox review, keeping the page that asked underneath it. */
+    // Answered where it was asked (owner ruling 2026-10-30): Review opens the shared in-place review over
+    // the flow, which withdraws when the approval settles or the flow unmounts. It never leaves the page.
+    const [reviewRequestedId, setReviewRequestedId] = React.useState<string | null>(null);
+    const { reopen } = useInPlaceApprovalReview({ approvalId, serverId: approvalServerId,
+        approvalPending: approvalPending && reviewRequestedId === approvalId });
     const openApproval = React.useCallback(() => {
-        if (approvalId) router.pushRetainingCurrent(buildApprovalHref(approvalId, approvalServerId));
-    }, [approvalId, approvalServerId, router]);
+        if (!approvalId) return;
+        setReviewRequestedId(approvalId);
+        reopen();
+    }, [approvalId, reopen]);
     return { ...artifactBinding, approvalId, approvalStatus, approvalPending, approvalSummary,
         requestApproval, openApproval };
 }

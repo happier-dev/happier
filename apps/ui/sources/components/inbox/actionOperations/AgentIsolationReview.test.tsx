@@ -223,18 +223,28 @@ describe('Agent isolation review in the operation detail', () => {
     ).toBeNull();
   });
 
-  it('answers an approval the Account asked for with the canonical waiting notice and its way to the review', async () => {
+  it('reviews an approval in place over the isolation operation', async ({ onTestFinished }) => {
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('isolation-approval-review');
+    const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+    onTestFinished(() => {
+      show.mockRestore();
+      hide.mockRestore();
+    });
     frontDoor.execute.mockResolvedValue({
       ok: true,
       result: { kind: 'approval_request_created', artifactId: 'artifact-9', actionId: 'machines.agentIsolation.set' },
     });
     const screen = await renderHeldReview();
     await screen.pressByTestIdAsync('action-operation-isolation-approve');
-    expect(screen.findByTestId('action-operation-isolation-approval')).not.toBeNull();
+    expect(show).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('action-operation-isolation-approval.open');
-    expect(router.push).toHaveBeenCalledWith(
-      expect.stringContaining('/inbox/approvals/artifact-9'),
-    );
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+      props: expect.objectContaining({ artifactId: 'artifact-9', serverId: 'home-a' }),
+    }));
+    expect(router.push).not.toHaveBeenCalled();
+    expect(screen.findByTestId('action-operation-isolation-approval')).not.toBeNull();
   });
 
   it('reads a stale digest as a changed review: readable, no auto-retry, re-review shows the fresh effects', async () => {

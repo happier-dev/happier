@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { HealthNoticeInvestigationOutcome } from './healthNoticeInvestigation';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -144,12 +144,24 @@ describe('Inbox notice detail', () => {
     expect(button('inbox.notice.dismiss')?.props.display).toBe('secondary');
   });
 
-  it('answers an approval Investigate asked for with the canonical waiting notice and its way to the review', async () => {
+  it('reviews an approval from Investigate in place over the waiting notice', async () => {
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('investigate-approval-review');
+    const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+    onTestFinished(() => {
+      show.mockRestore();
+      hide.mockRestore();
+    });
     const screen = await render({ kind: 'approval', artifactId: 'artifact-7' });
     await act(async () => { await screen.findAllByType(AgentActionButton)[0]!.props.onLaunch('start'); });
-    expect(screen.findByTestId('inbox.notice.investigate.approval')).not.toBeNull();
+    expect(show).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('inbox.notice.investigate.approval.open');
-    expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/inbox/approvals/artifact-7'));
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+      props: expect.objectContaining({ artifactId: 'artifact-7', serverId: 'home-a' }),
+    }));
+    expect(router.push).not.toHaveBeenCalled();
+    expect(screen.findByTestId('inbox.notice.investigate.approval')).not.toBeNull();
   });
   it('opens the seeded composer when placement is unresolved without a caller opt-in', async () => {
     const folder = (machineId: string, rootPath: string) => ({ serverId: 'home-a', workspaceId: `ws-${machineId}`, machineId, rootPath });

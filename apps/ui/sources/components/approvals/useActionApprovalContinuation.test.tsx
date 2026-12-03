@@ -707,10 +707,16 @@ describe('useActionApprovalContinuation', () => {
         expect(hook.getCurrent().artifact?.id).toBe(artifactId);
         expect(router.push).not.toHaveBeenCalled();
 
+        // Review answers it where it was asked (ruling 2026-10-30): the shared in-place review, never the Inbox page.
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('in-place-review');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
         act(() => hook.getCurrent().openApproval());
-        expect(router.push).toHaveBeenCalledExactlyOnceWith(
-            `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}`,
-        );
+        await hook.rerender();
+        const reviews = show.mock.calls.filter(([config]) => config.chrome?.testID === 'approvals.in-place.modal');
+        expect(reviews).toHaveLength(1);
+        expect(reviews[0]?.[0].props).toMatchObject({ artifactId, serverId });
+        expect(router.push).not.toHaveBeenCalled();
         expect(hook.getCurrent().approvalId).toBe(artifactId);
         expect(hook.getCurrent().approvalPending).toBe(true);
 
@@ -736,7 +742,11 @@ describe('useActionApprovalContinuation', () => {
         await hook.rerender();
         expect(onExecuted).toHaveBeenCalledTimes(1);
         expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1);
-        expect(router.push).toHaveBeenCalledTimes(1);
+        // Settled elsewhere, the review withdraws; nothing ever navigated.
+        expect(hide).toHaveBeenCalledWith('in-place-review');
+        expect(router.push).not.toHaveBeenCalled();
+        show.mockRestore();
+        hide.mockRestore();
     });
 
     it('leaves projection refresh with a caller that owns completion beyond Action admission', async () => {
