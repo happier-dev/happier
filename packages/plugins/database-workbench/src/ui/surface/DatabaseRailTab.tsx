@@ -171,7 +171,6 @@ function RailTab(
       instance.releaseTargetReads(previous.key);
     }
   }, [instance, currentKey]);
-  const [openedKey, setOpenedKey] = React.useState<string | null>(null);
   const [connecting, setConnecting] = React.useState(false);
   const scope = props.launch.scope;
   const connectHere = identity?.tab === 'database' && scope.kind === 'worktree';
@@ -184,7 +183,7 @@ function RailTab(
           ? { mode: intent.mode, relation: intent.relation }
           : { mode: intent.mode },
       );
-      setOpenedKey(place);
+      picker.setOpened(place);
       void props.context.hostApi.openSurface(
         view,
         projectNativeJsonValueForTransport({
@@ -195,7 +194,7 @@ function RailTab(
         { instanceKey: workbenchDetailsInstanceKey(current.targetKey, place) },
       );
     },
-    [current, instance, props.context, props.launch.scope],
+    [current, instance, picker.setOpened, props.context, props.launch.scope],
   );
   if (connecting && scope.kind === 'worktree') {
     // The rail has no section header of its own: the form stands under the same title the Services panel gives it.
@@ -205,7 +204,7 @@ function RailTab(
       <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
         onCancel={() => { setConnecting(false); picker.refresh(); }} onConnected={descriptor => {
         picker.select(databaseTargetKey(descriptor));
-        setOpenedKey(null);
+        picker.setOpened(null);
         setConnecting(false);
         picker.refresh();
       }} />
@@ -234,14 +233,14 @@ function RailTab(
       </Stack>
     );
   }
-  const selected = openedKey ? decodeWorkbenchSubPath(openedKey).place : null;
+  const selected = picker.opened ? decodeWorkbenchSubPath(picker.opened).place : null;
   const pickerHeader = (
     <DatabasePicker
       current={current}
       targets={picker.targets}
       onConnect={connectHere ? () => setConnecting(true) : undefined}
       onSelect={(key) => {
-        setOpenedKey(null);
+        picker.setOpened(null);
         picker.select(key);
       }}
     />
@@ -256,6 +255,8 @@ function RailTab(
           launch={props.launch}
           targetKey={current.targetKey}
           detailsView={detailsViewId(props.context)}
+          opened={picker.opened}
+          onOpened={picker.setOpened}
         />
       </Stack>
     </ScrollArea>

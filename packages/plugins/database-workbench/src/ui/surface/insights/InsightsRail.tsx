@@ -43,17 +43,19 @@ export function InsightsRailList(
     launch: WorkbenchLaunchInput;
     targetKey: string;
     detailsView: string | null;
+    /** The statement whose Details tab this rail opened, held by the rail's pane state across remounts. */
+    opened: string | null;
+    onOpened: (statementKey: string) => void;
   }>,
 ) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const statements = useInsightsStatements(props.targetKey, { shownRows: RAIL_STATEMENTS });
-  const [opened, setOpened] = React.useState<string | null>(null);
   const open = React.useCallback(
     (view: StatementView) => {
       if (!props.detailsView) return;
       const statementKey = view.row.key;
-      setOpened(statementKey);
+      props.onOpened(statementKey);
       void props.context.hostApi.openSurface(
         props.detailsView,
         projectNativeJsonValueForTransport({
@@ -70,6 +72,7 @@ export function InsightsRailList(
       props.context,
       props.detailsView,
       props.launch.scope,
+      props.onOpened,
       props.targetKey,
     ],
   );
@@ -110,7 +113,7 @@ export function InsightsRailList(
             title={statementTitle(view, translate)}
             titleNumberOfLines={1}
             detail={formatPercent(view.share) ?? undefined}
-            selected={opened === view.row.key}
+            selected={props.opened === view.row.key}
             onPress={() => open(view)}
           />
         ))}

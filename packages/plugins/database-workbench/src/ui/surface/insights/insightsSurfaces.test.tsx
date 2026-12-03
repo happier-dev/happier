@@ -1311,6 +1311,49 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('keeps the opened rail statement selected when the rail remounts', async () => {
+    // A phone round trip remounts the rail while Details keeps the statement it opened (R048).
+    const executeAction = daemon(statements);
+    const mountRail = (id: string) => createPluginUiTestkit({
+      identity: { instanceId: id, mountNonce: id },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-rail' },
+          container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'session-remount' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction, openSurface: async () => {} },
+    });
+    // Rail rows draw their selection only; the opened row reads differently from the row under it.
+    // Controls: the database picker, then the ranked statements (costliest first).
+    const rowStyles = () => {
+      const controls = document.querySelectorAll<HTMLElement>('[role="button"]');
+      return [controls[1]!.getAttribute('style'), controls[2]!.getAttribute('style')] as const;
+    };
+    const before = await mountRail('rail-before-trip');
+    try {
+      await settle();
+      const [opened, next] = rowStyles();
+      expect(opened).toBe(next);
+      await act(async () => { await before.press((await before.getAllByRole('button'))[1]!); });
+      const [openedNow, nextNow] = rowStyles();
+      expect(openedNow).not.toBe(nextNow);
+    } finally {
+      await before.dispose();
+    }
+    const after = await mountRail('rail-after-trip');
+    try {
+      await settle();
+      const [opened, next] = rowStyles();
+      expect(opened).not.toBe(next);
+    } finally {
+      await after.dispose();
+    }
+  });
+
   it('records only the shown rail statements and opens the selected details tab', async () => {
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const observe = vi.fn<HostDatabaseLastLook['observe']>(() => ({

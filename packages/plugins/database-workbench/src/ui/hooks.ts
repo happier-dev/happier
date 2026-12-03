@@ -38,7 +38,14 @@ export function useDatabasePicker(scope: DatabaseTargetsListInputV1['scope'], id
     const select = useCallback((targetKey: string) => {
         if (paneState.get(key).targetKey !== targetKey) paneState.set(key, { targetKey, location: null });
     }, [key]);
-    return useMemo(() => ({ ...targets, selectedTargetKey, select }), [targets, selectedTargetKey, select]);
+    const getOpened = useCallback(() => paneState.get(key).opened ?? null, [key]);
+    const opened = useSyncExternalStore(subscribe, getOpened, getOpened);
+    const setOpened = useCallback((item: string | null) => {
+        const { opened: current, ...pane } = paneState.get(key);
+        if ((current ?? null) !== item) paneState.set(key, item === null ? pane : { ...pane, opened: item });
+    }, [key]);
+    return useMemo(() => ({ ...targets, selectedTargetKey, select, opened, setOpened }),
+        [targets, selectedTargetKey, select, opened, setOpened]);
 }
 
 const WorkbenchContext = createContext<WorkbenchInstance | null>(null);

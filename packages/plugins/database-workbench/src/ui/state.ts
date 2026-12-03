@@ -31,7 +31,8 @@ export function createKeyedState<T>(initial: (key: string) => T) {
     };
 }
 
-export type WorkbenchPaneState = Readonly<{ targetKey: string | null; location: WorkbenchLocation | null }>;
+/** `opened` is the rail item whose Details tab the rail opened; it outlives a remount and clears with the database. */
+export type WorkbenchPaneState = Readonly<{ targetKey: string | null; location: WorkbenchLocation | null; opened?: string }>;
 
 /** The mounted client retains each project's picker and pane without Account settings. */
 export function createWorkbenchPaneState() {
