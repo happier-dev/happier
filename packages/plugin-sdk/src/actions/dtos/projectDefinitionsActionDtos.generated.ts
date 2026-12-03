@@ -87,6 +87,7 @@ export type ProjectDefinitionsActionResultById = {
             rootFiles?: undefined | ActionDtoShape_6caf43cf185b0df2;
             environmentExample?: 'absent' | 'present' | 'unknown' | undefined;
             healthPath?: string | undefined;
+            staticOutputDirectory?: string | undefined;
             observedAtMs?: number | undefined;
         };
         importCandidates: {

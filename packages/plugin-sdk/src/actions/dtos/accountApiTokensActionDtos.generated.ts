@@ -26,6 +26,7 @@ export type AccountApiTokensActionInputById = {
     };
     readonly "account.apiTokens.list": {
         includeChildren?: true | undefined;
+        tokenId?: string | undefined;
     };
     readonly "account.apiTokens.update": {
         tokenId: string;

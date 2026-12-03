@@ -57,8 +57,11 @@ export type NativePermissionChoicesV1 = Readonly<Omit<NativePermissionChoices, '
   choices: readonly Readonly<NativePermissionChoices['choices'][number]>[];
 }>;
 
+/** Why a choice is unavailable: a durable grant needs the owner, or its mode change is above the Machine ceiling. */
+export const NATIVE_PERMISSION_CHOICE_UNAVAILABLE_REASONS = ['owner_required', 'permission_exceeds_ceiling', 'policy_denied_field'] as const;
+
 /** Caller-specific authority projection; it is never persisted as an offered native fact. */
 export const NativePermissionChoiceAvailabilityV1Schema = lazyZodSchema(() => z.strictObject({
-  choiceId: z.string(), allowed: z.boolean(), reason: z.optional(z.literal('owner_required')),
+  choiceId: z.string(), allowed: z.boolean(), reason: z.optional(z.enum(NATIVE_PERMISSION_CHOICE_UNAVAILABLE_REASONS)),
 }));
 export type NativePermissionChoiceAvailabilityV1 = z.infer<typeof NativePermissionChoiceAvailabilityV1Schema>;

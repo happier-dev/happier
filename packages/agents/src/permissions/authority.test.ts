@@ -24,3 +24,24 @@ describe('permission response durable grant authority', () => {
       .toEqual({ allowed: true });
   });
 });
+
+describe('permission response mode ceiling', () => {
+  const admitMode = (mode: string) => mode === 'bypassPermissions' || mode === 'yolo'
+    ? { ok: false as const, reason: 'permission_exceeds_ceiling' as const } : { ok: true as const };
+
+  it.each([
+    { mode: 'bypassPermissions' as const },
+    { updatedPermissions: [{ type: 'setMode', mode: 'bypassPermissions', destination: 'session' }] },
+  ])('refuses a response whose mode change the host refuses, even for the owner: %j', response => {
+    expect(evaluatePermissionResponseAuthorityV1({ response, relationship: 'owner', admitMode }))
+      .toEqual({ allowed: false, reason: 'permission_exceeds_ceiling' });
+  });
+
+  it('admits a mode change the host admits, and leaves responses without one unchanged', () => {
+    expect(evaluatePermissionResponseAuthorityV1({ response: { mode: 'acceptEdits',
+      updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] }, relationship: 'owner', admitMode }))
+      .toEqual({ allowed: true });
+    expect(evaluatePermissionResponseAuthorityV1({ response: {}, relationship: 'sharedApprover', admitMode }))
+      .toEqual({ allowed: true });
+  });
+});

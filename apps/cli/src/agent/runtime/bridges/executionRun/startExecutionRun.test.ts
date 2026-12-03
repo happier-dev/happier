@@ -53,6 +53,7 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bindRequesterSessionCredentialScope, readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
 import { configuration } from '@/configuration';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
@@ -1599,6 +1600,46 @@ describe('startExecutionRun', () => {
     } finally {
       await voiceAgentManager.dispose();
     }
+  });
+
+  describe('Machine policy launch limits', () => {
+    const originalPolicy = configuration.organizationPolicy;
+    afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy }); });
+
+    it.each([
+      { name: 'a yolo Run above a default ceiling', limits: { permissionCeiling: 'default' }, agentId: 'claude',
+        permissionMode: 'yolo', code: 'permission_exceeds_ceiling', path: 'limits.permissionCeiling' },
+      { name: 'a Run of an Agent the Machine does not allow', limits: { allowedAgents: ['codex'] }, agentId: 'claude',
+        permissionMode: 'read_only', code: 'policy_denied_field', path: 'limits.allowedAgents' },
+    ])('refuses $name before creating it', async ({ limits, agentId, permissionMode, code, path }) => {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 3, organization: 'Example', limits,
+      })) });
+      const runs = new Map<string, ExecutionRunState>();
+      const controllers = new Map<string, ExecutionRunController>();
+      const createRuntime = vi.fn(() => createProvisioningRuntime());
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+      try {
+        for (const params of [
+          { sessionId: null, runClass: 'bounded' as const },
+          { sessionId: 'parent-session', runClass: 'long_lived' as const },
+        ]) {
+          await expect(startExecutionRun({
+            params: { ...params, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId },
+              instructions: 'Edit the file.', permissionMode, retentionPolicy: 'ephemeral', ioMode: 'request_response' },
+            parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null, createRuntime,
+            getNowMs: () => 1_700_000_000_000, budgetRegistry: null, runs, controllers,
+            enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+            executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+          })).rejects.toMatchObject({ code, policyPath: path,
+            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+        }
+        expect(runs.size).toBe(0);
+        expect(createRuntime).not.toHaveBeenCalled();
+      } finally {
+        await voiceAgentManager.dispose();
+      }
+    });
   });
 
   it('prepares a workspace-native saved comparison through the real detached diff-summary Run profile', () => runWithScmAccountScope('requester-account', async () => {

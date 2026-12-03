@@ -18,6 +18,8 @@ import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/sess
 import { resolveNativePermissionChoice } from './nativePermissionChoice';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { readExecutionRunPermissionResponseFromDispatch } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -687,6 +689,63 @@ function sharedApproverContext(sessionId: string) {
 }
 
 describe('native offered permission ingress', () => {
+  describe('Machine permission ceiling on a mode-changing choice', () => {
+    // Claude's ExitPlanMode offer: each plan approval switches Claude's live mode.
+    const planChoices = {
+      requirementId: 'plan-requirement', source: 'claude',
+      choices: [
+        ...(['default', 'acceptEdits', 'bypassPermissions'] as const).map(mode => ({
+          id: `approve:${mode}`, label: `Approve plan (${mode})`, decision: 'approved' as const, scope: 'session' as const,
+          response: { approved: true, decision: 'approved' as const, mode,
+            updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] },
+        })),
+        { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+      ],
+    } as const satisfies NativePermissionChoicesV1;
+    const originalPolicy = configuration.organizationPolicy;
+    afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy }); });
+
+    async function startPlanApproval(ceiling: string | null) {
+      if (ceiling) {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+          schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: ceiling },
+        })) });
+      }
+      const session = new FakeSession();
+      const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Plan ceiling]' });
+      const pending = handler.requestNative(undefined, planChoices);
+      void pending.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const choose = (choiceId: string) => answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+        nativeChoice: { requirementId: planChoices.requirementId, choiceId } }));
+      return { session, handler, pending, choose };
+    }
+
+    it('refuses the owner a plan approval that switches above the ceiling and keeps the request pending', async () => {
+      const { session, handler, pending, choose } = await startPlanApproval('default');
+      try {
+        for (const choiceId of ['approve:bypassPermissions', 'approve:acceptEdits']) {
+          await expect(choose(choiceId)).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+            requestId: 'native-pending', failureCause: { errorCode: 'permission_exceeds_ceiling' } });
+          expect(session.agentState.requests['native-pending']).toBeDefined();
+        }
+        await expect(choose('approve:default')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved',
+          nativeChoice: { requirementId: planChoices.requirementId, choiceId: 'approve:default' } });
+      } finally { await handler.reset(); }
+    });
+
+    it('keeps every plan approval available without a ceiling', async () => {
+      const { handler, pending, choose } = await startPlanApproval(null);
+      try {
+        await expect(choose('approve:bypassPermissions')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved',
+          nativeChoice: { choiceId: 'approve:bypassPermissions' } });
+      } finally { await handler.reset(); }
+    });
+  });
+
   it('settles Allow once after the Session RPC routes are registered again', async () => {
     const session = new FakeSession();
     const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native rebound]' });

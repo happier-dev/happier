@@ -116,7 +116,25 @@ export function resolveLatestPermissionIntent(
     return best;
 }
 
-/** One durable-grant authority decision shared by response admission and pending presentation. */
+/** The host's mode decision; it returns the Machine ceiling refusal for a mode it will not apply. */
+export type PermissionResponseModeAdmission = (mode: string) => Readonly<
+    { ok: true } | { ok: false; reason: 'permission_exceeds_ceiling' | 'policy_denied_field' }>;
+
+function readPermissionResponseModes(response: Readonly<{ mode?: unknown; updatedPermissions?: unknown }>): string[] {
+    const modes = typeof response.mode === 'string' ? [response.mode] : [];
+    if (Array.isArray(response.updatedPermissions)) {
+        for (const update of response.updatedPermissions) {
+            if (update && typeof update === 'object' && (update as { type?: unknown }).type === 'setMode'
+                && typeof (update as { mode?: unknown }).mode === 'string') modes.push((update as { mode: string }).mode);
+        }
+    }
+    return modes;
+}
+
+/**
+ * One response authority decision shared by response admission and pending presentation:
+ * a durable grant needs the owner, and a mode change must pass the host's mode admission.
+ */
 export function evaluatePermissionResponseAuthorityV1(input: Readonly<{
     response: Readonly<Pick<SessionPermissionRespondRpcParamsV1,
         'execPolicyAmendment' | 'updatedPermissions' | 'allowedTools' | 'mode'> & {
@@ -125,14 +143,21 @@ export function evaluatePermissionResponseAuthorityV1(input: Readonly<{
     }>;
     nativeScope?: NativePermissionChoicesV1['choices'][number]['scope'];
     relationship?: 'owner' | 'sharedApprover' | null;
-}>): Readonly<{ allowed: true } | { allowed: false; reason: 'owner_required' }> {
+    /** The Session host's mode admission; clients without it judge ownership only. */
+    admitMode?: PermissionResponseModeAdmission;
+}>): Readonly<{ allowed: true } | { allowed: false; reason: 'owner_required' | 'permission_exceeds_ceiling' | 'policy_denied_field' }> {
     const durable = input.nativeScope === 'localPersistent'
         || input.response.execPolicyAmendment !== undefined
         || input.response.updatedPermissions !== undefined
         || input.response.allowedTools !== undefined
         || input.response.allowTools !== undefined
         || input.response.mode !== undefined;
-    return durable && input.relationship !== 'owner'
-        ? { allowed: false, reason: 'owner_required' }
-        : { allowed: true };
+    if (durable && input.relationship !== 'owner') return { allowed: false, reason: 'owner_required' };
+    if (input.admitMode) {
+        for (const mode of readPermissionResponseModes(input.response)) {
+            const admitted = input.admitMode(mode);
+            if (!admitted.ok) return { allowed: false, reason: admitted.reason };
+        }
+    }
+    return { allowed: true };
 }

@@ -733,7 +733,7 @@ export type ExecutionRunStartFailureDetailsV1 = {
         acceptedValues?: (boolean | null | number | string)[] | undefined;
         constraint?: ActionDtoShape_d6e8a590c0ba1b76;
     }[];
-    reason?: 'seed_budget_too_small' | 'summary_refused' | 'unavailable' | undefined;
+    reason?: 'access_removed' | 'authentication_required' | 'authentication_unavailable' | 'broker_unavailable' | 'connected_service_credential_reconnect_required' | 'disabled' | 'feature_disabled' | 'invalid_input' | 'resource_changed' | 'resource_corrupt' | 'resource_missing' | 'seed_budget_too_small' | 'session_missing' | 'session_owner_mismatch' | 'source_owner_required' | 'source_replaced_or_missing' | 'summary_refused' | 'team_context_required' | 'team_visibility_required' | 'unavailable' | 'update_required' | undefined;
 };
 export type PluginMachineExecutionOriginV1 = ActionDtoShape_0320584ffd6049cf | ActionDtoShape_76b7b65f319795f5;
 export type PluginActionContributionV2 = {

@@ -71,8 +71,12 @@ import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import {
   areExecutionRunBackendTargetsEqual,
   resolveExecutionRunRuntimeBackendId,
+  resolveExecutionRunRuntimeBackendTarget,
   supportsExecutionRunNativeFunctionTools,
 } from './backendTargets';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { evaluateOrganizationPolicyLaunchCeiling } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatExecutionRunTranscriptCallId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -153,6 +157,19 @@ function executionRunNotAllowed(message: string): Error & { code: string; detail
     code: 'execution_run_not_allowed',
     details: undefined as unknown,
   }), 'noRunCreated');
+}
+
+/** A Run starts an Agent process, so it takes the same Machine launch decision as a Session launch. */
+function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params']): void {
+  const target = resolveExecutionRunRuntimeBackendTarget(params.backendTarget);
+  const agentId = target?.kind === 'builtInAgent' ? target.agentId : null;
+  const decision = evaluateOrganizationPolicyLaunchCeiling(configuration.organizationPolicy,
+    agentId ? { matchesRoutingId: configured => areSameAgentRoutingIdentity(agentId, configured) } : null,
+    permissionMode(params.permissionMode));
+  if (decision.ok) return;
+  throw markExecutionRunStartFailure(Object.assign(new Error(decision.issueCode
+    ? `Machine policy is invalid at ${decision.path} (${decision.issueCode}).`
+    : `Machine policy refused this Run at ${decision.path}.`), { code: decision.code, policyPath: decision.path }), 'noRunCreated');
 }
 
 export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string): string {
@@ -394,6 +411,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
   }
   // Generated role guidance cannot supply an authored review scope.
   assertPreparedReviewRunStartAllowed(args.params);
+  admitExecutionRunMachinePolicy(args.params);
   const runId = requestBoundRunId ?? `run_${randomUUID()}`;
   // The scoped daemon request can outlive a maintenance read. Retain this
   // pending start through that transport, without consuming Run capacity.

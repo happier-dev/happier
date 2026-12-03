@@ -1,4 +1,6 @@
-import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
+import { evaluatePermissionResponseAuthorityV1, type PermissionResponseModeAdmission } from '@happier-dev/agents/permissions';
+import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
+import { isPermissionMode } from '@/api/permissionModes';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
@@ -191,6 +193,16 @@ export interface PermissionResult {
 const NATIVE_CHOICE_GRANT_UNAVAILABLE = 'native_choice_grant_unavailable';
 
 /**
+ * A response that switches the Agent's mode passes the same Session mode admission
+ * as a mode change; a mode the host cannot rank counts as the highest.
+ */
+const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
+    const admitted = admitSessionPermissionMode({ mode: isPermissionMode(mode) ? mode : 'yolo' });
+    return admitted.ok || admitted.reason === 'permission_mode_not_granted'
+        ? { ok: true } : { ok: false, reason: admitted.reason };
+};
+
+/**
  * Outcome of routing an inbound permission/user-action response to a pending request.
  *
  * `not_found` means the explicit request id is unknown (never seen / already gone) — the caller must
@@ -199,7 +211,7 @@ const NATIVE_CHOICE_GRANT_UNAVAILABLE = 'native_choice_grant_unavailable';
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found' }
-    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE };
+    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | 'permission_exceeds_ceiling' | 'policy_denied_field' };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -2168,7 +2180,8 @@ export abstract class BasePermissionHandler {
                 allowedScopes,
                 ...(context.nativeChoices ? { nativeChoices: { ...context.nativeChoices, choices: [...context.nativeChoices.choices] },
                     nativeChoiceAvailability: context.nativeChoices.choices.map(choice => ({ choiceId: choice.id,
-                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope }),
+                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
+                            admitMode: admitPermissionResponseMode }),
                     })),
                 } : {}),
                 agentRequestSummary,
@@ -2740,7 +2753,7 @@ export abstract class BasePermissionHandler {
                     approved: params.input.decision === 'allow',
                     decision: params.input.decision === 'allow' ? 'approved' : 'denied',
                 }, context);
-                if (!response || response === NATIVE_CHOICE_GRANT_UNAVAILABLE) return null;
+                if (!response || typeof response === 'string') return null;
                 if (response.nativeChoice) {
                     const choice = context.nativeChoices?.choices.find(candidate => candidate.id === response.nativeChoice?.choiceId);
                     if (!choice) return null;
@@ -3650,7 +3663,7 @@ export abstract class BasePermissionHandler {
         context: PermissionRequestCoordinatorContext,
         relationship?: 'owner' | 'sharedApprover',
         admitted = false,
-    ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | null {
+    ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | 'permission_exceeds_ceiling' | 'policy_denied_field' | null {
         let selected = response;
         let nativeScope: NativePermissionChoicesV1['choices'][number]['scope'] | undefined;
         let grant: NativePermissionChoicesV1['choices'][number]['response'] | null | undefined;
@@ -3676,7 +3689,11 @@ export abstract class BasePermissionHandler {
             };
         } else if (response.nativeChoice !== undefined || response.approved === undefined
             || !isPermissionResponseAuthorityValid({ response, context })) return null;
-        if (!admitted && !evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, relationship }).allowed) return null;
+        if (!admitted) {
+            const authority = evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, relationship,
+                admitMode: admitPermissionResponseMode });
+            if (!authority.allowed) return authority.reason === 'owner_required' ? null : authority.reason;
+        }
         // Never deliver a stored (masked) grant: the Agent would apply a different rule.
         return grant === null ? NATIVE_CHOICE_GRANT_UNAVAILABLE : selected;
     }
@@ -3704,7 +3721,7 @@ export abstract class BasePermissionHandler {
             } : null);
             if (nativeContext) {
                 const canonical = this.resolveIncomingPermissionResponse(response, nativeContext, actor?.relationship, Boolean(options?.admittedRemoteRecord));
-                if (canonical === NATIVE_CHOICE_GRANT_UNAVAILABLE) return { status: 'invalid', cause: canonical };
+                if (typeof canonical === 'string') return { status: 'invalid', cause: canonical };
                 if (!canonical) return { status: 'invalid' };
                 response = canonical;
             } else if (response.nativeChoice !== undefined) return { status: 'not_found' };
