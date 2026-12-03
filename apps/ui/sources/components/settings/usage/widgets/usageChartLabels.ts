@@ -57,6 +57,7 @@ export function usageSkyLabels(input: Readonly<{
   const dates = usageChartDateLabels(input.query);
   return {
     formatValue: input.formatValue, month: dates.month, day: dates.day,
+    incomplete: t('usage.board.charts.coveragePartialShort'),
     levels: { quiet: t('usage.board.charts.levelQuiet'), steady: t('usage.board.charts.levelSteady'), busy: t('usage.board.charts.levelBusy'), busiest: t('usage.board.charts.levelBusiest') },
     streakBestOngoing: (days) => t('usage.board.charts.streakBestOngoing', { count: days }),
     streakBest: (days) => t('usage.board.charts.streakBest', { count: days }),
@@ -146,9 +147,14 @@ export function usageProjectsLabels(): UsageProjectsLabels {
 export function usageAtmosphereLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>): UsageAtmosphereLabels {
   const dates = usageChartDateLabels(query);
   const offset = query.timeZoneOffsetMinutes ?? 0;
-  return { week: (startMs) => dates.short(resolveUsageCalendarInstant(startMs, offset).date), peak: (count) => t('usage.board.charts.upToAtOnce', { count }),
+  const peak = (count: number, partial = false) => partial
+    ? `${t('usage.board.charts.atOnceCount', { count })} · ${t('usage.board.charts.coveragePartialShort')}`
+    : t('usage.board.charts.upToAtOnce', { count });
+  return { week: (startMs) => dates.short(resolveUsageCalendarInstant(startMs, offset).date), peak,
     firstWeek: t('usage.board.charts.atmosphereFirstWeek'),
-    caption: (peak) => peak === null ? t('usage.board.charts.atmosphereCaption') : t('usage.board.charts.atmosphereCaptionPeak', { count: peak }),
+    caption: (count, partial) => count === null ? t('usage.board.charts.atmosphereCaption')
+      : partial ? `${t('usage.board.charts.atmosphereCaption')} ${peak(count, true)}.`
+        : t('usage.board.charts.atmosphereCaptionPeak', { count }),
     values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'), peakColumn: t('usage.board.charts.peakColumn'),
       notRecorded: t('usage.board.charts.notRecorded') } };
 }

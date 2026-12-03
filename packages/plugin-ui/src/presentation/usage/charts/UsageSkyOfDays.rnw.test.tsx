@@ -46,6 +46,23 @@ describe('Sky of days', () => {
     expect(running.reach).toBeLessThan(finished.reach);
   });
 
+  it('draws a historical partial amount as an open star with a coverage label', () => {
+    const days = [
+      { date: '2026-09-01', state: 'active' as const, value: 12, incomplete: true as const },
+      { date: '2026-09-02', state: 'active' as const, value: 8 },
+    ];
+    const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={agents}
+      model={{ encoding: 'amount', colourBy: 'intensity', days }} labels={{ ...labels, ...{ incomplete: 'Partial' } }}
+      label="Sky of days" width={640} testID="sky" />);
+    try {
+      act(() => query(mount.container, 'sky-values-toggle')!.click());
+      const table = query(mount.container, 'sky-values')!.textContent!;
+      expect.soft(table).toContain('2026-09-01 · Partial');
+      expect.soft(table).not.toContain('so far');
+      expect([...mount.container.querySelectorAll('svg circle')].filter(node => node.getAttribute('fill') === paint.paper)).toHaveLength(1);
+    } finally { mount.unmount(); }
+  });
+
   it('keeps each drawing\'s gradients its own when two Skies share one page (wide and phone editions)', () => {
     const model: UsageSkyModel = { encoding: 'amount', colourBy: 'leadingAgent', days: [
       { date: '2026-09-01', state: 'active', value: 90, leader: { kind: 'agent', agentId: 'claude' } },

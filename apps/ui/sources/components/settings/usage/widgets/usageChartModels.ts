@@ -53,7 +53,10 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
     projects: { links: projects ?? null },
     atmosphere: calendar.coverage.busy === 'unavailable' ? null : { weeks: calendar.weeklyPeakParallel.map(week => ({
       startMs: week.startMs, endMs: week.endMs, peak: week.peak, coverage: { status: week.coverage, method: 'runtime' },
-    })), ...(slice?.howYouWork?.intervals ? { peakParallel: slice.howYouWork.intervals.maxParallel } : {}) },
+    })), ...(slice?.howYouWork?.intervals ? {
+      peakParallel: slice.howYouWork.intervals.maxParallel,
+      ...(calendar.coverage.busy === 'partial' ? { peakParallelPartial: true } : {}),
+    } : {}) },
     galaxy: slice ? projectUsageRunLengthModel(slice) : null,
   };
 }
@@ -115,9 +118,10 @@ export function projectUsageSkyModel(
     if (!bucket) return { date, state: emptyCalendarMetric(calendar, metric) === 0 ? 'inactive' : 'unknown' };
     const value = readUsageCalendarMetric(bucket.totals, metric);
     if (value === null) return { date, state: 'unknown' };
-    if (value <= 0) return { date, state: 'inactive', value: 0 };
+    const incomplete = isPartialUsageCalendarMetric(bucket.totals, metric);
+    if (value <= 0) return incomplete ? { date, state: 'unknown' } : { date, state: 'inactive', value: 0 };
     const leader = bucket.leaders[field];
-    return { date, state: 'active', value, ...(date === running ? { partial: true } : {}),
+    return { date, state: 'active', value, ...(incomplete ? { incomplete: true } : {}), ...(date === running ? { partial: true } : {}),
       leader: leader.status === 'leading' && leader.agentIds[0] ? { kind: 'agent', agentId: leader.agentIds[0] }
         : leader.status === 'tied' && leader.agentIds.length >= 2 ? { kind: 'tie', agentIds: [leader.agentIds[0]!, leader.agentIds[1]!, ...leader.agentIds.slice(2)] }
         : leader.status === 'unattributed' || (leader.status === 'tied' && leader.agentIds.length < 2) ? { kind: 'unknown' } : null };

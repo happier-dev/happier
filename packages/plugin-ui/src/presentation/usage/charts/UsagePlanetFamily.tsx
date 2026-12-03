@@ -565,11 +565,11 @@ export type UsageAtmosphereLabels = Readonly<{
   /** "Week of 13 Jul", from the week's start instant. */
   week: (startMs: number) => string;
   /** "Up to 4 at once". */
-  peak: (count: number) => string;
+  peak: (count: number, partial?: boolean) => string;
   /** Marks the first week on the ring. */
   firstWeek: string;
   /** How to read it; names the period peak only when the model carries it. */
-  caption: (peakParallel: number | null) => string;
+  caption: (peakParallel: number | null, partial?: boolean) => string;
   values: UsageChartValuesLabels &
     Readonly<{ weekColumn: string; peakColumn: string; notRecorded: string }>;
 }>;
@@ -588,20 +588,14 @@ export function UsageAtmosphere(
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
-  const weeks = props.model.weeks;
-  const unrecorded = (week: (typeof weeks)[number]) =>
-    week.coverage.status === 'unavailable' ||
-    week.coverage.status === 'unknown';
+  const weeks = props.model.weeks.map((week) => {
+    const unrecorded = week.coverage.status === 'unavailable' || week.coverage.status === 'unknown';
+    const partial = week.coverage.status === 'partial';
+    return { ...week, unrecorded, partial, label: props.labels.week(week.startMs),
+      peakLabel: unrecorded ? props.labels.values.notRecorded : props.labels.peak(week.peak, partial) };
+  });
   const height = width !== null && width < 420 ? 240 : 280;
-  const rows = weeks.map(
-    (week) =>
-      [
-        props.labels.week(week.startMs),
-        unrecorded(week)
-          ? props.labels.values.notRecorded
-          : props.labels.peak(week.peak),
-      ] as const,
-  );
+  const rows = weeks.map((week) => [week.label, week.peakLabel] as const);
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
       <ChartDrawing
@@ -619,9 +613,12 @@ export function UsageAtmosphere(
               const marks = weeks.flatMap((week, k) => {
                 const start = -Math.PI / 2 + k * slice;
                 const key = String(week.startMs);
-                const datum = { keyboard: false, label: `${props.label} · ${props.labels.week(week.startMs)}`, value: unrecorded(week) ? props.labels.values.notRecorded : formatHappierDataValue(week.peak), subtitle: unrecorded(week) ? undefined : props.labels.peak(week.peak), color: props.paint.accent };
+                const hasExactPeak = !week.unrecorded && !week.partial;
+                const datum = { keyboard: false, label: `${props.label} · ${week.label}`,
+                  value: hasExactPeak ? formatHappierDataValue(week.peak) : week.peakLabel,
+                  subtitle: hasExactPeak ? week.peakLabel : undefined, color: props.paint.accent };
                 // An unrecorded week keeps its sector as a dotted arc on the rim; it never reads as a calm week.
-                if (unrecorded(week)) {
+                if (week.unrecorded) {
                   const a = start + slice * 0.15,
                     b = start + slice * 0.85;
                   const middle = start + slice / 2;
@@ -720,7 +717,7 @@ export function UsageAtmosphere(
           : null}
       </ChartDrawing>
       <UsageChartCaption theme={props.theme}>
-        {props.labels.caption(props.model.peakParallel ?? null)}
+        {props.labels.caption(props.model.peakParallel ?? null, props.model.peakParallelPartial)}
       </UsageChartCaption>
       <UsageChartValues
         theme={props.theme}

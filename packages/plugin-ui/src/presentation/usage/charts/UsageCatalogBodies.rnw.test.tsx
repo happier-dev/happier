@@ -383,7 +383,7 @@ describe('Planet family', () => {
     }
   });
 
-  it('says an unrecorded week as not recorded, never as a calm week', () => {
+  it('distinguishes complete peaks, partial observations and unrecorded weeks', () => {
     const mount = mountThroughReactNativeWeb(
       <UsageAtmosphere
         theme={theme}
@@ -393,9 +393,9 @@ describe('Planet family', () => {
         testID="atm"
         labels={{
           week: (startMs) => new Date(startMs).toISOString().slice(5, 10),
-          peak: (count) => `Up to ${count}`,
+          peak: (count, partial?: boolean) => partial ? `Observed ${count} · Partial` : `Up to ${count}`,
           firstWeek: 'Week 1',
-          caption: () => 'Halo',
+          caption: (count, partial?: boolean) => partial ? `Halo · observed ${count} from partial history` : 'Halo',
           values: {
             ...values,
             weekColumn: 'Week',
@@ -404,6 +404,7 @@ describe('Planet family', () => {
           },
         }}
         model={{
+          ...{ peakParallel: 5, peakParallelPartial: true as const },
           weeks: [
             {
               startMs: Date.UTC(2026, 8, 7),
@@ -417,6 +418,12 @@ describe('Planet family', () => {
             {
               startMs: Date.UTC(2026, 8, 14),
               endMs: Date.UTC(2026, 8, 21),
+              peak: 5,
+              coverage: { status: 'partial', method: 'runtime' },
+            },
+            {
+              startMs: Date.UTC(2026, 8, 21),
+              endMs: Date.UTC(2026, 8, 28),
               peak: 0,
               coverage: { status: 'unavailable', method: 'unknown' },
             },
@@ -428,6 +435,8 @@ describe('Planet family', () => {
       act(() => query(mount.container, 'atm-values-toggle')!.click());
       const table = query(mount.container, 'atm-values')!.textContent!;
       expect(table).toContain('Up to 3');
+      expect.soft(table).toContain('Observed 5 · Partial');
+      expect.soft(mount.container.textContent).toContain('Halo · observed 5 from partial history');
       expect(table).toContain('Not recorded');
       expect(table).not.toContain('Up to 0');
     } finally {

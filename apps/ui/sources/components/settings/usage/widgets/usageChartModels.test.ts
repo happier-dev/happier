@@ -875,6 +875,21 @@ describe('Usage chart models', () => {
     expect(model.current).toEqual({ startDate: days[0]!.date, endDate: days[1]!.date, days: 2 });
   });
   // r227 #76: at 11 AM the running day is a small amount, never a finished day the line dives to.
+  it('makes a historical partial cost distinct from both a running day and a measured zero', () => {
+    const cost = (amountUsd: number) => ({ amountUsd, currency: 'USD', kind: 'reported' as const, source: 'provider_reported' });
+    const days = [
+      bucket(0, { cost: { ...cost(12), partial: true } }),
+      bucket(1, { cost: { ...cost(0), partial: true } }),
+      bucket(2, { cost: cost(0) }),
+    ];
+    const model = projectUsageSkyModel(calendar({ days }), 'cost', 'intensity', START + 10 * DAY, { startMs: START, endMs: START + 3 * DAY });
+    expect(model.days.slice(0, 3)).toEqual([
+      { date: days[0]!.date, state: 'active', value: 12, leader: null, incomplete: true },
+      { date: days[1]!.date, state: 'unknown' },
+      { date: days[2]!.date, state: 'inactive', value: 0 },
+    ]);
+  });
+
   it('marks only the day still running as partial on Sky of days', () => {
     const days = [bucket(3, { tokens: 900, eventCount: 3 }), bucket(4, { tokens: 10, eventCount: 1 })];
     const running = projectUsageSkyModel(calendar({ days }), 'tokens', 'intensity', START + 4 * DAY + 11 * HOUR, { relative: '7days' });

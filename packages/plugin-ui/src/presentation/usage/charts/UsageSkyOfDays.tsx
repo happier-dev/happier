@@ -57,6 +57,8 @@ export type UsageSkyDay = Readonly<{
    * morning's small amount never reads as a collapse after the days before it.
    */
   partial?: boolean;
+  /** Historical amount observed from incomplete coverage. */
+  incomplete?: true;
 }>;
 
 export type UsageSkyRun = Readonly<{ days: number }> &
@@ -77,6 +79,7 @@ export type UsageSkyModel = Readonly<{
 
 export type UsageSkyLabels = Readonly<{
   formatValue: (value: number) => string;
+  incomplete?: string;
   /** "Jul", at the first day of a month. */
   month: (date: string) => string;
   /** "Tue 18 Aug", for exact values. */
@@ -321,9 +324,11 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
     labels.levels.busy,
     labels.levels.busiest,
   ];
-  const readingDay = (day: UsageSkyDay) => day.partial
-    ? `${labels.day(day.date)} · ${localization?.translate('happier.plugin-ui.usage.soFar', 'so far') ?? 'so far'}`
-    : labels.day(day.date);
+  const readingDay = (day: UsageSkyDay) => {
+    let label = labels.day(day.date);
+    if (day.partial) label = `${label} · ${localization?.translate('happier.plugin-ui.usage.soFar', 'so far') ?? 'so far'}`;
+    return day.incomplete && labels.incomplete ? `${label} · ${labels.incomplete}` : label;
+  };
   const rows = model.days.map(
     (day) =>
       [
@@ -730,7 +735,9 @@ function layoutSky(
     const value = values[index];
     if (value !== null && value !== undefined && value > 0 && max > 0) {
       const point = [x(index), y(value, index)] as const;
-      positions[index] = point;
+      const partial = day.partial === true || day.incomplete === true;
+      // Partial observations still have a mark, without contributing to the run line or average.
+      if (!partial) positions[index] = point;
       stars.push({
         index,
         x: point[0],
@@ -738,10 +745,8 @@ function layoutSky(
         level: level(value),
         key: day.date,
         leader: day.leader ?? null,
-        partial: day.partial === true,
+        partial,
       });
-      // A running day's star stands alone: no run line or average reaches it.
-      if (day.partial) positions[index] = null;
     } else floor.push({ index, x: x(index), unknown: day.state === 'unknown' });
   });
   stars.sort((a, b) => a.level - b.level);

@@ -122,7 +122,10 @@ export function projectPublicUsageChartModels(snapshot: PublicProfileSnapshotV1,
       coverage: snapshot.fieldCoverage.machineKinds ?? { status: 'unavailable', method: 'unknown' } },
     projects: { links: metadata?.projects ?? null },
     atmosphere: facts.weeklyPeakParallel === undefined ? null : { weeks: facts.weeklyPeakParallel,
-      ...(facts.peakParallel === undefined ? {} : { peakParallel: facts.peakParallel }) },
+      ...(facts.peakParallel === undefined ? {} : {
+        peakParallel: facts.peakParallel,
+        ...(snapshot.fieldCoverage.peakParallel?.status === 'partial' ? { peakParallelPartial: true } : {}),
+      }) },
     galaxy: runLength,
     peak: facts.peakParallel ?? null,
   };

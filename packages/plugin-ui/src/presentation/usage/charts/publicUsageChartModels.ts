@@ -43,6 +43,7 @@ export type UsageAtmosphereModel = Readonly<{
   weeks: readonly Readonly<{ startMs: number; endMs: number; peak: number; coverage: UsageChartCoverage }>[];
   /** Absent means no separately disclosed period figure, not zero. */
   peakParallel?: number;
+  peakParallelPartial?: true;
 }>;
 /** Same anonymous observations/distribution as Run length, without private chronological order. */
 export type UsageGalaxyModel = UsageRunLengthModel;
