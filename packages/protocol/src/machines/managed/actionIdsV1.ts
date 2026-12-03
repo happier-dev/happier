@@ -195,9 +195,10 @@ export function isManagedAccountNativeControlInvocationV1(actionId: string, inpu
     || isManagedPowerOrDeleteActionIdV1(actionId) && readRecord(input).when === 'now';
 }
 
-/** A native control's retained-row read spends that same admitted control root. */
+/** Inspect and native controls read the retained row under their admitted root. */
 export function managedAccountNativeReadEffectActionIdV1(rootActionId: string, rootInput: unknown, effectActionId: string): string {
-  return effectActionId === 'machines.managed.get' && isManagedAccountNativeControlInvocationV1(rootActionId, rootInput)
+  return effectActionId === MANAGED_GET_ACTION_ID_V1
+    && (rootActionId === MANAGED_INSPECT_ACTION_ID_V1 || isManagedAccountNativeControlInvocationV1(rootActionId, rootInput))
     ? rootActionId : effectActionId;
 }
 

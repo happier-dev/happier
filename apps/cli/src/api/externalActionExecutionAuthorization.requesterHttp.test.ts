@@ -1,5 +1,6 @@
 import { openManagedControllerActionCodecV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
@@ -11,7 +12,7 @@ import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/p
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
-  projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  projectExternalActionManagedAdmissionV1, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
   verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -66,6 +67,30 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
 });
 
 describe('requester HTTP authority on the existing external Action carrier', () => {
+  it('signs the retained guest diagnostics read with the admitted Inspect purpose', () => {
+    const body = { homeId: 'srv_bob_home', managedId: 'retained' };
+    const actionId = 'machines.managed.inspect';
+    const input = { ...body, includeGuestDiagnostics: true as const };
+    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...authorization.binding, actionId, managedAdmission: projectExternalActionManagedAdmissionV1(actionId, input),
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ ...envelope, input }),
+    } });
+    const effectActionId = 'machines.managed.get';
+    const path = managedMachineActionEndpointPathV1(effectActionId);
+    const resolved = executionAuthorizationOwner.resolveExternalActionServerRequestHeaders({
+      context: { externalActionExecutionAuthorization: admitted, externalActionTarget: target },
+      effectActionId, method: 'POST', path, body,
+      daemonToken: 'private-daemon-token', privateKey: keys.secretKey,
+      installationId: 'alice-installation', serverIdentityId: body.homeId,
+    });
+    if (!resolved.ok) throw new Error(resolved.reason);
+    expect(resolved.headers).not.toHaveProperty('Authorization');
+    expect(verifyExternalActionMachineRequestV1({ authorizationToken: admitted.token, target,
+      installationId: 'alice-installation', requestId: admitted.binding.requestId,
+      effectActionId: actionId, method: 'POST', path, body,
+      signature: resolved.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]!, publicKey: keys.publicKey })).toBe(true);
+  });
+
   it('reprojects an admitted Machine root without conferring admission on its Session target', async () => {
     const projected = await executionAuthorizationOwner.projectExternalActionRequesterHttpAuthorization({
       authorization,
