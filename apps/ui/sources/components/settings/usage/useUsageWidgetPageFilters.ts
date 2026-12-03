@@ -31,12 +31,14 @@ export const USAGE_SOURCES_SHOW_APPS = '\u0000show:apps';
 export function isUsageScopeFilterNarrowed(filter: Pick<UsageWidgetPageFilter, 'selected' | 'shown'>): boolean {
     return filter.selected.length > 0 || filter.shown === 'apps';
 }
-/** Clear (lab d2filter-ON) puts every scope back to the page's default in one write. */
+/** Clear (lab d2filter-ON) puts every scope back to the page's default in one write, a linked Session included. */
 export function clearedUsageScope(): Partial<UsageWidgetPageScope> {
-    return { sources: [], agents: [], machines: [], projects: [] };
+    return { sources: [], agents: [], machines: [], projects: [], session: null };
 }
 /** Clear's published page command, beside the scope choices' own. */
 export const USAGE_SCOPE_CLEAR_COMMAND = { field: 'scope', id: 'clear' } as const;
+/** The account page's one-press way back from a Session link to every Session (its tinted chip's ×). */
+export const USAGE_SESSION_CLEAR_COMMAND = { field: 'session', id: 'clear' } as const;
 
 /** A choice's name starts a line: source names are composed for mid-sentence use ("usage · Claude"). */
 function sentenceCase(text: string): string {

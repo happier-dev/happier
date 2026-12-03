@@ -157,8 +157,8 @@ function CurrentContextPort() {
 
 // Route feedback is a genuine input boundary: both entry routes echo their owned
 // filter/view params while an asynchronous mounted command is still settling.
-function RoutedUsagePage({ sessionId }: Readonly<{ sessionId?: string }>) {
-    const [params, setParams] = React.useState<Record<string, string | undefined>>({ layoutId: 'overview', period: '7days' });
+function RoutedUsagePage({ sessionId, initialParams }: Readonly<{ sessionId?: string; initialParams?: Record<string, string | undefined> }>) {
+    const [params, setParams] = React.useState<Record<string, string | undefined>>(initialParams ?? { layoutId: 'overview', period: '7days' });
     const initialFilters = React.useMemo(() => resolveUsagePageInitialFilters(params), [params]);
     const onLayoutChange = React.useCallback((layoutId: string) => setParams(current => ({ ...current, layoutId })), []);
     const onFiltersChange = React.useCallback((filters: Parameters<typeof buildUsageRouteParams>[0]) => {
@@ -674,6 +674,53 @@ describe('mounted Usage page scope commands', () => {
         await act(async () => { chip('clear')!.onClear(); });
         await waitForHomeGovernance(() => expect(chip('machines')?.active).toBe(false));
         expect(chip('clear')).toBeUndefined();
+    });
+
+    it('clears a Session-scoped account link back to the whole Account in one press, keeping its period', async () => {
+        const linkedSession = 'session-from-link';
+        const accountingReads: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>[] = [];
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-session-clear.test', accountId: 'account-a' }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') {
+                    accountingReads.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
+                    return Response.json(accounting);
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        // The Session drill's account link: Overview, scoped to one Session and Today.
+        const initialParams = { layoutId: 'overview', scope: JSON.stringify({ session: linkedSession, period: { relative: 'today' } }) };
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort /><RoutedUsagePage initialParams={initialParams} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const chip = (id: string) => screen.findAllByType(SelectionListFilterChip).map(node => node.props.filter).find(filter => filter.id === id);
+        const captions = () => screen.findAllByType(WidgetFrame).map(frame => frame.props.source).filter((source): source is string => typeof source === 'string');
+        const today = t(getUsagePeriodDefinition('today').translationKey);
+        const sessionCaption = `${t('usage.board.page.thisSession')} · ${today}`;
+        await waitForHomeGovernance(() => expect(captions()).toContain(sessionCaption));
+        expect(accountingReads.some(read => read.filters?.sessionIds?.[0] === linkedSession)).toBe(true);
+        // The Session narrows the page like any scope: one tinted chip that clears in one press.
+        await waitForHomeGovernance(() => expect(chip('session')?.onClear).toBeTypeOf('function'));
+        expect(chip('session')?.active).toBe(true);
+        const readsBefore = accountingReads.length;
+        await act(async () => { chip('session')!.onClear(); });
+        await waitForHomeGovernance(() => {
+            expect(captions()).not.toContain(sessionCaption);
+            expect(captions()).toContain(today);
+        });
+        expect(chip('session')).toBeUndefined();
+        const after = accountingReads.slice(readsBefore);
+        expect(after.length).toBeGreaterThan(0);
+        expect(after.every(read => read.filters?.sessionIds === undefined), 'the cleared Session leaves every new read').toBe(true);
     });
 
     it('retains unchanged offered filter command IDs while a new period read is pending', async () => {

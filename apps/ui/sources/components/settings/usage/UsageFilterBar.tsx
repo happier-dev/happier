@@ -51,6 +51,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
     /** Puts every scope back to the page's default; offered beside the chips while one narrows the page. */
     onClearScope?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    /** Present while a Session link narrows the account page: its chip's × shows every Session again. */
+    onClearSession?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
     /** The usage read that tells which cost bases exist has not answered yet. */
     costBasisPending: boolean;
@@ -264,12 +266,29 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     },
     [condensed, narrowed, onClearScope, props.testID],
   );
+  // A Session link narrows the page like any scope, so it reads as one (the accent edge) and clears in one press, on a
+  // phone too: the Filters sheet holds the choosable scopes, and a Session is only ever left, never chosen there.
+  const { onClearSession } = props;
+  const sessionFilter = React.useMemo((): SelectionListFilter | null => !onClearSession ? null : {
+    id: 'session',
+    label: t('usage.board.page.dimensionSession'),
+    valueLabel: t('usage.board.page.slotSession'),
+    active: true,
+    onClear: onClearSession,
+    clearAccessibilityLabel: t('usage.board.page.filterAllOf', { what: t('usage.board.page.dimensionSession').toLocaleLowerCase() }),
+    testID: `${props.testID}.session`,
+  }, [onClearSession, props.testID]);
+  const sessionChip = sessionFilter
+    ? <SelectionListFilterChip filter={sessionFilter} currentUiContextCommandScope={sessionFilter.testID} /> : null;
   const chips = (
     <>
       {phone && periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : null}
+      {/* The widest scope leads the scopes it contains; a phone keeps it after Filters, beside the chooser it is not in. */}
+      {condensed ? null : sessionChip}
       {scopeChooser ? <SelectionListFilterChip filter={scopeChooser} currentUiContextCommandScope={scopeChooser.testID} /> : filters.map((filter) => (
         <SelectionListFilterChip key={filter.id} filter={filter} currentUiContextCommandScope={filter.testID} />
       ))}
+      {condensed ? sessionChip : null}
       {clearFilter ? <SelectionListFilterChip filter={clearFilter} currentUiContextCommandScope={clearFilter.testID} /> : null}
     </>
   );

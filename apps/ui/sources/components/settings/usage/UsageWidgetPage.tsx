@@ -45,7 +45,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
-import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
+import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageAppsNothingRecorded } from './UsageAppsNothingRecorded';
@@ -384,6 +384,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const scopeFilters = useUsageWidgetPageFilters(page, filterSlices, props.sessionId !== undefined, props.authority?.scope.serverId ?? '',
     appEnvironments);
   const setPageScope = page.setScope;
+  // A Session link onto the account page narrows it to that Session until the person widens it again; the Session's own
+  // page is scoped by its route and offers no way out of it.
+  const linkedSession = props.sessionId === undefined && page.scope.session !== null;
   const filterCommands = React.useMemo(() => [...scopeFilters.flatMap(filter => filter.options.map(option => ({
     field: filter.field,
     id: option.id,
@@ -393,7 +396,11 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     // Clear is one more scope choice: one write back to every default, published while a scope narrows the page.
     ...(scopeFilters.some(isUsageScopeFilterNarrowed) ? [{ ...USAGE_SCOPE_CLEAR_COMMAND, title: t('usage.board.page.clearFiltersLabel'),
       invoke: (context?: ActionExecutorContext) => setPageScope(clearedUsageScope(), context) }] : []),
-  ], [scopeFilters, setPageScope]);
+    // Every Session again, as the scope choices word their All rows ("Sessions: All sessions"); the period stays.
+    ...(linkedSession ? [{ ...USAGE_SESSION_CLEAR_COMMAND, title: `${t('usage.board.page.dimensionSession')}: ${t('usage.board.page.filterAllOf',
+      { what: t('usage.board.page.dimensionSession').toLocaleLowerCase() })}`,
+      invoke: (context?: ActionExecutorContext) => setPageScope({ session: null }, context) }] : []),
+  ], [scopeFilters, setPageScope, linkedSession]);
   const pageReadRetry = useUsageWidgetPageRetry();
   const homeUnavailable = useActiveHomeUnavailable();
   const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod);
@@ -420,6 +427,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   })), [scopeFilters, selectFilter]);
   const clearScope = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
     void selectFilter(USAGE_SCOPE_CLEAR_COMMAND.field, USAGE_SCOPE_CLEAR_COMMAND.id, context, invocation);
+  }, [selectFilter]);
+  const clearSession = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+    void selectFilter(USAGE_SESSION_CLEAR_COMMAND.field, USAGE_SESSION_CLEAR_COMMAND.id, context, invocation);
   }, [selectFilter]);
   const drill = React.useMemo(() => usageDrillFromPageFilters(admittedFilters), [admittedFilters]);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
@@ -474,6 +484,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     scopeFilters={admittedFilters}
     openScopeFilter={openScopeFilter}
     onClearScope={clearScope}
+    onClearSession={linkedSession ? clearSession : undefined}
     onPeriodChange={selectPeriod}
     onCostBasisChange={selectCostBasis}
     costBasisOptions={costBasisOptions}
@@ -486,7 +497,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     showPeriod={props.sessionId === undefined}
     testID="usage-filters"
   />, [page.scope.period, page.queryOverrides.timeZoneOffsetMinutes, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
-    costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId]);
+    costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId, linkedSession, clearSession]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.
   const appsNothing = appsShown && facts.nothingRecorded;
