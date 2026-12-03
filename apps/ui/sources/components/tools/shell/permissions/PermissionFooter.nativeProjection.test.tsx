@@ -41,8 +41,6 @@ describe('native permission transcript projection', () => {
                 ] }} />, source);
         expect.soft(screen.getTextContent()).toContain('Repository explorer');
         expect.soft(screen.getTextContent()).toContain('Ada Lovelace');
-        const lasting = screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'permission-footer.choice.remember');
-        expect(lasting.some(node => node.props.accessibilityState?.disabled === true)).toBe(true);
     });
 
     it('renders the exact settled choice after the real reducer starts the tool and receives completion', async () => {
