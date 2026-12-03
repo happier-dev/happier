@@ -117,6 +117,9 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
         const broadOnly = await capture([broad]);
         expect(mixed.results).toEqual([...after.results, ...broadOnly.results]);
         expect(mixed.counts.at(-1)?.size).toBe(1 + unrelated.length);
+        if (provider === 'postgres') {
+            expect(broadOnly.stats.messageReads, 'PostgreSQL counts all published sessions in one statement').toBe(1);
+        }
     } finally {
         await client.$disconnect();
     }

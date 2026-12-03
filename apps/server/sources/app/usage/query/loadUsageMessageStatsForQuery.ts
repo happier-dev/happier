@@ -2,9 +2,12 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import {
     buildSessionMessagesPublicationWhere,
+    resolveSessionTranscriptPublicationCeiling,
     SESSION_TRANSCRIPT_PUBLICATION_SELECT,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 
@@ -101,10 +104,35 @@ export async function loadUsageMessageCountsBySessionInTx(
         fixedBindings: 7 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length,
     });
     const counts = new Map<string, number>();
+    const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres';
     // A distinct publication ceiling can bind both a Session id and sequence.
     // Prisma also binds LIMIT and OFFSET alongside the Account and date bounds.
     for (const ids of publicationIdChunks) {
         const publications = await readPublications(ids);
+        if (postgres) {
+            const pgIds: string[] = [];
+            const pgCeilings: Array<number | null> = [];
+            for (const row of publications) {
+                const ceiling = resolveSessionTranscriptPublicationCeiling(row);
+                if (ceiling === 0) continue;
+                pgIds.push(row.id);
+                pgCeilings.push(ceiling);
+            }
+            if (pgIds.length === 0) continue;
+            const startSql = dateFilter?.gte === undefined ? prismaRuntime.empty
+                : prismaRuntime.sql`AND m."createdAt" >= CAST(${dateFilter.gte.toISOString()} AS timestamp)`;
+            const endSql = dateFilter?.lt === undefined ? prismaRuntime.empty
+                : prismaRuntime.sql`AND m."createdAt" < CAST(${dateFilter.lt.toISOString()} AS timestamp)`;
+            const grouped = await tx.$queryRaw<Array<{ sessionId: string; count: number }>>(prismaRuntime.sql`SELECT m."sessionId", COUNT(*)::int AS count
+                FROM "SessionMessage" m
+                JOIN unnest(CAST(${pgIds} AS text[]), CAST(${pgCeilings} AS int[])) AS s("sessionId", ceiling)
+                    ON m."sessionId" = s."sessionId"
+                    AND (s.ceiling IS NULL OR m."seq" <= s.ceiling)
+                WHERE TRUE ${startSql} ${endSql}
+                GROUP BY m."sessionId"`);
+            for (const row of grouped) counts.set(row.sessionId, Number(row.count));
+            continue;
+        }
         for (const rows of portableQueryChunks({ values: publications, bindingsPerValue: 2, fixedBindings: 5 })) {
             const grouped = await tx.sessionMessage.groupBy({
                 by: ['sessionId'],
